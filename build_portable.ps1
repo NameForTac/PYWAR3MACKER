@@ -6,7 +6,7 @@ $ToolsDir = Split-Path -Parent $StudioDir
 $WorkspaceDir = Split-Path -Parent $ToolsDir
 
 $AppName = 'PY作图小助手'
-$AppVersion = 'v1.1.000'
+$AppVersion = 'v1.2.000'
 $ExePath = Join-Path $StudioDir "dist\$AppName.exe"
 if (-not (Test-Path $ExePath)) {
     Write-Host "[1/4] Building $AppName.exe..."
@@ -55,7 +55,7 @@ $shortcutBat = @(
     'chcp 65001 >nul'
     'setlocal'
     'set "APP_DIR=%~dp0"'
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.1.000''; $lnk.Save() }"'
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.2.000''; $lnk.Save() }"'
     'echo [OK] Desktop and Start Menu shortcuts created.'
     'pause'
     'endlocal'

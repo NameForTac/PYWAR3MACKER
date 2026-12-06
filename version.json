@@ -1,6 +1,6 @@
-{
-  "app": "PY作图小助手",
-  "version": "1.1.000",
-  "exe_sha256": "2e063b9c21148518ef8a3351d4aded2d6a9bec97230ec2a9958bc870c9940de7",
-  "changelog": "PY作图小助手 v1.1.000：一键发布升级为方案A双DLL全量内存加载（scripts.dll + 可选 resources.dll），配表加载兼容DLL内存读取，内置新版 _pakcrate.pyd（支持.pyc字节码）"
+﻿{
+    "app":  "PY作图小助手",
+    "version":  "1.2.000",
+    "exe_sha256":  "ee887f1b29758d7244d355fc4b18e36bcb03d4f5c35f9e9000896ba98a539376",
+    "changelog":  "PY作图小助手 v1.2.000：模板工程内置完整 MHAPI（860个，补全801条中文注释）+ KKAPI（588个，排除KKPRE）+ 原生 JASS 全量智能提示存根（jass/japi 与 jass_type），同步更新模板 .vscode/settings.json 存根路径"
 }
