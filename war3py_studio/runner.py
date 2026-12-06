@@ -1,0 +1,1175 @@
+"""工具链子进程编排、智能构建运行、一键发布流水线与项目模板初始化。"""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from dataclasses import replace as dc_replace
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from .blank_map import generate_blank_python_map
+from .config import StudioConfig, detect_war3_dir
+from .path_sync import sync_jass_console, sync_war3map_file
+from .project_meta import (
+    ProjectMeta,
+    apply_meta_to_lni,
+    bump_version,
+    load_project_meta,
+    save_project_meta,
+)
+
+LogCallback = Callable[[str, str], None]
+
+
+def _default_log(level: str, msg: str) -> None:
+    print(f"[{level}] {msg}")
+
+
+def _decode_bytes(raw: bytes) -> str:
+    for enc in ("utf-8", "gbk", "cp936"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def run_process_stream(
+    cmd: List[str],
+    cwd: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> int:
+    """运行子进程并实时流式输出日志。"""
+    on_log("CMD", " ".join(f'"{c}"' if " " in c else c for c in cmd))
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=creationflags,
+    )
+    assert proc.stdout is not None
+    for raw_line in iter(proc.stdout.readline, b""):
+        line = _decode_bytes(raw_line).rstrip("\r\n")
+        if line:
+            on_log("OUT", line)
+    proc.stdout.close()
+    rc = proc.wait()
+    on_log("INFO" if rc == 0 else "ERROR", f"进程结束，退出码: {rc}")
+    return rc
+
+
+def launch_detached(
+    cmd: List[str],
+    cwd: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> None:
+    """非阻塞启动 GUI 工具（YDWE / 魔兽3）。"""
+    on_log("CMD", " ".join(f'"{c}"' if " " in c else c for c in cmd))
+    subprocess.Popen(cmd, cwd=str(cwd) if cwd else None)
+    on_log("OK", "已启动外部程序。")
+
+
+def _is_ascii_no_space(path_str: str) -> bool:
+    return all(ord(ch) < 128 for ch in path_str) and (" " not in path_str)
+
+
+def _pick_ascii_bridge_root(fallback_drive: str = "C:") -> Path:
+    """选择一个 100% 纯英文、无空格且可写的桥接根目录。"""
+    candidates = []
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        candidates.append(Path(local_app) / "War3PyStudio")
+    prog_data = os.environ.get("PROGRAMDATA", "")
+    if prog_data:
+        candidates.append(Path(prog_data) / "War3PyStudio")
+    candidates.append(Path(f"{fallback_drive}\\War3PyBridge"))
+    candidates.append(Path(r"C:\War3PyBridge"))
+
+    for cand in candidates:
+        s = str(cand)
+        if not _is_ascii_no_space(s):
+            continue
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            return cand
+        except OSError:
+            continue
+    return Path(r"C:\War3PyBridge")
+
+
+def ensure_ascii_junction(
+    real_dir: Path,
+    link_name: str,
+    on_log: LogCallback = _default_log,
+) -> Path:
+    """当目录路径含中文或空格时，自动创建纯英文 NTFS Junction 联接返回，0 磁盘占用且实时同步。"""
+    resolved = real_dir.resolve()
+    if _is_ascii_no_space(str(resolved)) or os.name != "nt":
+        return resolved
+
+    bridge_root = _pick_ascii_bridge_root(resolved.drive or "C:")
+    link_path = bridge_root / link_name
+
+    try:
+        if link_path.exists() or link_path.is_symlink():
+            if Path(os.path.realpath(link_path)).resolve() == resolved:
+                return link_path
+            # 仅删除旧联接点本身（绝不使用 rmtree，不会影响真实目录）
+            subprocess.run(
+                ["cmd", "/c", "rmdir", str(link_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+
+        res = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_path), str(resolved)],
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+        if res.returncode == 0 and link_path.is_dir():
+            on_log("INFO", f"已启用纯英文路径桥接: {link_path} -> {resolved}")
+            return link_path
+        err = _decode_bytes(res.stderr or res.stdout).strip()
+        on_log("WARN", f"创建纯英文桥接失败，回退原路径: {err}")
+    except Exception as exc:
+        on_log("WARN", f"创建纯英文桥接异常，回退原路径: {exc}")
+    return resolved
+
+
+def open_ydwe_config(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool:
+    if not cfg.ydwe_config_exe.is_file():
+        on_log("ERROR", f"找不到 YDWEConfig.exe: {cfg.ydwe_config_exe}")
+        return False
+    ydwe_dir = ensure_ascii_junction(cfg.ydwe_exe.parent, "ydwe", on_log=on_log)
+    cfg_exe = ydwe_dir / "bin" / "YDWEConfig.exe"
+    launch_detached([str(cfg_exe)], cwd=cfg_exe.parent, on_log=on_log)
+    return True
+
+
+def open_ydwe(cfg: StudioConfig, with_map: bool = True, on_log: LogCallback = _default_log) -> bool:
+    if not cfg.ydwe_exe.is_file():
+        on_log("ERROR", f"找不到 YDWE.exe: {cfg.ydwe_exe}")
+        return False
+    ydwe_dir = ensure_ascii_junction(cfg.ydwe_exe.parent, "ydwe", on_log=on_log)
+    ydwe_exe = ydwe_dir / "YDWE.exe"
+    cmd = [str(ydwe_exe)]
+    if with_map:
+        if not cfg.map_w3x_path.is_file():
+            on_log("ERROR", f"找不到地图文件: {cfg.map_w3x_path}")
+            return False
+        maps_dir = ensure_ascii_junction(cfg.map_w3x_path.parent, "maps", on_log=on_log)
+        map_path = maps_dir / cfg.map_w3x_path.name
+        cmd.extend(["-loadfile", str(map_path)])
+    launch_detached(cmd, cwd=ydwe_dir, on_log=on_log)
+    return True
+
+
+def _run_w2l_to_w3x(
+    w2l_exe: Path,
+    mode: str,
+    src_lni: Path,
+    dst_w3x: Path,
+    on_log: LogCallback = _default_log,
+) -> int:
+    """执行 w2l obj/slk：先输出到纯英文临时文件再覆盖回目标路径，规避 StormLib 中文路径写入静默失败。"""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="w2l_out_"))
+    tmp_w3x = tmp_dir / "output_map.w3x"
+    try:
+        rc = run_process_stream(
+            [str(w2l_exe), mode, str(src_lni), str(tmp_w3x)],
+            cwd=w2l_exe.parent,
+            on_log=on_log,
+        )
+        if rc != 0 or not tmp_w3x.is_file():
+            return rc if rc != 0 else 1
+        dst_w3x.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tmp_w3x, dst_w3x)
+        return 0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log) -> int:
+    """执行 w2l 转换：mode in ('lni', 'obj', 'slk')。"""
+    if not cfg.w2l_exe.is_file():
+        on_log("ERROR", f"找不到 w2l.exe: {cfg.w2l_exe}")
+        return 1
+
+    if mode == "lni":
+        if not cfg.map_w3x_path.is_file():
+            on_log("ERROR", f"找不到源地图: {cfg.map_w3x_path}")
+            return 1
+        on_log("INFO", "开始 w3x2lni [LNI] 转换...")
+        return run_process_stream(
+            [str(cfg.w2l_exe), "lni", str(cfg.map_w3x_path), str(cfg.map_lni_dir)],
+            cwd=cfg.w2l_exe.parent,
+            on_log=on_log,
+        )
+    elif mode == "obj":
+        if not cfg.map_lni_dir.is_dir():
+            on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
+            return 1
+        on_log("INFO", "开始 w3x2lni [OBJ] 转换...")
+        return _run_w2l_to_w3x(cfg.w2l_exe, "obj", cfg.map_lni_dir, cfg.map_w3x_path, on_log=on_log)
+    elif mode == "slk":
+        if not cfg.map_lni_dir.is_dir():
+            on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
+            return 1
+        on_log("INFO", "开始 w3x2lni [SLK] 转换...")
+        return _run_w2l_to_w3x(cfg.w2l_exe, "slk", cfg.map_lni_dir, cfg.map_slk_path, on_log=on_log)
+    else:
+        on_log("ERROR", f"不支持的转换模式: {mode}")
+        return 1
+
+
+def _is_lni_newer_than_w3x(cfg: StudioConfig) -> bool:
+    if not cfg.map_lni_dir.is_dir():
+        return False
+    if not cfg.map_w3x_path.is_file():
+        return True
+    w3x_mtime = cfg.map_w3x_path.stat().st_mtime
+    for p in cfg.map_lni_dir.rglob("*"):
+        if p.is_file() and p.stat().st_mtime > w3x_mtime:
+            return True
+    return False
+
+
+def _compute_tables_manifest(tables_dir: Path) -> Dict[str, str]:
+    """计算 tables/ 下所有 .xlsx/.csv 文件的相对路径 -> SHA-256 内容哈希映射。"""
+    if not tables_dir.is_dir():
+        return {}
+    manifest: Dict[str, str] = {}
+    for p in sorted(tables_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() not in {".xlsx", ".csv"} or p.name.startswith("~$"):
+            continue
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        rel = str(p.relative_to(tables_dir)).replace("\\", "/")
+        manifest[rel] = h.hexdigest()
+    return manifest
+
+
+def _tables_manifest_path(cfg: StudioConfig) -> Path:
+    from .path_sync import resolve_module_root
+
+    return resolve_module_root(cfg.project_path) / "data" / ".tables_manifest.json"
+
+
+def _save_tables_manifest(cfg: StudioConfig) -> None:
+    manifest = _compute_tables_manifest(cfg.project_path / "tables")
+    mpath = _tables_manifest_path(cfg)
+    mpath.parent.mkdir(parents=True, exist_ok=True)
+    mpath.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _is_tables_newer_than_data(cfg: StudioConfig) -> bool:
+    """基于 SHA-256 内容哈希检测 tables/ 是否有任何增/删/改（含旧时间戳覆盖）。"""
+    current = _compute_tables_manifest(cfg.project_path / "tables")
+    mpath = _tables_manifest_path(cfg)
+    data_init = mpath.parent / "__init__.py"
+
+    if not mpath.is_file():
+        return bool(current)
+
+    try:
+        saved = json.loads(mpath.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            return True
+    except Exception:
+        return True
+
+    if current != saved:
+        return True
+    if current and not data_init.is_file():
+        return True
+    return False
+
+
+MULTIPLAYER_TEST_MIX_NAME = "(璇总的)多人测试插件.mix"
+
+
+def ensure_war3_multiplayer_plugin(
+    war3_root: Path,
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """启动魔兽前检查魔兽根目录是否已有 (璇总的)多人测试插件.mix，缺失则自动从内置模板补齐。"""
+    target_mix = war3_root / MULTIPLAYER_TEST_MIX_NAME
+    if target_mix.is_file():
+        return True
+
+    src_mix = cfg.tools_path / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME
+    if not src_mix.is_file():
+        on_log("WARN", f"未找到内置多人测试插件模板: {src_mix}，跳过自动补齐。")
+        return False
+
+    try:
+        shutil.copy2(src_mix, target_mix)
+        on_log("OK", f"检测到魔兽目录缺少多人测试插件，已自动补齐: {target_mix}")
+        return True
+    except Exception as exc:
+        on_log("WARN", f"自动补齐多人测试插件失败（请检查魔兽目录写入权限）: {exc}")
+        return False
+
+
+def stage_map_to_war3_pytest(
+    src_w3x: Path,
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+) -> Optional[Path]:
+    """启动前确保多人测试插件就位，并将源地图复制到魔兽端 Maps/PyTest/TestMap.w3x。"""
+    war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
+    if not war3_str or not Path(war3_str).is_dir():
+        war3_str = detect_war3_dir()
+    if not war3_str or not Path(war3_str).is_dir():
+        on_log("ERROR", "未检测到魔兽争霸3安装目录，请先设置魔兽 1.27a 安装路径。")
+        return None
+
+    war3_root = Path(war3_str)
+    ensure_war3_multiplayer_plugin(war3_root, cfg, on_log=on_log)
+
+    # 魔兽标准地图目录为 Maps，若不存在但存在 Map 则兼容 Map
+    if (war3_root / "Maps").is_dir():
+        maps_root = war3_root / "Maps"
+    elif (war3_root / "Map").is_dir():
+        maps_root = war3_root / "Map"
+    else:
+        maps_root = war3_root / "Maps"
+
+    pytest_dir = maps_root / "PyTest"
+    pytest_dir.mkdir(parents=True, exist_ok=True)
+    target_w3x = pytest_dir / "TestMap.w3x"
+
+    shutil.copy2(src_w3x, target_w3x)
+    on_log("OK", f"已复制测试地图: {src_w3x.name} -> {target_w3x}")
+    return target_w3x
+
+
+def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool:
+    """智能启动测试：同步开关 -> (必要时编 Obj) -> 复制到魔兽 Maps\\PyTest\\TestMap.w3x -> 用注册表 KKWE 启动魔兽。"""
+    cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
+    kkwe_launcher = cfg.kkwe_launch_exe
+    if not kkwe_launcher.is_file():
+        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动测试（请先安装并运行一次 KKWE）。")
+        return False
+
+    # 兜底修复早期模板：补齐 tiara.blp（MemoryHack 核心加载器）与 war3map.j 转义/初始化顺序
+    if cfg.auto_obj_before_run and cfg.map_lni_dir.is_dir():
+        lni_tiara_ai = cfg.map_lni_dir / "map" / "tiara.ai"
+        lni_tiara_blp = cfg.map_lni_dir / "resource" / "tiara.blp"
+        tpl_tiara_blp = cfg.tools_path / "templates" / "runtime" / "tiara.blp"
+        if lni_tiara_ai.is_file() and not lni_tiara_blp.is_file() and tpl_tiara_blp.is_file():
+            lni_tiara_blp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tpl_tiara_blp, lni_tiara_blp)
+            on_log("OK", f"已自动补齐 MemoryHack 核心加载器: {lni_tiara_blp}")
+            imp_ini = cfg.map_lni_dir / "table" / "imp.ini"
+            if imp_ini.is_file():
+                imp_txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
+                if '"tiara.blp"' not in imp_txt:
+                    imp_txt = imp_txt.replace('"tiara.ai",', '"tiara.ai",\n"tiara.blp",')
+                    imp_ini.write_text(imp_txt, encoding="utf-8")
+
+        lni_war3map_j = cfg.map_lni_dir / "map" / "war3map.j"
+        if lni_war3map_j.is_file():
+            jtxt = lni_war3map_j.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").replace("\r\n", "\n")
+            changed_j = False
+            bad_dnc = '"Environment\\DNC\\DNCLordaeron\\DNCLordaeronTerrain\\DNCLordaeronTerrain.mdl", "Environment\\DNC\\DNCLordaeron\\DNCLordaeronUnit\\DNCLordaeronUnit.mdl"'
+            good_dnc = '"Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronTerrain\\\\DNCLordaeronTerrain.mdl", "Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronUnit\\\\DNCLordaeronUnit.mdl"'
+            norm_j = jtxt.replace("\r\n", "\n")
+            if bad_dnc in norm_j:
+                norm_j = norm_j.replace(bad_dnc, good_dnc)
+                changed_j = True
+            if "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0" in norm_j:
+                norm_j = norm_j.replace(
+                    "    integer MEMHACK_FLAG_DISABLE_WENHAO = 1",
+                    "    constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1",
+                ).replace(
+                    "    integer MEMHACK_FLAG_DISABLE_MEMHACK = 0",
+                    "    constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0",
+                ).replace(
+                    "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0",
+                    "    constant integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 1",
+                )
+                changed_j = True
+            old_main = "function main takes nothing returns nothing\n    call SetCameraBounds("
+            if old_main in norm_j and "    call InitBlizzard()\n    call memhack_init()" in norm_j:
+                norm_j = norm_j.replace("    call InitBlizzard()\n    call memhack_init()", "    call InitBlizzard()")
+                norm_j = norm_j.replace(
+                    old_main,
+                    "function main takes nothing returns nothing\n    call memhack_init()\n    call SetCameraBounds(",
+                )
+                changed_j = True
+            if "integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0" in jtxt:
+                jtxt = jtxt.replace(
+                    "    boolean zMHInit___MEMHACK_INITIALIZED = false\n"
+                    "    integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
+                    "    integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
+                    "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0",
+                    "    constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
+                    "    constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
+                    "    constant integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 1\n"
+                    "    boolean zMHInit___MEMHACK_INITIALIZED = false",
+                )
+                changed_j = True
+            if changed_j:
+                lni_war3map_j.write_text(norm_j, encoding="utf-8")
+                on_log("OK", "已自动修复 war3map.j 的转义与 memhack_init 初始化顺序。")
+
+    # 补齐开发期实时调试桥 src/utils/studio_bridge.py（方便在 PY作图小助手 实时调试终端直连）
+    from .path_sync import resolve_module_root
+
+    mod_root = resolve_module_root(cfg.project_path)
+    dst_bridge = mod_root / "utils" / "studio_bridge.py"
+    tpl_bridge = cfg.tools_path / "templates" / "project_base" / "utils" / "studio_bridge.py"
+    if not dst_bridge.is_file() and tpl_bridge.is_file():
+        dst_bridge.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tpl_bridge, dst_bridge)
+        on_log("OK", f"已自动补齐实时调试桥: {dst_bridge}")
+
+    # 若启用了 debugpy 调试且项目 .venv 缺少 debugpy，自动从内置模板补齐（开箱即用）
+    if cfg.enable_debug:
+        venv_sp = cfg.project_path / ".venv-3.14.3" / "Lib" / "site-packages"
+        tpl_dbg = cfg.tools_path / "templates" / "project_base" / "debug_pkgs"
+        if venv_sp.is_dir() and not (venv_sp / "debugpy").is_dir() and (tpl_dbg / "debugpy").is_dir():
+            for pkg_item in tpl_dbg.iterdir():
+                if pkg_item.is_dir() and pkg_item.name.startswith("debugpy"):
+                    shutil.copytree(pkg_item, venv_sp / pkg_item.name, dirs_exist_ok=True)
+            on_log("OK", f"已自动为虚拟环境补齐 32 位 debugpy: {venv_sp / 'debugpy'}")
+
+    # 检测表格区 (tables/) 是否有更新，若有则启动测试前自动增量解析配表
+    if _is_tables_newer_than_data(cfg):
+        on_log("INFO", "检测到表格区 (tables/) 有更新，启动测试前先自动解析配表...")
+        if run_parse_tables(cfg, on_log=on_log) != 0:
+            on_log("ERROR", "配表自动解析失败，已中止启动魔兽。")
+            return False
+
+    # 如果存在 Lni 目录且开启自动编译，联动同步 war3map.py 调试/测试开关
+    lni_war3map = cfg.map_lni_dir / "map" / "war3map.py"
+    if cfg.auto_obj_before_run and lni_war3map.is_file():
+        sync_msg = sync_war3map_file(
+            lni_war3map,
+            cfg.project_path,
+            enable_debug=cfg.enable_debug,
+            enable_test=cfg.enable_test,
+            dry_run=False,
+        )
+        if "[已更新]" in sync_msg:
+            on_log("INFO", f"已自动联动同步地图开关: {sync_msg}")
+
+    if cfg.auto_obj_before_run and _is_lni_newer_than_w3x(cfg):
+        on_log("INFO", "检测到 Lni 目录有更新，先自动编译为 Obj 地图...")
+        rc = convert_map(cfg, "obj", on_log=on_log)
+        if rc != 0:
+            on_log("ERROR", "Obj 编译失败，已中止启动魔兽。")
+            return False
+
+    if not cfg.map_w3x_path.is_file():
+        on_log("ERROR", f"找不到地图文件: {cfg.map_w3x_path}")
+        return False
+
+    staged_map = stage_map_to_war3_pytest(cfg.map_w3x_path, cfg, on_log=on_log)
+    if staged_map is None:
+        return False
+
+    cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
+    launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    return True
+
+
+def _find_war3_processes() -> List[tuple[str, int]]:
+    """通过 tasklist 枚举当前正在运行的魔兽争霸3相关进程 (name, pid)。"""
+    targets = {"war3.exe", "frozen throne.exe", "warcraft iii.exe", "unicrashreporter.exe"}
+    found: List[tuple[str, int]] = []
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=creationflags,
+        )
+        text = _decode_bytes(res.stdout)
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or not line.startswith('"'):
+                continue
+            cols = [c.strip('"') for c in line.split('","')]
+            if len(cols) >= 2 and cols[0].lower() in targets:
+                try:
+                    found.append((cols[0], int(cols[1])))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return found
+
+
+def kill_war3(on_log: LogCallback = _default_log) -> bool:
+    """强制结束卡死或残留的魔兽争霸3进程（支持进程树强杀 + 权限不足自动 UAC 提权）。"""
+    procs = _find_war3_processes()
+    if not procs:
+        on_log("INFO", "当前未发现正在运行的魔兽争霸3进程。")
+        return False
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    killed_any = False
+    denied_procs: List[tuple[str, int]] = []
+
+    for name, pid in procs:
+        res = subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=creationflags,
+        )
+        out = _decode_bytes(res.stdout).strip()
+        if res.returncode == 0:
+            on_log("OK", f"已强制结束进程: {name} (PID={pid})")
+            killed_any = True
+        else:
+            on_log("WARN", f"普通权限结束 {name} (PID={pid}) 失败: {out or res.returncode}")
+            denied_procs.append((name, pid))
+
+    # 若存在管理员权限启动的魔兽进程，自动触发 UAC 提权强杀
+    if denied_procs and sys.platform == "win32":
+        pid_args = " ".join(f"/PID {pid}" for _, pid in denied_procs)
+        args = f"/F /T {pid_args}"
+        on_log("INFO", f"检测到受保护/管理员权限进程，正在请求管理员权限强杀: taskkill {args}")
+        try:
+            ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "taskkill.exe", args, None, 0)
+            if ret > 32:
+                on_log("OK", "已提交管理员权限强制结束请求（请在弹出的 UAC 窗口中点“是”）。")
+                killed_any = True
+            else:
+                on_log("ERROR", f"管理员权限强杀未执行（返回值: {ret}，可能取消了 UAC 授权）。")
+        except Exception as exc:
+            on_log("ERROR", f"提权强杀失败: {exc}")
+
+    return killed_any
+
+
+def open_in_vscode(project_dir: Path, on_log: LogCallback = _default_log) -> bool:
+    """使用 VSCode 打开指定项目目录。"""
+    if not project_dir.is_dir():
+        on_log("ERROR", f"项目目录不存在: {project_dir}")
+        return False
+    code_exe = shutil.which("code.cmd") or shutil.which("code")
+    if not code_exe:
+        on_log("WARN", "未在系统 PATH 中找到 VSCode (code)，请确认已安装 VSCode。")
+        return False
+    launch_detached([code_exe, str(project_dir)], on_log=on_log)
+    return True
+
+
+def open_folder(folder: Path, create_if_missing: bool = False, on_log: LogCallback = _default_log) -> bool:
+    """在系统资源管理器中打开目录。"""
+    if create_if_missing:
+        folder.mkdir(parents=True, exist_ok=True)
+    if not folder.is_dir():
+        on_log("WARN", f"目录不存在: {folder}")
+        return False
+    try:
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+        on_log("OK", f"已打开目录: {folder}")
+        return True
+    except Exception as exc:
+        on_log("ERROR", f"打开目录失败: {exc}")
+        return False
+
+
+def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
+    if not cfg.pakcrate_exe.is_file():
+        on_log("ERROR", f"找不到 pakcrate-runner.exe: {cfg.pakcrate_exe}")
+        return 1
+    cmd = [str(cfg.pakcrate_exe), str(cfg.pakcrate_verify_py)]
+    on_log("INFO", "开始校验 PakCrate 分发包完整性...")
+    return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+
+
+def ensure_project_venv(
+    project_dir: Path,
+    cfg: StudioConfig,
+    template_project: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """确保项目内存在 32 位 .venv-3.14.3 虚拟环境（缺失时用内置 Python 自动创建）。"""
+    venv_dir = project_dir / ".venv-3.14.3"
+    if (venv_dir / "Lib" / "site-packages").is_dir():
+        return True
+
+    py32_dir = Path(cfg.python32_dir) if cfg.python32_dir else (cfg.tools_path / "python314-32")
+    py_exe = py32_dir / "python.exe"
+    if not py_exe.is_file():
+        py_exe = cfg.tools_path / "python314-32" / "python.exe"
+    if not py_exe.is_file():
+        on_log("ERROR", f"缺少内置 32 位 Python，无法自动创建虚拟环境: {py_exe}")
+        return False
+
+    on_log("INFO", f"未发现 .venv-3.14.3，正在使用内置 32 位 Python 自动创建虚拟环境 -> {venv_dir} ...")
+    rc = run_process_stream([str(py_exe), "-m", "venv", str(venv_dir)], cwd=project_dir, on_log=on_log)
+    if rc != 0 or not (venv_dir / "Lib" / "site-packages").is_dir():
+        on_log("ERROR", "自动创建虚拟环境失败。")
+        return False
+
+    # 自动拷贝 jass / jass_type 类型存根（优先从软件内置 project_base/stubs，其次模板项目）
+    dst_sp = venv_dir / "Lib" / "site-packages"
+    stub_sources = [cfg.tools_path / "templates" / "project_base" / "stubs"]
+    if template_project and template_project.is_dir():
+        stub_sources.append(template_project / ".venv-3.14.3" / "Lib" / "site-packages")
+    for stub_name in ("jass", "jass_type"):
+        for src_root in stub_sources:
+            src_stub = src_root / stub_name
+            if src_stub.is_dir():
+                shutil.copytree(src_stub, dst_sp / stub_name, dirs_exist_ok=True)
+                break
+    # 自动拷贝内置 32 位 debugpy（新建项目开箱支持 VSCode F5 断点调试）
+    tpl_dbg = cfg.tools_path / "templates" / "project_base" / "debug_pkgs"
+    if tpl_dbg.is_dir():
+        for pkg_item in tpl_dbg.iterdir():
+            if pkg_item.is_dir() and pkg_item.name.startswith("debugpy"):
+                shutil.copytree(pkg_item, dst_sp / pkg_item.name, dirs_exist_ok=True)
+    on_log("OK", f"虚拟环境已就绪（含 jass 存根与 debugpy）: {venv_dir}")
+    return True
+
+
+def pack_venv_dll(
+    cfg: StudioConfig,
+    output_dll: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> int:
+    """使用 PakCrate 自举打包虚拟环境为 resources.dll。"""
+    if not cfg.pakcrate_exe.is_file() or not cfg.pakcrate_deps_dll.is_file():
+        on_log("ERROR", "缺少 pakcrate-runner.exe 或 packer_deps.dll")
+        return 1
+    if not cfg.venv_path.is_dir():
+        if not ensure_project_venv(cfg.project_path, cfg, on_log=on_log):
+            return 1
+
+    target = output_dll or cfg.resources_dll_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(cfg.pakcrate_exe),
+        "--dll",
+        str(cfg.pakcrate_deps_dll),
+        "-m",
+        "pakcrate_pack",
+        "pack",
+        "--env",
+        str(cfg.venv_path),
+        "--output",
+        str(target),
+        "--verbose",
+    ]
+    on_log("INFO", f"开始打包虚拟环境 -> {target}")
+    return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+
+
+def _resolve_script_python(cfg: StudioConfig) -> str:
+    """选择用于运行项目构建脚本的 Python 解释器（优先内置 32位 Python，其次系统 python）。"""
+    for cand in (
+        Path(cfg.python32_dir) / "python.exe" if cfg.python32_dir else Path(),
+        cfg.tools_path / "python314-32" / "python.exe",
+    ):
+        if cand and cand.is_file():
+            return str(cand)
+    return shutil.which("python") or "python"
+
+
+def run_parse_tables(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
+    """执行项目表格解析脚本（tables/*.xlsx, *.csv -> src/data/*.json + __init__.py）。"""
+    script = cfg.project_path / "scripts" / "parse_tables.py"
+    if not script.is_file():
+        bundled = cfg.tools_path / "templates" / "project_base" / "scripts" / "parse_tables.py"
+        if bundled.is_file():
+            script.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(bundled, script)
+            on_log("INFO", f"已为当前项目补齐默认表格解析脚本: {script}")
+        else:
+            on_log("ERROR", f"找不到表格解析脚本: {script}")
+            return 1
+
+    py_exe = _resolve_script_python(cfg)
+    on_log("INFO", "开始解析项目表格 (tables/ -> src/data/)...")
+    rc = run_process_stream([py_exe, str(script)], cwd=cfg.project_path, on_log=on_log)
+    if rc == 0:
+        _save_tables_manifest(cfg)
+    return rc
+
+
+def run_sync_assets(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
+    """执行项目美术资源同步脚本（assets/ -> dist/maps/<map>/resource/ + imp.ini）。"""
+    script = cfg.project_path / "scripts" / "sync_assets.py"
+    if not script.is_file():
+        bundled = cfg.tools_path / "templates" / "project_base" / "scripts" / "sync_assets.py"
+        if bundled.is_file():
+            script.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(bundled, script)
+            on_log("INFO", f"已为当前项目补齐默认美术资源同步脚本: {script}")
+        else:
+            on_log("ERROR", f"找不到美术资源同步脚本: {script}")
+            return 1
+
+    py_exe = _resolve_script_python(cfg)
+    on_log("INFO", f"开始同步美术资源 (assets/ -> dist/maps/{cfg.map_name}/resource/)...")
+    return run_process_stream([py_exe, str(script), cfg.map_name], cwd=cfg.project_path, on_log=on_log)
+
+
+def sync_map_meta(cfg: StudioConfig, meta: ProjectMeta, on_log: LogCallback = _default_log) -> bool:
+    """保存 project.toml 并将地图真实名称、版本号等信息同步写入 Lni w3i.ini 与 src/data/version.py。"""
+    toml_path = save_project_meta(cfg.project_path, meta)
+    on_log("OK", f"已保存地图项目信息: {toml_path}")
+    data_dir = cfg.project_path / "src" / "data"
+    if data_dir.is_dir():
+        ver_tag = (meta.version or "1.0.000").strip().lstrip("vV")
+        (data_dir / "version.py").write_text(
+            f'# Auto-generated by PY作图小助手\nMAP_VERSION = "{ver_tag}"\n',
+            encoding="utf-8",
+        )
+    msg = apply_meta_to_lni(meta, cfg.map_lni_dir)
+    on_log("OK" if "[已更新]" in msg else "WARN", msg)
+    return True
+
+
+def _pack_src_bundle_zip(src_root: Path, out_zip: Path, on_log: LogCallback = _default_log) -> int:
+    """将项目代码区 src/（含配表 data/*.json，排除 debug.py/test.py/__pycache__）打包为地图内置 scripts_bundle.zip。"""
+    excluded_files = {"debug.py", "test.py"}
+    excluded_dirs = {"__pycache__", ".pytest_cache", ".mypy_cache"}
+    count = 0
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fp in sorted(src_root.rglob("*")):
+            if not fp.is_file():
+                continue
+            rel = fp.relative_to(src_root)
+            if any(part in excluded_dirs for part in rel.parts):
+                continue
+            if fp.suffix.lower() in {".pyc", ".pyo"}:
+                continue
+            if len(rel.parts) == 1 and fp.name.lower() in excluded_files:
+                continue
+            if fp.name in {".tables_manifest.json", "studio_bridge.py"}:
+                continue
+            zf.write(fp, arcname=str(rel).replace("\\", "/"))
+            count += 1
+    on_log("OK", f"已打包项目业务脚本至地图内置包: {out_zip.name}（共 {count} 个文件）")
+    return count
+
+
+def _build_release_war3map_py(map_name: str, ver_tag: str) -> str:
+    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯从地图 MPQ 内部释放并加载业务脚本。"""
+    safe_tag = f"{map_name}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
+    return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，纯地图内置加载，无本机路径依赖）。"""
+
+import os
+import sys
+import tempfile
+import traceback
+import types
+import zipfile
+
+os.environ["PYDEVD_USE_CYTHON"] = "NO"
+
+from jass import common as cj
+from jass import japi
+from jass import utils
+
+# 正式发布版强制关闭控制台
+japi.MHDebug_EnableConsole(False)
+japi.MHGame_DisablePause(True)
+
+if "_suggestions" not in sys.modules:
+    _m = types.ModuleType("_suggestions")
+    _m._generate_suggestions = lambda *args, **kwargs: []
+    sys.modules["_suggestions"] = _m
+
+
+def _mount_internal_scripts() -> str:
+    """从当前地图 MPQ 内部释放 scripts_bundle.zip 到临时运行目录并加入 sys.path。"""
+    runtime_root = os.path.join(tempfile.gettempdir(), "War3PyRuntime", "{safe_tag}")
+    os.makedirs(runtime_root, exist_ok=True)
+    zip_dst = os.path.join(runtime_root, "scripts_bundle.zip")
+    if not utils.extract_file("scripts_bundle.zip", zip_dst):
+        raise RuntimeError("无法从地图 MPQ 内提取 scripts_bundle.zip")
+    with zipfile.ZipFile(zip_dst, "r") as zf:
+        zf.extractall(runtime_root)
+    if runtime_root not in sys.path:
+        sys.path.insert(0, runtime_root)
+    return runtime_root
+
+
+try:
+    _mount_internal_scripts()
+    from async_engine import engine
+
+    engine.start()
+    _tick_trigger = cj.CreateTrigger()
+    cj.TriggerAddAction(_tick_trigger, lambda: engine.tick())
+    japi.MHGameTickEvent_Register(_tick_trigger)
+
+    import trigger
+except Exception as _exc:
+    print(f"[Release Error] 启动异常:\\n{{traceback.format_exc()}}")
+    raise _exc
+'''
+
+
+def _ensure_imp_entries(imp_ini: Path, entries: List[str]) -> None:
+    """确保 imp.ini 导入表中包含指定文件项。"""
+    if not imp_ini.is_file():
+        return
+    txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
+    changed = False
+    for entry in entries:
+        quoted = f'"{entry}"'
+        if quoted not in txt:
+            if "}" in txt:
+                idx = txt.rfind("}")
+                txt = txt[:idx].rstrip() + f"\n{quoted},\n" + txt[idx:]
+            else:
+                txt = txt.rstrip() + f"\n{quoted},\n"
+            changed = True
+    if changed:
+        imp_ini.write_text(txt, encoding="utf-8")
+
+
+def launch_w3x_with_kkwe(
+    w3x_path: Path,
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """将指定 .w3x（如正式发布版地图）复制到魔兽 Maps\\PyTest\\TestMap.w3x 并用本机 KKWE 启动验货。"""
+    if not w3x_path.is_file():
+        on_log("ERROR", f"找不到待测试地图文件: {w3x_path}")
+        return False
+    cfg.kkwe_dir = ""
+    kkwe_launcher = cfg.kkwe_launch_exe
+    if not kkwe_launcher.is_file():
+        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动魔兽验货（请先安装并运行一次 KKWE）。")
+        return False
+
+    staged_map = stage_map_to_war3_pytest(w3x_path, cfg, on_log=on_log)
+    if staged_map is None:
+        return False
+
+    on_log("INFO", f"正在使用 KKWE 启动正式发布版地图进入魔兽验货: {w3x_path.name}")
+    cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
+    launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    return True
+
+
+def _sanitize_filename(name: str) -> str:
+    """清理 Windows 文件名非法字符，避免作为 .w3x 文件名时报错。"""
+    import re as _re
+
+    cleaned = _re.sub(r'[\\/:*?"<>|]+', "_", (name or "").strip())
+    cleaned = _re.sub(r"\s+[vV]\d+(?:\.\d+)*\s*$", "", cleaned).strip(" ._")
+    return cleaned
+
+
+def build_release(
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+    out_w3x_holder: Optional[List[Path]] = None,
+) -> bool:
+    """一键发布流水线：自动滚动版本号 -> 解析表格 -> 同步美术资源 -> 打包业务代码与 resources.dll -> 关闭控制台编译 SLK。"""
+    meta = load_project_meta(cfg.project_path, cfg.map_lni_dir, default_name=cfg.map_name)
+    prev_version = (meta.version or "1.0.000").strip()
+    release_version = bump_version(prev_version) if meta.auto_bump_version else prev_version
+    ver_tag = release_version.lstrip("vV")
+
+    safe_real_name = _sanitize_filename(meta.real_name) or cfg.map_name
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    release_base_name = f"{safe_real_name}_v{ver_tag}_{stamp}"
+    out_dir = cfg.release_dir / release_base_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    on_log("INFO", f"=== 开始一键发布流程，输出目录: {out_dir} ===")
+    if meta.auto_bump_version:
+        on_log("INFO", f"发布版本号自动滚动: v{prev_version.lstrip('vV')} -> v{ver_tag}（发布成功后自动写回 project.toml）")
+    else:
+        on_log("INFO", f"当前发布版本号: v{ver_tag}（已关闭自动滚动）")
+
+    # 步骤 1：解析表格（若存在 tables/ 或 scripts/parse_tables.py）
+    if (cfg.project_path / "tables").is_dir() or (cfg.project_path / "scripts" / "parse_tables.py").is_file():
+        if run_parse_tables(cfg, on_log=on_log) != 0:
+            on_log("ERROR", "发布中止：表格解析失败。")
+            return False
+
+    # 步骤 1.5：同步写入代码区版本号模块（供游戏内 Python 直接读取）
+    data_dir = cfg.project_path / "src" / "data"
+    if data_dir.is_dir():
+        (data_dir / "version.py").write_text(
+            f'# Auto-generated by PY作图小助手 on release\nMAP_VERSION = "{ver_tag}"\n',
+            encoding="utf-8",
+        )
+        on_log("INFO", f"已写入游戏内版本模块: src/data/version.py (MAP_VERSION = \"{ver_tag}\")")
+
+    # 步骤 2：打包 resources.dll
+    dll_out = out_dir / "resources.dll"
+    rc = pack_venv_dll(cfg, output_dll=dll_out, on_log=on_log)
+    if rc != 0:
+        on_log("ERROR", "发布中止：PakCrate 打包失败。")
+        return False
+
+    # 步骤 3：确保有 Lni 目录，并在发布前同步美术资源
+    if not cfg.map_lni_dir.is_dir():
+        on_log("INFO", "未发现 Lni 目录，先从当前 .w3x 解包 Lni...")
+        if convert_map(cfg, "lni", on_log=on_log) != 0:
+            on_log("ERROR", "发布中止：解包 Lni 失败。")
+            return False
+
+    if (cfg.project_path / "assets").is_dir() or (cfg.project_path / "scripts" / "sync_assets.py").is_file():
+        if run_sync_assets(cfg, on_log=on_log) != 0:
+            on_log("ERROR", "发布中止：美术资源同步失败。")
+            return False
+
+    temp_lni = out_dir / "_tmp_lni"
+    if temp_lni.exists():
+        shutil.rmtree(temp_lni)
+    shutil.copytree(cfg.map_lni_dir, temp_lni)
+
+    # 将本次发布版本号写入临时发布 Lni 的 w3i.ini / war3map.j（保留全部玩家/队伍/选项配置）
+    release_meta = dc_replace(meta, version=release_version)
+    on_log("INFO", apply_meta_to_lni(release_meta, temp_lni, include_version=True))
+
+    # 打包业务代码 src/ -> temp_lni/map/scripts_bundle.zip，并将 resources.dll 一并打入地图内部
+    from .path_sync import resolve_module_root
+
+    src_root = resolve_module_root(cfg.project_path)
+    bundle_zip = temp_lni / "map" / "scripts_bundle.zip"
+    _pack_src_bundle_zip(src_root, bundle_zip, on_log=on_log)
+    imp_additions = ["scripts_bundle.zip"]
+    if dll_out.is_file():
+        shutil.copy2(dll_out, temp_lni / "map" / "resources.dll")
+        imp_additions.append("resources.dll")
+    _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
+
+    # 将发布版临时副本中的 war3map.py 切换为「纯地图内部加载模式」（开发目录 war3map.py 保持不变）
+    temp_war3map = temp_lni / "map" / "war3map.py"
+    temp_war3map.write_text(_build_release_war3map_py(cfg.map_name, ver_tag), encoding="utf-8")
+    on_log("OK", "发布版 war3map.py 已切换为地图内部加载模式（已移除本机路径并关闭控制台与调试）。")
+    for jlog in sync_jass_console(temp_lni, enable_console=False, dry_run=False):
+        on_log("INFO", f"发布版 JASS 控制台已关闭: {jlog}")
+
+    slk_out = out_dir / f"{release_base_name}.w3x"
+    rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)
+    shutil.rmtree(temp_lni, ignore_errors=True)
+    if rc != 0:
+        on_log("ERROR", "发布中止：w2l slk 编译失败（版本号未递增）。")
+        return False
+
+    # 发布完全成功后，持久化滚动后的版本号到 project.toml
+    if meta.auto_bump_version or not (cfg.project_path / "project.toml").is_file():
+        save_project_meta(cfg.project_path, release_meta)
+        on_log("OK", f"版本号已持久化保存至 project.toml: v{ver_tag}")
+
+    if out_w3x_holder is not None:
+        out_w3x_holder.append(slk_out)
+
+    on_log("OK", f"=== 发布成功！产物已输出到: {out_dir} ===")
+    on_log("OK", f"  - 发布版本: v{ver_tag}")
+    on_log("OK", f"  - 地图文件: {slk_out.name}")
+    on_log("OK", f"  - 依赖资源: {dll_out.name}")
+    return True
+
+
+def init_new_project(
+    target_dir: Path,
+    map_name: str,
+    template_project: Optional[Path] = None,
+    cfg: Optional[StudioConfig] = None,
+    custom_w3x: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """初始化一个新的标准魔兽 Python 地图项目骨架（清爽 src/ 布局 + 纯代码空白图）。"""
+    if target_dir.exists() and any(target_dir.iterdir()):
+        on_log("ERROR", f"目标目录非空，请选用空目录: {target_dir}")
+        return False
+
+    src_root_out = target_dir / "src"
+    for sub in [
+        "design/系统设计",
+        "design/数值设定",
+        "design/剧情与关卡",
+        "tables",
+        "assets/ReplaceableTextures/CommandButtons",
+        "assets/Models",
+        "assets/Textures",
+        "assets/Sound",
+        "assets/UI",
+        "src/ac",
+        "src/core",
+        "src/data",
+        "src/trigger/初始化",
+        "src/utils",
+        "src/war3",
+        "scripts",
+        "dist/maps",
+    ]:
+        (target_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    # 1. 复制精简 Python 框架到 src/，.vscode / tables / assets / scripts / .gitignore 放根目录
+    base_candidates = []
+    if cfg is not None:
+        bundled_base = cfg.tools_path / "templates" / "project_base"
+        if bundled_base.is_dir():
+            base_candidates.append(bundled_base)
+    if template_project and template_project.is_dir():
+        base_candidates.append(template_project)
+
+    for src_root in base_candidates:
+        if (src_root / ".gitignore").is_file():
+            shutil.copy2(src_root / ".gitignore", target_dir / ".gitignore")
+            break
+    for root_dir_name in (".vscode", "design", "tables", "assets", "scripts"):
+        for src_root in base_candidates:
+            if (src_root / root_dir_name).is_dir():
+                shutil.copytree(src_root / root_dir_name, target_dir / root_dir_name, dirs_exist_ok=True)
+                break
+
+    for rel in ["async_engine.py", "test.py", "utils/id_tools.py", "utils/hot_update.py", "utils/studio_bridge.py"]:
+        for src_root in base_candidates:
+            cand = (src_root / "src" / rel) if (src_root / "src" / rel).is_file() else (src_root / rel)
+            if cand.is_file():
+                shutil.copy2(cand, src_root_out / rel)
+                break
+
+    for rel_dir in ["ac", "core", "war3"]:
+        for src_root in base_candidates:
+            cand_dir = (src_root / "src" / rel_dir) if (src_root / "src" / rel_dir).is_dir() else (src_root / rel_dir)
+            if cand_dir.is_dir():
+                shutil.copytree(
+                    cand_dir,
+                    src_root_out / rel_dir,
+                    dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+                break
+
+    # 2. 在 src/ 下生成动态路径 debug.py 与干净的 trigger 入口
+    from .path_sync import sync_debug_py
+
+    (src_root_out / "debug.py").write_text("# init\n", encoding="utf-8")
+    sync_debug_py(target_dir, dry_run=False)
+
+    (src_root_out / "trigger" / "__init__.py").write_text(
+        'print(f"[Trigger]{__file__}")\nimport core\nfrom . import 初始化\n',
+        encoding="utf-8",
+    )
+    (src_root_out / "trigger" / "初始化" / "__init__.py").write_text(
+        'print(f"[Trigger]{__file__}")\n',
+        encoding="utf-8",
+    )
+    (src_root_out / "data" / "version.py").write_text(
+        '# Auto-generated by PY作图小助手\nMAP_VERSION = "1.0.000"\n',
+        encoding="utf-8",
+    )
+    (target_dir / "README.md").write_text(
+        f"# {map_name}\n\n"
+        "基于 PY作图小助手 初始化的魔兽3 Python 地图工程。\n\n"
+        "## 四大工作分区\n"
+        "- **策划区 `design/`**：系统设计、数值设定、剧情与关卡、版本规划文档\n"
+        "- **表格区 `tables/`**：策划数值配表（支持 `.xlsx` 和 `.csv`），解析后输出至 `src/data/`\n"
+        "- **美术区 `assets/`**：模型、贴图、图标、音效、UI 等资源（按魔兽导入路径摆放，打包时自动导入）\n"
+        "- **代码区 `src/`**：业务触发器（`src/trigger/`）、核心框架（`src/core/` & `src/ac/`）、配表模块（`src/data/`）\n\n"
+        "## 其他目录与配置\n"
+        "- `project.toml`：地图真实名称、作者、描述及四分区路径配置\n"
+        "- `scripts/`：打包与解析脚本（`parse_tables.py` / `sync_assets.py`，支持自定义扩展）\n"
+        "- `dist/maps/`：地图 `.w3x` 与 Lni 目录\n"
+        "- `.venv-3.14.3/`：32 位虚拟环境（内置 JASS 类型存根）\n",
+        encoding="utf-8",
+    )
+    save_project_meta(target_dir, ProjectMeta(real_name=map_name, loading_title=map_name))
+
+    # 3. 写入地图（支持自定义本地 .w3x 或纯代码从零生成全新空白地图）
+    dest_lni = target_dir / "dist" / "maps" / map_name
+    runtime_dir = (cfg.tools_path / "templates" / "runtime") if cfg else None
+    has_map_lni = False
+
+    if custom_w3x and custom_w3x.is_file():
+        if cfg and cfg.w2l_exe.is_file():
+            on_log("INFO", f"正在从自定义底图解包 Lni: {custom_w3x.name} ...")
+            rc = run_process_stream(
+                [str(cfg.w2l_exe), "lni", str(custom_w3x), str(dest_lni)],
+                cwd=cfg.w2l_exe.parent,
+                on_log=on_log,
+            )
+            has_map_lni = rc == 0 and dest_lni.is_dir()
+            if not has_map_lni:
+                on_log("WARN", "自定义底图解包 Lni 失败，将直接复制原始 .w3x 文件。")
+                shutil.copy2(custom_w3x, target_dir / "dist" / "maps" / f"{map_name}.w3x")
+        else:
+            shutil.copy2(custom_w3x, target_dir / "dist" / "maps" / f"{map_name}.w3x")
+            on_log("OK", f"已复制自定义底图: {map_name}.w3x")
+    elif runtime_dir and runtime_dir.is_dir():
+        on_log("INFO", "正在纯代码从零生成全新 64x64 空白 Python 地图（零旧图残留）...")
+        generate_blank_python_map(
+            dest_lni_dir=dest_lni,
+            map_name=map_name,
+            project_dir=target_dir,
+            runtime_assets_dir=runtime_dir,
+            enable_debug=cfg.enable_debug if cfg else True,
+            width=64,
+            height=64,
+        )
+        has_map_lni = True
+    else:
+        on_log("WARN", "未找到 tools/templates/runtime 引导文件，仅创建了代码骨架。")
+
+    if has_map_lni:
+        lni_war3map = dest_lni / "map" / "war3map.py"
+        if lni_war3map.is_file():
+            msg = sync_war3map_file(
+                lni_war3map,
+                target_dir,
+                enable_debug=cfg.enable_debug if cfg else True,
+                enable_test=False,
+                dry_run=False,
+            )
+            on_log("INFO", f"已同步模板地图入口: {msg}")
+            shutil.copy2(lni_war3map, target_dir / "dist" / "war3map.py")
+
+        if cfg and cfg.w2l_exe.is_file():
+            dest_w3x = target_dir / "dist" / "maps" / f"{map_name}.w3x"
+            on_log("INFO", f"正在编译地图 -> {dest_w3x.name} ...")
+            rc = _run_w2l_to_w3x(cfg.w2l_exe, "obj", dest_lni, dest_w3x, on_log=on_log)
+            if rc == 0:
+                on_log("OK", f"模板地图已生成: {dest_w3x}")
+            else:
+                on_log("WARN", "模板地图自动编译失败，但 Lni 目录已就绪，可稍后手动点「转 Obj」。")
+
+    # 4. 自动创建 32 位 .venv-3.14.3 虚拟环境并初始化一次配表产物
+    if cfg is not None:
+        ensure_project_venv(target_dir, cfg, template_project=template_project, on_log=on_log)
+        tmp_cfg = StudioConfig(
+            project_dir=str(target_dir),
+            tools_dir=cfg.tools_dir,
+            map_name=map_name,
+            python32_dir=cfg.python32_dir,
+            war3_dir=cfg.war3_dir,
+            kkwe_dir=cfg.kkwe_dir,
+        )
+        run_parse_tables(tmp_cfg, on_log=on_log)
+
+    on_log("OK", f"新项目骨架已创建完成: {target_dir}")
+    return True

@@ -1,0 +1,6 @@
+{
+  "app": "PY作图小助手",
+  "version": "1.0.000",
+  "exe_sha256": "0bda1725cef734c6ebc0264dd69bbc73ed2a7d237eb3f9292d65779fec7e3fce",
+  "changelog": "PY作图小助手 v1.0.000 首个完整版（四分区/6页地图信息/实时调试热重载/双模式发布/Git自更新）"
+}

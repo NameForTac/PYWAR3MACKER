@@ -1,0 +1,19 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller 构建产物
+build/
+dist/
+*.spec
+
+# 本地运行时持久化配置
+saver/
+war3py.toml
+
+# 编辑器与系统临时文件
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
