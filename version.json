@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.2.003",
-    "exe_sha256": "4f9bc5cef161f7bf4d1722ccb711e1de7675cb26a8051b303c59e957151fc035",
-    "changelog": "PY作图小助手 v1.2.003：1. 新增 KKWE 本机多人测试（YDWEConfig -launchwar3 透传 -host/-join + 注册表路径同步 + 内置多人测试插件）；2. 重做地图信息「队伍设置」（严格单归属互斥、与玩家属性联动、固定玩家设置与同盟级联、自动生成 war3map.j InitCustomTeams）；3. 优化多开调试策略（多人测试禁用 debugpy 防止断点超时掉线，仅主机独占 15679 实时调试桥）；4. 修复启用 debugpy/test.py 开关即时联动与缺失 debug.py 自动创建。"
+    "version": "1.2.004",
+    "exe_sha256": "ff575d7406bb38c428e2df38901b71ae890bff746f709472a29b2decd5861a20",
+    "changelog": "PY作图小助手 v1.2.004：1. 地图信息「队伍设置」升级为动态 1~12 队自由新增/删除/上下排序与可滚动列表，删除队伍自动移交成员至队伍 1；2. 完整包含 KKWE 本机多人联机测试、多人禁用 debugpy 仅主机独占 15679 实时调试桥与调试开关即时联动。"
 }

@@ -498,19 +498,19 @@ def open_map_meta_dialog(
     _make_btn(p_btn_bar, "预设: 4人合作 + 12楼敌人电脑", preset_4p_coop).pack(side="left")
 
     # ════════════════════════════════════════════════════════════════════════
-    # Tab 5: 队伍设置（严格 1 玩家 = 1 队伍互斥 + 与玩家属性实时联动 + WE 同盟级联）
+    # Tab 5: 队伍设置（动态增删/排序 1~12 队 + 严格互斥 + 与玩家属性联动 + WE 同盟级联）
     # ════════════════════════════════════════════════════════════════════════
     tab_teams = ttk.Frame(nb, style="Card.TFrame", padding=12)
     nb.add(tab_teams, text=" 队伍设置 ")
 
     team_top_bar = ttk.Frame(tab_teams, style="Card.TFrame")
-    team_top_bar.pack(fill="x", pady=(0, 8))
+    team_top_bar.pack(fill="x", pady=(0, 6))
     ttk.Checkbutton(
         team_top_bar,
         text="使用自定义队伍",
         variable=v_opt_forces,
         style="Card.TCheckbutton",
-    ).pack(side="left", padx=(0, 14))
+    ).pack(side="left", padx=(0, 12))
     chk_fixed_players = ttk.Checkbutton(
         team_top_bar,
         text="固定玩家设置（房间锁定队伍/颜色/种族）",
@@ -519,27 +519,43 @@ def open_map_meta_dialog(
     )
     chk_fixed_players.pack(side="left")
 
-    team_hint_lbl = ttk.Label(
-        tab_teams,
-        text="提示：每个已启用玩家只能属于 1 个队伍；未在「玩家属性」中启用的槽位自动灰显锁定。",
+    team_hint_bar = ttk.Frame(tab_teams, style="Card.TFrame")
+    team_hint_bar.pack(fill="x", pady=(0, 6))
+    lbl_team_count = ttk.Label(
+        team_hint_bar,
+        text="当前 1 / 12 个队伍（每个已启用玩家仅属 1 队，支持自由新增、删除与上下排序）",
         style="Muted.TLabel",
     )
-    team_hint_lbl.pack(anchor="w", pady=(0, 6))
+    lbl_team_count.pack(side="left")
 
-    team_vars = []
+    # 可滚动队伍卡片列表容器
+    team_scroll_wrap = ttk.Frame(tab_teams, style="Card.TFrame")
+    team_scroll_wrap.pack(fill="both", expand=True)
+    team_canvas = tk.Canvas(team_scroll_wrap, bg=BG_CARD, highlightthickness=0, bd=0)
+    team_ysb = ttk.Scrollbar(team_scroll_wrap, orient="vertical", command=team_canvas.yview)
+    team_list_inner = ttk.Frame(team_canvas, style="Card.TFrame")
+    team_canvas_win = team_canvas.create_window((0, 0), window=team_list_inner, anchor="nw")
+    team_canvas.configure(yscrollcommand=team_ysb.set)
+    team_canvas.pack(side="left", fill="both", expand=True)
+    team_ysb.pack(side="right", fill="y")
+
+    def _on_team_inner_cfg(_e=None) -> None:
+        team_canvas.configure(scrollregion=team_canvas.bbox("all"))
+
+    def _on_team_canvas_cfg(e) -> None:
+        team_canvas.itemconfigure(team_canvas_win, width=e.width)
+
+    team_list_inner.bind("<Configure>", _on_team_inner_cfg)
+    team_canvas.bind("<Configure>", _on_team_canvas_cfg)
+
+    def _on_team_mousewheel(e) -> None:
+        if nb.select() == str(tab_teams):
+            team_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+
+    team_canvas.bind_all("<MouseWheel>", _on_team_mousewheel, add="+")
+
+    team_vars: List[Tuple[tk.StringVar, List[tk.BooleanVar], tk.BooleanVar, tk.BooleanVar, tk.BooleanVar, tk.BooleanVar, tk.BooleanVar]] = []
     team_widget_groups: List[Dict[str, object]] = []
-    existing_teams = list(meta.team_slots)
-    while len(existing_teams) < 4:
-        existing_teams.append(TeamSlot(name=f"队伍 {len(existing_teams) + 1}", players=[]))
-
-    # 初始化严格互斥的玩家归属表（1..12 -> 0..3）
-    init_assigned: set[int] = set()
-    init_team_members: List[set[int]] = [set(), set(), set(), set()]
-    for t_idx in range(4):
-        for p_num in existing_teams[t_idx].players:
-            if 1 <= p_num <= 12 and p_num not in init_assigned:
-                init_team_members[t_idx].add(p_num)
-                init_assigned.add(p_num)
 
     def _get_active_player_nums() -> List[int]:
         nums: List[int] = []
@@ -548,27 +564,48 @@ def open_map_meta_dialog(
                 nums.append(idx)
         return nums or [1]
 
+    def _snapshot_teams() -> List[TeamSlot]:
+        snaps: List[TeamSlot] = []
+        for idx, (vt_name, mvars, vt_allied, vt_vic, vt_vis, vt_ctrl, vt_adv) in enumerate(team_vars):
+            members = [p_num for p_num, mv in enumerate(mvars, start=1) if mv.get()]
+            snaps.append(
+                TeamSlot(
+                    name=vt_name.get().strip() or f"队伍 {idx + 1}",
+                    players=members,
+                    allied=bool(vt_allied.get()),
+                    allied_victory=bool(vt_vic.get()),
+                    share_vision=bool(vt_vis.get()),
+                    share_unit_control=bool(vt_ctrl.get()),
+                    share_adv_control=bool(vt_adv.get()),
+                )
+            )
+        return snaps
+
     def _refresh_team_ui_states(*_args) -> None:
         custom_on = bool(v_opt_forces.get())
         chk_fixed_players.configure(state="normal" if custom_on else "disabled")
+        btn_add_team.configure(state="normal" if (custom_on and len(team_vars) < 12) else "disabled")
+        lbl_team_count.configure(
+            text=f"当前 {len(team_vars)} / 12 个队伍（每个已启用玩家仅属 1 队，未在「玩家属性」启用的槽位自动灰显锁定）"
+        )
         active_set = set(_get_active_player_nums())
 
-        # 确保每个已启用玩家至少归属 1 个队伍且不重复
-        seen: set[int] = set()
-        for t_idx, (_vt_name, mvars, *_rest) in enumerate(team_vars):
-            for p_num, mv in enumerate(mvars, start=1):
-                if p_num not in active_set:
-                    if mv.get():
-                        mv.set(False)
-                elif mv.get():
-                    if p_num in seen:
-                        mv.set(False)
-                    else:
-                        seen.add(p_num)
-        for p_num in sorted(active_set - seen):
-            team_vars[0][1][p_num - 1].set(True)
+        if team_vars:
+            seen: set[int] = set()
+            for _vt_name, mvars, *_rest in team_vars:
+                for p_num, mv in enumerate(mvars, start=1):
+                    if p_num not in active_set:
+                        if mv.get():
+                            mv.set(False)
+                    elif mv.get():
+                        if p_num in seen:
+                            mv.set(False)
+                        else:
+                            seen.add(p_num)
+            for p_num in sorted(active_set - seen):
+                team_vars[0][1][p_num - 1].set(True)
 
-        # 刷新控件启用状态、同盟级联与玩家名称提示
+        total = len(team_widget_groups)
         for t_idx, grp in enumerate(team_widget_groups):
             _vt_name, _mvars, vt_allied, vt_vic, vt_vis, vt_ctrl, vt_adv = team_vars[t_idx]
             ent_name: tk.Entry = grp["ent_name"]  # type: ignore[assignment]
@@ -578,9 +615,15 @@ def open_map_meta_dialog(
             chk_ctrl: ttk.Checkbutton = grp["chk_ctrl"]  # type: ignore[assignment]
             chk_adv: ttk.Checkbutton = grp["chk_adv"]  # type: ignore[assignment]
             mem_chks: List[ttk.Checkbutton] = grp["mem_chks"]  # type: ignore[assignment]
+            btn_up: tk.Button = grp["btn_up"]  # type: ignore[assignment]
+            btn_dn: tk.Button = grp["btn_dn"]  # type: ignore[assignment]
+            btn_del: tk.Button = grp["btn_del"]  # type: ignore[assignment]
 
             ent_name.configure(state="normal" if custom_on else "disabled")
             chk_allied.configure(state="normal" if custom_on else "disabled")
+            btn_up.configure(state="normal" if (custom_on and t_idx > 0) else "disabled")
+            btn_dn.configure(state="normal" if (custom_on and t_idx < total - 1) else "disabled")
+            btn_del.configure(state="normal" if (custom_on and total > 1) else "disabled")
 
             allied_on = custom_on and bool(vt_allied.get())
             if not vt_allied.get():
@@ -608,14 +651,136 @@ def open_map_meta_dialog(
     def _on_toggle_member(target_team: int, p_num: int) -> None:
         mv = team_vars[target_team][1][p_num - 1]
         if mv.get():
-            # 互斥：从其他队伍移除该玩家
             for other_idx in range(len(team_vars)):
                 if other_idx != target_team:
                     team_vars[other_idx][1][p_num - 1].set(False)
         else:
-            # 防止已启用玩家变成无队伍孤儿：若其他队伍均未选中，则保持勾选
             if not any(team_vars[i][1][p_num - 1].get() for i in range(len(team_vars))):
                 mv.set(True)
+
+    def _rebuild_team_cards(slots_list: List[TeamSlot]) -> None:
+        for child in team_list_inner.winfo_children():
+            child.destroy()
+        team_vars.clear()
+        team_widget_groups.clear()
+
+        if not slots_list:
+            slots_list = [TeamSlot(name="队伍 1", players=_get_active_player_nums())]
+        slots_list = slots_list[:12]
+
+        assigned: set[int] = set()
+        for t_idx, t_obj in enumerate(slots_list):
+            card = ttk.Frame(team_list_inner, style="TFrame", padding=8)
+            card.pack(fill="x", pady=4)
+
+            top_row = ttk.Frame(card)
+            top_row.pack(fill="x", pady=(0, 6))
+            ttk.Label(top_row, text=f"队伍 {t_idx + 1}:", style="TLabel").pack(side="left", padx=(0, 6))
+            vt_name = tk.StringVar(value=t_obj.name or f"队伍 {t_idx + 1}")
+            ent_name = _entry(top_row, vt_name)
+            ent_name.pack(side="left", fill="x", expand=True, padx=(0, 8), ipady=2)
+
+            vt_allied = tk.BooleanVar(value=t_obj.allied)
+            vt_vic = tk.BooleanVar(value=t_obj.allied_victory if t_obj.allied else False)
+            vt_vis = tk.BooleanVar(value=t_obj.share_vision if t_obj.allied else False)
+            vt_ctrl = tk.BooleanVar(value=t_obj.share_unit_control if t_obj.allied else False)
+            vt_adv = tk.BooleanVar(value=t_obj.share_adv_control if (t_obj.allied and t_obj.share_unit_control) else False)
+
+            chk_allied = ttk.Checkbutton(
+                top_row, text="结盟", variable=vt_allied, style="Card.TCheckbutton", command=_refresh_team_ui_states
+            )
+            chk_vic = ttk.Checkbutton(top_row, text="结盟胜利", variable=vt_vic, style="Card.TCheckbutton")
+            chk_vis = ttk.Checkbutton(top_row, text="共享视野", variable=vt_vis, style="Card.TCheckbutton")
+            chk_ctrl = ttk.Checkbutton(
+                top_row, text="共享控制", variable=vt_ctrl, style="Card.TCheckbutton", command=_refresh_team_ui_states
+            )
+            chk_adv = ttk.Checkbutton(top_row, text="高级共享", variable=vt_adv, style="Card.TCheckbutton")
+            for cb in (chk_allied, chk_vic, chk_vis, chk_ctrl, chk_adv):
+                cb.pack(side="left", padx=3)
+
+            btn_del = _make_btn(
+                top_row, "删除", lambda i=t_idx: _delete_team(i), bg="#7F1D1D", fg="#FCA5A5", padx=6, pady=2
+            )
+            btn_dn = _make_btn(top_row, "↓", lambda i=t_idx: _move_team(i, 1), padx=5, pady=2)
+            btn_up = _make_btn(top_row, "↑", lambda i=t_idx: _move_team(i, -1), padx=5, pady=2)
+            btn_del.pack(side="right", padx=(4, 0))
+            btn_dn.pack(side="right", padx=(2, 0))
+            btn_up.pack(side="right", padx=(6, 0))
+
+            mem_row = ttk.Frame(card)
+            mem_row.pack(fill="x")
+            ttk.Label(mem_row, text="成员:", style="TLabel").pack(side="left", padx=(0, 6))
+            mem_set = set()
+            for p_num in t_obj.players:
+                if 1 <= p_num <= 12 and p_num not in assigned:
+                    mem_set.add(p_num)
+                    assigned.add(p_num)
+
+            mvars: List[tk.BooleanVar] = []
+            mem_chks: List[ttk.Checkbutton] = []
+            for p_num in range(1, 13):
+                p_cell = ttk.Frame(mem_row)
+                p_cell.pack(side="left", padx=2)
+                tk.Label(p_cell, text="", bg=WAR3_PLAYER_COLORS[p_num - 1], width=1, height=1).pack(
+                    side="left", padx=(0, 1)
+                )
+                mv = tk.BooleanVar(value=(p_num in mem_set))
+                cb = ttk.Checkbutton(
+                    p_cell,
+                    text=str(p_num),
+                    variable=mv,
+                    style="Card.TCheckbutton",
+                    command=lambda ti=t_idx, pn=p_num: _on_toggle_member(ti, pn),
+                )
+                cb.pack(side="left")
+                mvars.append(mv)
+                mem_chks.append(cb)
+
+            team_vars.append((vt_name, mvars, vt_allied, vt_vic, vt_vis, vt_ctrl, vt_adv))
+            team_widget_groups.append(
+                {
+                    "ent_name": ent_name,
+                    "chk_allied": chk_allied,
+                    "chk_vic": chk_vic,
+                    "chk_vis": chk_vis,
+                    "chk_ctrl": chk_ctrl,
+                    "chk_adv": chk_adv,
+                    "mem_chks": mem_chks,
+                    "btn_up": btn_up,
+                    "btn_dn": btn_dn,
+                    "btn_del": btn_del,
+                }
+            )
+
+        _refresh_team_ui_states()
+        team_canvas.update_idletasks()
+        team_canvas.configure(scrollregion=team_canvas.bbox("all"))
+
+    def _add_team() -> None:
+        snaps = _snapshot_teams()
+        if len(snaps) >= 12:
+            return
+        v_opt_forces.set(True)
+        snaps.append(TeamSlot(name=f"队伍 {len(snaps) + 1}", players=[]))
+        _rebuild_team_cards(snaps)
+        team_canvas.yview_moveto(1.0)
+
+    def _delete_team(idx: int) -> None:
+        snaps = _snapshot_teams()
+        if len(snaps) <= 1 or not (0 <= idx < len(snaps)):
+            return
+        removed = snaps.pop(idx)
+        if removed.players:
+            snaps[0].players = sorted(set(snaps[0].players) | set(removed.players))
+        _rebuild_team_cards(snaps)
+
+    def _move_team(idx: int, delta: int) -> None:
+        snaps = _snapshot_teams()
+        target = idx + delta
+        if not (0 <= idx < len(snaps) and 0 <= target < len(snaps)):
+            return
+        snaps[idx], snaps[target] = snaps[target], snaps[idx]
+        _rebuild_team_cards(snaps)
 
     def _apply_preset_coop_vs_ai() -> None:
         v_opt_forces.set(True)
@@ -628,119 +793,56 @@ def open_map_meta_dialog(
                 users.append(idx)
             elif cid != 0:
                 ais.append(idx)
-        for t_idx in range(4):
-            vt_name, mvars, vt_allied, vt_vic, vt_vis, vt_ctrl, vt_adv = team_vars[t_idx]
-            for mv in mvars:
-                mv.set(False)
-            vt_allied.set(False)
-            vt_vic.set(False)
-            vt_vis.set(False)
-            vt_ctrl.set(False)
-            vt_adv.set(False)
+        preset_teams: List[TeamSlot] = []
         if users:
-            team_vars[0][0].set("玩家阵营")
-            for p_num in users:
-                team_vars[0][1][p_num - 1].set(True)
-            team_vars[0][2].set(True)  # allied
-            team_vars[0][3].set(True)  # allied_victory
-            team_vars[0][4].set(True)  # share_vision
+            preset_teams.append(
+                TeamSlot(
+                    name="玩家阵营",
+                    players=users,
+                    allied=True,
+                    allied_victory=True,
+                    share_vision=True,
+                )
+            )
         if ais:
-            t_ai = 1 if users else 0
-            team_vars[t_ai][0].set("敌方电脑")
-            for p_num in ais:
-                team_vars[t_ai][1][p_num - 1].set(True)
-            team_vars[t_ai][2].set(True)
-            team_vars[t_ai][4].set(True)
-        _refresh_team_ui_states()
+            preset_teams.append(
+                TeamSlot(
+                    name="敌方电脑",
+                    players=ais,
+                    allied=True,
+                    share_vision=True,
+                )
+            )
+        if not preset_teams:
+            preset_teams.append(TeamSlot(name="队伍 1", players=_get_active_player_nums(), allied=True, allied_victory=True, share_vision=True))
+        _rebuild_team_cards(preset_teams)
 
     def _apply_preset_all_team1() -> None:
         v_opt_forces.set(True)
-        active = _get_active_player_nums()
-        for t_idx in range(4):
-            for mv in team_vars[t_idx][1]:
-                mv.set(False)
-        for p_num in active:
-            team_vars[0][1][p_num - 1].set(True)
-        team_vars[0][2].set(True)
-        team_vars[0][3].set(True)
-        team_vars[0][4].set(True)
-        _refresh_team_ui_states()
+        _rebuild_team_cards(
+            [
+                TeamSlot(
+                    name="队伍 1",
+                    players=_get_active_player_nums(),
+                    allied=True,
+                    allied_victory=True,
+                    share_vision=True,
+                )
+            ]
+        )
 
-    _make_btn(team_top_bar, "全部归入队伍 1", _apply_preset_all_team1, padx=8, pady=3).pack(side="right", padx=(6, 0))
+    _make_btn(team_top_bar, "全部归入队伍 1", _apply_preset_all_team1, padx=8, pady=3).pack(side="right", padx=(4, 0))
     _make_btn(team_top_bar, "预设: 玩家同盟 vs 电脑", _apply_preset_coop_vs_ai, bg=ACCENT_BLUE, padx=8, pady=3).pack(
-        side="right"
+        side="right", padx=(4, 0)
     )
+    btn_add_team = _make_btn(team_top_bar, "＋ 新增队伍", _add_team, bg=ACCENT_GREEN, padx=8, pady=3)
+    btn_add_team.pack(side="right")
 
-    for t_idx in range(4):
-        t_obj = existing_teams[t_idx]
-        card = ttk.Frame(tab_teams, style="TFrame", padding=8)
-        card.pack(fill="x", pady=4)
-
-        top_row = ttk.Frame(card)
-        top_row.pack(fill="x", pady=(0, 6))
-        ttk.Label(top_row, text=f"队伍 {t_idx + 1} 名称:", style="TLabel").pack(side="left", padx=(0, 6))
-        vt_name = tk.StringVar(value=t_obj.name)
-        ent_name = _entry(top_row, vt_name)
-        ent_name.pack(side="left", fill="x", expand=True, padx=(0, 10), ipady=2)
-
-        vt_allied = tk.BooleanVar(value=t_obj.allied)
-        vt_vic = tk.BooleanVar(value=t_obj.allied_victory if t_obj.allied else False)
-        vt_vis = tk.BooleanVar(value=t_obj.share_vision if t_obj.allied else False)
-        vt_ctrl = tk.BooleanVar(value=t_obj.share_unit_control if t_obj.allied else False)
-        vt_adv = tk.BooleanVar(value=t_obj.share_adv_control if (t_obj.allied and t_obj.share_unit_control) else False)
-
-        chk_allied = ttk.Checkbutton(
-            top_row, text="结盟", variable=vt_allied, style="Card.TCheckbutton", command=_refresh_team_ui_states
-        )
-        chk_vic = ttk.Checkbutton(top_row, text="结盟胜利", variable=vt_vic, style="Card.TCheckbutton")
-        chk_vis = ttk.Checkbutton(top_row, text="共享视野", variable=vt_vis, style="Card.TCheckbutton")
-        chk_ctrl = ttk.Checkbutton(
-            top_row, text="共享控制", variable=vt_ctrl, style="Card.TCheckbutton", command=_refresh_team_ui_states
-        )
-        chk_adv = ttk.Checkbutton(top_row, text="高级共享", variable=vt_adv, style="Card.TCheckbutton")
-        for cb in (chk_allied, chk_vic, chk_vis, chk_ctrl, chk_adv):
-            cb.pack(side="left", padx=4)
-
-        mem_row = ttk.Frame(card)
-        mem_row.pack(fill="x")
-        ttk.Label(mem_row, text="成员:", style="TLabel").pack(side="left", padx=(0, 6))
-        mem_set = init_team_members[t_idx]
-        mvars: List[tk.BooleanVar] = []
-        mem_chks: List[ttk.Checkbutton] = []
-        for p_num in range(1, 13):
-            p_cell = ttk.Frame(mem_row)
-            p_cell.pack(side="left", padx=2)
-            tk.Label(p_cell, text="", bg=WAR3_PLAYER_COLORS[p_num - 1], width=1, height=1).pack(
-                side="left", padx=(0, 1)
-            )
-            mv = tk.BooleanVar(value=(p_num in mem_set))
-            cb = ttk.Checkbutton(
-                p_cell,
-                text=str(p_num),
-                variable=mv,
-                style="Card.TCheckbutton",
-                command=lambda ti=t_idx, pn=p_num: _on_toggle_member(ti, pn),
-            )
-            cb.pack(side="left")
-            mvars.append(mv)
-            mem_chks.append(cb)
-
-        team_vars.append((vt_name, mvars, vt_allied, vt_vic, vt_vis, vt_ctrl, vt_adv))
-        team_widget_groups.append(
-            {
-                "ent_name": ent_name,
-                "chk_allied": chk_allied,
-                "chk_vic": chk_vic,
-                "chk_vis": chk_vis,
-                "chk_ctrl": chk_ctrl,
-                "chk_adv": chk_adv,
-                "mem_chks": mem_chks,
-            }
-        )
+    initial_teams = list(meta.team_slots) or [TeamSlot(name="队伍 1", players=_get_active_player_nums())]
+    _rebuild_team_cards(initial_teams)
 
     v_opt_forces.trace_add("write", _refresh_team_ui_states)
     nb.bind("<<NotebookTabChanged>>", _refresh_team_ui_states)
-    _refresh_team_ui_states()
 
     # ════════════════════════════════════════════════════════════════════════
     # Tab 6: 游戏界面 (war3mapSkin.txt)
