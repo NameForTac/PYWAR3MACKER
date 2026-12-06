@@ -1,6 +1,6 @@
 {
   "app": "PY作图小助手",
-  "version": "1.0.000",
-  "exe_sha256": "0bda1725cef734c6ebc0264dd69bbc73ed2a7d237eb3f9292d65779fec7e3fce",
-  "changelog": "PY作图小助手 v1.0.000 首个完整版（四分区/6页地图信息/实时调试热重载/双模式发布/Git自更新）"
+  "version": "1.1.000",
+  "exe_sha256": "2e063b9c21148518ef8a3351d4aded2d6a9bec97230ec2a9958bc870c9940de7",
+  "changelog": "PY作图小助手 v1.1.000：一键发布升级为方案A双DLL全量内存加载（scripts.dll + 可选 resources.dll），配表加载兼容DLL内存读取，内置新版 _pakcrate.pyd（支持.pyc字节码）"
 }
