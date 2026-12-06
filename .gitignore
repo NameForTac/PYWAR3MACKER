@@ -1,6 +1,7 @@
 # Python 缓存
 __pycache__/
 *.py[cod]
+!tools/templates/runtime/_pakcrate.pyd
 *$py.class
 
 # PyInstaller 构建产物
