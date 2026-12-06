@@ -14,7 +14,7 @@ import zipfile
 from dataclasses import replace as dc_replace
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .blank_map import generate_blank_python_map
 from .config import StudioConfig, detect_war3_dir
@@ -653,12 +653,218 @@ def ensure_project_venv(
     return True
 
 
+# 正式发布时从 resources.dll 中排除的开发期包与类型存根（避免膨胀或遮蔽魔兽内置 jass）
+RELEASE_EXCLUDE_PACKAGES: Tuple[str, ...] = (
+    "pip",
+    "setuptools",
+    "wheel",
+    "pkg_resources",
+    "debugpy",
+    "jass",
+    "jass_type",
+)
+
+# 业务/框架脚本区打包时的通用排除规则（严格隔离开发期文件与缓存）
+_SCRIPT_EXCLUDED_DIRS = {
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".git",
+    ".vscode",
+    "dist",
+    "docs",
+    "jass",
+    "tables",
+    "assets",
+    "design",
+    "scripts",
+    "stubs",
+    "debug_pkgs",
+    "outputs",
+    "release_app",
+    "archive",
+    "tools",
+}
+_SCRIPT_EXCLUDED_FILES = {
+    "debug.py",
+    "test.py",
+    "test_debug.py",
+    "verify_packages.py",
+    "studio_bridge.py",
+    ".tables_manifest.json",
+}
+_SCRIPT_EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".bak"}
+_LEGACY_ROOT_ALLOWED_SUFFIXES = {".py", ".json", ".toml", ".yaml", ".yml"}
+
+
+def _toml_str(value: str) -> str:
+    """将路径/字符串安全转义为 TOML 基本字符串。"""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _has_runtime_third_party_packages(venv_dir: Path) -> bool:
+    """判断虚拟环境 site-packages 中是否存在除开发包/存根外的运行时第三方库。"""
+    sp_dir = venv_dir / "Lib" / "site-packages"
+    if not sp_dir.is_dir():
+        return False
+    excluded_prefixes = tuple(p.lower() for p in RELEASE_EXCLUDE_PACKAGES)
+    for item in sp_dir.iterdir():
+        name_low = item.name.lower()
+        if name_low in {"__pycache__", "_virtualenv.py", "_virtualenv.pth"}:
+            continue
+        if name_low.endswith((".dist-info", ".egg-info", ".pth", ".egg-link")):
+            continue
+        stem_low = item.stem.lower() if item.is_file() else name_low
+        if stem_low in excluded_prefixes or any(
+            name_low.startswith(f"{pref}-") or name_low.startswith(f"{pref}.")
+            for pref in excluded_prefixes
+        ):
+            continue
+        return True
+    return False
+
+
+def _stage_release_scripts(
+    project_path: Path,
+    src_root: Path,
+    staging_dir: Path,
+    on_log: LogCallback = _default_log,
+) -> int:
+    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件）。"""
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    is_legacy_root = src_root.resolve() == project_path.resolve()
+    count = 0
+    for fp in sorted(src_root.rglob("*")):
+        if not fp.is_file():
+            continue
+        rel = fp.relative_to(src_root)
+        parts_low = [p.lower() for p in rel.parts]
+        if any(
+            part in _SCRIPT_EXCLUDED_DIRS or part.startswith(".venv")
+            for part in parts_low[:-1]
+        ):
+            continue
+        if fp.suffix.lower() in _SCRIPT_EXCLUDED_SUFFIXES:
+            continue
+        if fp.name.lower() in _SCRIPT_EXCLUDED_FILES:
+            continue
+        if is_legacy_root and len(rel.parts) == 1:
+            if fp.suffix.lower() not in _LEGACY_ROOT_ALLOWED_SUFFIXES:
+                continue
+        dst = staging_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(fp, dst)
+        count += 1
+
+    layout_label = "传统根目录兼容模式" if is_legacy_root else "标准 src/ 分层模式"
+    on_log("OK", f"已整理发布代码区（{layout_label}，排除开发/调试文件）: 共 {count} 个文件")
+    return count
+
+
+def pack_release_dlls(
+    cfg: StudioConfig,
+    out_dir: Path,
+    src_root: Path,
+    on_log: LogCallback = _default_log,
+) -> Tuple[bool, Optional[Path], Optional[Path]]:
+    """方案 A（双 DLL 分离）：打包 scripts.dll（框架+业务+配表，编译 .pyc）与可选 resources.dll（第三方库）。
+
+    Returns:
+        (ok, scripts_dll_path, resources_dll_path_or_none)
+    """
+    if not cfg.pakcrate_exe.is_file() or not cfg.pakcrate_deps_dll.is_file():
+        on_log("ERROR", "缺少 pakcrate-runner.exe 或 packer_deps.dll")
+        return False, None, None
+    if not cfg.venv_path.is_dir():
+        if not ensure_project_venv(cfg.project_path, cfg, on_log=on_log):
+            return False, None, None
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staging_dir = out_dir / "_tmp_scripts_stage"
+    toml_path = out_dir / "_tmp_pakcrate.toml"
+    scripts_dll = out_dir / "scripts.dll"
+    resources_dll = out_dir / "resources.dll"
+
+    try:
+        file_count = _stage_release_scripts(cfg.project_path, src_root, staging_dir, on_log=on_log)
+        if file_count == 0:
+            on_log("ERROR", f"未在代码区找到可打包的业务脚本: {src_root}")
+            return False, None, None
+
+        has_third_party = _has_runtime_third_party_packages(cfg.venv_path)
+        exclude_pkgs_literal = ", ".join(_toml_str(p) for p in RELEASE_EXCLUDE_PACKAGES)
+        exclude_scripts_literal = ", ".join(
+            _toml_str(p) for p in ("__pycache__", "*.pyc", "*.pyo", "debug.py", "test.py", "studio_bridge.py")
+        )
+        toml_text = "\n".join(
+            [
+                "[pack]",
+                f"env = {_toml_str(str(cfg.venv_path.resolve()))}",
+                f"output = {_toml_str(str(resources_dll.resolve()))}",
+                "",
+                "[pack.exclude]",
+                f"packages = [{exclude_pkgs_literal}]",
+                "",
+                "[scripts]",
+                f"source_dir = {_toml_str(str(staging_dir.resolve()))}",
+                f"output = {_toml_str(str(scripts_dll.resolve()))}",
+                "compile = true",
+                f"exclude = [{exclude_scripts_literal}]",
+                'mode = "separate"',
+                "",
+            ]
+        )
+        toml_path.write_text(toml_text, encoding="utf-8")
+
+        cmd = [
+            str(cfg.pakcrate_exe),
+            "--dll",
+            str(cfg.pakcrate_deps_dll),
+            "-m",
+            "pakcrate_pack",
+            "pack",
+            "--config",
+            str(toml_path),
+            "--env",
+            str(cfg.venv_path.resolve()),
+            "--output",
+            str(resources_dll.resolve()),
+            "--scripts-dir",
+            str(staging_dir.resolve()),
+            "--scripts-output",
+            str(scripts_dll.resolve()),
+            "--verbose",
+        ]
+        on_log("INFO", "开始 PakCrate 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方库 -> resources.dll）...")
+        rc = run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+        if rc != 0 or not scripts_dll.is_file():
+            on_log("ERROR", f"PakCrate 双 DLL 打包失败 (exit={rc})")
+            return False, None, None
+
+        final_resources: Optional[Path] = None
+        if has_third_party and resources_dll.is_file():
+            final_resources = resources_dll
+            on_log("OK", f"已生成双 DLL: scripts.dll ({scripts_dll.stat().st_size // 1024} KB) + resources.dll ({resources_dll.stat().st_size // 1024} KB)")
+        else:
+            if resources_dll.is_file():
+                resources_dll.unlink(missing_ok=True)
+            on_log("OK", f"已生成 scripts.dll ({scripts_dll.stat().st_size // 1024} KB)；当前项目无运行时第三方依赖，已省略 resources.dll")
+        return True, scripts_dll, final_resources
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        toml_path.unlink(missing_ok=True)
+
+
 def pack_venv_dll(
     cfg: StudioConfig,
     output_dll: Optional[Path] = None,
     on_log: LogCallback = _default_log,
 ) -> int:
-    """使用 PakCrate 自举打包虚拟环境为 resources.dll。"""
+    """使用 PakCrate 自举打包虚拟环境为 resources.dll（自动排除开发期包与存根）。"""
     if not cfg.pakcrate_exe.is_file() or not cfg.pakcrate_deps_dll.is_file():
         on_log("ERROR", "缺少 pakcrate-runner.exe 或 packer_deps.dll")
         return 1
@@ -668,21 +874,40 @@ def pack_venv_dll(
 
     target = output_dll or cfg.resources_dll_path
     target.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        str(cfg.pakcrate_exe),
-        "--dll",
-        str(cfg.pakcrate_deps_dll),
-        "-m",
-        "pakcrate_pack",
-        "pack",
-        "--env",
-        str(cfg.venv_path),
-        "--output",
-        str(target),
-        "--verbose",
-    ]
-    on_log("INFO", f"开始打包虚拟环境 -> {target}")
-    return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+    toml_path = target.parent / "_tmp_venv_pakcrate.toml"
+    exclude_pkgs_literal = ", ".join(_toml_str(p) for p in RELEASE_EXCLUDE_PACKAGES)
+    toml_text = "\n".join(
+        [
+            "[pack]",
+            f"env = {_toml_str(str(cfg.venv_path.resolve()))}",
+            f"output = {_toml_str(str(target.resolve()))}",
+            "",
+            "[pack.exclude]",
+            f"packages = [{exclude_pkgs_literal}]",
+            "",
+        ]
+    )
+    try:
+        toml_path.write_text(toml_text, encoding="utf-8")
+        cmd = [
+            str(cfg.pakcrate_exe),
+            "--dll",
+            str(cfg.pakcrate_deps_dll),
+            "-m",
+            "pakcrate_pack",
+            "pack",
+            "--config",
+            str(toml_path),
+            "--env",
+            str(cfg.venv_path.resolve()),
+            "--output",
+            str(target.resolve()),
+            "--verbose",
+        ]
+        on_log("INFO", f"开始打包虚拟环境 -> {target}")
+        return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+    finally:
+        toml_path.unlink(missing_ok=True)
 
 
 def _resolve_script_python(cfg: StudioConfig) -> str:
@@ -776,17 +1001,17 @@ def _pack_src_bundle_zip(src_root: Path, out_zip: Path, on_log: LogCallback = _d
     return count
 
 
-def _build_release_war3map_py(map_name: str, ver_tag: str) -> str:
-    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯从地图 MPQ 内部释放并加载业务脚本。"""
+def _build_release_war3map_py(map_name: str, ver_tag: str, has_resources_dll: bool = False) -> str:
+    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载地图内 PakCrate DLL（scripts.dll / resources.dll）。"""
     safe_tag = f"{map_name}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
-    return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，纯地图内置加载，无本机路径依赖）。"""
+    has_res_literal = "True" if has_resources_dll else "False"
+    return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，全量 DLL 内存加载，无本机路径依赖）。"""
 
 import os
 import sys
 import tempfile
 import traceback
 import types
-import zipfile
 
 os.environ["PYDEVD_USE_CYTHON"] = "NO"
 
@@ -803,23 +1028,47 @@ if "_suggestions" not in sys.modules:
     _m._generate_suggestions = lambda *args, **kwargs: []
     sys.modules["_suggestions"] = _m
 
+_HAS_RESOURCES_DLL = {has_res_literal}
 
-def _mount_internal_scripts() -> str:
-    """从当前地图 MPQ 内部释放 scripts_bundle.zip 到临时运行目录并加入 sys.path。"""
+
+def _mount_internal_dlls() -> None:
+    """从当前地图 MPQ 内部释放 PakCrate DLL，并通过 _pakcrate.CrateFinder 纯内存挂载。"""
     runtime_root = os.path.join(tempfile.gettempdir(), "War3PyRuntime", "{safe_tag}")
-    os.makedirs(runtime_root, exist_ok=True)
-    zip_dst = os.path.join(runtime_root, "scripts_bundle.zip")
-    if not utils.extract_file("scripts_bundle.zip", zip_dst):
-        raise RuntimeError("无法从地图 MPQ 内提取 scripts_bundle.zip")
-    with zipfile.ZipFile(zip_dst, "r") as zf:
-        zf.extractall(runtime_root)
-    if runtime_root not in sys.path:
-        sys.path.insert(0, runtime_root)
-    return runtime_root
+    cache_root = os.path.join(runtime_root, "cache")
+    os.makedirs(cache_root, exist_ok=True)
+
+    try:
+        import _pakcrate
+    except ImportError:
+        pyd_dst = os.path.join(runtime_root, "_pakcrate.pyd")
+        if not os.path.isfile(pyd_dst):
+            if not utils.extract_file("_pakcrate.pyd", pyd_dst):
+                raise RuntimeError("无法从地图 MPQ 内提取 _pakcrate.pyd")
+        if runtime_root not in sys.path:
+            sys.path.insert(0, runtime_root)
+        import _pakcrate
+
+    # 业务/框架/配表 scripts.dll 优先于第三方库 resources.dll
+    dll_specs = [("scripts.dll", True)]
+    if _HAS_RESOURCES_DLL:
+        dll_specs.append(("resources.dll", False))
+
+    insert_pos = 0
+    for dll_name, required in dll_specs:
+        dll_dst = os.path.join(runtime_root, dll_name)
+        if not utils.extract_file(dll_name, dll_dst):
+            if required:
+                raise RuntimeError(f"无法从地图 MPQ 内提取 {{dll_name}}")
+            continue
+        sub_cache = os.path.join(cache_root, os.path.splitext(dll_name)[0])
+        os.makedirs(sub_cache, exist_ok=True)
+        finder = _pakcrate.CrateFinder(dll_dst, sub_cache)
+        sys.meta_path.insert(insert_pos, finder)
+        insert_pos += 1
 
 
 try:
-    _mount_internal_scripts()
+    _mount_internal_dlls()
     from async_engine import engine
 
     engine.start()
@@ -924,11 +1173,18 @@ def build_release(
         )
         on_log("INFO", f"已写入游戏内版本模块: src/data/version.py (MAP_VERSION = \"{ver_tag}\")")
 
-    # 步骤 2：打包 resources.dll
-    dll_out = out_dir / "resources.dll"
-    rc = pack_venv_dll(cfg, output_dll=dll_out, on_log=on_log)
-    if rc != 0:
-        on_log("ERROR", "发布中止：PakCrate 打包失败。")
+    # 步骤 2：方案 A 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方依赖 -> 可选 resources.dll）
+    from .path_sync import resolve_module_root
+
+    src_root = resolve_module_root(cfg.project_path)
+    ok_pack, scripts_dll, resources_dll = pack_release_dlls(
+        cfg,
+        out_dir=out_dir,
+        src_root=src_root,
+        on_log=on_log,
+    )
+    if not ok_pack or scripts_dll is None:
+        on_log("ERROR", "发布中止：PakCrate 双 DLL 打包失败。")
         return False
 
     # 步骤 3：确保有 Lni 目录，并在发布前同步美术资源
@@ -952,22 +1208,31 @@ def build_release(
     release_meta = dc_replace(meta, version=release_version)
     on_log("INFO", apply_meta_to_lni(release_meta, temp_lni, include_version=True))
 
-    # 打包业务代码 src/ -> temp_lni/map/scripts_bundle.zip，并将 resources.dll 一并打入地图内部
-    from .path_sync import resolve_module_root
+    # 将新版 _pakcrate.pyd（支持 .pyc 字节码加载）、scripts.dll、可选 resources.dll 打入地图内部
+    map_dir = temp_lni / "map"
+    imp_additions = ["_pakcrate.pyd", "scripts.dll"]
+    runtime_pyd = cfg.tools_path / "templates" / "runtime" / "_pakcrate.pyd"
+    if runtime_pyd.is_file():
+        shutil.copy2(runtime_pyd, map_dir / "_pakcrate.pyd")
+        on_log("INFO", "已同步地图内置加载器: _pakcrate.pyd")
+    elif not (map_dir / "_pakcrate.pyd").is_file():
+        on_log("ERROR", f"发布中止：地图与工具模板均缺少 _pakcrate.pyd ({runtime_pyd})")
+        shutil.rmtree(temp_lni, ignore_errors=True)
+        return False
 
-    src_root = resolve_module_root(cfg.project_path)
-    bundle_zip = temp_lni / "map" / "scripts_bundle.zip"
-    _pack_src_bundle_zip(src_root, bundle_zip, on_log=on_log)
-    imp_additions = ["scripts_bundle.zip"]
-    if dll_out.is_file():
-        shutil.copy2(dll_out, temp_lni / "map" / "resources.dll")
+    shutil.copy2(scripts_dll, map_dir / "scripts.dll")
+    if resources_dll is not None and resources_dll.is_file():
+        shutil.copy2(resources_dll, map_dir / "resources.dll")
         imp_additions.append("resources.dll")
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
-    # 将发布版临时副本中的 war3map.py 切换为「纯地图内部加载模式」（开发目录 war3map.py 保持不变）
-    temp_war3map = temp_lni / "map" / "war3map.py"
-    temp_war3map.write_text(_build_release_war3map_py(cfg.map_name, ver_tag), encoding="utf-8")
-    on_log("OK", "发布版 war3map.py 已切换为地图内部加载模式（已移除本机路径并关闭控制台与调试）。")
+    # 将发布版临时副本中的 war3map.py 切换为「全量 DLL 内存加载模式」（开发目录 war3map.py 保持不变）
+    temp_war3map = map_dir / "war3map.py"
+    temp_war3map.write_text(
+        _build_release_war3map_py(cfg.map_name, ver_tag, has_resources_dll=(resources_dll is not None)),
+        encoding="utf-8",
+    )
+    on_log("OK", "发布版 war3map.py 已切换为全量 DLL 内存加载模式（已移除本机路径并关闭控制台与调试）。")
     for jlog in sync_jass_console(temp_lni, enable_console=False, dry_run=False):
         on_log("INFO", f"发布版 JASS 控制台已关闭: {jlog}")
 
@@ -989,7 +1254,9 @@ def build_release(
     on_log("OK", f"=== 发布成功！产物已输出到: {out_dir} ===")
     on_log("OK", f"  - 发布版本: v{ver_tag}")
     on_log("OK", f"  - 地图文件: {slk_out.name}")
-    on_log("OK", f"  - 依赖资源: {dll_out.name}")
+    on_log("OK", f"  - 业务脚本 DLL: {scripts_dll.name}")
+    if resources_dll is not None:
+        on_log("OK", f"  - 第三方库 DLL: {resources_dll.name}")
     return True
 
 
