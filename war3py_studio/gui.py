@@ -116,7 +116,7 @@ class War3PyStudioApp:
         self._suppress_autosave = False
         self._poll_log_queue()
 
-        self.log("INFO", f"{__app_name__} v{__version__} 已就绪（快捷键: F5 启动测试 / Ctrl+L 清空日志）。")
+        self.log("INFO", f"{__app_name__} v{__version__} 已就绪（快捷键: F5 单人测试 / Shift+F5 多人测试 / Ctrl+L 清空日志）。")
         self.log("INFO", f"当前项目: {self.cfg.project_dir}")
         self.root.after(200, self._silent_health_refresh)
         self.root.after(1000, self._schedule_debug_probe)
@@ -196,6 +196,8 @@ class War3PyStudioApp:
         self.var_debug = tk.BooleanVar(value=self.cfg.enable_debug)
         self.var_test = tk.BooleanVar(value=self.cfg.enable_test)
         self.var_auto_obj = tk.BooleanVar(value=self.cfg.auto_obj_before_run)
+        mp_default = max(2, min(12, int(getattr(self.cfg, "multiplayer_count", 2) or 2)))
+        self.var_mp_count = tk.StringVar(value=f"{mp_default}人")
         self.var_only_warn_err = tk.BooleanVar(value=False)
         self.var_status = tk.StringVar(value="就绪")
 
@@ -207,13 +209,22 @@ class War3PyStudioApp:
             self.var_debug,
             self.var_test,
             self.var_auto_obj,
+            self.var_mp_count,
         ):
             var.trace_add("write", lambda *_args: self._schedule_autosave())
 
     def _bind_shortcuts(self) -> None:
         self.root.bind("<F5>", lambda _e: self._on_run_map())
+        self.root.bind("<Shift-F5>", lambda _e: self._on_run_multiplayer_map())
         self.root.bind("<Control-l>", lambda _e: self._clear_log())
         self.root.bind("<Control-L>", lambda _e: self._clear_log())
+
+    def _get_multiplayer_count(self) -> int:
+        raw = self.var_mp_count.get().strip().replace("人", "")
+        try:
+            return max(2, min(12, int(raw)))
+        except ValueError:
+            return 2
 
     def _sync_vars_to_cfg(self) -> StudioConfig:
         self.cfg.project_dir = self.var_project.get().strip()
@@ -224,6 +235,7 @@ class War3PyStudioApp:
         self.cfg.enable_debug = bool(self.var_debug.get())
         self.cfg.enable_test = bool(self.var_test.get())
         self.cfg.auto_obj_before_run = bool(self.var_auto_obj.get())
+        self.cfg.multiplayer_count = self._get_multiplayer_count()
         return self.cfg
 
     def _schedule_autosave(self) -> None:
@@ -442,12 +454,14 @@ class War3PyStudioApp:
             text="启用 debugpy 调试 (启动自动联动)",
             variable=self.var_debug,
             style="Card.TCheckbutton",
+            command=self._on_toggle_run_switches,
         ).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(
             opt_bar,
             text="启用 test.py",
             variable=self.var_test,
             style="Card.TCheckbutton",
+            command=self._on_toggle_run_switches,
         ).pack(side="left", padx=(0, 16))
         ttk.Checkbutton(
             opt_bar,
@@ -521,6 +535,23 @@ class War3PyStudioApp:
         c2.grid(row=0, column=1, sticky="nsew", padx=4)
         ttk.Label(c2, text="2. 地图编辑与启动测试", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
         self._make_btn(c2, "▶ KKWE 智能启动测试 (F5)", self._on_run_map, bg=ACCENT_GREEN).pack(fill="x", pady=4)
+        mp_row = ttk.Frame(c2, style="Card.TFrame")
+        mp_row.pack(fill="x", pady=4)
+        ttk.Combobox(
+            mp_row,
+            textvariable=self.var_mp_count,
+            values=["2人", "3人", "4人", "5人", "6人", "8人"],
+            state="readonly",
+            width=5,
+            style="Dark.TCombobox",
+            font=("Microsoft YaHei UI", 9),
+        ).pack(side="left", padx=(0, 6), ipady=3)
+        self._make_btn(
+            mp_row,
+            "👥 KKWE 本机多人测试 (Shift+F5)",
+            self._on_run_multiplayer_map,
+            bg=ACCENT_BLUE,
+        ).pack(side="left", fill="x", expand=True)
         self._make_btn(c2, "YDWE 编辑地图", lambda: self._on_open_ydwe(True)).pack(fill="x", pady=4)
         self._make_btn(c2, "打开空 YDWE 编辑器", lambda: self._on_open_ydwe(False)).pack(fill="x", pady=4)
 
@@ -1230,11 +1261,63 @@ class War3PyStudioApp:
                 return
         self._run_in_bg(f"地图转 {mode.upper()}", lambda: convert_map(cfg, mode, on_log=self.log), refresh_health=True)
 
+    def _on_toggle_run_switches(self) -> None:
+        """勾选/取消 debugpy 或 test.py 开关时立即同步 war3map.py 与 debug.py，给出明确日志反馈。"""
+        cfg = self._sync_vars_to_cfg()
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
+        if not cfg.project_dir or not cfg.project_path.is_dir():
+            return
+        from .path_sync import sync_debug_py, sync_war3map_file
+
+        if cfg.enable_debug:
+            dbg_msg = sync_debug_py(cfg.project_path, dry_run=False, create_if_missing=True)
+            if "[已更新]" in dbg_msg:
+                self.log("OK", f"已补齐/同步 debug.py: {dbg_msg}")
+        lni_war3map = cfg.map_lni_dir / "map" / "war3map.py"
+        dist_war3map = cfg.project_path / "dist" / "war3map.py"
+        updated_any = False
+        for target in (lni_war3map, dist_war3map):
+            if target.is_file():
+                msg = sync_war3map_file(
+                    target,
+                    cfg.project_path,
+                    enable_debug=cfg.enable_debug,
+                    enable_test=cfg.enable_test,
+                    dry_run=False,
+                )
+                if "[已更新]" in msg:
+                    updated_any = True
+        state_dbg = "开启" if cfg.enable_debug else "关闭"
+        state_test = "开启" if cfg.enable_test else "关闭"
+        if lni_war3map.is_file():
+            self.log(
+                "OK" if updated_any else "INFO",
+                f"已切换开关：debugpy={state_dbg}，test.py={state_test}（已同步 war3map.py，下次启动自动编译生效）。",
+            )
+        else:
+            self.log(
+                "WARN",
+                f"已切换开关：debugpy={state_dbg}，test.py={state_test}；但当前缺少 Lni 入口 {lni_war3map}，请先执行「地图转 Lni」使开关写入地图。",
+            )
+
     def _on_run_map(self) -> None:
         cfg = self._sync_vars_to_cfg()
         if not self._guard_prereqs(cfg, need_project=True, need_map=True, need_war3=True, need_kkwe=True):
             return
         self._run_in_bg("KKWE 启动地图测试", lambda: smart_run_map(cfg, on_log=self.log))
+
+    def _on_run_multiplayer_map(self) -> None:
+        cfg = self._sync_vars_to_cfg()
+        if not self._guard_prereqs(cfg, need_project=True, need_map=True, need_war3=True, need_kkwe=True):
+            return
+        n = self._get_multiplayer_count()
+        self._run_in_bg(
+            f"KKWE 本机 {n} 人测试",
+            lambda players=n: smart_run_map(cfg, on_log=self.log, player_count=players),
+        )
 
     def _on_edit_map_meta(self) -> None:
         """弹出地图完整信息配置窗口（说明/选项与环境/载入画面/玩家/队伍/游戏界面）。"""

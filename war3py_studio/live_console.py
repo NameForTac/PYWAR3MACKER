@@ -124,19 +124,20 @@ class LiveConsoleWindow:
         )
         self.lbl_state.pack(side="left", padx=(0, 12))
 
-        ttk.Label(top, text="端口:", style="Card.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Label(top, text="实例端口:", style="Card.TLabel").pack(side="left", padx=(0, 4))
         self.var_port = tk.StringVar(value=str(DEFAULT_PORT))
-        tk.Entry(
+        self.combo_port = ttk.Combobox(
             top,
             textvariable=self.var_port,
-            width=7,
-            bg=BG_INPUT,
-            fg=FG_TEXT,
-            insertbackground="#FFFFFF",
-            relief="flat",
+            values=[str(DEFAULT_PORT)],
+            width=8,
+            style="Dark.TCombobox",
             font=("Consolas", 9),
-        ).pack(side="left", padx=(0, 8), ipady=2)
+        )
+        self.combo_port.pack(side="left", padx=(0, 6), ipady=2)
+        self.combo_port.bind("<<ComboboxSelected>>", lambda _e: self._connect_async(silent=False))
 
+        self._make_btn(top, "扫描实例", self._on_scan_ports, padx=8, pady=5).pack(side="left", padx=(0, 6))
         self._make_btn(top, "连接 / 重连", lambda: self._connect_async(silent=False), bg=ACCENT_BLUE).pack(
             side="left", padx=(0, 6)
         )
@@ -266,6 +267,20 @@ class LiveConsoleWindow:
                 pass
             self._sock = None
         self._set_connected(False)
+
+    def _on_scan_ports(self) -> None:
+        """后台扫描本机 15679~15690 所有在线魔兽调试桥实例，便于多开切换。"""
+        def worker() -> None:
+            found: List[str] = []
+            for p in range(DEFAULT_PORT, DEFAULT_PORT + 12):
+                try:
+                    with socket.create_connection((DEFAULT_HOST, p), timeout=0.12):
+                        found.append(str(p))
+                except OSError:
+                    continue
+            self._msg_queue.put({"type": "_scan_result", "ports": found})
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_manual_disconnect(self) -> None:
         self.var_auto_reconnect.set(False)
@@ -404,7 +419,22 @@ class LiveConsoleWindow:
                         self._set_connected(False)
                         self._append("sys", "与魔兽调试桥的连接已断开。")
                 elif mtype == "hello":
-                    self._set_connected(True, f"(Python {msg.get('python', '')})")
+                    role = str(msg.get("role", "")).strip()
+                    pid = msg.get("pid")
+                    port = msg.get("port") or self.var_port.get().strip()
+                    pyver = msg.get("python", "")
+                    parts = [p for p in [role, f"PID={pid}" if pid else "", f":{port}" if port else "", f"Py{pyver}" if pyver else ""] if p]
+                    detail = f"[{' '.join(parts)}]" if parts else ""
+                    self._set_connected(True, detail)
+                    self.win.title(f"实时调试终端 / 热重载面板 {detail} (127.0.0.1:{port})")
+                elif mtype == "_scan_result":
+                    ports = msg.get("ports", [])
+                    if ports:
+                        self.combo_port["values"] = ports
+                        self._append("sys", f"扫描到 {len(ports)} 个在线魔兽调试实例端口: {', '.join(ports)}（可在左上角下拉切换）")
+                    else:
+                        self.combo_port["values"] = [str(DEFAULT_PORT)]
+                        self._append("sys", "未扫描到在线的魔兽调试实例 (15679~15690)。")
                 elif mtype == "log":
                     stream = msg.get("stream", "stdout")
                     self._append("stderr" if stream == "stderr" else "stdout", str(msg.get("text", "")))

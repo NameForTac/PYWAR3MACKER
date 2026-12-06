@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .blank_map import generate_blank_python_map
-from .config import StudioConfig, detect_war3_dir
+from .config import StudioConfig, detect_war3_dir, find_workspace_root
 from .path_sync import sync_jass_console, sync_war3map_file
 from .project_meta import (
     ProjectMeta,
@@ -307,6 +307,54 @@ def _is_tables_newer_than_data(cfg: StudioConfig) -> bool:
 MULTIPLAYER_TEST_MIX_NAME = "(璇总的)多人测试插件.mix"
 
 
+def _sync_war3_registry_install_path(war3_root: Path, on_log: LogCallback = _default_log) -> None:
+    """确保 HKCU\\Software\\Blizzard Entertainment\\Warcraft III\\InstallPath 与当前魔兽目录一致。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+    except ImportError:
+        return
+
+    expected = str(war3_root.resolve())
+    subkey = r"Software\Blizzard Entertainment\Warcraft III"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as k:
+            try:
+                cur_val, _ = winreg.QueryValueEx(k, "InstallPath")
+                if str(cur_val).strip() and str(Path(str(cur_val).strip()).resolve()).lower() == expected.lower():
+                    return
+                on_log("INFO", f"检测到注册表 War3 InstallPath 不一致 ({cur_val})，自动同步为: {expected}")
+            except OSError:
+                on_log("INFO", f"写入注册表 War3 InstallPath: {expected}")
+    except OSError:
+        on_log("INFO", f"写入注册表 War3 InstallPath: {expected}")
+
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as k:
+            winreg.SetValueEx(k, "InstallPath", 0, winreg.REG_SZ, expected)
+    except OSError as exc:
+        on_log("WARN", f"同步注册表 War3 InstallPath 失败: {exc}")
+
+
+def _check_kkwe_multi_warcraft3_enabled(kkwe_dir: Path, on_log: LogCallback = _default_log) -> None:
+    """检查 KKWE 的 yd_mutil_warcraft3.dll 多开插件是否启用，未启用则发出提示。"""
+    w3_cfg = kkwe_dir / "plugin" / "warcraft3" / "config.cfg"
+    if not w3_cfg.is_file():
+        return
+    try:
+        txt = w3_cfg.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return
+    for line in txt.splitlines():
+        s = line.strip().lower()
+        if s.startswith("yd_mutil_warcraft3.dll"):
+            parts = s.split("=", 1)
+            if len(parts) == 2 and parts[1].strip() == "0":
+                on_log("WARN", f"检测到 KKWE 多开插件 yd_mutil_warcraft3.dll 未启用（{w3_cfg}），多开可能被拦截。")
+            return
+
+
 def ensure_war3_multiplayer_plugin(
     war3_root: Path,
     cfg: StudioConfig,
@@ -317,9 +365,16 @@ def ensure_war3_multiplayer_plugin(
     if target_mix.is_file():
         return True
 
-    src_mix = cfg.tools_path / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME
-    if not src_mix.is_file():
-        on_log("WARN", f"未找到内置多人测试插件模板: {src_mix}，跳过自动补齐。")
+    candidates = [
+        cfg.tools_path / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME,
+        find_workspace_root() / "tools" / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME,
+    ]
+    if cfg.kkwe_path:
+        candidates.append(cfg.kkwe_path / MULTIPLAYER_TEST_MIX_NAME)
+
+    src_mix = next((p for p in candidates if p.is_file()), None)
+    if src_mix is None:
+        on_log("WARN", f"未找到内置多人测试插件模板: {candidates[0]}，跳过自动补齐。")
         return False
 
     try:
@@ -364,8 +419,80 @@ def stage_map_to_war3_pytest(
     return target_w3x
 
 
-def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool:
-    """智能启动测试：同步开关 -> (必要时编 Obj) -> 复制到魔兽 Maps\\PyTest\\TestMap.w3x -> 用注册表 KKWE 启动魔兽。"""
+def launch_staged_map_multiplayer_with_kkwe(
+    staged_map: Path,
+    cfg: StudioConfig,
+    player_count: int = 2,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """参考 War3BuilderExtensionM：直接通过 KKWE 的 YDWEConfig.exe -launchwar3 透传 -host / -join 启动本机多人测试。"""
+    n = max(2, min(12, int(player_count)))
+    cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
+    kkwe_dir = cfg.kkwe_path
+    kkwe_launcher = cfg.kkwe_launch_exe
+    if kkwe_dir is None or not kkwe_launcher.is_file():
+        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动本机多人测试（请先安装并运行一次 KKWE）。")
+        return False
+
+    war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
+    if not war3_str or not Path(war3_str).is_dir():
+        war3_str = detect_war3_dir()
+    if not war3_str or not Path(war3_str).is_dir():
+        on_log("ERROR", "未检测到魔兽争霸3安装目录，请先设置魔兽 1.27a 安装路径。")
+        return False
+
+    war3_root = Path(war3_str)
+    _sync_war3_registry_install_path(war3_root, on_log=on_log)
+
+    if not ensure_war3_multiplayer_plugin(war3_root, cfg, on_log=on_log):
+        on_log("ERROR", f"缺少 {MULTIPLAYER_TEST_MIX_NAME}，无法启动本机多人测试。")
+        return False
+
+    _check_kkwe_multi_warcraft3_enabled(kkwe_dir, on_log=on_log)
+
+    try:
+        rel_map = str(staged_map.resolve().relative_to(war3_root.resolve())).replace("/", "\\")
+    except ValueError:
+        rel_map = str(staged_map)
+
+    host_cmd = [str(kkwe_launcher), "-launchwar3", f"-host {n} {rel_map}", "-opengl"]
+    on_log("INFO", f"正在通过 KKWE 启动本机 {n} 人联机测试（主机 -host {n} {rel_map} + {n - 1} 个 -join）...")
+    launch_detached(host_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+
+    join_cmd = [str(kkwe_launcher), "-launchwar3", "-join", "-opengl"]
+    for _ in range(1, n):
+        launch_detached(join_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+
+    on_log("OK", f"本机 {n} 人测试全部拉起完成，客户端将自动进入局域网加入房主房间并开局。")
+    return True
+
+
+def launch_w3x_multiplayer_with_kkwe(
+    w3x_path: Path,
+    cfg: StudioConfig,
+    player_count: int = 2,
+    on_log: LogCallback = _default_log,
+) -> bool:
+    """将指定 .w3x 复制到魔兽 Maps\\PyTest\\TestMap.w3x 并以 KKWE 本机多人模式启动。"""
+    if not w3x_path.is_file():
+        on_log("ERROR", f"找不到地图文件: {w3x_path}")
+        return False
+    staged_map = stage_map_to_war3_pytest(w3x_path, cfg, on_log=on_log)
+    if staged_map is None:
+        return False
+    return launch_staged_map_multiplayer_with_kkwe(staged_map, cfg, player_count=player_count, on_log=on_log)
+
+
+def smart_run_map(
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+    player_count: int = 1,
+) -> bool:
+    """智能启动测试：同步开关 -> (必要时编 Obj) -> 复制到魔兽 Maps\\PyTest\\TestMap.w3x -> 用注册表 KKWE 启动魔兽。
+
+    当 player_count >= 2 时，使用 KKWE yd_loader.dll 注入 + (璇总的)多人测试插件.mix 启动本机多人测试。
+    """
+    is_multiplayer = int(player_count) >= 2
     cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
     kkwe_launcher = cfg.kkwe_launch_exe
     if not kkwe_launcher.is_file():
@@ -434,22 +561,44 @@ def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool
                 lni_war3map_j.write_text(norm_j, encoding="utf-8")
                 on_log("OK", "已自动修复 war3map.j 的转义与 memhack_init 初始化顺序。")
 
-    # 补齐开发期实时调试桥 src/utils/studio_bridge.py（方便在 PY作图小助手 实时调试终端直连）
-    from .path_sync import resolve_module_root
+    # 补齐或自动升级开发期实时调试桥 src/utils/studio_bridge.py（多开独占端口防劫持）
+    from .path_sync import resolve_module_root, sync_debug_py
 
     mod_root = resolve_module_root(cfg.project_path)
     dst_bridge = mod_root / "utils" / "studio_bridge.py"
-    tpl_bridge = cfg.tools_path / "templates" / "project_base" / "utils" / "studio_bridge.py"
-    if not dst_bridge.is_file() and tpl_bridge.is_file():
-        dst_bridge.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(tpl_bridge, dst_bridge)
-        on_log("OK", f"已自动补齐实时调试桥: {dst_bridge}")
+    tpl_bridge_candidates = [
+        cfg.tools_path / "templates" / "project_base" / "utils" / "studio_bridge.py",
+        find_workspace_root() / "tools" / "templates" / "project_base" / "utils" / "studio_bridge.py",
+    ]
+    tpl_bridge = next((p for p in tpl_bridge_candidates if p.is_file()), None)
+    if tpl_bridge is not None:
+        need_update_bridge = not dst_bridge.is_file()
+        if not need_update_bridge:
+            try:
+                old_bridge = dst_bridge.read_text(encoding="utf-8", errors="ignore")
+                if "加入端 (-join) 自动跳过调试桥监听" not in old_bridge:
+                    need_update_bridge = True
+            except Exception:
+                pass
+        if need_update_bridge:
+            dst_bridge.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tpl_bridge, dst_bridge)
+            on_log("OK", f"已同步多开安全版实时调试桥: {dst_bridge}")
 
-    # 若启用了 debugpy 调试且项目 .venv 缺少 debugpy，自动从内置模板补齐（开箱即用）
+    # 若启用了 debugpy 调试，自动创建/同步多开防冲突版 debug.py，并在 .venv 缺少 debugpy 时补齐
     if cfg.enable_debug:
+        dbg_sync_msg = sync_debug_py(cfg.project_path, dry_run=False, create_if_missing=True)
+        if "[已更新]" in dbg_sync_msg:
+            on_log("OK", f"已同步多开感知版 debug.py: {dbg_sync_msg}")
         venv_sp = cfg.project_path / ".venv-3.14.3" / "Lib" / "site-packages"
-        tpl_dbg = cfg.tools_path / "templates" / "project_base" / "debug_pkgs"
-        if venv_sp.is_dir() and not (venv_sp / "debugpy").is_dir() and (tpl_dbg / "debugpy").is_dir():
+        if not venv_sp.is_dir():
+            ensure_project_venv(cfg.project_path, cfg, on_log=on_log)
+        tpl_dbg_candidates = [
+            cfg.tools_path / "templates" / "project_base" / "debug_pkgs",
+            find_workspace_root() / "tools" / "templates" / "project_base" / "debug_pkgs",
+        ]
+        tpl_dbg = next((p for p in tpl_dbg_candidates if (p / "debugpy").is_dir()), None)
+        if venv_sp.is_dir() and not (venv_sp / "debugpy").is_dir() and tpl_dbg is not None:
             for pkg_item in tpl_dbg.iterdir():
                 if pkg_item.is_dir() and pkg_item.name.startswith("debugpy"):
                     shutil.copytree(pkg_item, venv_sp / pkg_item.name, dirs_exist_ok=True)
@@ -463,8 +612,13 @@ def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool
             return False
 
     # 如果存在 Lni 目录且开启自动编译，联动同步 war3map.py 调试/测试开关
+    if is_multiplayer:
+        on_log("INFO", "本机多人调试策略：已禁用 debugpy (VSCode F5)，仅主机开启 PY作图小助手实时调试终端 (15679)。")
+
     lni_war3map = cfg.map_lni_dir / "map" / "war3map.py"
-    if cfg.auto_obj_before_run and lni_war3map.is_file():
+    dist_war3map = cfg.project_path / "dist" / "war3map.py"
+    force_rebuild_obj = False
+    if lni_war3map.is_file():
         sync_msg = sync_war3map_file(
             lni_war3map,
             cfg.project_path,
@@ -473,10 +627,22 @@ def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool
             dry_run=False,
         )
         if "[已更新]" in sync_msg:
+            force_rebuild_obj = True
             on_log("INFO", f"已自动联动同步地图开关: {sync_msg}")
+    else:
+        on_log("WARN", f"未找到 Lni 入口 {lni_war3map}，调试/测试开关无法写入 .w3x（请先执行一次「地图转 Lni」）。")
 
-    if cfg.auto_obj_before_run and _is_lni_newer_than_w3x(cfg):
-        on_log("INFO", "检测到 Lni 目录有更新，先自动编译为 Obj 地图...")
+    if dist_war3map.is_file():
+        sync_war3map_file(
+            dist_war3map,
+            cfg.project_path,
+            enable_debug=cfg.enable_debug,
+            enable_test=cfg.enable_test,
+            dry_run=False,
+        )
+
+    if cfg.auto_obj_before_run and (force_rebuild_obj or _is_lni_newer_than_w3x(cfg)):
+        on_log("INFO", "检测到 Lni 目录或调试开关有更新，先自动编译为 Obj 地图...")
         rc = convert_map(cfg, "obj", on_log=on_log)
         if rc != 0:
             on_log("ERROR", "Obj 编译失败，已中止启动魔兽。")
@@ -489,6 +655,14 @@ def smart_run_map(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool
     staged_map = stage_map_to_war3_pytest(cfg.map_w3x_path, cfg, on_log=on_log)
     if staged_map is None:
         return False
+
+    if is_multiplayer:
+        return launch_staged_map_multiplayer_with_kkwe(
+            staged_map,
+            cfg,
+            player_count=int(player_count),
+            on_log=on_log,
+        )
 
     cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
     launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)

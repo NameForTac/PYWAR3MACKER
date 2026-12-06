@@ -240,6 +240,7 @@ class StudioConfig:
     enable_debug: bool = True
     enable_test: bool = True
     auto_obj_before_run: bool = True
+    multiplayer_count: int = 2
     update_repo_url: str = "https://github.com/NameForTac/PYWAR3MACKER.git"
     update_branch: str = "main"
     recent_projects: List[str] = field(default_factory=list)
@@ -406,6 +407,7 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
         f"enable_debug = {'true' if cfg.enable_debug else 'false'}",
         f"enable_test = {'true' if cfg.enable_test else 'false'}",
         f"auto_obj_before_run = {'true' if cfg.auto_obj_before_run else 'false'}",
+        f"multiplayer_count = {max(2, min(12, int(cfg.multiplayer_count or 2)))}",
         f'update_repo_url = "{_toml_escape(cfg.update_repo_url)}"',
         f'update_branch = "{_toml_escape(cfg.update_branch or "main")}"',
         "recent_projects = [",

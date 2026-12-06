@@ -836,11 +836,49 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
     return toml_path
 
 
-def _build_w3i_players_and_teams_block(meta: ProjectMeta) -> str:
+def _normalize_teams(meta: ProjectMeta) -> Tuple[List[PlayerSlot], List[TeamSlot]]:
+    """规范化有效玩家与队伍归属：保证每个已启用玩家有且仅属于 1 个队伍，避免重复或漏分配。"""
     active_players = [p for p in meta.player_slots if p.controller != 0]
     if not active_players:
         active_players = [meta.player_slots[0]]
         active_players[0].controller = 1
+
+    active_nums = {p.slot + 1 for p in active_players}
+    assigned: set[int] = set()
+    valid_teams: List[TeamSlot] = []
+
+    for t in meta.team_slots:
+        members: List[int] = []
+        for n in sorted(set(t.players)):
+            if n in active_nums and n not in assigned:
+                members.append(n)
+                assigned.add(n)
+        if members:
+            allied = bool(t.allied)
+            share_ctrl = bool(t.share_unit_control) if allied else False
+            valid_teams.append(
+                TeamSlot(
+                    name=t.name or f"队伍 {len(valid_teams) + 1}",
+                    players=members,
+                    allied=allied,
+                    allied_victory=bool(t.allied_victory) if allied else False,
+                    share_vision=bool(t.share_vision) if allied else False,
+                    share_unit_control=share_ctrl,
+                    share_adv_control=bool(t.share_adv_control) if share_ctrl else False,
+                )
+            )
+
+    unassigned = sorted(active_nums - assigned)
+    if not valid_teams:
+        valid_teams = [TeamSlot(name="队伍 1", players=sorted(active_nums))]
+    elif unassigned:
+        valid_teams[0].players = sorted(set(valid_teams[0].players) | set(unassigned))
+
+    return active_players, valid_teams
+
+
+def _build_w3i_players_and_teams_block(meta: ProjectMeta) -> str:
+    active_players, valid_teams = _normalize_teams(meta)
 
     blocks: List[str] = [f"[玩家]\n玩家数量 = {len(active_players)}\n"]
     for idx, p in enumerate(active_players, start=1):
@@ -855,25 +893,6 @@ def _build_w3i_players_and_teams_block(meta: ProjectMeta) -> str:
             "低结盟优先权标记 = {}\n"
             "高结盟优先权标记 = {}\n"
         )
-
-    active_nums = {p.slot + 1 for p in active_players}
-    valid_teams: List[TeamSlot] = []
-    for t in meta.team_slots:
-        members = [n for n in sorted(set(t.players)) if n in active_nums]
-        if members:
-            valid_teams.append(
-                TeamSlot(
-                    name=t.name or f"队伍 {len(valid_teams) + 1}",
-                    players=members,
-                    allied=t.allied,
-                    allied_victory=t.allied_victory,
-                    share_vision=t.share_vision,
-                    share_unit_control=t.share_unit_control,
-                    share_adv_control=t.share_adv_control,
-                )
-            )
-    if not valid_teams:
-        valid_teams = [TeamSlot(name="队伍 1", players=sorted(active_nums))]
 
     blocks.append(f"[队伍]\n队伍数量 = {len(valid_teams)}\n")
     for idx, t in enumerate(valid_teams, start=1):
@@ -918,10 +937,7 @@ def _replace_w3i_players_and_teams(w3i_text: str, new_block: str) -> str:
 
 
 def _build_war3map_j_config_func(meta: ProjectMeta, display_name: str) -> str:
-    active_players = [p for p in meta.player_slots if p.controller != 0]
-    if not active_players:
-        active_players = [meta.player_slots[0]]
-        active_players[0].controller = 1
+    active_players, valid_teams = _normalize_teams(meta)
 
     race_const = {
         1: "RACE_PREF_HUMAN",
@@ -940,19 +956,11 @@ def _build_war3map_j_config_func(meta: ProjectMeta, display_name: str) -> str:
     safe_name = display_name.replace("\\", "\\\\").replace('"', '\\"')
     safe_desc = meta.description.replace("\\", "\\\\").replace('"', '\\"').replace("\r\n", "\\n").replace("\n", "\\n")
 
-    active_nums = {p.slot + 1 for p in active_players}
     player_to_team: Dict[int, int] = {}
-    team_count = 0
-    for t in meta.team_slots:
-        members = [n for n in sorted(set(t.players)) if n in active_nums]
-        if members:
-            for n in members:
-                player_to_team[n] = team_count
-            team_count += 1
-    if team_count == 0:
-        team_count = 1
-        for n in active_nums:
-            player_to_team[n] = 0
+    for team_idx, t in enumerate(valid_teams):
+        for n in t.players:
+            player_to_team[n] = team_idx
+    team_count = len(valid_teams)
 
     lines = [
         "function config takes nothing returns nothing",
@@ -985,6 +993,49 @@ def _build_war3map_j_config_func(meta: ProjectMeta, display_name: str) -> str:
 
     lines.append("endfunction")
     return "\n".join(lines)
+
+
+def _build_war3map_j_custom_teams_func(meta: ProjectMeta) -> str:
+    """生成标准 InitCustomTeams()，让队伍结盟/共享视野/共享控制在进入游戏后真实生效。"""
+    _, valid_teams = _normalize_teams(meta)
+    lines = ["function InitCustomTeams takes nothing returns nothing"]
+    if meta.custom_forces:
+        for team_idx, t in enumerate(valid_teams):
+            for p_num in t.players:
+                lines.append(f"    call SetPlayerTeam(Player({p_num - 1}), {team_idx})")
+            if t.allied and len(t.players) >= 2:
+                for a in t.players:
+                    for b in t.players:
+                        if a == b:
+                            continue
+                        pa, pb = a - 1, b - 1
+                        lines.append(f"    call SetPlayerAllianceStateAllyBJ(Player({pa}), Player({pb}), true)")
+                        if t.share_vision:
+                            lines.append(f"    call SetPlayerAllianceStateVisionBJ(Player({pa}), Player({pb}), true)")
+                        if t.share_unit_control:
+                            lines.append(f"    call SetPlayerAllianceStateControlBJ(Player({pa}), Player({pb}), true)")
+                        if t.share_adv_control:
+                            lines.append(f"    call SetPlayerAllianceStateFullControlBJ(Player({pa}), Player({pb}), true)")
+    lines.append("endfunction")
+    return "\n".join(lines)
+
+
+def _sync_war3map_j_custom_teams(jtext: str, meta: ProjectMeta) -> str:
+    """在 war3map.j 中同步或注入 InitCustomTeams() 及 main() 中的调用。"""
+    func_code = _build_war3map_j_custom_teams_func(meta)
+    pat_func = re.compile(r"function\s+InitCustomTeams\s+takes\s+nothing\s+returns\s+nothing.*?endfunction", re.DOTALL)
+    if pat_func.search(jtext):
+        jtext = pat_func.sub(lambda _m: func_code, jtext, count=1)
+    else:
+        pat_main = re.compile(r"(?=function\s+main\s+takes\s+nothing\s+returns\s+nothing)")
+        if pat_main.search(jtext):
+            jtext = pat_main.sub(func_code + "\n\n", jtext, count=1)
+
+    if "call InitCustomTeams()" not in jtext:
+        pat_blizz = re.compile(r"([ \t]*call\s+InitBlizzard\(\)\s*\r?\n)")
+        if pat_blizz.search(jtext):
+            jtext = pat_blizz.sub(r"\1    call InitCustomTeams()\n", jtext, count=1)
+    return jtext
 
 
 def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = False) -> str:
@@ -1070,7 +1121,7 @@ def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = 
     # 同步游戏界面 war3mapSkin.txt
     skin_msg = _write_skin_txt(lni_dir / "map" / "war3mapSkin.txt", meta.use_custom_skin, meta.custom_skin)
 
-    # 同步更新 war3map.j 中的 function config（名称、描述、玩家槽位、队伍）
+    # 同步更新 war3map.j 中的 function config 与 InitCustomTeams（名称、描述、玩家槽位、队伍与结盟）
     map_j = lni_dir / "map" / "war3map.j"
     if map_j.is_file():
         jtext = map_j.read_text(encoding="utf-8", errors="ignore")
@@ -1078,7 +1129,8 @@ def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = 
         if cfg_pat.search(jtext):
             new_cfg = _build_war3map_j_config_func(meta, display_name)
             jtext = cfg_pat.sub(lambda _m: new_cfg, jtext, count=1)
-            map_j.write_text(jtext, encoding="utf-8")
+        jtext = _sync_war3map_j_custom_teams(jtext, meta)
+        map_j.write_text(jtext, encoding="utf-8")
 
     active_cnt = sum(1 for p in meta.player_slots if p.controller != 0) or 1
     extra = f"；{skin_msg}" if skin_msg else ""

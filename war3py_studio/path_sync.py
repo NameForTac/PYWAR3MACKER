@@ -94,18 +94,25 @@ def sync_jass_console(lni_dir: Path, enable_console: bool, dry_run: bool = False
     return logs
 
 
-def sync_debug_py(project_dir: Path, dry_run: bool = False) -> str:
+def sync_debug_py(project_dir: Path, dry_run: bool = False, create_if_missing: bool = False) -> str:
     """将 debug.py 改为基于 __file__ 动态定位 .venv-3.14.3（兼容 src/debug.py 与根目录 debug.py）。"""
-    debug_py = (project_dir / "src" / "debug.py") if (project_dir / "src" / "debug.py").is_file() else (project_dir / "debug.py")
-    if not debug_py.is_file():
-        return f"[跳过] 不存在: {debug_py}"
+    if (project_dir / "src" / "debug.py").is_file():
+        debug_py = project_dir / "src" / "debug.py"
+    elif (project_dir / "debug.py").is_file():
+        debug_py = project_dir / "debug.py"
+    elif create_if_missing:
+        debug_py = resolve_module_root(project_dir) / "debug.py"
+    else:
+        return f"[跳过] 不存在: {project_dir / 'debug.py'}"
 
-    old_text = debug_py.read_text(encoding="utf-8", errors="ignore")
-    dynamic_code = '''import os
+    old_text = debug_py.read_text(encoding="utf-8", errors="ignore") if debug_py.is_file() else ""
+    dynamic_code = '''import ctypes
+import os
+import socket
 import sys
 import traceback
 
-# 调试器设置（自动定位当前项目或上级的 .venv-3.14.3）
+# 调试器设置（自动定位当前项目或上级的 .venv-3.14.3，并支持本机多开防端口冲突/防阻塞）
 _CUR_DIR = os.path.dirname(os.path.abspath(__file__))
 _VENV_DIR = os.path.join(_CUR_DIR, ".venv-3.14.3")
 if not os.path.exists(_VENV_DIR):
@@ -118,25 +125,66 @@ for _p in (_VENV_DIR, _SITE_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-try:
-    import debugpy
-except ImportError:
-    print("[Debug] 未安装 debugpy，已跳过远程调试监听（如需断点调试请先安装 debugpy）。")
+
+def _detect_war3_role() -> str:
+    cmdline = ""
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.GetCommandLineW.restype = ctypes.c_wchar_p
+            cmdline = str(k32.GetCommandLineW() or "").lower()
+        except Exception:
+            cmdline = ""
+    if " -host" in cmdline:
+        return "host"
+    if " -join" in cmdline:
+        return "join"
+    return "single"
+
+
+def _is_port_free(port: int) -> bool:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+_role = _detect_war3_role()
+if _role in ("host", "join"):
+    print("[Debug] 多人测试模式已禁用 debugpy (5679)，请使用 PY作图小助手实时调试终端查看主机日志。")
 else:
     try:
-        debugpy.listen(("127.0.0.1", 5679), in_process_debug_adapter=True)
-        print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679)，请在 VSCode 中按 F5 附加连接...")
-        debugpy.wait_for_client()
-        print("[Debug] debugpy 远程调试器已连接成功！")
-    except Exception:
-        print("[Debug] debugpy 调试器启动失败:", traceback.format_exc())
+        import debugpy
+    except ImportError:
+        print("[Debug] 未安装 debugpy，已跳过远程调试监听（如需断点调试请先安装 debugpy）。")
+    else:
+        try:
+            if not _is_port_free(5679):
+                print("[Debug] 127.0.0.1:5679 已被占用，跳过重复监听。")
+            else:
+                debugpy.listen(("127.0.0.1", 5679), in_process_debug_adapter=True)
+                print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679)，请在 VSCode 中按 F5 附加连接...")
+                debugpy.wait_for_client()
+                print("[Debug] debugpy 远程调试器已连接成功！")
+        except Exception:
+            print("[Debug] debugpy 调试器启动失败:", traceback.format_exc())
 '''
     if old_text.strip() == dynamic_code.strip():
         return f"[无需修改] {debug_py}"
     if not dry_run:
+        debug_py.parent.mkdir(parents=True, exist_ok=True)
         debug_py.write_text(dynamic_code, encoding="utf-8")
     tag = "[预览]" if dry_run else "[已更新]"
-    return f"{tag} {debug_py} -> 已改为动态定位 .venv-3.14.3"
+    return f"{tag} {debug_py} -> 已更新为动态定位 .venv 与多开防冲突策略"
 
 
 def sync_pyvenv_cfg(cfg: StudioConfig, dry_run: bool = False) -> str:

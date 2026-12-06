@@ -1,6 +1,6 @@
-﻿{
-    "app":  "PY作图小助手",
-    "version":  "1.2.000",
-    "exe_sha256":  "ee887f1b29758d7244d355fc4b18e36bcb03d4f5c35f9e9000896ba98a539376",
-    "changelog":  "PY作图小助手 v1.2.000：模板工程内置完整 MHAPI（860个，补全801条中文注释）+ KKAPI（588个，排除KKPRE）+ 原生 JASS 全量智能提示存根（jass/japi 与 jass_type），同步更新模板 .vscode/settings.json 存根路径"
+{
+    "app": "PY作图小助手",
+    "version": "1.2.003",
+    "exe_sha256": "4f9bc5cef161f7bf4d1722ccb711e1de7675cb26a8051b303c59e957151fc035",
+    "changelog": "PY作图小助手 v1.2.003：1. 新增 KKWE 本机多人测试（YDWEConfig -launchwar3 透传 -host/-join + 注册表路径同步 + 内置多人测试插件）；2. 重做地图信息「队伍设置」（严格单归属互斥、与玩家属性联动、固定玩家设置与同盟级联、自动生成 war3map.j InitCustomTeams）；3. 优化多开调试策略（多人测试禁用 debugpy 防止断点超时掉线，仅主机独占 15679 实时调试桥）；4. 修复启用 debugpy/test.py 开关即时联动与缺失 debug.py 自动创建。"
 }

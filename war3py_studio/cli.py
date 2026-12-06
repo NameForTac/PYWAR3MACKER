@@ -52,7 +52,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("lni", help="地图 .w3x -> Lni 解包")
     sub.add_parser("obj", help="Lni -> 地图 .w3x 编译")
     sub.add_parser("slk", help="Lni -> 优化版 _slk.w3x 编译")
-    sub.add_parser("run", help="智能编译（若 Lni 更新）并启动魔兽测试")
+    p_run = sub.add_parser("run", help="智能编译（若 Lni 更新）并启动魔兽测试")
+    p_run.add_argument(
+        "-p",
+        "--players",
+        type=int,
+        default=1,
+        help="测试人数：1=单人启动，2~12=使用 KKWE + 多人测试插件启动本机联机测试",
+    )
     sub.add_parser("kill-war3", help="强制结束卡死的魔兽争霸3进程")
 
     sub.add_parser("verify-pack", help="校验 PakCrate 分发包完整性")
@@ -127,7 +134,7 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
     if cmd in ("lni", "obj", "slk"):
         return convert_map(cfg, cmd)
     if cmd == "run":
-        return 0 if smart_run_map(cfg) else 1
+        return 0 if smart_run_map(cfg, player_count=max(1, int(args.players or 1))) else 1
     if cmd == "kill-war3":
         kill_war3()
         return 0
