@@ -1204,7 +1204,9 @@ def _pack_src_bundle_zip(src_root: Path, out_zip: Path, on_log: LogCallback = _d
 
 def _build_release_war3map_py(map_name: str, ver_tag: str, has_resources_dll: bool = False) -> str:
     """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载地图内 PakCrate DLL（scripts.dll / resources.dll）。"""
-    safe_tag = f"{map_name}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
+    ascii_name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(map_name)).strip("_")
+    name_hash = hashlib.md5(f"{map_name}_{ver_tag}".encode("utf-8")).hexdigest()[:8]
+    safe_tag = f"{ascii_name or 'map'}_{name_hash}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
     has_res_literal = "True" if has_resources_dll else "False"
     return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，全量 DLL 内存加载，无本机路径依赖）。"""
 
@@ -1232,9 +1234,24 @@ if "_suggestions" not in sys.modules:
 _HAS_RESOURCES_DLL = {has_res_literal}
 
 
+def _pick_ascii_runtime_root(tag: str) -> str:
+    """选择纯 ASCII 运行目录，规避 War3/Storm/LIEF 底层 ANSI 接口不支持中文路径的问题。"""
+    for base in (tempfile.gettempdir(), os.environ.get("PUBLIC", "C:/Users/Public"), "C:/"):
+        if base and base.isascii():
+            root = os.path.join(base, "War3PyRuntime", tag)
+            try:
+                os.makedirs(root, exist_ok=True)
+                return root
+            except OSError:
+                continue
+    root = os.path.join(tempfile.gettempdir(), "War3PyRuntime", tag)
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
 def _mount_internal_dlls() -> None:
     """从当前地图 MPQ 内部释放 PakCrate DLL，并通过 _pakcrate.CrateFinder 纯内存挂载。"""
-    runtime_root = os.path.join(tempfile.gettempdir(), "War3PyRuntime", "{safe_tag}")
+    runtime_root = _pick_ascii_runtime_root("{safe_tag}")
     cache_root = os.path.join(runtime_root, "cache")
     os.makedirs(cache_root, exist_ok=True)
 
@@ -1279,7 +1296,12 @@ try:
 
     import trigger
 except Exception as _exc:
-    print(f"[Release Error] 启动异常:\\n{{traceback.format_exc()}}")
+    _err_msg = f"[Release Error] 启动异常: {{_exc}}"
+    print(f"{{_err_msg}}\\n{{traceback.format_exc()}}")
+    try:
+        cj.DisplayTimedTextToPlayer(cj.GetLocalPlayer(), 0.0, 0.0, 30.0, f"|cffff3333{{_err_msg}}|r")
+    except Exception:
+        pass
     raise _exc
 '''
 
@@ -1604,7 +1626,13 @@ def init_new_project(
         "world_loot.init()\n"
         "ui_sync.init()\n\n\n"
         "def _on_game_ready(_t=None) -> None:\n"
-        '    log_info("[Init] 地图业务逻辑已就绪！可在 src/trigger/初始化/__init__.py 中开始编写玩法。")\n\n\n'
+        "    try:\n"
+        "        from data.version import MAP_VERSION\n"
+        "    except Exception:\n"
+        '        MAP_VERSION = "dev"\n'
+        '    msg = f"|cff00ff88[正式版已进入]|r 版本: v{MAP_VERSION} | 6 层纯 Python 引擎框架已就绪！"\n'
+        "    Player.local().send_message(msg, 20.0)\n"
+        '    log_info(f"[Init] 地图业务逻辑已就绪 (v{MAP_VERSION})")\n\n\n'
         "wait(50, _on_game_ready)\n",
         encoding="utf-8",
     )

@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.3.000",
-    "exe_sha256": "3b1d68f0d0be8cf2efcadb61cb40e1e4b7470e0ea6b9b2d228750715f4fdd897",
-    "changelog": "PY作图小助手 v1.3.000（大版本）：1. 新建项目模板全面整合 6 层纯 Python 魔兽引擎框架（core / combat / ui / game_ui / tools / data + bootstrap），内置单位/特效/闪电池、控制状态机(UnitState)、单计时器 3D 位移引擎(Mover)、几何选敌与地面预警(Telegraph)、局部运镜震屏(Camera)、联机一致性哈希探针(DesyncProbe)与帧耗时剖析器(TickProfiler)、6 格背包/地面光柱掉落与全量自研 HUD/雷达小地图，建项自动生成第 0 帧联机防异步引导入口；2. 修复 Windows 下中文项目路径发布时 PakCrate/LIEF 写入 DLL 失败（exit=0 但无 scripts.dll）的问题，自动经纯 ASCII 临时目录安全落盘并自动清理；3. 实时调试控制台热重载列表新增 combat / ui / game_ui / tools 分层支持。"
+    "version": "1.3.001",
+    "exe_sha256": "91207a08efe3e39a45d64bc6cff0aef772b239cc2cac42d30c2b78765b49c878",
+    "changelog": "PY作图小助手 v1.3.001（热修复）：1. 修复中文地图名正式发布后 war3map.py 释放 scripts.dll 路径含中文导致底层提取失败、进图无逻辑的问题（自动转为纯 ASCII 运行目录）；2. 正式发布版若启动异常自动在游戏屏幕上红字播报，不再静默吞错；3. 新建空白项目默认入口补上进图屏幕播报「正式版已进入」，开箱即可验证运行。"
 }
