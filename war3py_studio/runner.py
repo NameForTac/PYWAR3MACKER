@@ -1477,8 +1477,11 @@ def build_release(
         encoding="utf-8",
     )
     on_log("OK", "发布版 war3map.py 已切换为全量 DLL 内存加载模式（已移除本机路径并关闭控制台与调试）。")
-    for jlog in sync_jass_console(temp_lni, enable_console=False, dry_run=False):
-        on_log("INFO", f"发布版 JASS 控制台已关闭: {jlog}")
+    # 注意：MemHack 1.0.1.271 的 PythonEngine 初始化时会调用 sys.stdout.reconfigure()，
+    # 若在 JASS 阶段提前 MHDebug_EnableConsole(false) 会导致 sys.stdout=None 进而整图 Python 启动失败！
+    # 因此 JASS 阶段必须保持 true 以完成引擎初始化，进入 war3map.py 后会立刻调用 japi.MHDebug_EnableConsole(False) 关闭控制台。
+    for jlog in sync_jass_console(temp_lni, enable_console=True, dry_run=False):
+        on_log("INFO", f"发布版 JASS 控制台引导保持开启（进入 Python 后自动关闭）: {jlog}")
 
     slk_out = out_dir / f"{release_base_name}.w3x"
     rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)
