@@ -859,8 +859,9 @@ _SCRIPT_EXCLUDED_DIRS = {
     "outputs",
     "release_app",
     "archive",
-    "tools",
 }
+# 仅在旧版根目录兼容模式下排除的顶层工具目录（标准 src/ 模式下 src/tools/ 属于引擎框架核心包，必须打包）
+_LEGACY_ROOT_EXCLUDED_DIRS = {"tools"}
 _SCRIPT_EXCLUDED_FILES = {
     "debug.py",
     "test.py",
@@ -923,6 +924,8 @@ def _stage_release_scripts(
             part in _SCRIPT_EXCLUDED_DIRS or part.startswith(".venv")
             for part in parts_low[:-1]
         ):
+            continue
+        if is_legacy_root and len(parts_low) > 1 and parts_low[0] in _LEGACY_ROOT_EXCLUDED_DIRS:
             continue
         if fp.suffix.lower() in _SCRIPT_EXCLUDED_SUFFIXES:
             continue
