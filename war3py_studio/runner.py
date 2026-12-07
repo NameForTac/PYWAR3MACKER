@@ -224,12 +224,14 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         if not cfg.map_lni_dir.is_dir():
             on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
             return 1
+        _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         on_log("INFO", "开始 w3x2lni [OBJ] 转换...")
         return _run_w2l_to_w3x(cfg.w2l_exe, "obj", cfg.map_lni_dir, cfg.map_w3x_path, on_log=on_log)
     elif mode == "slk":
         if not cfg.map_lni_dir.is_dir():
             on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
             return 1
+        _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         on_log("INFO", "开始 w3x2lni [SLK] 转换...")
         return _run_w2l_to_w3x(cfg.w2l_exe, "slk", cfg.map_lni_dir, cfg.map_slk_path, on_log=on_log)
     else:
@@ -939,6 +941,25 @@ def _stage_release_scripts(
     return count
 
 
+def _make_ascii_temp_dir(anchor_path: Path, prefix: str = "war3py_pak_") -> Path:
+    """创建保证纯 ASCII 的临时目录，规避 Windows 下 PakCrate/LIEF 写盘不支持中文路径的问题。"""
+    candidates = [
+        Path(tempfile.gettempdir()),
+        Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Temp",
+        Path(anchor_path.resolve().anchor) / "_war3py_pak_tmp",
+        Path("C:/_war3py_pak_tmp"),
+    ]
+    for base in candidates:
+        try:
+            if not str(base).isascii():
+                continue
+            base.mkdir(parents=True, exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix=prefix, dir=str(base)))
+        except OSError:
+            continue
+    return Path(tempfile.mkdtemp(prefix=prefix))
+
+
 def pack_release_dlls(
     cfg: StudioConfig,
     out_dir: Path,
@@ -959,9 +980,13 @@ def pack_release_dlls(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = out_dir / "_tmp_scripts_stage"
-    toml_path = out_dir / "_tmp_pakcrate.toml"
     scripts_dll = out_dir / "scripts.dll"
     resources_dll = out_dir / "resources.dll"
+    # LIEF 底层 C++ 写盘在 Windows 上不支持中文路径：先输出到纯 ASCII 临时目录，再由 Python 搬回 out_dir
+    ascii_tmp_dir = _make_ascii_temp_dir(out_dir, prefix="war3py_pak_")
+    toml_path = ascii_tmp_dir / "_tmp_pakcrate.toml"
+    tmp_scripts_dll = ascii_tmp_dir / "scripts.dll"
+    tmp_resources_dll = ascii_tmp_dir / "resources.dll"
 
     try:
         file_count = _stage_release_scripts(cfg.project_path, src_root, staging_dir, on_log=on_log)
@@ -978,14 +1003,14 @@ def pack_release_dlls(
             [
                 "[pack]",
                 f"env = {_toml_str(str(cfg.venv_path.resolve()))}",
-                f"output = {_toml_str(str(resources_dll.resolve()))}",
+                f"output = {_toml_str(str(tmp_resources_dll.resolve()))}",
                 "",
                 "[pack.exclude]",
                 f"packages = [{exclude_pkgs_literal}]",
                 "",
                 "[scripts]",
                 f"source_dir = {_toml_str(str(staging_dir.resolve()))}",
-                f"output = {_toml_str(str(scripts_dll.resolve()))}",
+                f"output = {_toml_str(str(tmp_scripts_dll.resolve()))}",
                 "compile = true",
                 f"exclude = [{exclude_scripts_literal}]",
                 'mode = "separate"',
@@ -1006,21 +1031,23 @@ def pack_release_dlls(
             "--env",
             str(cfg.venv_path.resolve()),
             "--output",
-            str(resources_dll.resolve()),
+            str(tmp_resources_dll.resolve()),
             "--scripts-dir",
             str(staging_dir.resolve()),
             "--scripts-output",
-            str(scripts_dll.resolve()),
+            str(tmp_scripts_dll.resolve()),
             "--verbose",
         ]
         on_log("INFO", "开始 PakCrate 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方库 -> resources.dll）...")
         rc = run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
-        if rc != 0 or not scripts_dll.is_file():
+        if rc != 0 or not tmp_scripts_dll.is_file():
             on_log("ERROR", f"PakCrate 双 DLL 打包失败 (exit={rc})")
             return False, None, None
 
+        shutil.copy2(tmp_scripts_dll, scripts_dll)
         final_resources: Optional[Path] = None
-        if has_third_party and resources_dll.is_file():
+        if has_third_party and tmp_resources_dll.is_file():
+            shutil.copy2(tmp_resources_dll, resources_dll)
             final_resources = resources_dll
             on_log("OK", f"已生成双 DLL: scripts.dll ({scripts_dll.stat().st_size // 1024} KB) + resources.dll ({resources_dll.stat().st_size // 1024} KB)")
         else:
@@ -1030,7 +1057,7 @@ def pack_release_dlls(
         return True, scripts_dll, final_resources
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
-        toml_path.unlink(missing_ok=True)
+        shutil.rmtree(ascii_tmp_dir, ignore_errors=True)
 
 
 def pack_venv_dll(
@@ -1257,6 +1284,23 @@ except Exception as _exc:
 '''
 
 
+def _auto_ensure_hd_minimap(
+    lni_dir: Path,
+    assets_dir: Optional[Path] = None,
+    on_log: LogCallback = _default_log,
+) -> None:
+    """自动检测并补全高清地形小地图（已有 war3mapMap.blp 则静默跳过；新生成时自动写入 imp.ini）。"""
+    try:
+        from .minimap_gen import ensure_hd_minimap, has_existing_minimap_blp
+
+        existed_before = has_existing_minimap_blp(lni_dir, assets_dir) is not None
+        out = ensure_hd_minimap(lni_dir, assets_dir=assets_dir, size=512, on_log=on_log)
+        if out is not None and not existed_before:
+            _ensure_imp_entries(lni_dir / "table" / "imp.ini", ["war3mapMap.blp"])
+    except Exception as exc:
+        on_log("WARN", f"高清小地图自动补全异常（已忽略）: {exc}")
+
+
 def _ensure_imp_entries(imp_ini: Path, entries: List[str]) -> None:
     """确保 imp.ini 导入表中包含指定文件项。"""
     if not imp_ini.is_file():
@@ -1377,6 +1421,7 @@ def build_release(
     if temp_lni.exists():
         shutil.rmtree(temp_lni)
     shutil.copytree(cfg.map_lni_dir, temp_lni)
+    _auto_ensure_hd_minimap(temp_lni, cfg.project_path / "assets", on_log=on_log)
 
     # 将本次发布版本号写入临时发布 Lni 的 w3i.ini / war3map.j（保留全部玩家/队伍/选项配置）
     release_meta = dc_replace(meta, version=release_version)
@@ -1459,9 +1504,13 @@ def init_new_project(
         "assets/Sound",
         "assets/UI",
         "src/ac",
+        "src/combat",
         "src/core",
         "src/data",
+        "src/game_ui",
+        "src/tools",
         "src/trigger/初始化",
+        "src/ui",
         "src/utils",
         "src/war3",
         "scripts",
@@ -1488,14 +1537,21 @@ def init_new_project(
                 shutil.copytree(src_root / root_dir_name, target_dir / root_dir_name, dirs_exist_ok=True)
                 break
 
-    for rel in ["async_engine.py", "test.py", "utils/id_tools.py", "utils/hot_update.py", "utils/studio_bridge.py"]:
+    for rel in [
+        "async_engine.py",
+        "bootstrap.py",
+        "test.py",
+        "utils/id_tools.py",
+        "utils/hot_update.py",
+        "utils/studio_bridge.py",
+    ]:
         for src_root in base_candidates:
             cand = (src_root / "src" / rel) if (src_root / "src" / rel).is_file() else (src_root / rel)
             if cand.is_file():
                 shutil.copy2(cand, src_root_out / rel)
                 break
 
-    for rel_dir in ["ac", "core", "war3"]:
+    for rel_dir in ["ac", "core", "combat", "ui", "game_ui", "tools", "data", "war3"]:
         for src_root in base_candidates:
             cand_dir = (src_root / "src" / rel_dir) if (src_root / "src" / rel_dir).is_dir() else (src_root / rel_dir)
             if cand_dir.is_dir():
@@ -1503,7 +1559,7 @@ def init_new_project(
                     cand_dir,
                     src_root_out / rel_dir,
                     dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "version.py", "*.json"),
                 )
                 break
 
@@ -1514,11 +1570,42 @@ def init_new_project(
     sync_debug_py(target_dir, dry_run=False)
 
     (src_root_out / "trigger" / "__init__.py").write_text(
-        'print(f"[Trigger]{__file__}")\nimport core\nfrom . import 初始化\n',
+        'import core\nfrom . import 初始化\n',
         encoding="utf-8",
     )
     (src_root_out / "trigger" / "初始化" / "__init__.py").write_text(
-        'print(f"[Trigger]{__file__}")\n',
+        '"""地图开局初始化入口（自动启动 6 层纯 Python 引擎框架并完成联机防异步预热）。"""\n\n'
+        "from __future__ import annotations\n\n"
+        "import bootstrap\n"
+        "from combat import damage_pipeline\n"
+        "from combat.c08_caster import skill_caster\n"
+        "from combat.c09_command import command_executor\n"
+        "from combat.c10_inventory import inventory_sync\n"
+        "from combat.c11_loot import world_loot\n"
+        "from core import Player, log_info, wait\n"
+        "from core.m18_terrain import terrain\n"
+        "from core.m21_diagnostics import desync_probe\n"
+        "from ui.u11_sync_bridge import ui_sync\n\n"
+        "# 1. 启动底层基座（war3map.py 已驱动 async_engine，传 False 避免双 Tick）\n"
+        "bootstrap.start(\n"
+        "    drive_async_engine=False,\n"
+        "    max_move_speed=1000.0,\n"
+        "    disable_auto_pause=True,\n"
+        "    unlock_blp_limit=True,\n"
+        ")\n"
+        "damage_pipeline.install_mh_hooks()\n\n"
+        "# 2. 第 0 帧预初始化 16 玩家与核心同步通道，彻底杜绝联机懒注册异步\n"
+        "Player.all_players(16)\n"
+        "terrain.init()\n"
+        "desync_probe.init()\n"
+        "skill_caster.init()\n"
+        "command_executor.init()\n"
+        "inventory_sync.init()\n"
+        "world_loot.init()\n"
+        "ui_sync.init()\n\n\n"
+        "def _on_game_ready(_t=None) -> None:\n"
+        '    log_info("[Init] 地图业务逻辑已就绪！可在 src/trigger/初始化/__init__.py 中开始编写玩法。")\n\n\n'
+        "wait(50, _on_game_ready)\n",
         encoding="utf-8",
     )
     (src_root_out / "data" / "version.py").write_text(
@@ -1532,7 +1619,7 @@ def init_new_project(
         "- **策划区 `design/`**：系统设计、数值设定、剧情与关卡、版本规划文档\n"
         "- **表格区 `tables/`**：策划数值配表（支持 `.xlsx` 和 `.csv`），解析后输出至 `src/data/`\n"
         "- **美术区 `assets/`**：模型、贴图、图标、音效、UI 等资源（按魔兽导入路径摆放，打包时自动导入）\n"
-        "- **代码区 `src/`**：业务触发器（`src/trigger/`）、核心框架（`src/core/` & `src/ac/`）、配表模块（`src/data/`）\n\n"
+        "- **代码区 `src/`**：业务触发器（`src/trigger/`）、核心框架（`src/core/`、`src/combat/`、`src/ui/`、`src/game_ui/`、`src/tools/`）、启动引导（`src/bootstrap.py`）、配表模块（`src/data/`）\n\n"
         "## 其他目录与配置\n"
         "- `project.toml`：地图真实名称、作者、描述及四分区路径配置\n"
         "- `scripts/`：打包与解析脚本（`parse_tables.py` / `sync_assets.py`，支持自定义扩展）\n"

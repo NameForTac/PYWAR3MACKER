@@ -29,6 +29,8 @@ def main() -> int:
         "app.ico;.",
         "--add-data",
         "app_icon.png;.",
+        "--hidden-import",
+        "PIL.Image",
         "--name",
         APP_EXE_NAME,
         "main.py",

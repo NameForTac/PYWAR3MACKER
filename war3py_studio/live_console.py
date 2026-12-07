@@ -161,7 +161,7 @@ class LiveConsoleWindow:
         self.combo_mod = ttk.Combobox(
             hot,
             textvariable=self.var_mod,
-            values=["trigger", "trigger.初始化", "data", "core"],
+            values=["trigger", "trigger.初始化", "data", "core", "combat", "ui", "game_ui", "tools"],
             style="Dark.TCombobox",
             width=26,
             font=("Consolas", 9),
