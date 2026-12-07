@@ -1225,8 +1225,16 @@ from jass import common as cj
 from jass import japi
 from jass import utils
 
-# 正式发布版强制关闭控制台
+# 正式发布版立即隐藏 Win32 控制台窗口（仅隐藏不 FreeConsole，保留 sys.stdout 防止任何打印异常）
 japi.MHDebug_EnableConsole(False)
+try:
+    import ctypes as _ct
+
+    _con_hwnd = _ct.windll.kernel32.GetConsoleWindow()
+    if _con_hwnd:
+        _ct.windll.user32.ShowWindow(_con_hwnd, 0)  # SW_HIDE
+except Exception:
+    pass
 japi.MHGame_DisablePause(True)
 
 if "_suggestions" not in sys.modules:

@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.3.003",
-    "exe_sha256": "a18899e3ebd2c18f8b89463a009bccae262bca07fed755e7b14d66a660a49127",
-    "changelog": "PY作图小助手 v1.3.003（关键修复）：彻底修复正式发布版地图进图 Python 无法启动的问题——规避 MemHack 1.0.1.271 引擎初始化时因提前关闭控制台导致 sys.stdout 为 None 而触发 AttributeError: 'NoneType' object has no attribute 'reconfigure' 的底层 Bug；改为 JASS 引导阶段保持控制台开启以完成 PythonEngine 初始化，进入 war3map.py 后立即自动关闭控制台。"
+    "version": "1.3.004",
+    "exe_sha256": "bfaf773e69099d9d148f351deacb598e716f1e58492593d3fda7bb3c6527e8bd",
+    "changelog": "PY作图小助手 v1.3.004：正式发布版 war3map.py 启动瞬间通过 Win32 ShowWindow(GetConsoleWindow(), SW_HIDE) 自动彻底隐藏控制台黑框（且保留 sys.stdout 句柄防崩溃），解决正式版进游戏一直挂着黑框的问题。"
 }
