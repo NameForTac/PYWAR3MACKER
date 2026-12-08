@@ -16,6 +16,7 @@
 - **发布期一级防逆向保护（零运行时副作用）**：
   - `w3pack --mode release` 自动启用 1.27a 原生标准 MPQ 文件级加密（`MPQ_FILE_ENCRYPTED | MPQ_FILE_FIX_KEY`），并剔除 `(listfile)`、`(attributes)` 及 `.wtg/.wct/.imp` 编辑器元数据，阻断常规解包工具直接拆图且 100% 兼容魔兽 1.27a 引擎。
   - 发布打包 staging 阶段自动执行 Python AST 零副作用脱敏（剥离全部 `#` 注释与模块/类/函数 docstring，保留运行语义）并压缩 `src/` 下的配置 `.json`，不改动本地开发源码。
+  - **支持项目私有混淆插件（千图千面）**：在本地项目根目录放置不公开的 `obfuscate_plugin.py`（或在 `project.toml` 的 `[release.obfuscation]` 指定 `plugin` / `seed`），即可按需挂接 `transform_python`、`transform_json`、`transform_jass`、`on_post_stage`、`on_pre_pack_map` 钩子；插件仅在发布临时目录执行，绝不打进地图，且内置 `compile()` 语法校验失败自动回退。
 - **100% 兼容 YDWE / KKWE**：开发模式自动保留 `(listfile)` 与 `war3map.imp`，支持一键打开 YDWE 编辑。
 
 ### 2. 三大可视化工作台（PySide6 + OpenGL）

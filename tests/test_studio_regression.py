@@ -473,6 +473,70 @@ class HeroCalc:
                 "function main takes nothing returns nothing\nendfunction\n",
             )
 
+    def test_release_private_obfuscation_plugin(self) -> None:
+        from war3py_studio.obfuscation_plugin import load_release_obfuscation_plugin
+        from war3py_studio.runner import _stage_release_scripts
+
+        with tempfile.TemporaryDirectory(prefix="w3obf_plugin_") as td:
+            proj = Path(td)
+            src = proj / "src"
+            src.mkdir(parents=True)
+            (src / "good.py").write_text('"""doc"""\nVAL = 1\n', encoding="utf-8")
+            (src / "bad_trigger.py").write_text("OK = 42\n", encoding="utf-8")
+            (src / "cfg.json").write_text('{"k": 1}\n', encoding="utf-8")
+
+            # 写入项目私有混淆插件（不会打进 staging）
+            (proj / "obfuscate_plugin.py").write_text(
+                '''from pathlib import Path
+
+def transform_python(rel_path: str, source: str, ctx: dict) -> str:
+    if rel_path == "bad_trigger.py":
+        return "def broken(:"  # 故意返回非法语法，测试安全回退
+    return source + f"PLUGIN_SEED = {ctx['seed']!r}\\n"
+
+def transform_json(rel_path: str, text: str, ctx: dict) -> str:
+    return text.replace('"k":1', f'"k":1,"s":"{ctx["seed"]}"')
+
+def transform_jass(jass_text: str, ctx: dict) -> str:
+    return "\\n".join(ln for ln in jass_text.splitlines() if not ln.strip().startswith("//"))
+
+def on_post_stage(stage_dir: Path, ctx: dict) -> None:
+    (stage_dir / "_injected_decoder.py").write_text(f"SEED = {ctx['seed']!r}\\n", encoding="utf-8")
+''',
+                encoding="utf-8",
+            )
+            (proj / "project.toml").write_text(
+                '[release.obfuscation]\nseed = "MAP_A_SECRET_99"\n',
+                encoding="utf-8",
+            )
+
+            logs: list[str] = []
+            on_log = lambda lv, msg: logs.append(f"[{lv}] {msg}")
+            plugin = load_release_obfuscation_plugin(proj, map_name="demo", version="1.0.0", on_log=on_log)
+            self.assertIsNotNone(plugin)
+            assert plugin is not None
+            self.assertEqual(plugin.ctx["seed"], "MAP_A_SECRET_99")
+
+            stage = proj / "_stage"
+            _stage_release_scripts(proj, src, stage, on_log=on_log, obf_plugin=plugin)
+
+            # 1. good.py 被插件成功变换且不含原 docstring
+            good_out = (stage / "good.py").read_text(encoding="utf-8")
+            self.assertIn("PLUGIN_SEED = 'MAP_A_SECRET_99'", good_out)
+            self.assertNotIn("doc", good_out)
+            # 2. bad_trigger.py 因插件返回非法语法自动安全回退
+            self.assertEqual((stage / "bad_trigger.py").read_text(encoding="utf-8").strip(), "OK = 42")
+            self.assertEqual(plugin.py_fallback, 1)
+            # 3. json 与 on_post_stage 钩子生效
+            self.assertIn('"s":"MAP_A_SECRET_99"', (stage / "cfg.json").read_text(encoding="utf-8"))
+            self.assertTrue((stage / "_injected_decoder.py").is_file())
+            # 4. transform_jass 生效
+            self.assertEqual(plugin.transform_jass("// 注释\nfunction main takes nothing returns nothing\nendfunction"), "function main takes nothing returns nothing\nendfunction")
+            # 5. 插件本体绝不会被打包进 staging（即便 legacy 根目录模式）
+            stage_legacy = proj / "_stage_legacy"
+            _stage_release_scripts(proj, proj, stage_legacy, on_log=on_log, obf_plugin=plugin)
+            self.assertFalse((stage_legacy / "obfuscate_plugin.py").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,6 +1,6 @@
 {
     "app":  "PY作图小助手",
-    "version":  "1.5.004",
-    "exe_sha256":  "28281a4602560187614bd21277ab7d8b1a27ab6d2901bdf532399057fcb221a0",
-    "changelog":  "PY作图小助手 v1.5.004：新增发布期一级防逆向保护（零运行时副作用）——w3pack 发布模式开启 1.27a 标准 MPQ 文件级加密（ENCRYPTED|FIX_KEY）并剔除 (listfile)/编辑器冗余文件；发布期自动执行 Python AST 注释/docstring 剥离与 JSON 紧凑压缩；同步精简旧版 gg-check 并重写 README 与使用说明。"
+    "version":  "1.5.005",
+    "exe_sha256":  "48815eb2af870dec19e5bb7c23b3387adf64ff2f874c068fef0df5bc121138e5",
+    "changelog":  "PY作图小助手 v1.5.005：新增发布期项目私有混淆插件机制（obfuscate_plugin.py / project.toml [release.obfuscation]），支持每图独立随机种子与 5 个可选钩子（transform_python/transform_json/transform_jass/on_post_stage/on_pre_pack_map），插件仅在发布临时目录执行、绝不打进地图，且内置 Python 语法校验失败自动回退。"
 }

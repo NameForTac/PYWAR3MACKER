@@ -978,6 +978,7 @@ _SCRIPT_EXCLUDED_FILES = {
     "test_debug.py",
     "verify_packages.py",
     "studio_bridge.py",
+    "obfuscate_plugin.py",
     ".tables_manifest.json",
 }
 _SCRIPT_EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".bak"}
@@ -1073,17 +1074,21 @@ def _stage_release_scripts(
     src_root: Path,
     staging_dir: Path,
     on_log: LogCallback = _default_log,
+    obf_plugin: Any = None,
 ) -> int:
-    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件，并自动剥离注释/docstring）。"""
+    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件，并自动剥离注释/docstring 与执行私有混淆插件）。"""
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     is_legacy_root = src_root.resolve() == project_path.resolve()
+    plugin_resolved = obf_plugin.plugin_path.resolve() if obf_plugin is not None else None
     count = 0
     stripped_py = 0
     for fp in sorted(src_root.rglob("*")):
         if not fp.is_file():
+            continue
+        if plugin_resolved is not None and fp.resolve() == plugin_resolved:
             continue
         rel = fp.relative_to(src_root)
         parts_low = [p.lower() for p in rel.parts]
@@ -1103,23 +1108,39 @@ def _stage_release_scripts(
                 continue
         dst = staging_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        rel_posix = str(rel).replace("\\", "/")
         suf = fp.suffix.lower()
         if suf == ".py":
             raw_py = fp.read_text(encoding="utf-8", errors="replace")
-            dst.write_text(_strip_python_source_for_release(raw_py), encoding="utf-8")
+            out_py = _strip_python_source_for_release(raw_py)
+            if obf_plugin is not None:
+                out_py = obf_plugin.transform_python(rel_posix, out_py)
+            dst.write_text(out_py, encoding="utf-8")
             stripped_py += 1
         elif suf == ".json":
             try:
                 obj = json.loads(fp.read_text(encoding="utf-8"))
-                dst.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                out_json = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
             except Exception:
-                shutil.copy2(fp, dst)
+                out_json = fp.read_text(encoding="utf-8", errors="replace")
+            if obf_plugin is not None:
+                out_json = obf_plugin.transform_json(rel_posix, out_json)
+            dst.write_text(out_json, encoding="utf-8")
         else:
             shutil.copy2(fp, dst)
         count += 1
 
+    if obf_plugin is not None:
+        obf_plugin.on_post_stage(staging_dir)
+
     layout_label = "传统根目录兼容模式" if is_legacy_root else "标准 src/ 分层模式"
-    on_log("OK", f"已整理发布代码区（{layout_label}，AST 脱敏 {stripped_py} 个 .py 剥离注释与文档串）: 共 {count} 个文件")
+    plugin_note = (
+        f"，私有插件处理 {obf_plugin.py_transformed} py / {obf_plugin.json_transformed} json"
+        + (f"（回退 {obf_plugin.py_fallback}）" if obf_plugin.py_fallback else "")
+        if obf_plugin is not None
+        else ""
+    )
+    on_log("OK", f"已整理发布代码区（{layout_label}，AST 脱敏 {stripped_py} 个 .py{plugin_note}）: 共 {count} 个文件")
     return count
 
 
@@ -1147,6 +1168,7 @@ def pack_release_dlls(
     out_dir: Path,
     src_root: Path,
     on_log: LogCallback = _default_log,
+    obf_plugin: Any = None,
 ) -> Tuple[bool, Optional[Path], Optional[Path]]:
     """方案 A（双 DLL 分离）：打包 scripts.dll（框架+业务+配表，编译 .pyc）与可选 resources.dll（第三方库）。
 
@@ -1171,7 +1193,13 @@ def pack_release_dlls(
     tmp_resources_dll = ascii_tmp_dir / "resources.dll"
 
     try:
-        file_count = _stage_release_scripts(cfg.project_path, src_root, staging_dir, on_log=on_log)
+        file_count = _stage_release_scripts(
+            cfg.project_path,
+            src_root,
+            staging_dir,
+            on_log=on_log,
+            obf_plugin=obf_plugin,
+        )
         if file_count == 0:
             on_log("ERROR", f"未在代码区找到可打包的业务脚本: {src_root}")
             return False, None, None
@@ -1643,14 +1671,22 @@ def build_release(
         on_log("INFO", f"已写入游戏内版本模块: src/data/version.py (MAP_VERSION = \"{ver_tag}\")")
 
     # 步骤 2：方案 A 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方依赖 -> 可选 resources.dll）
+    from .obfuscation_plugin import load_release_obfuscation_plugin
     from .path_sync import resolve_module_root
 
+    obf_plugin = load_release_obfuscation_plugin(
+        cfg.project_path,
+        map_name=cfg.map_name,
+        version=ver_tag,
+        on_log=on_log,
+    )
     src_root = resolve_module_root(cfg.project_path)
     ok_pack, scripts_dll, resources_dll = pack_release_dlls(
         cfg,
         out_dir=out_dir,
         src_root=src_root,
         on_log=on_log,
+        obf_plugin=obf_plugin,
     )
     if not ok_pack or scripts_dll is None:
         on_log("ERROR", "发布中止：PakCrate 双 DLL 打包失败。")
@@ -1743,6 +1779,16 @@ def build_release(
     # 因此 JASS 阶段必须保持 true 以完成引擎初始化，进入 war3map.py 后会立刻调用 japi.MHDebug_EnableConsole(False) 关闭控制台。
     for jlog in sync_jass_console(temp_lni, enable_console=True, dry_run=False):
         on_log("INFO", f"发布版 JASS 控制台引导保持开启（进入 Python 后自动关闭）: {jlog}")
+
+    if obf_plugin is not None:
+        jass_file = map_dir / "war3map.j"
+        if jass_file.is_file():
+            raw_jass = jass_file.read_text(encoding="utf-8", errors="replace")
+            new_jass = obf_plugin.transform_jass(raw_jass)
+            if new_jass != raw_jass:
+                jass_file.write_text(new_jass, encoding="utf-8")
+                on_log("OK", "私有混淆插件已处理发布版 war3map.j")
+        obf_plugin.on_pre_pack_map(temp_lni)
 
     slk_out = out_dir / f"{release_base_name}.w3x"
     if cfg.w3pack_exe.is_file() and (temp_lni / "map" / "war3map.w3i").is_file():
