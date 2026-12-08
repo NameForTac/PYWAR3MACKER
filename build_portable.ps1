@@ -82,24 +82,13 @@ $shortcutBat = @(
 ) -join "`r`n"
 [System.IO.File]::WriteAllText("$PortableDir\创建桌面快捷方式.bat", $shortcutBat + "`r`n", [System.Text.Encoding]::UTF8)
 
-# 写入绿色版说明
-$readmeTxt = @"
-============================================================
-  PY作图小助手 $AppVersion — 魔兽3 Python 作图工具箱（完整绿色版）
-============================================================
-
-【开箱即用说明】
-1. 本软件为完整绿色便携版，已内置 YDWE (MemoryHack)、自研高速 w3pack 打包内核、PakCrate 与 32 位 Python 3.14.3，无需额外安装 Python。
-2. 强烈建议将本文件夹解压到【纯英文、无空格】的路径下（例如 D:\War3PyStudio\）。
-3. 双击 $AppName.exe 即可直接启动桌面界面（无黑框）。
-4. 如需在桌面和开始菜单添加图标，双击运行「创建桌面快捷方式.bat」即可。
-
-【首次使用 3 步走】
-1. 打开软件后，点击「新建空白项目」或选择已有地图开发区。
-2. 若未自动检测到魔兽 1.27a 目录，按弹窗提示选择即可。
-3. 点击「用 YDWE 编辑地图」或「▶ KKWE 智能启动测试」开始作图！
-"@
-[System.IO.File]::WriteAllText("$PortableDir\使用说明.txt", $readmeTxt, [System.Text.Encoding]::UTF8)
+# 同步最新版使用说明与 CLI 文档
+foreach ($doc in @('使用说明.txt', 'CLI使用说明.txt')) {
+    $docSrc = Join-Path $StudioDir $doc
+    if (Test-Path -LiteralPath $docSrc) {
+        Copy-Item -LiteralPath $docSrc -Destination (Join-Path $PortableDir $doc) -Force
+    }
+}
 
 Write-Host "[3/4] Compressing portable package -> $ZipPath ..."
 Compress-Archive -Path $PortableDir -DestinationPath $ZipPath -CompressionLevel Optimal -Force

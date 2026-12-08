@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__
-from .checker import run_env_check, run_gg_check
+from .checker import run_env_check
 from .config import load_config, save_config
 from .path_sync import sync_all_paths
 from .project_meta import ProjectMeta, load_project_meta
@@ -40,7 +40,6 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("check", help="执行环境、工具链与路径体检")
-    sub.add_parser("gg-check", help="扫描 trigger/ 中的 .gg_* 预放置变量")
 
     p_sync = sub.add_parser("sync", help="同步 pyvenv.cfg、debug.py 与 war3map.py 路径")
     p_sync.add_argument("--dry-run", action="store_true", help="仅预览变更，不写入文件")
@@ -108,17 +107,6 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
                 print(f"        建议: {item.hint}")
         print(f"\n体检完成: {len(items) - errors - warns} 通过, {warns} 警告, {errors} 错误")
         return 1 if errors else 0
-
-    if cmd == "gg-check":
-        rep = run_gg_check(cfg)
-        print(f"trigger/ 中共引用 {len(rep.referenced_vars)} 个 .gg_* 变量")
-        if not rep.lni_available:
-            print("[WARN] 尚未生成 Lni 目录，无法比对地图内定义。请先执行: war3py lni")
-            return 0
-        print(f"已匹配定义: {len(rep.defined_vars)} 个 | 疑似未引用/缺失: {len(rep.missing_vars)} 个")
-        for v in rep.missing_vars:
-            print(f"  - {v}")
-        return 0
 
     if cmd == "sync":
         for line in sync_all_paths(cfg, dry_run=args.dry_run):

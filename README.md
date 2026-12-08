@@ -1,72 +1,91 @@
-# War3Py Studio — 魔兽3 Python 作图一键化工具箱
+# PY作图小助手 (War3Py Studio)
 
-基于 Python 标准库（`tkinter` + `ttk` + `tomllib`）打造的零第三方运行依赖桌面/命令行双模工具，用于统一编排魔兽争霸3（1.27a + MemoryHack 内置 Python 3.14.3）的日常作图、转码、调试与 PakCrate 打包发布流程。
+面向 **魔兽争霸 III 1.27a（KK 平台）+ Python 作图** 的一站式现代桌面开发工作站。  
+基于 **PySide6 (Qt6) + OpenGL 硬件加速 + 自研 Rust 高速打包内核 `w3pack`** 构建，彻底摆脱老旧 `w3x2lni` 依赖，开箱即用。
 
 ---
 
-## 一、快速启动
+## ✨ 核心特性
 
-### 方式 1：双击启动桌面界面（推荐）
-- 双击工作区根目录的 **`启动作图工具箱.bat`**
-- 或直接运行打包产物：`tools\war3py_studio\dist\War3PyStudio.exe`
-- 或在源码目录运行：`python main.py`
+### 1. 自研 Rust 高速 1.27a 打包内核 `w3pack`
+- **毫秒级增量打包**：纯 Rust 实现 `HM3W` + MPQ v1 读写、多线程 zlib 压缩与 **BLAKE3 已压缩分块缓存**；50MB 级地图增量打包仅需 **~100 ms**，零碎片输出。
+- **原生中文路径支持**：底层全链路 UTF-16/UTF-8 路径处理，无 StormLib 中文静默失败隐患。
+- **现代 JSON 物编格式**：7 大物编（单位 / 物品 / 技能 / 魔法效果 / 科技 / 可破坏物 / 装饰物）统一以 `objects/*.json` 存储，兼容旧版 `table/*.ini` 自动无损迁移。
+- **1.27a 二进制 `war3map.w3i` 直读直写**：完全脱钩 `w3i.ini`，修改地图名、版本号、玩家/队伍实时写入二进制。
+- **Python/配表感知未引用物编清理**：发布模式（`--mode release --prune-objects`）自动扫描 `src/`、`tables/`、`war3map.j` 与地形 `doo` 并做引用传递闭包，安全剔除僵尸自定义物编。
+- **100% 兼容 YDWE / KKWE**：开发模式自动保留 `(listfile)` 与 `war3map.imp`，支持一键打开 YDWE 编辑。
 
-### 方式 2：命令行 CLI 模式（支持自动化与 VSCode 终端）
-传入任意子命令即自动切换为 CLI 模式（支持 `War3PyStudio.exe <命令>`、`启动作图工具箱.bat <命令>` 或 `python main.py <命令>`）：
+### 2. 三大可视化工作台（PySide6 + OpenGL）
+- **项目工作台**：
+  - 一键单人启动测试（`F5`）与本机多人联机测试（`Shift+F5`，2~12 人）。
+  - **一键打包发布并自动验货**：解析表格 → 打包 `scripts.dll`（PakCrate 字节码纯内存挂载）→ 打包 `src_assets.zip`（ImGui 皮肤与光标）→ 高压缩精简 `.w3x` → 自动滚动版本号 → 自动拉起 KKWE 进魔兽验收。
+  - **🗺 地图属性 4 分页弹窗**：可视化编辑地图名称/版本号、载入画面、迷雾与气候环境、12 玩家槽位与队伍结盟。
+  - 实时流式执行日志 + 独立游戏内 Python 实时调试终端（支持模块热重载与配表热更新）。
+- **物编编辑器**：
+  - 覆盖 7 大物编分类，内置 1.27a 原版基表与 360 种技能 `DataA~DataI` 官方中文字段词典。
+  - 支持全局秒搜（`Ctrl+P`）、批量表格编辑、SLK 安全 4 字符 ID 自动生成与防冲突校验、自定义文件夹分组、撤销/重做。
+- **GPU 3D 地形与单位编辑器**：
+  - 真实加载魔兽 MPQ 地表/悬崖 BLP1 纹理、MDX 单位/装饰物模型、45 帧动态水波与边界黑幕渐变。
+  - 支持地表、悬崖、高度起伏、水面、坡道、**32×32 原生 WPM 通行路径画笔**（全图 NumPy 向量化渲染 + 防穿模）、区域、单位与装饰物群组镜像/旋转变换。
 
+### 3. 颜值与在线自动更新
+- 内置 5 套深浅主题（午夜深邃 / 星光紫韵 / 晴空冰蓝 / 樱花初雪 / 抹茶清风），全局 `QPalette` 隔离系统配色，内嵌 3 张高清壁纸与半透明毛玻璃卡片。
+- 内置在线自动更新（Git + SHA-256 完整性校验 + 独立后台热替换重启），**自动同步主程序、`tools/w3pack/` 与 `tools/templates/`，绝不触碰 `saver/` 用户配置**。
+
+---
+
+## 🚀 快速开始
+
+### 方式一：直接使用完整绿色便携版（推荐）
+1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载最新 `War3PyStudio_vX.X.XXX_Portable.zip`。
+2. 解压到本地目录（推荐纯英文路径如 `D:\War3PyStudio\`），内置 **YDWE (MemoryHack)、`w3pack`、PakCrate、项目模板与 32 位 Python 3.14.3**。
+3. 双击 **`PY作图小助手.exe`** 启动，按需点击「✨ 新建项目」或「📂 选择目录」。
+4. 首次打开若未自动识别魔兽 1.27a 目录，在「系统设置」中指定一次即可。
+
+### 方式二：源码运行与二次开发
 ```powershell
-# 环境、工具链、32位 Python 位数与路径一致性体检
-python main.py check
+cd d:\魔兽Python作图\tools\war3py_studio
+python main.py                    # 启动桌面 GUI
+python main.py --help             # 查看 CLI 子命令
+python -m unittest discover -s tests -v   # 运行全量自动化回归测试
+```
 
-# 扫描 trigger/ 中的 .gg_* 预放置变量（若已解包 Lni 则自动比对缺失项）
-python main.py gg-check
-
-# 预览路径同步（不修改任何文件）
-python main.py sync --dry-run
-
-# 执行路径同步（更新 pyvenv.cfg、debug.py 动态路径与 war3map.py 开关）
-python main.py sync
-
-# 打开 YDWE 路径配置 / 打开当前地图
-python main.py config
-python main.py edit
-
-# 地图格式转换（w3x2lni）
-python main.py lni
-python main.py obj
-python main.py slk
-
-# 智能启动测试（Lni 有更新时自动先编译 Obj 再启动魔兽）
-python main.py run
-
-# PakCrate 完整性校验 / 打包虚拟环境为 resources.dll / 一键发布流水线
-python main.py verify-pack
-python main.py pack
-python main.py release
-
-# 在空目录初始化标准新项目骨架
-python main.py init-project D:\war3_py\my_new_map --name my_new_map
+### 打包发布新版绿色便携包
+```powershell
+python build_exe.py
+powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 ```
 
 ---
 
-## 二、核心功能一览
+## 📁 标准项目目录结构
 
-1. **统一配置中心（`war3py.toml`）**：集中管理项目目录、工具目录、地图名称、32 位 Python 路径及 `debugpy` / `test.py` / 启动前自动编译开关。
-2. **环境与 PE 位数体检**：检测中文/空格路径、三大工具链完整性、读取 `python.exe` PE 头精准识别 32/64 位架构、检查 `debug.py` 与 `war3map.py` 路径一致性。
-3. **`.gg_*` 预放置变量检查**：自动扫描 `trigger/` 下所有 `.gg_*` 引用并与 Lni 地图定义比对，提前发现运行时可能为 `None` 的单位/区域。
-4. **一键路径同步（支持预览）**：将 `debug.py` 改为基于 `__file__` 动态定位 `.venv-3.14.3`，并同步 `pyvenv.cfg` 与 `war3map.py` 的 `module_dir` 及调试开关。
-5. **一键发布流水线**：自动打包 32 位虚拟环境为 `resources.dll`，并在临时 Lni 副本中关闭 `import debug` / `import test` 后编译 SLK 发布图，最终汇总到 `release/<地图名>_<时间戳>/`（不污染你的开发目录）。
-6. **高 DPI 深色桌面界面**：耗时任务均在后台线程运行，底部带彩色流式实时日志区。
+```text
+MyWar3Map/
+├── project.toml          # 地图元数据（名称/版本号/玩家/队伍/环境）
+├── design/               # 策划区（系统设计、数值文档）
+├── tables/               # 表格区（.xlsx / .csv 数值配表）
+├── assets/               # 美术区（按魔兽导入路径摆放的模型/贴图/音效）
+├── src/                  # 代码区（6 层纯 Python 引擎 + 业务逻辑 + assets/ui_skin）
+├── dist/
+│   └── maps/
+│       ├── MyWar3Map.w3x # 开发版地图
+│       └── MyWar3Map/    # w3pack JSON 地图工程（map/ + objects/*.json + resource/）
+├── release/              # 每次「打包发布地图」生成的带版本号发布产物
+└── .w3pack_cache/        # BLAKE3 已压缩分块增量缓存（可随时安全清理）
+```
 
 ---
 
-## 三、重新打包独立 `.exe`
+## ⌨️ 常用快捷键（可在系统设置中自定义）
 
-在 `tools\war3py_studio\` 目录下双击或运行：
-
-```powershell
-.\build_exe.bat
-```
-
-打包产物将输出到 `tools\war3py_studio\dist\War3PyStudio.exe`。
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `F5` | 单人启动测试（KKWE） |
+| `Shift+F5` | 本机多人联机测试（2~12 人） |
+| `Ctrl+S` | 保存当前物编页或地形页改动 |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做 |
+| `Ctrl+P` | 物编跨 7 大分类全局秒搜 |
+| `Ctrl+L` | 清空工作台执行日志 |
+| `Ctrl+,` | 打开系统设置 |
+| `Delete` | 删除地形画布中选中的单位/装饰物 |

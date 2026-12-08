@@ -192,7 +192,6 @@ class QtWorkbenchPage(QWidget):
         more_menu.addAction("🧭 同步项目路径", self._on_sync_paths)
         more_menu.addSeparator()
         more_menu.addAction("🧪 环境体检", self._on_env_check)
-        more_menu.addAction("🔎 触发器 GG 校验", self._on_gg_check)
         more_menu.addSeparator()
         more_menu.addAction("⚙ YDWE 配置", self._on_ydwe_config)
         self.btn_more_tools.setMenu(more_menu)
@@ -527,23 +526,6 @@ class QtWorkbenchPage(QWidget):
                 self.log(it.level, msg)
 
         self._run_bg("环境体检", _task)
-
-    def _on_gg_check(self) -> None:
-        cfg = self.get_cfg()
-
-        def _task() -> None:
-            rep = checker.run_gg_check(cfg)
-            if not rep.lni_available:
-                self.log("WARN", "当前地图尚未解包，无法校验 war3map.j 中的触发器变量。")
-                return
-            self.log(
-                "OK" if not rep.missing_vars else "WARN",
-                f"GG 校验：代码引用 {len(rep.referenced_vars)} 个，地图已定义 {len(rep.defined_vars)} 个，缺失 {len(rep.missing_vars)} 个。",
-            )
-            for m in sorted(rep.missing_vars)[:30]:
-                self.log("WARN", f"  缺失触发器变量: {m}")
-
-        self._run_bg("触发器 GG 校验", _task)
 
     def _on_open_vscode(self) -> None:
         runner.open_in_vscode(self.get_cfg().project_path, on_log=self.log)

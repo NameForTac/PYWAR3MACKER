@@ -1,4 +1,4 @@
-"""环境体检与 .gg_* 预放置变量检查。"""
+"""开发环境体检检查。"""
 
 from __future__ import annotations
 
@@ -234,44 +234,3 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
                 )
 
     return items
-
-
-@dataclass
-class GgCheckReport:
-    referenced_vars: List[str]
-    defined_vars: List[str]
-    missing_vars: List[str]
-    lni_available: bool
-
-
-def run_gg_check(cfg: StudioConfig) -> GgCheckReport:
-    """扫描 trigger/ 中所有 .gg_* 变量并与 Lni 地图定义比对。"""
-    pattern = re.compile(r"\.(gg_[a-zA-Z0-9_]+)")
-    referenced: Set[str] = set()
-    trigger_dir = (cfg.project_path / "src" / "trigger") if (cfg.project_path / "src" / "trigger").is_dir() else (cfg.project_path / "trigger")
-    if trigger_dir.is_dir():
-        for py_file in trigger_dir.rglob("*.py"):
-            if "__pycache__" in py_file.parts:
-                continue
-            text = py_file.read_text(encoding="utf-8", errors="ignore")
-            referenced.update(pattern.findall(text))
-
-    defined: Set[str] = set()
-    lni_available = cfg.map_lni_dir.is_dir()
-    if lni_available:
-        def_pattern = re.compile(r"\b(gg_[a-zA-Z0-9_]+)\b")
-        for sub in [cfg.map_lni_dir / "map", cfg.map_lni_dir / "trigger"]:
-            if not sub.is_dir():
-                continue
-            for f in sub.rglob("*"):
-                if f.is_file() and f.suffix.lower() in {".j", ".txt", ".lml", ".ini"}:
-                    text = f.read_text(encoding="utf-8", errors="ignore")
-                    defined.update(def_pattern.findall(text))
-
-    missing = sorted(referenced - defined) if lni_available else []
-    return GgCheckReport(
-        referenced_vars=sorted(referenced),
-        defined_vars=sorted(defined & referenced),
-        missing_vars=missing,
-        lni_available=lni_available,
-    )

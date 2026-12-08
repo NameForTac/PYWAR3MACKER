@@ -1,67 +1,72 @@
-============================================================
-  PY作图小助手 v1.2.000 — 命令行 (CLI) 使用说明
-============================================================
+================================================================================
+  PY作图小助手 (War3Py Studio) v1.5 CLI 命令行使用说明
+================================================================================
 
-一、说明
-  PY作图小助手.exe 为无黑框图形界面程序（双击直接启动桌面界面）。
-  在命令行/批处理/VSCode 终端中传子命令调用同样可执行全部自动化功能；
-  如需在控制台实时查看文本输出，推荐使用源码/脚本入口：
-    python tools\war3py_studio\main.py <子命令> [参数]
-  或在工作区根目录运行：
-    .\启动作图工具箱.bat <子命令> [参数]
+无参数运行 PY作图小助手.exe（或 python main.py）会启动桌面 GUI；
+带上任意子命令即可走无界面 CLI 模式，方便接入 VS Code Tasks、批处理或 CI 脚本。
 
-二、全局可选参数（写在子命令之前）
-  --project <目录>    临时指定地图项目目录（不传则使用上次保存的开发区）
-  --map <地图名>      临时指定地图名（不含 .w3x 后缀）
-  --tools <目录>      临时指定 tools 工具链目录
-  -V, --version       查看版本号
-  -h, --help          查看帮助
+【通用全局参数】
+  -V, --version          显示当前版本号
+  --project <目录>       临时指定地图项目根目录
+  --tools <目录>         临时指定 tools 工具链目录
+  --map <地图名>         临时指定当前操作的地图名（不含 .w3x）
 
-三、常用子命令速查
-  1. 新建空白项目（含四分区 + 纯代码空白图 + 32位 .venv + debugpy）
-     init-project <目标空目录> --name <地图名> [--template-w3x <底图.w3x>]
-     示例：init-project D:\MyMap --name MyMap
+【常用子命令】
+1. 环境与路径维护
+   PY作图小助手.exe check
+       执行工具链（w3pack / YDWE / KKWE / PakCrate / Python32）、魔兽目录与项目路径体检。
 
-  2. 环境与工具链体检
-     check
+   PY作图小助手.exe sync [--dry-run]
+       同步 .venv-3.14.3/pyvenv.cfg、debug.py 与 war3map.py 中的项目路径。
 
-  3. 路径与开关同步（pyvenv.cfg / debug.py / war3map.py）
-     sync [--dry-run]
+2. 地图解包与增量打包（底层自动调用高速 Rust 内核 w3pack）
+   PY作图小助手.exe lni
+       将 dist/maps/<图名>.w3x 解包为 JSON 工程目录（map/ + objects/*.json + resource/）。
 
-  4. 解析配表（tables/*.xlsx, *.csv -> src/data/*.json，自动维护 SHA-256 指纹）
-     parse-tables
+   PY作图小助手.exe obj
+       使用 w3pack 开发模式（含 BLAKE3 增量缓存）快速打包为 1.27a .w3x（兼容 YDWE/KKWE）。
 
-  5. 同步美术资源（assets/ -> dist/maps/<地图名>/resource/ + imp.ini）
-     sync-assets
+   PY作图小助手.exe slk
+       使用 w3pack 发布模式高压缩精简打包为 <图名>_slk.w3x。
 
-  6. 修改地图真实信息并同步到 w3i.ini / war3map.j
-     set-map-info --real-name "<真实地图名>" [--author "<作者>"] [--players "1-4"] [--desc "<描述>"]
+3. 启动测试与编辑器
+   PY作图小助手.exe run [-p 1..12]
+       自动同步开关并在工程有更新时增量打包，随后调用 KKWE 启动魔兽测试。
+       -p 1（默认）为单人测试；-p 2~12 为本机多人联机测试。
 
-  7. 用内置 YDWE 打开编辑器
-     edit [--empty]
+   PY作图小助手.exe edit [--empty]
+       自动将最新物编/地形增量打包后用内置 YDWE 打开当前地图（--empty 打开空编辑器）。
 
-  8. 智能启动测试（增量解析配表 -> 自动编 Obj -> 补齐多人插件 -> KKWE 启动魔兽）
-     run
+   PY作图小助手.exe config
+       打开内置 YDWEConfig 配置器。
 
-  9. 强制结束卡死的魔兽进程树
-     kill-war3
+   PY作图小助手.exe kill-war3
+       强制结束残留或卡死的魔兽争霸3进程。
 
-  10. 地图格式转换（w3x2lni）
-     lni | obj | slk
+4. 配表、资源、地图属性与一键发布
+   PY作图小助手.exe parse-tables
+       解析项目 tables/ 下的 .xlsx / .csv 到 src/data/。
 
-  11. 打包虚拟环境依赖（PakCrate -> resources.dll）
-     pack
-     verify-pack
+   PY作图小助手.exe sync-assets
+       将 assets/ 美术资源同步到地图工程 resource/ 目录。
 
-  12. 一键正式发布（滚动版本号 -> 解析表 -> 同步美术 -> 业务代码与 DLL 进地图内部 -> 关控制台编译 SLK）
-     release
+   PY作图小助手.exe set-map-info --real-name "地图名" [--author "作者"] [--players "1-4"] [--desc "简介"]
+       更新 project.toml 并同步写入二进制 map/war3map.w3i 与 map/war3map.j。
 
-  13. 扫描 trigger/ 中的 .gg_* 预放置变量
-     gg-check
+   PY作图小助手.exe release
+       执行完整发布流水线（解析配表 -> PakCrate 双 DLL -> src_assets.zip -> w3pack 高压缩精简与未引用物编清理 -> 自动滚动版本号）。
 
-四、完整示例
-  # 跨项目一键发布（自动滚动版本号如 v1.0.000 -> v1.0.001）
-  .\启动作图工具箱.bat --project D:\PY项目0001 --map PY项目0001 release
+   PY作图小助手.exe pack
+       使用 PakCrate 单独打包 .venv-3.14.3 为 dist/resources.dll。
 
-  # 仅解析当前项目配表
-  .\启动作图工具箱.bat --project D:\PY项目0001 parse-tables
+   PY作图小助手.exe verify-pack
+       校验 PakCrate 分发包完整性。
+
+5. 新建项目
+   PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>]
+       创建全新的 6 层纯 Python 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
+
+【底层 w3pack.exe 独立 CLI 用法】
+   tools\w3pack\w3pack.exe unpack  <输入.w3x> <输出工程目录>
+   tools\w3pack\w3pack.exe pack    <工程目录> <输出.w3x> [--mode dev|release] [--cache <缓存目录>] [--prune-objects --scan-dir <源码目录>]
+   tools\w3pack\w3pack.exe inspect <输入.w3x>
