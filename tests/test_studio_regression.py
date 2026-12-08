@@ -402,6 +402,77 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
                 else:
                     self.assertLess(lum, 130, f"Light theme {key} {lv} too bright on white: {cols[lv]}")
 
+    def test_release_tier1_ast_strip_and_mpq_encryption(self) -> None:
+        import struct
+        import subprocess
+        from war3py_studio.runner import _strip_python_source_for_release
+        from war3py_studio.w3i_binary import create_blank_w3i, save_w3i
+
+        # 1. 验证 AST 注释/docstring 剥离与运行时零副作用
+        sample_src = '''"""模块级内部注释，不应出现在发布包中"""
+# 顶部普通注释
+MAGIC_TEXT = "保留的业务字符串"
+
+class EmptyDocClass:
+    """仅含 docstring 的空类"""
+
+class HeroCalc:
+    """英雄数值公式说明"""
+    def calc(self, base: int) -> int:
+        """内部伤害公式注释"""
+        # 行内注释
+        assert base >= 0
+        return base * 2 + 10
+
+    async def empty_async(self):
+        """仅含 docstring 的异步函数"""
+'''
+        stripped = _strip_python_source_for_release(sample_src)
+        self.assertNotIn("模块级内部注释", stripped)
+        self.assertNotIn("顶部普通注释", stripped)
+        self.assertNotIn("英雄数值公式说明", stripped)
+        self.assertNotIn("内部伤害公式注释", stripped)
+        self.assertNotIn("行内注释", stripped)
+        self.assertIn("保留的业务字符串", stripped)
+        self.assertIn("assert base >= 0", stripped)
+
+        ns: dict = {}
+        exec(compile(stripped, "<release_test>", "exec"), ns)
+        self.assertEqual(ns["MAGIC_TEXT"], "保留的业务字符串")
+        self.assertEqual(ns["HeroCalc"]().calc(15), 40)
+        self.assertIsNotNone(ns["EmptyDocClass"]())
+
+        # 2. 验证 w3pack --mode release 写入 MPQ_FILE_ENCRYPTED|MPQ_FILE_FIX_KEY 且可正确往返
+        w3pack_exe = STUDIO_ROOT.parent / "w3pack" / "w3pack.exe"
+        if not w3pack_exe.is_file():
+            self.skipTest("w3pack.exe not available")
+
+        with tempfile.TemporaryDirectory(prefix="w3enc_test_") as td:
+            root = Path(td)
+            mdir = root / "map_src"
+            save_w3i(mdir / "map" / "war3map.w3i", create_blank_w3i("加密测试图", 64, 64))
+            (mdir / "map" / "war3map.j").write_text("function main takes nothing returns nothing\nendfunction\n", encoding="utf-8")
+
+            out_rel = root / "rel.w3x"
+            subprocess.run(
+                [str(w3pack_exe), "pack", str(mdir), str(out_rel), "--mode", "release"],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            raw = out_rel.read_bytes()
+            # 确认发布包不含明文 war3map.j 内容（已压缩并加密）
+            self.assertNotIn(b"function main takes nothing", raw)
+            # 确认 MPQ 头存在
+            mpq_off = raw.find(b"MPQ\x1a")
+            self.assertGreaterEqual(mpq_off, 512)
+            # 确认 w3pack unpack 可以正确解密并还原 war3map.j
+            verify = root / "verify"
+            subprocess.run([str(w3pack_exe), "unpack", str(out_rel), str(verify)], check=True, stdout=subprocess.DEVNULL)
+            self.assertEqual(
+                (verify / "map" / "war3map.j").read_text(encoding="utf-8"),
+                "function main takes nothing returns nothing\nendfunction\n",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1012,19 +1012,76 @@ def _has_runtime_third_party_packages(venv_dir: Path) -> bool:
     return False
 
 
+def _strip_python_source_for_release(src_text: str) -> str:
+    """发布期安全脱敏：通过 AST 仅剥离所有注释与模块/类/函数 docstring，不改任何运行时语义。"""
+    import ast
+
+    try:
+        tree = ast.parse(src_text)
+    except SyntaxError:
+        return src_text
+
+    class _DocstringStripper(ast.NodeTransformer):
+        def _strip_body(self, body: list) -> list:
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                body = body[1:]
+            if not body:
+                return [ast.Pass()]
+            return body
+
+        def visit_Module(self, node: ast.Module) -> ast.Module:
+            self.generic_visit(node)
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                node.body = node.body[1:]
+            return node
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+            self.generic_visit(node)
+            node.body = self._strip_body(node.body)
+            return node
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
+            self.generic_visit(node)
+            node.body = self._strip_body(node.body)
+            return node
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> ast.ClassDef:
+            self.generic_visit(node)
+            node.body = self._strip_body(node.body)
+            return node
+
+    try:
+        cleaned = _DocstringStripper().visit(tree)
+        ast.fix_missing_locations(cleaned)
+        return ast.unparse(cleaned) + "\n"
+    except Exception:
+        return src_text
+
+
 def _stage_release_scripts(
     project_path: Path,
     src_root: Path,
     staging_dir: Path,
     on_log: LogCallback = _default_log,
 ) -> int:
-    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件）。"""
+    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件，并自动剥离注释/docstring）。"""
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     is_legacy_root = src_root.resolve() == project_path.resolve()
     count = 0
+    stripped_py = 0
     for fp in sorted(src_root.rglob("*")):
         if not fp.is_file():
             continue
@@ -1046,11 +1103,23 @@ def _stage_release_scripts(
                 continue
         dst = staging_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(fp, dst)
+        suf = fp.suffix.lower()
+        if suf == ".py":
+            raw_py = fp.read_text(encoding="utf-8", errors="replace")
+            dst.write_text(_strip_python_source_for_release(raw_py), encoding="utf-8")
+            stripped_py += 1
+        elif suf == ".json":
+            try:
+                obj = json.loads(fp.read_text(encoding="utf-8"))
+                dst.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            except Exception:
+                shutil.copy2(fp, dst)
+        else:
+            shutil.copy2(fp, dst)
         count += 1
 
     layout_label = "传统根目录兼容模式" if is_legacy_root else "标准 src/ 分层模式"
-    on_log("OK", f"已整理发布代码区（{layout_label}，排除开发/调试文件）: 共 {count} 个文件")
+    on_log("OK", f"已整理发布代码区（{layout_label}，AST 脱敏 {stripped_py} 个 .py 剥离注释与文档串）: 共 {count} 个文件")
     return count
 
 

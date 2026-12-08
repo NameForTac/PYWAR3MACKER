@@ -45,10 +45,10 @@
 【四、一键打包发布与自动验货】
 点击「📦 打包发布地图」会自动完成整套正式发布流程：
 1. 自动解析 tables/ 配表并写入 src/data/version.py；
-2. 用 PakCrate 将框架/业务/配表编为 .pyc 打入 scripts.dll（若有第三方运行库则分离为 resources.dll）；
+2. 发布期自动执行 Python AST 零副作用脱敏（剥离注释与 docstring、压缩 JSON，不改动本地源码），再用 PakCrate 将框架/业务/配表编为 .pyc 打入 scripts.dll（若有第三方运行库则分离为 resources.dll）；
 3. 自动同步美术资源，并将 src/assets/（如 ImGui 皮肤图集与自定义光标）打包为 src_assets.zip 随图携带；
 4. 写入发布版无本机路径、自动隐藏控制台的 war3map.py；
-5. 调用 w3pack release 模式进行最高级别 zlib 压缩、剔除编辑器冗余文件、执行 Python/配表感知的安全未引用物编清理；
+5. 调用 w3pack release 模式开启 1.27a 标准 MPQ 文件级加密（ENCRYPTED|FIX_KEY）、最高级别 zlib 压缩、剔除 (listfile)/编辑器冗余文件、执行 Python/配表感知的安全未引用物编清理；
 6. 成功后自动递增版本号写回 project.toml，产物输出到 release\<图名>_v<版本>_<时间>\；
 7. 自动将发布版 .w3x 复制到魔兽 Maps\PyTest\TestMap.w3x 并拉起 KKWE 进魔兽验货！
 

@@ -13,6 +13,9 @@
 - **现代 JSON 物编格式**：7 大物编（单位 / 物品 / 技能 / 魔法效果 / 科技 / 可破坏物 / 装饰物）统一以 `objects/*.json` 存储，兼容旧版 `table/*.ini` 自动无损迁移。
 - **1.27a 二进制 `war3map.w3i` 直读直写**：完全脱钩 `w3i.ini`，修改地图名、版本号、玩家/队伍实时写入二进制。
 - **Python/配表感知未引用物编清理**：发布模式（`--mode release --prune-objects`）自动扫描 `src/`、`tables/`、`war3map.j` 与地形 `doo` 并做引用传递闭包，安全剔除僵尸自定义物编。
+- **发布期一级防逆向保护（零运行时副作用）**：
+  - `w3pack --mode release` 自动启用 1.27a 原生标准 MPQ 文件级加密（`MPQ_FILE_ENCRYPTED | MPQ_FILE_FIX_KEY`），并剔除 `(listfile)`、`(attributes)` 及 `.wtg/.wct/.imp` 编辑器元数据，阻断常规解包工具直接拆图且 100% 兼容魔兽 1.27a 引擎。
+  - 发布打包 staging 阶段自动执行 Python AST 零副作用脱敏（剥离全部 `#` 注释与模块/类/函数 docstring，保留运行语义）并压缩 `src/` 下的配置 `.json`，不改动本地开发源码。
 - **100% 兼容 YDWE / KKWE**：开发模式自动保留 `(listfile)` 与 `war3map.imp`，支持一键打开 YDWE 编辑。
 
 ### 2. 三大可视化工作台（PySide6 + OpenGL）

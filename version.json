@@ -1,6 +1,6 @@
 {
-    "app": "PY作图小助手",
-    "version": "1.5.003",
-    "exe_sha256": "7953046b37ccadb493bea4ad89a95c9fab1bee54905352f1ae03876cb6fbdca1",
-    "changelog": "PY作图小助手 v1.5.003：32×32 WPM 通行网格与微格线重构为全图 NumPy 向量化缓存 + glDrawArrays 渲染，彻底修复拉远截断、网格线跟随镜头滑动及山坡穿模问题，并精简右侧清空按钮防止文字截断。"
+    "app":  "PY作图小助手",
+    "version":  "1.5.004",
+    "exe_sha256":  "28281a4602560187614bd21277ab7d8b1a27ab6d2901bdf532399057fcb221a0",
+    "changelog":  "PY作图小助手 v1.5.004：新增发布期一级防逆向保护（零运行时副作用）——w3pack 发布模式开启 1.27a 标准 MPQ 文件级加密（ENCRYPTED|FIX_KEY）并剔除 (listfile)/编辑器冗余文件；发布期自动执行 Python AST 注释/docstring 剥离与 JSON 紧凑压缩；同步精简旧版 gg-check 并重写 README 与使用说明。"
 }
