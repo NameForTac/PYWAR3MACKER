@@ -52,6 +52,20 @@
 6. 成功后自动递增版本号写回 project.toml，产物输出到 release\<图名>_v<版本>_<时间>\；
 7. 自动将发布版 .w3x 复制到魔兽 Maps\PyTest\TestMap.w3x 并拉起 KKWE 进魔兽验货！
 
+【四·附、项目私有混淆插件用法（千图千面）】
+1. 在项目根目录放置本地私密脚本 obfuscate_plugin.py（仅在发布临时目录执行，绝不改动本地源码，也绝不会被打进 scripts.dll 或 .w3x）。
+2. 按需实现以下任意可选钩子函数（ctx 含 project_dir / map_name / version / seed / log）：
+   - transform_python(rel_path, source, ctx) -> str   （内置 compile() 语法校验，异常自动回退）
+   - transform_json(rel_path, text, ctx) -> str
+   - transform_jass(jass_text, ctx) -> str
+   - on_post_stage(stage_dir, ctx) -> None            （scripts.dll 打包前，可注入本图专属解码器）
+   - on_pre_pack_map(temp_map_dir, ctx) -> None       （w3pack 打包 .w3x 前）
+3. 如需自定义路径/固定种子/临时关闭，可在 project.toml 中配置：
+   [release.obfuscation]
+   enabled = true
+   plugin = "obfuscate_plugin.py"
+   seed = "auto"
+
 【五、在线自动更新】
 - 在「系统设置 → 检查更新」中可一键拉取最新正式版，内置 SHA-256 校验与后台热替换重启。
 - 更新时自动同步主程序 PY作图小助手.exe、tools\w3pack\ 与 tools\templates\，绝不覆盖 saver\ 目录。

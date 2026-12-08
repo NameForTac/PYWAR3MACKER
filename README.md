@@ -93,3 +93,44 @@ MyWar3Map/
 | `Ctrl+L` | 清空工作台执行日志 |
 | `Ctrl+,` | 打开系统设置 |
 | `Delete` | 删除地形画布中选中的单位/装饰物 |
+
+---
+
+## 🔒 项目私有混淆插件示例（千图千面）
+
+在地图项目根目录放置本地私密脚本 **`obfuscate_plugin.py`**（不会被打进 `.w3x` 或 `scripts.dll`，也不会改动本地源码），即可在「打包发布地图」时按需挂载自定义混淆钩子：
+
+```python
+# <项目根目录>/obfuscate_plugin.py（全部钩子均为可选）
+from pathlib import Path
+
+def transform_python(rel_path: str, source: str, ctx: dict) -> str:
+    """变换发布临时目录中的 .py 源码；内置 compile() 校验，语法异常自动回退。"""
+    seed = ctx["seed"]  # 每次发布随机生成，或在 project.toml 中固定
+    return source
+
+def transform_json(rel_path: str, text: str, ctx: dict) -> str:
+    """变换发布临时目录中的 .json 文本。"""
+    return text
+
+def transform_jass(jass_text: str, ctx: dict) -> str:
+    """变换发布版 war3map.j。"""
+    return jass_text
+
+def on_post_stage(stage_dir: Path, ctx: dict) -> None:
+    """全部代码整理完毕、打包 scripts.dll 前触发（可注入本图专属解码模块）。"""
+    pass
+
+def on_pre_pack_map(temp_map_dir: Path, ctx: dict) -> None:
+    """w3pack 打包 .w3x 前触发（可处理临时地图目录中的任意文件）。"""
+    pass
+```
+
+如需自定义插件路径、固定随机种子或临时开关，可在 `project.toml` 中添加（可选）：
+
+```toml
+[release.obfuscation]
+enabled = true
+plugin = "obfuscate_plugin.py"   # 支持相对项目路径或本机绝对路径
+seed = "auto"                    # auto = 每次发布自动随机；也可填自定义随机串
+```
