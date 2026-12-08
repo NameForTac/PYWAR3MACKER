@@ -92,7 +92,7 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
     tool_checks = [
         ("内置 YDWE 编辑器", cfg.ydwe_exe),
         ("内置 YDWE 配置器", cfg.ydwe_config_exe),
-        ("w3x2lni 转码器", cfg.w2l_exe),
+        ("w3pack 高速打包内核", cfg.w3pack_exe),
         ("PakCrate Runner", cfg.pakcrate_exe),
         ("PakCrate 打包依赖 DLL", cfg.pakcrate_deps_dll),
     ]

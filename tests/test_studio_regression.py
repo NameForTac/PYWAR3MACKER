@@ -147,5 +147,220 @@ class TestQtToolbarNoOverlap(unittest.TestCase):
         page.close()
 
 
+class TestW3PackAndJsonObjects(unittest.TestCase):
+    def test_json_object_store_and_prebuilt_127a(self) -> None:
+        from war3py_studio.object_editor.store import (
+            ObjectEntry,
+            load_base_templates,
+            load_map_objects,
+            migrate_lni_table_to_json,
+            save_map_objects,
+            unquote_lni_value,
+        )
+
+        tools_dir = STUDIO_ROOT.parent
+        units_base = load_base_templates(tools_dir, "unit")
+        self.assertIn("Hpal", units_base)
+        self.assertIn("hfoo", units_base)
+
+        with tempfile.TemporaryDirectory(prefix="w3json_中文_") as td:
+            mdir = Path(td)
+            entry = ObjectEntry(
+                obj_id="H001",
+                fields={
+                    "_parent": '"Hpal"',
+                    "Name": '"测试圣骑士"',
+                    "HP": "1500",
+                    "spd": "320",
+                },
+            )
+            saved = save_map_objects(mdir, "unit", [entry])
+            self.assertEqual(saved.name, "unit.json")
+            loaded = load_map_objects(mdir, "unit")
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0].obj_id, "H001")
+            self.assertEqual(loaded[0].parent_id, "Hpal")
+            self.assertEqual(unquote_lni_value(loaded[0].fields["Name"]), "测试圣骑士")
+            self.assertEqual(unquote_lni_value(loaded[0].fields["HP"]), "1500")
+
+            # 旧 table/item.ini 自动迁移为 objects/item.json
+            tbl = mdir / "table"
+            tbl.mkdir()
+            (tbl / "item.ini").write_text('[I001]\n_parent = "ratf"\nName = "迁移测试物品"\ngoldcost = 250\n', encoding="utf-8")
+            self.assertEqual(migrate_lni_table_to_json(mdir), 1)
+            items = load_map_objects(mdir, "item")
+            self.assertEqual(len(items), 1)
+            self.assertEqual(unquote_lni_value(items[0].fields["Name"]), "迁移测试物品")
+
+    def test_w3pack_end_to_end_chinese_path_and_object_edit(self) -> None:
+        import shutil
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.object_editor.store import (
+            ObjectEntry,
+            load_map_objects,
+            save_map_objects,
+            unquote_lni_value,
+        )
+        from war3py_studio.runner import convert_map
+
+        tools_dir = STUDIO_ROOT.parent
+        sample_w3x = tools_dir.parent / "Python作图6.26" / "dist" / "maps" / "pyprawn.w3x"
+        if not ((tools_dir / "w3pack" / "w3pack.exe").is_file() and sample_w3x.is_file()):
+            self.skipTest("w3pack.exe or sample pyprawn.w3x not available")
+
+        with tempfile.TemporaryDirectory(prefix="w3pack_e2e_中文路径_") as td:
+            proj = Path(td)
+            maps_dir = proj / "dist" / "maps"
+            maps_dir.mkdir(parents=True)
+            shutil.copy2(sample_w3x, maps_dir / "testmap.w3x")
+
+            cfg = StudioConfig(
+                project_dir=str(proj),
+                tools_dir=str(tools_dir),
+                map_name="testmap",
+            )
+            logs: list[str] = []
+            on_log = lambda lvl, msg: logs.append(f"[{lvl}] {msg}")
+
+            # 1. 解包为 JSON 工程
+            self.assertEqual(convert_map(cfg, "lni", on_log=on_log), 0)
+            self.assertTrue((cfg.map_lni_dir / "objects" / "unit.json").is_file())
+
+            # 2. 在 JSON 物编中新增一个自定义英雄并增量打包
+            units = load_map_objects(cfg.map_lni_dir, "unit")
+            units.append(
+                ObjectEntry(
+                    obj_id="H9Z9",
+                    fields={"_parent": '"Hpal"', "name": '"W3Pack校验英雄"', "hp": "2026"},
+                )
+            )
+            save_map_objects(cfg.map_lni_dir, "unit", units)
+            self.assertEqual(convert_map(cfg, "obj", on_log=on_log), 0)
+            self.assertEqual(convert_map(cfg, "release", on_log=on_log), 0)
+            self.assertTrue(cfg.map_slk_path.is_file())
+
+            # 3. 再次解包验证新增英雄完整保留在二进制 .w3u 中
+            verify_dir = proj / "verify_unpack"
+            import subprocess
+            subprocess.run(
+                [str(cfg.w3pack_exe), "unpack", str(cfg.map_w3x_path), str(verify_dir)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            reloaded = {e.obj_id: e for e in load_map_objects(verify_dir, "unit")}
+            self.assertIn("H9Z9", reloaded)
+            self.assertEqual(unquote_lni_value(reloaded["H9Z9"].fields["name"]), "W3Pack校验英雄")
+            self.assertEqual(unquote_lni_value(reloaded["H9Z9"].fields["hp"]), "2026")
+
+    def test_w3i_binary_and_westrings_127a(self) -> None:
+        from war3py_studio.object_editor.store import get_field_chinese_label
+        from war3py_studio.project_meta import PlayerSlot, ProjectMeta, TeamSlot, apply_meta_to_lni
+        from war3py_studio.w3i_binary import create_blank_w3i, dump_w3i_bytes, load_w3i, parse_w3i_bytes, save_w3i
+
+        tools_dir = STUDIO_ROOT.parent
+        # 1. 验证 westrings_127a.json 词典（常规字段 + 技能专属 DataA）
+        self.assertTrue(bool(get_field_chinese_label(tools_dir, "unit", "hp")))
+        self.assertTrue(bool(get_field_chinese_label(tools_dir, "ability", "dataa", parent_id="AHbz")))
+
+        # 2. 验证 war3map.w3i v25 二进制创建、往返与 apply_meta_to_lni 直写
+        with tempfile.TemporaryDirectory(prefix="w3i_中文测试_") as td:
+            mdir = Path(td)
+            w3i_path = mdir / "map" / "war3map.w3i"
+            blank = create_blank_w3i("空白测试图", 64, 64)
+            raw1 = dump_w3i_bytes(blank)
+            self.assertEqual(raw1, dump_w3i_bytes(parse_w3i_bytes(raw1)))
+            save_w3i(w3i_path, blank)
+
+            meta = ProjectMeta(
+                real_name="神话守城",
+                version="2.1.003",
+                author="测试作者",
+                players="1-6",
+                description="二进制 w3i 直写测试",
+                custom_forces=True,
+                player_slots=[
+                    PlayerSlot(slot=0, name="勇者1", race=1, controller=1),
+                    PlayerSlot(slot=1, name="勇者2", race=2, controller=1),
+                    PlayerSlot(slot=2, name="怪物军团", race=3, controller=2),
+                ],
+                team_slots=[
+                    TeamSlot(name="玩家联军", players=[1, 2], allied=True, share_vision=True),
+                    TeamSlot(name="黑暗势力", players=[3], allied=True),
+                ],
+            )
+            msg = apply_meta_to_lni(meta, mdir, include_version=True)
+            self.assertIn("war3map.w3i", msg)
+
+            w3i_after = load_w3i(w3i_path)
+            self.assertEqual(w3i_after.map_name, "神话守城 v2.1.003")
+            self.assertEqual(w3i_after.author, "测试作者")
+            self.assertEqual(len(w3i_after.players), 3)
+            self.assertEqual(w3i_after.players[0].name, "勇者1")
+            self.assertEqual(len(w3i_after.forces), 2)
+            self.assertEqual(w3i_after.forces[0].player_mask, 0b11)
+            self.assertEqual(w3i_after.forces[1].player_mask, 0b100)
+
+    def test_w3pack_prune_unused_objects_python_aware(self) -> None:
+        import subprocess
+        from war3py_studio.object_editor.store import ObjectEntry, load_map_objects, save_map_objects
+        from war3py_studio.w3i_binary import create_blank_w3i, save_w3i
+
+        w3pack_exe = STUDIO_ROOT.parent / "w3pack" / "w3pack.exe"
+        if not w3pack_exe.is_file():
+            self.skipTest("w3pack.exe not available")
+
+        with tempfile.TemporaryDirectory(prefix="w3prune_中文_") as td:
+            root = Path(td)
+            mdir = root / "map_src"
+            src_dir = root / "src"
+            src_dir.mkdir(parents=True)
+            save_w3i(mdir / "map" / "war3map.w3i", create_blank_w3i("裁剪测试图", 64, 64))
+            (src_dir / "heroes.py").write_text('HERO_ID = "H9A1"\n', encoding="utf-8")
+
+            # H9A1 被 Python 引用 -> 保留；A9A1 被 H9A1 的 abillist 传递引用 -> 保留；h9Z9 无人引用 -> 剔除
+            save_map_objects(
+                mdir,
+                "unit",
+                [
+                    ObjectEntry("H9A1", {"_parent": '"Hpal"', "name": '"保留英雄"', "abillist": '"A9A1"'}),
+                    ObjectEntry("h9Z9", {"_parent": '"hfoo"', "name": '"僵尸步兵"'}),
+                ],
+            )
+            save_map_objects(
+                mdir,
+                "ability",
+                [
+                    ObjectEntry("A9A1", {"_parent": '"AHbz"', "name": '"英雄专属技能"'}),
+                    ObjectEntry("A9Z9", {"_parent": '"AHbz"', "name": '"僵尸技能"'}),
+                ],
+            )
+
+            out_w3x = root / "out_release.w3x"
+            subprocess.run(
+                [
+                    str(w3pack_exe),
+                    "pack",
+                    str(mdir),
+                    str(out_w3x),
+                    "--mode",
+                    "release",
+                    "--prune-objects",
+                    "--scan-dir",
+                    str(src_dir),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+            verify = root / "verify"
+            subprocess.run([str(w3pack_exe), "unpack", str(out_w3x), str(verify)], check=True, stdout=subprocess.DEVNULL)
+            unit_ids = {e.obj_id for e in load_map_objects(verify, "unit")}
+            abil_ids = {e.obj_id for e in load_map_objects(verify, "ability")}
+            self.assertIn("H9A1", unit_ids)
+            self.assertNotIn("h9Z9", unit_ids)
+            self.assertIn("A9A1", abil_ids)
+            self.assertNotIn("A9Z9", abil_ids)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

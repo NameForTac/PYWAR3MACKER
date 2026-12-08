@@ -1521,7 +1521,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         base_units = load_base_templates(cfg.tools_path, "unit")
         mpq_units = self._asset_loader.get_unit_slk() if self._asset_loader is not None else {}
 
-        if cfg.project_dir and cfg.map_name and (cfg.map_lni_dir / "table").is_dir():
+        if cfg.project_dir and cfg.map_name and ((cfg.map_lni_dir / "objects").is_dir() or (cfg.map_lni_dir / "table").is_dir()):
             for e in load_map_objects(cfg.map_lni_dir, "unit"):
                 pid = e.parent_id or e.obj_id
                 pb = base_units.get(pid, {})
@@ -1580,7 +1580,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         # 优先合并地图 table/doodad.ini 与 table/destructable.ini 中的自定义装饰物/可破坏物
         cfg = self.get_cfg()
-        if cfg.project_dir and cfg.map_name and (cfg.map_lni_dir / "table").is_dir():
+        if cfg.project_dir and cfg.map_name and ((cfg.map_lni_dir / "objects").is_dir() or (cfg.map_lni_dir / "table").is_dir()):
             for kind_key in ("doodad", "destructable"):
                 for e in load_map_objects(cfg.map_lni_dir, kind_key):
                     pid = e.parent_id or e.obj_id

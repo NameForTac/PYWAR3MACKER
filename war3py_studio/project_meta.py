@@ -1038,11 +1038,130 @@ def _sync_war3map_j_custom_teams(jtext: str, meta: ProjectMeta) -> str:
     return jtext
 
 
+def _apply_meta_to_w3i_binary(
+    meta: ProjectMeta,
+    w3i_bin_path: Path,
+    display_name: str,
+    display_title: str,
+) -> None:
+    """将 ProjectMeta 直接写入 1.27a 二进制 map/war3map.w3i（保留原有镜头边界与尾部随机/科技表）。"""
+    from .w3i_binary import W3iForce, W3iPlayer, create_blank_w3i, load_w3i, save_w3i
+
+    if w3i_bin_path.is_file():
+        try:
+            w3i = load_w3i(w3i_bin_path)
+        except Exception:
+            w3i = create_blank_w3i(display_name)
+    else:
+        w3i = create_blank_w3i(display_name)
+
+    w3i.map_name = display_name
+    w3i.author = meta.author
+    w3i.description = meta.description
+    w3i.recommended_players = meta.players
+
+    if meta.loading_mode == "campaign":
+        w3i.loading_screen_index = meta.loading_index if meta.loading_index >= 0 else 0
+        w3i.loading_screen_model = ""
+    elif meta.loading_mode == "custom":
+        w3i.loading_screen_index = -1
+        w3i.loading_screen_model = meta.loading_path
+    else:
+        w3i.loading_screen_index = -1
+        w3i.loading_screen_model = ""
+    w3i.loading_screen_title = display_title
+    w3i.loading_screen_subtitle = meta.loading_subtitle
+    w3i.loading_screen_text = meta.loading_text
+
+    # 更新 flags 位（保留未知/扩展标志位，如 0x0008 / 0x4000 / 0x0400）
+    flag_bits = [
+        (0x0001, meta.hide_minimap),
+        (0x0010, meta.masked_areas_partially_visible),
+        (0x0020, meta.fixed_player_settings),
+        (0x0040, meta.custom_forces),
+        (0x0800, meta.show_water_waves_cliff),
+        (0x1000, meta.show_water_waves_rolling),
+        (0x2000, meta.use_terrain_fog),
+        (0x8000, meta.use_item_classification),
+    ]
+    flags = w3i.flags | 0x4000  # 1.27a TFT 扩展标记
+    for bit, enabled in flag_bits:
+        if enabled:
+            flags |= bit
+        else:
+            flags &= ~bit
+    w3i.flags = flags
+    w3i.game_data_set = int(meta.game_data_set)
+
+    w3i.fog_style = int(meta.fog_style if meta.use_terrain_fog else 0)
+    w3i.fog_z_start = float(meta.fog_z_start)
+    w3i.fog_z_end = float(meta.fog_z_end)
+    w3i.fog_density = float(meta.fog_density)
+    fc = meta.fog_color
+    w3i.fog_color = (int(fc[0]) & 0xFF, int(fc[1]) & 0xFF, int(fc[2]) & 0xFF, int(fc[3]) & 0xFF)
+
+    if meta.use_global_weather and meta.global_weather and len(meta.global_weather) == 4:
+        w3i.global_weather = meta.global_weather.encode("ascii", errors="ignore").ljust(4, b"\x00")[:4]
+    else:
+        w3i.global_weather = b"\x00\x00\x00\x00"
+    w3i.sound_env = meta.sound_env if meta.use_custom_sound_env else ""
+    if meta.use_custom_light_env and meta.light_env:
+        w3i.light_env = meta.light_env[0].encode("ascii", errors="ignore") or b"\x00"
+    else:
+        w3i.light_env = b"\x00"
+    wc = meta.water_color if meta.use_water_color else (255, 255, 255, 255)
+    w3i.water_color = (int(wc[0]) & 0xFF, int(wc[1]) & 0xFF, int(wc[2]) & 0xFF, int(wc[3]) & 0xFF)
+
+    # 同步启用玩家
+    active_players = [p for p in meta.player_slots if p.controller != 0]
+    if not active_players:
+        active_players = [PlayerSlot(slot=0, name="玩家 1", race=1, controller=1)]
+    w3i.players = [
+        W3iPlayer(
+            number=int(p.slot),
+            controller=int(p.controller),
+            race=int(p.race),
+            fixed_start=1 if p.fixed_start else 0,
+            name=p.name or f"玩家 {p.slot + 1}",
+            start_x=float(p.start_x),
+            start_y=float(p.start_y),
+        )
+        for p in active_players
+    ]
+
+    # 同步队伍
+    teams = meta.team_slots or [TeamSlot(name="队伍 1", players=[p.slot + 1 for p in active_players])]
+    forces: List[W3iForce] = []
+    for t in teams:
+        ff = 0
+        if t.allied:
+            ff |= 0x01
+        if t.allied_victory:
+            ff |= 0x02
+        if t.share_vision:
+            ff |= 0x08
+        if t.share_unit_control:
+            ff |= 0x10
+        if t.share_adv_control:
+            ff |= 0x20
+        pmask = 0
+        for p1 in t.players:
+            if 1 <= int(p1) <= 12:
+                pmask |= 1 << (int(p1) - 1)
+        if pmask == 0 and len(teams) == 1:
+            pmask = 0xFFFF_FFFF
+        forces.append(W3iForce(flags=ff, player_mask=pmask, name=t.name or "队伍 1"))
+    w3i.forces = forces
+
+    save_w3i(w3i_bin_path, w3i)
+
+
 def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = False) -> str:
-    """将 ProjectMeta 同步写入 Lni 目录的 table/w3i.ini 与 map/war3map.j。"""
+    """将 ProjectMeta 同步写入二进制 map/war3map.w3i、map/war3map.j（若存在旧 table/w3i.ini 也一并同步）。"""
+    w3i_bin_path = lni_dir / "map" / "war3map.w3i"
     w3i_path = lni_dir / "table" / "w3i.ini"
-    if not w3i_path.is_file():
-        return f"[跳过] 未找到 {w3i_path}（请先执行地图转 Lni）"
+    if not w3i_bin_path.is_file() and not w3i_path.is_file():
+        return f"[跳过] 未找到 {w3i_bin_path} 或 {w3i_path}（请先执行解包地图）"
 
     display_name = format_versioned_name(meta.real_name, meta.version) if include_version else meta.real_name
     display_title = (
@@ -1051,72 +1170,74 @@ def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = 
         else (meta.loading_title or meta.real_name)
     )
 
-    text = w3i_path.read_text(encoding="utf-8", errors="ignore")
-    text = _replace_w3i_field(text, "地图", "地图名称", display_name)
-    text = _replace_w3i_field(text, "地图", "作者名字", meta.author)
-    text = _replace_w3i_field(text, "地图", "推荐玩家", meta.players)
-    text = _replace_w3i_field(text, "地图", "地图描述", meta.description)
+    # 1. 直接同步 1.27a 二进制 map/war3map.w3i（w3pack 打包直接生效）
+    if w3i_bin_path.is_file() or (lni_dir / "map").is_dir():
+        _apply_meta_to_w3i_binary(meta, w3i_bin_path, display_name, display_title)
 
-    # 载入画面
-    if meta.loading_mode == "campaign":
-        eff_idx = meta.loading_index if meta.loading_index >= 0 else 0
-        eff_path = ""
-    elif meta.loading_mode == "custom":
-        eff_idx = -1
-        eff_path = meta.loading_path
-    else:
-        eff_idx = -1
-        eff_path = ""
-    text = _replace_w3i_field(text, "载入图", "序号", str(eff_idx), quoted_val=False)
-    text = _replace_w3i_field(text, "载入图", "标题", display_title)
-    text = _replace_w3i_field(text, "载入图", "子标题", meta.loading_subtitle)
-    text = _replace_w3i_field(text, "载入图", "文本", meta.loading_text)
-    text = _replace_w3i_field(text, "载入图", "路径", eff_path)
+    # 2. 若仍存在旧版 table/w3i.ini，同步保持兼容
+    if w3i_path.is_file():
+        text = w3i_path.read_text(encoding="utf-8", errors="ignore")
+        text = _replace_w3i_field(text, "地图", "地图名称", display_name)
+        text = _replace_w3i_field(text, "地图", "作者名字", meta.author)
+        text = _replace_w3i_field(text, "地图", "推荐玩家", meta.players)
+        text = _replace_w3i_field(text, "地图", "地图描述", meta.description)
 
-    # 选项
-    text = _replace_w3i_field(text, "选项", "使用的游戏数据设置", str(meta.game_data_set), quoted_val=False)
-    text = _replace_w3i_field(text, "选项", "自定义队伍", "1" if meta.custom_forces else "0", quoted_val=False)
-    text = _replace_w3i_field(
-        text, "选项", "自定义玩家分组", "1" if meta.fixed_player_settings else "0", quoted_val=False
-    )
-    text = _replace_w3i_field(text, "选项", "关闭预览图", "1" if meta.hide_minimap else "0", quoted_val=False)
-    text = _replace_w3i_field(
-        text, "选项", "迷雾区域显示地形", "1" if meta.masked_areas_partially_visible else "0", quoted_val=False
-    )
-    text = _replace_w3i_field(
-        text, "选项", "地形悬崖显示水波", "1" if meta.show_water_waves_cliff else "0", quoted_val=False
-    )
-    text = _replace_w3i_field(
-        text, "选项", "地形起伏显示水波", "1" if meta.show_water_waves_rolling else "0", quoted_val=False
-    )
-    text = _replace_w3i_field(
-        text, "选项", "地图菜单标记", "1" if meta.use_item_classification else "0", quoted_val=False
-    )
+        if meta.loading_mode == "campaign":
+            eff_idx = meta.loading_index if meta.loading_index >= 0 else 0
+            eff_path = ""
+        elif meta.loading_mode == "custom":
+            eff_idx = -1
+            eff_path = meta.loading_path
+        else:
+            eff_idx = -1
+            eff_path = ""
+        text = _replace_w3i_field(text, "载入图", "序号", str(eff_idx), quoted_val=False)
+        text = _replace_w3i_field(text, "载入图", "标题", display_title)
+        text = _replace_w3i_field(text, "载入图", "子标题", meta.loading_subtitle)
+        text = _replace_w3i_field(text, "载入图", "文本", meta.loading_text)
+        text = _replace_w3i_field(text, "载入图", "路径", eff_path)
 
-    # 地形迷雾
-    text = _replace_w3i_field(
-        text, "迷雾", "类型", str(meta.fog_style if meta.use_terrain_fog else 0), quoted_val=False
-    )
-    text = _replace_w3i_field(text, "迷雾", "z轴起点", f"{meta.fog_z_start:.4f}", quoted_val=False)
-    text = _replace_w3i_field(text, "迷雾", "z轴终点", f"{meta.fog_z_end:.4f}", quoted_val=False)
-    text = _replace_w3i_field(text, "迷雾", "密度", f"{meta.fog_density:.4f}", quoted_val=False)
-    fc = meta.fog_color
-    text = _replace_w3i_field(text, "迷雾", "颜色", f"{{{fc[0]}, {fc[1]}, {fc[2]}, {fc[3]}}}", quoted_val=False)
+        text = _replace_w3i_field(text, "选项", "使用的游戏数据设置", str(meta.game_data_set), quoted_val=False)
+        text = _replace_w3i_field(text, "选项", "自定义队伍", "1" if meta.custom_forces else "0", quoted_val=False)
+        text = _replace_w3i_field(
+            text, "选项", "自定义玩家分组", "1" if meta.fixed_player_settings else "0", quoted_val=False
+        )
+        text = _replace_w3i_field(text, "选项", "关闭预览图", "1" if meta.hide_minimap else "0", quoted_val=False)
+        text = _replace_w3i_field(
+            text, "选项", "迷雾区域显示地形", "1" if meta.masked_areas_partially_visible else "0", quoted_val=False
+        )
+        text = _replace_w3i_field(
+            text, "选项", "地形悬崖显示水波", "1" if meta.show_water_waves_cliff else "0", quoted_val=False
+        )
+        text = _replace_w3i_field(
+            text, "选项", "地形起伏显示水波", "1" if meta.show_water_waves_rolling else "0", quoted_val=False
+        )
+        text = _replace_w3i_field(
+            text, "选项", "地图菜单标记", "1" if meta.use_item_classification else "0", quoted_val=False
+        )
 
-    # 环境（气候 / 音效 / 光照 / 水色）
-    weather_raw = _ini_quote(meta.global_weather) if (meta.use_global_weather and meta.global_weather) else '"\\0\\0\\0\\0"'
-    light_raw = _ini_quote(meta.light_env) if (meta.use_custom_light_env and meta.light_env) else '"\\0"'
-    sound_val = meta.sound_env if meta.use_custom_sound_env else ""
-    wc = meta.water_color if meta.use_water_color else (255, 255, 255, 255)
-    text = _replace_w3i_field(text, "环境", "天气", weather_raw, quoted_val=False)
-    text = _replace_w3i_field(text, "环境", "音效", sound_val)
-    text = _replace_w3i_field(text, "环境", "光照", light_raw, quoted_val=False)
-    text = _replace_w3i_field(
-        text, "环境", "水面颜色", f"{{{wc[0]}, {wc[1]}, {wc[2]}, {wc[3]}}}", quoted_val=False
-    )
+        text = _replace_w3i_field(
+            text, "迷雾", "类型", str(meta.fog_style if meta.use_terrain_fog else 0), quoted_val=False
+        )
+        text = _replace_w3i_field(text, "迷雾", "z轴起点", f"{meta.fog_z_start:.4f}", quoted_val=False)
+        text = _replace_w3i_field(text, "迷雾", "z轴终点", f"{meta.fog_z_end:.4f}", quoted_val=False)
+        text = _replace_w3i_field(text, "迷雾", "密度", f"{meta.fog_density:.4f}", quoted_val=False)
+        fc = meta.fog_color
+        text = _replace_w3i_field(text, "迷雾", "颜色", f"{{{fc[0]}, {fc[1]}, {fc[2]}, {fc[3]}}}", quoted_val=False)
 
-    text = _replace_w3i_players_and_teams(text, _build_w3i_players_and_teams_block(meta))
-    w3i_path.write_text(text, encoding="utf-8")
+        weather_raw = _ini_quote(meta.global_weather) if (meta.use_global_weather and meta.global_weather) else '"\\0\\0\\0\\0"'
+        light_raw = _ini_quote(meta.light_env) if (meta.use_custom_light_env and meta.light_env) else '"\\0"'
+        sound_val = meta.sound_env if meta.use_custom_sound_env else ""
+        wc = meta.water_color if meta.use_water_color else (255, 255, 255, 255)
+        text = _replace_w3i_field(text, "环境", "天气", weather_raw, quoted_val=False)
+        text = _replace_w3i_field(text, "环境", "音效", sound_val)
+        text = _replace_w3i_field(text, "环境", "光照", light_raw, quoted_val=False)
+        text = _replace_w3i_field(
+            text, "环境", "水面颜色", f"{{{wc[0]}, {wc[1]}, {wc[2]}, {wc[3]}}}", quoted_val=False
+        )
+
+        text = _replace_w3i_players_and_teams(text, _build_w3i_players_and_teams_block(meta))
+        w3i_path.write_text(text, encoding="utf-8")
 
     # 同步游戏界面 war3mapSkin.txt
     skin_msg = _write_skin_txt(lni_dir / "map" / "war3mapSkin.txt", meta.use_custom_skin, meta.custom_skin)
@@ -1134,4 +1255,4 @@ def apply_meta_to_lni(meta: ProjectMeta, lni_dir: Path, include_version: bool = 
 
     active_cnt = sum(1 for p in meta.player_slots if p.controller != 0) or 1
     extra = f"；{skin_msg}" if skin_msg else ""
-    return f"[已更新] 地图信息已同步至 w3i.ini 与 war3map.j: {display_name}（启用玩家: {active_cnt}）{extra}"
+    return f"[已更新] 地图信息已同步至 war3map.w3i 与 war3map.j: {display_name}（启用玩家: {active_cnt}）{extra}"

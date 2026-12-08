@@ -168,7 +168,7 @@ def _lni_newer_than_w3x(lni_dir: Path, w3x_path: Path) -> bool:
         return True
     try:
         w3x_mt = w3x_path.stat().st_mtime
-        for sub in ("table", "map", "trigger"):
+        for sub in ("objects", "table", "map", "trigger", "resource"):
             sdir = lni_dir / sub
             if not sdir.is_dir():
                 continue
@@ -230,15 +230,66 @@ def _run_w2l_to_w3x(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _run_w3pack_pack(
+    w3pack_exe: Path,
+    src_dir: Path,
+    dst_w3x: Path,
+    mode: str = "dev",
+    cache_dir: Optional[Path] = None,
+    extra_dirs: Optional[List[Path]] = None,
+    injects: Optional[List[Tuple[str, Path]]] = None,
+    prune_objects: bool = False,
+    scan_dirs: Optional[List[Path]] = None,
+    on_log: LogCallback = _default_log,
+) -> int:
+    """调用高速 Rust 内核 w3pack.exe 打包 1.27a .w3x（原生中文路径 + BLAKE3 增量缓存）。"""
+    from .object_editor.store import migrate_lni_table_to_json
+
+    if not (src_dir / "objects").is_dir() and (src_dir / "table").is_dir():
+        migrated = migrate_lni_table_to_json(src_dir)
+        if migrated > 0:
+            on_log("INFO", f"已自动将 {migrated} 个旧版 Lni 物编表迁移为 JSON (objects/*.json)。")
+
+    cmd = [
+        str(w3pack_exe),
+        "pack",
+        str(src_dir),
+        str(dst_w3x),
+        "--mode",
+        mode,
+    ]
+    if cache_dir is not None:
+        cmd.extend(["--cache", str(cache_dir)])
+    for ed in extra_dirs or []:
+        if ed.is_dir():
+            cmd.extend(["--extra-dir", str(ed)])
+    for arc, host in injects or []:
+        cmd.extend(["--inject", f"{arc}={host}"])
+    if prune_objects:
+        cmd.append("--prune-objects")
+        for sd in scan_dirs or []:
+            if sd.is_dir():
+                cmd.extend(["--scan-dir", str(sd)])
+    return run_process_stream(cmd, cwd=w3pack_exe.parent, on_log=on_log)
+
+
 def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log) -> int:
-    """执行 w2l 转换：mode in ('lni', 'obj', 'slk')。"""
-    if not cfg.w2l_exe.is_file():
-        on_log("ERROR", f"找不到 w2l.exe: {cfg.w2l_exe}")
-        return 1
+    """执行地图解包/打包：优先使用高速 w3pack (Rust + JSON + 增量缓存)，缺失时回退 w2l。"""
+    use_w3pack = cfg.w3pack_exe.is_file()
 
     if mode == "lni":
         if not cfg.map_w3x_path.is_file():
             on_log("ERROR", f"找不到源地图: {cfg.map_w3x_path}")
+            return 1
+        if use_w3pack:
+            on_log("INFO", "开始 w3pack 高速解包 (.w3x -> map/ + objects/*.json)...")
+            return run_process_stream(
+                [str(cfg.w3pack_exe), "unpack", str(cfg.map_w3x_path), str(cfg.map_lni_dir)],
+                cwd=cfg.w3pack_exe.parent,
+                on_log=on_log,
+            )
+        if not cfg.w2l_exe.is_file():
+            on_log("ERROR", f"找不到 w3pack.exe 或 w2l.exe: {cfg.w3pack_exe}")
             return 1
         on_log("INFO", "开始 w3x2lni [LNI] 转换...")
         return run_process_stream(
@@ -248,16 +299,42 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         )
     elif mode == "obj":
         if not cfg.map_lni_dir.is_dir():
-            on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
+            on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
             return 1
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
-        on_log("INFO", "开始 w3x2lni [OBJ] 转换...")
+        if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
+            on_log("INFO", "开始 w3pack 增量打包 [dev]（1.27a，兼容 YDWE/KKWE）...")
+            return _run_w3pack_pack(
+                cfg.w3pack_exe,
+                cfg.map_lni_dir,
+                cfg.map_w3x_path,
+                mode="dev",
+                cache_dir=cfg.w3pack_cache_dir,
+                on_log=on_log,
+            )
+        if not cfg.w2l_exe.is_file():
+            on_log("ERROR", f"找不到 w3pack.exe 或 w2l.exe，且目录缺少 map/war3map.w3i: {cfg.map_lni_dir}")
+            return 1
+        on_log("INFO", "开始 w3x2lni [OBJ] 转换（旧版无 w3i 二进制目录回退）...")
         return _run_w2l_to_w3x(cfg.w2l_exe, "obj", cfg.map_lni_dir, cfg.map_w3x_path, on_log=on_log)
-    elif mode == "slk":
+    elif mode in ("slk", "release"):
         if not cfg.map_lni_dir.is_dir():
-            on_log("ERROR", f"找不到 Lni 目录: {cfg.map_lni_dir}（请先执行地图转 Lni）")
+            on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
             return 1
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
+        if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
+            on_log("INFO", "开始 w3pack 高压缩精简打包 [release]（1.27a）...")
+            return _run_w3pack_pack(
+                cfg.w3pack_exe,
+                cfg.map_lni_dir,
+                cfg.map_slk_path,
+                mode="release",
+                cache_dir=cfg.w3pack_cache_dir,
+                on_log=on_log,
+            )
+        if not cfg.w2l_exe.is_file():
+            on_log("ERROR", f"找不到 w3pack.exe 或 w2l.exe: {cfg.w3pack_exe}")
+            return 1
         on_log("INFO", "开始 w3x2lni [SLK] 转换...")
         return _run_w2l_to_w3x(cfg.w2l_exe, "slk", cfg.map_lni_dir, cfg.map_slk_path, on_log=on_log)
     else:
@@ -1552,10 +1629,23 @@ def build_release(
         on_log("INFO", f"发布版 JASS 控制台引导保持开启（进入 Python 后自动关闭）: {jlog}")
 
     slk_out = out_dir / f"{release_base_name}.w3x"
-    rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)
+    if cfg.w3pack_exe.is_file() and (temp_lni / "map" / "war3map.w3i").is_file():
+        on_log("INFO", "使用 w3pack 高压缩精简引擎构建发布版 .w3x（启用 Python/配表感知未引用物编清理）...")
+        rc = _run_w3pack_pack(
+            cfg.w3pack_exe,
+            temp_lni,
+            slk_out,
+            mode="release",
+            cache_dir=cfg.w3pack_cache_dir,
+            prune_objects=True,
+            scan_dirs=[src_root, cfg.project_path / "tables"],
+            on_log=on_log,
+        )
+    else:
+        rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)
     shutil.rmtree(temp_lni, ignore_errors=True)
     if rc != 0:
-        on_log("ERROR", "发布中止：w2l slk 编译失败（版本号未递增）。")
+        on_log("ERROR", "发布中止：发布版地图打包失败（版本号未递增）。")
         return False
 
     # 发布完全成功后，持久化滚动后的版本号到 project.toml
@@ -1770,7 +1860,18 @@ def init_new_project(
                 shutil.copytree(preset_dir / extra_d, target_dir / extra_d, dirs_exist_ok=True, ignore=ign_p)
 
     if custom_w3x and custom_w3x.is_file():
-        if cfg and cfg.w2l_exe.is_file():
+        if cfg and cfg.w3pack_exe.is_file():
+            on_log("INFO", f"正在使用 w3pack 解包自定义底图: {custom_w3x.name} ...")
+            rc = run_process_stream(
+                [str(cfg.w3pack_exe), "unpack", str(custom_w3x), str(dest_lni)],
+                cwd=cfg.w3pack_exe.parent,
+                on_log=on_log,
+            )
+            has_map_lni = rc == 0 and dest_lni.is_dir()
+            if not has_map_lni:
+                on_log("WARN", "自定义底图解包失败，将直接复制原始 .w3x 文件。")
+                shutil.copy2(custom_w3x, target_dir / "dist" / "maps" / f"{map_name}.w3x")
+        elif cfg and cfg.w2l_exe.is_file():
             on_log("INFO", f"正在从自定义底图解包 Lni: {custom_w3x.name} ...")
             rc = run_process_stream(
                 [str(cfg.w2l_exe), "lni", str(custom_w3x), str(dest_lni)],
@@ -1816,7 +1917,22 @@ def init_new_project(
             on_log("INFO", f"已同步模板地图入口: {msg}")
             shutil.copy2(lni_war3map, target_dir / "dist" / "war3map.py")
 
-        if cfg and cfg.w2l_exe.is_file():
+        if cfg and cfg.w3pack_exe.is_file() and (dest_lni / "map" / "war3map.w3i").is_file():
+            dest_w3x = target_dir / "dist" / "maps" / f"{map_name}.w3x"
+            on_log("INFO", f"正在使用 w3pack 编译地图 -> {dest_w3x.name} ...")
+            rc = _run_w3pack_pack(
+                cfg.w3pack_exe,
+                dest_lni,
+                dest_w3x,
+                mode="dev",
+                cache_dir=target_dir / ".w3pack_cache",
+                on_log=on_log,
+            )
+            if rc == 0:
+                on_log("OK", f"模板地图已生成: {dest_w3x}")
+            else:
+                on_log("WARN", "模板地图自动编译失败，但地图工程目录已就绪，可稍后手动打包。")
+        elif cfg and cfg.w2l_exe.is_file():
             dest_w3x = target_dir / "dist" / "maps" / f"{map_name}.w3x"
             on_log("INFO", f"正在编译地图 -> {dest_w3x.name} ...")
             rc = _run_w2l_to_w3x(cfg.w2l_exe, "obj", dest_lni, dest_w3x, on_log=on_log)

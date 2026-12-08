@@ -351,7 +351,17 @@ def generate_blank_python_map(
             dry_run=False,
         )
 
-    # 4. 纯净物编表（全空，零旧图残留）与 w3i.ini / imp.ini
+    # 4. 生成 1.27a 二进制 war3map.w3i 与 JSON 物编目录（零 w2l 依赖，w3pack 直接可打）
+    from .w3i_binary import create_blank_w3i, save_w3i
+
+    save_w3i(map_dir / "war3map.w3i", create_blank_w3i(map_name, width, height))
+    obj_dir = dest_lni_dir / "objects"
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    for cat_json in ("unit.json", "item.json", "ability.json", "buff.json", "upgrade.json", "destructable.json", "doodad.json"):
+        (obj_dir / cat_json).write_text("{}\n", encoding="utf-8")
+    (dest_lni_dir / ".w3pack.json").write_text('{"format": "w3pack-json-v1", "war3_version": "1.27a"}\n', encoding="utf-8")
+
+    # 兼容保留 w3i.ini / imp.ini
     (table_dir / "w3i.ini").write_text(_build_w3i_ini(map_name, width, height), encoding="utf-8")
     (table_dir / "imp.ini").write_text(
         'import = {\n"_pakcrate.pyd",\n"tiara.ai",\n"tiara.blp",\n"war3map.py",\n}\n',

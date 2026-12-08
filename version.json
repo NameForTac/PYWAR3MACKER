@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.4.001",
-    "exe_sha256": "184abe4b9bf77b3424774d8caf24609121878e2c1d9c4802bc5f544038f10e2f",
-    "changelog": "PY作图小助手 v1.4.001 紧急修复版：修复 v1.4.000 模块拆分后 blp_codec.py 缺失 numpy 导入导致 3D 视口全图白模/纯色、以及 terrain_gl_hud.py 缺失导入导致右下角小地图未渲染的问题，并新增真实 BLP1 解码回归测试。"
+    "version": "1.5.000",
+    "exe_sha256": "3828a1310b732309b2b62ec15f96a6ff2e900c9fbcc53b65ba83191f06071bf1",
+    "changelog": "PY作图小助手 v1.5.000：全新自研 Rust 高速 1.27a 打包内核 w3pack（BLAKE3 已压缩分块增量缓存 + 原生中文路径 + JSON 物编），补齐 war3map.w3i v25 二进制直写与 1.27a 全量中文字段词典，新增 Python/配表感知未引用物编安全清理，发布地图完成后自动拉起 KKWE 验货，彻底移除旧版 w3x2lni 依赖（绿色版瘦身 44.5 MB）。"
 }

@@ -167,8 +167,8 @@ class QtWorkbenchPage(QWidget):
         grid = QGridLayout()
         grid.setSpacing(7)
         tools_spec = [
-            ("📂 地图转 Lni", lambda: self.convert_map("lni")),
-            ("🔧 Lni 转地图 (.w3x)", lambda: self.convert_map("obj")),
+            ("📂 解包地图 (JSON)", lambda: self.convert_map("lni")),
+            ("⚡ 增量打包 (.w3x)", lambda: self.convert_map("obj")),
             ("⚔ 启动 YDWE", self._on_open_ydwe),
             ("⚙ YDWE 配置", self._on_ydwe_config),
             ("🔄 解析物编表", self._on_parse_tables),
@@ -438,7 +438,7 @@ class QtWorkbenchPage(QWidget):
 
     def convert_map(self, mode: str) -> None:
         cfg = self.get_cfg()
-        title = "地图转 Lni" if mode == "lni" else "Lni 转地图 (.w3x)"
+        title = "解包地图 (JSON)" if mode == "lni" else "增量打包 (.w3x)"
 
         def _task() -> None:
             rc = runner.convert_map(cfg, mode, on_log=self.log)
@@ -450,7 +450,14 @@ class QtWorkbenchPage(QWidget):
 
     def _on_release(self) -> None:
         cfg = self.get_cfg()
-        self._run_bg("打包发布地图", lambda: runner.build_release(cfg, on_log=self.log))
+
+        def _work() -> None:
+            holder: List[Path] = []
+            ok = runner.build_release(cfg, on_log=self.log, out_w3x_holder=holder)
+            if ok and holder and holder[0].is_file():
+                runner.launch_w3x_with_kkwe(holder[0], cfg, on_log=self.log)
+
+        self._run_bg("打包发布地图并验货", _work)
 
     def _on_kill_war3(self) -> None:
         runner.kill_war3(on_log=self.log)

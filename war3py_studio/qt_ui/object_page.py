@@ -556,7 +556,7 @@ class QtObjectEditorPage(QWidget):
         self.warn_bar.setObjectName("Card")
         wl = QHBoxLayout(self.warn_bar)
         wl.setContentsMargins(12, 8, 12, 8)
-        wl.addWidget(QLabel("当前地图缺少 Lni 物编目录（dist/maps/<图名>/table/），请先选择项目或执行「地图转 Lni」。"))
+        wl.addWidget(QLabel("当前地图缺少物编工程目录（dist/maps/<图名>/objects/），请先选择项目或执行「解包地图 (JSON)」。"))
         wl.addStretch(1)
         if self.on_request_lni:
             b_lni = QPushButton("一键解包为 Lni")
@@ -743,8 +743,8 @@ class QtObjectEditorPage(QWidget):
         if self._dirty_cats and not force:
             return
         cfg = self.get_cfg()
-        tbl_dir = cfg.map_lni_dir / "table"
-        if not (cfg.project_dir and cfg.map_name and tbl_dir.is_dir()):
+        has_obj_dir = (cfg.map_lni_dir / "objects").is_dir() or (cfg.map_lni_dir / "table").is_dir()
+        if not (cfg.project_dir and cfg.map_name and has_obj_dir):
             self.warn_bar.show()
             self._entries.clear()
             self._selected_id = None

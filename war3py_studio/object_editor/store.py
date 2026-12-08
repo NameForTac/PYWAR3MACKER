@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # 7 大物编分类定义：(key, 中文名, ini文件名, 自动ID默认前缀, 推荐原版默认父模板)
 OBJECT_CATEGORIES: Tuple[Tuple[str, str, str, str, str], ...] = (
@@ -377,11 +378,88 @@ def dump_lni_ini(entries: List[ObjectEntry]) -> str:
     return ("\n\n".join(blocks) + "\n") if blocks else ""
 
 
+def _json_value_to_field_raw(val: Any) -> str:
+    """将 JSON 物编值转为 ObjectEntry.fields 内部表示（兼容现有 UI 编辑器）。"""
+    if isinstance(val, list):
+        is_str = any(isinstance(x, str) for x in val if x is not None)
+        return format_lni_level_array(["" if x is None else str(x) for x in val], is_str=is_str)
+    if isinstance(val, dict):
+        # 稀疏等级映射 {"1": v1, "3": v3}
+        parts = []
+        for k, v in sorted(val.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0):
+            if v is None:
+                continue
+            fv = format_lni_value(str(v), "str" if isinstance(v, str) else "raw")
+            parts.append(f"{k} = {fv}")
+        return "{" + ", ".join(parts) + "}"
+    if isinstance(val, bool):
+        return "1" if val else "0"
+    if isinstance(val, (int, float)):
+        return str(val)
+    return format_lni_value("" if val is None else str(val), "str")
+
+
+def _field_raw_to_json_value(raw: str) -> Any:
+    """将 ObjectEntry.fields 内部值转为原生 JSON 类型（数字、字符串、等级数组）。"""
+    s = raw.strip()
+    if not s:
+        return ""
+    if s.startswith("{") and s.endswith("}"):
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        # 判断是否为稀疏键值 {1 = ..., 3 = ...}
+        if re.search(r"(?:^|,)\s*\d+\s*=", inner):
+            out_map: Dict[str, Any] = {}
+            for m in re.finditer(r"(\d+)\s*=\s*(\"[^\"]*\"|\[\=\[.*?\]\=\]|[^,}]+)", inner, re.S):
+                out_map[m.group(1)] = _field_raw_to_json_value(m.group(2))
+            if out_map:
+                return out_map
+        items = parse_lni_level_array(s)
+        converted: List[Any] = []
+        for it in items:
+            if re.fullmatch(r"-?\d+", it):
+                converted.append(int(it))
+            elif re.fullmatch(r"-?\d+\.\d+", it):
+                converted.append(float(it))
+            else:
+                converted.append(it)
+        return converted
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("[=[") and s.endswith("]=]")):
+        return unquote_lni_value(s)
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d+\.\d+", s):
+        return float(s)
+    return unquote_lni_value(s)
+
+
+def has_map_object_store(map_dir: Path) -> bool:
+    """判断地图工程目录是否已包含物编目录（优先新格式 objects/，兼容旧 table/）。"""
+    return (map_dir / "objects").is_dir() or (map_dir / "table").is_dir()
+
+
 def load_map_objects(lni_dir: Path, category: str) -> List[ObjectEntry]:
-    """读取地图 Lni 目录中指定物编分类的 table/<cat>.ini。"""
+    """读取地图工程目录中指定物编分类（优先 objects/<cat>.json，兼容旧 table/<cat>.ini）。"""
     info = CATEGORY_BY_KEY.get(category)
     if not info:
         return []
+    json_path = lni_dir / "objects" / f"{category}.json"
+    if json_path.is_file():
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                entries: List[ObjectEntry] = []
+                for oid, fdict in data.items():
+                    if not isinstance(fdict, dict):
+                        continue
+                    fields: Dict[str, str] = {}
+                    for fk, fv in fdict.items():
+                        fields[str(fk)] = _json_value_to_field_raw(fv)
+                    entries.append(ObjectEntry(obj_id=str(oid), fields=fields))
+                return entries
+        except Exception:
+            pass
     ini_path = lni_dir / "table" / info[2]
     if not ini_path.is_file():
         return []
@@ -389,16 +467,94 @@ def load_map_objects(lni_dir: Path, category: str) -> List[ObjectEntry]:
 
 
 def save_map_objects(lni_dir: Path, category: str, entries: List[ObjectEntry]) -> Path:
-    """保存物编列表到地图 Lni 目录的 table/<cat>.ini。"""
-    info = CATEGORY_BY_KEY[category]
-    ini_path = lni_dir / "table" / info[2]
-    ini_path.parent.mkdir(parents=True, exist_ok=True)
-    ini_path.write_text(dump_lni_ini(entries), encoding="utf-8")
-    return ini_path
+    """保存物编列表到地图工程目录（默认写入 objects/<cat>.json）。"""
+    json_path = lni_dir / "objects" / f"{category}.json"
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    payload: Dict[str, Dict[str, Any]] = {}
+    for entry in entries:
+        obj_dict: Dict[str, Any] = {}
+        if "_parent" in entry.fields:
+            obj_dict["_parent"] = unquote_lni_value(entry.fields["_parent"])
+        for k, v in entry.fields.items():
+            if k == "_parent":
+                continue
+            obj_dict[k] = _field_raw_to_json_value(v)
+        payload[entry.obj_id] = obj_dict
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return json_path
 
 
-# ── w3x2lni 原版基表缓存（用于新建物编选择父模板 & 展示默认名称） ────────────
+def migrate_lni_table_to_json(lni_dir: Path) -> int:
+    """将旧版 table/*.ini 无损迁移为 objects/*.json，返回迁移的分类数量。"""
+    tbl_dir = lni_dir / "table"
+    if not tbl_dir.is_dir():
+        return 0
+    migrated = 0
+    for cat_key, _lbl, ini_name, _pref, _def_parent in OBJECT_CATEGORIES:
+        ini_path = tbl_dir / ini_name
+        json_path = lni_dir / "objects" / f"{cat_key}.json"
+        if ini_path.is_file() and not json_path.is_file():
+            entries = parse_lni_ini(ini_path.read_text(encoding="utf-8", errors="ignore"))
+            if entries:
+                save_map_objects(lni_dir, cat_key, entries)
+                migrated += 1
+    return migrated
+
+
+# ── 1.27a 原版基表与中文字段词典缓存（优先 w3pack/data/*.json） ──────────────
 _PREBUILT_CACHE: Dict[Tuple[str, str], Dict[str, Dict[str, str]]] = {}
+_PREBUILT_JSON_ALL: Dict[str, Dict[str, Dict[str, Dict[str, str]]]] = {}
+_WESTRINGS_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _find_w3pack_data_file(tools_dir: Path, filename: str) -> Optional[Path]:
+    candidates = [
+        tools_dir / "w3pack" / "data" / filename,
+        tools_dir.parent / "tools" / "w3pack" / "data" / filename,
+        tools_dir.parent.parent / "tools" / "w3pack" / "data" / filename,
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _find_w3pack_prebuilt_json(tools_dir: Path) -> Optional[Path]:
+    return _find_w3pack_data_file(tools_dir, "prebuilt_127a.json")
+
+
+def load_field_labels(tools_dir: Path) -> Dict[str, Any]:
+    """加载 1.27a 全量中文字段名与技能 DataA~DataI 词典（westrings_127a.json）。"""
+    p = _find_w3pack_data_file(tools_dir, "westrings_127a.json")
+    if p is None:
+        return {}
+    key = str(p.resolve())
+    if key not in _WESTRINGS_CACHE:
+        try:
+            _WESTRINGS_CACHE[key] = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            _WESTRINGS_CACHE[key] = {}
+    return _WESTRINGS_CACHE[key]
+
+
+def get_field_chinese_label(
+    tools_dir: Path,
+    category: str,
+    field_key: str,
+    parent_id: str = "",
+) -> str:
+    """查询任意物编字段（含 360 种技能模板 DataA~DataI）的 1.27a 官方中文标签。"""
+    data = load_field_labels(tools_dir)
+    if not data:
+        return ""
+    fl = field_key.lower()
+    if category == "ability" and parent_id:
+        p2c = data.get("ability_parent_to_code", {})
+        code = p2c.get(parent_id, parent_id)
+        lbl = data.get("ability_codes", {}).get(code, {}).get(fl, "")
+        if lbl:
+            return lbl
+    return data.get("categories", {}).get(category, {}).get(fl, "")
 
 
 def _find_w3x2lni_prebuilt_dir(tools_dir: Path) -> Optional[Path]:
@@ -414,10 +570,22 @@ def _find_w3x2lni_prebuilt_dir(tools_dir: Path) -> Optional[Path]:
 
 
 def load_base_templates(tools_dir: Path, category: str) -> Dict[str, Dict[str, str]]:
-    """加载 w3x2lni 内置原版物编基表：返回 {id: {lowercase_key: value}}（带内存缓存）。"""
+    """加载 1.27a 原版物编基表：优先读取 w3pack 静态 JSON，回退 w3x2lni 基表。"""
     info = CATEGORY_BY_KEY.get(category)
     if not info:
         return {}
+    json_file = _find_w3pack_prebuilt_json(tools_dir)
+    if json_file is not None:
+        jkey = str(json_file.resolve())
+        if jkey not in _PREBUILT_JSON_ALL:
+            try:
+                _PREBUILT_JSON_ALL[jkey] = json.loads(json_file.read_text(encoding="utf-8"))
+            except Exception:
+                _PREBUILT_JSON_ALL[jkey] = {}
+        cat_data = _PREBUILT_JSON_ALL[jkey].get(category)
+        if isinstance(cat_data, dict):
+            return cat_data
+
     prebuilt_dir = _find_w3x2lni_prebuilt_dir(tools_dir)
     if prebuilt_dir is None:
         return {}

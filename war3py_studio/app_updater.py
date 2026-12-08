@@ -231,6 +231,8 @@ def check_app_update(
 
     if (payload_root / "tools" / "templates").is_dir():
         res.sync_items.append("tools/templates/ (模板与内置脚本)")
+    if (payload_root / "tools" / "w3pack").is_dir():
+        res.sync_items.append("tools/w3pack/ (自研高速 1.27a 打包内核)")
     for doc_name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
         if (payload_root / doc_name).is_file():
             res.sync_items.append(doc_name)
@@ -257,6 +259,10 @@ def stage_app_update(check_res: UpdateCheckResult, on_log: LogCallback = _defaul
     tpl_src = src_root / "tools" / "templates"
     if tpl_src.is_dir():
         shutil.copytree(tpl_src, staging / "tools" / "templates", dirs_exist_ok=True)
+
+    w3pack_src = src_root / "tools" / "w3pack"
+    if w3pack_src.is_dir():
+        shutil.copytree(w3pack_src, staging / "tools" / "w3pack", dirs_exist_ok=True)
 
     for doc_name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
         if (src_root / doc_name).is_file():

@@ -1405,13 +1405,26 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._mesh_dirty = False
 
     def _read_w3i_camera_bounds(self, w3e: W3eMap) -> Tuple[float, float, float, float]:
-        """读取 Lni table/w3i.ini 中的镜头范围（地图可玩边界），无文件时默认四边内缩 4 格（对齐 WE）。"""
+        """读取地图镜头范围（优先二进制 map/war3map.w3i，回退旧版 table/w3i.ini），无文件时默认四边内缩 4 格。"""
         min_x = w3e.center_x + 4.0 * 128.0
         min_y = w3e.center_y + 4.0 * 128.0
         max_x = w3e.center_x + (w3e.grid_w - 5.0) * 128.0
         max_y = w3e.center_y + (w3e.grid_h - 5.0) * 128.0
         if self._asset_loader is not None and self._asset_loader._map_lni_dir is not None:
-            w3i = self._asset_loader._map_lni_dir / "table" / "w3i.ini"
+            base_dir = self._asset_loader._map_lni_dir
+            w3i_bin = base_dir / "map" / "war3map.w3i"
+            if w3i_bin.is_file():
+                try:
+                    from ..w3i_binary import load_w3i
+
+                    cb = load_w3i(w3i_bin).camera_bounds
+                    if len(cb) >= 4:
+                        xs_b = cb[0::2]
+                        ys_b = cb[1::2]
+                        return (float(min(xs_b)), float(min(ys_b)), float(max(xs_b)), float(max(ys_b)))
+                except Exception:
+                    pass
+            w3i = base_dir / "table" / "w3i.ini"
             if w3i.is_file():
                 try:
                     import re

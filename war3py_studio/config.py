@@ -23,6 +23,7 @@ def find_workspace_root(start: Optional[Path] = None) -> Path:
     for candidate in [cur, *cur.parents]:
         if (candidate / "tools").is_dir() and (
             (candidate / "tools" / "ydwe").is_dir()
+            or (candidate / "tools" / "w3pack").is_dir()
             or (candidate / "tools" / "w3x2lni").is_dir()
         ):
             return candidate
@@ -221,7 +222,11 @@ def scan_project_maps(project_dir: Path) -> List[str]:
         seen.add(stem)
         names.append(stem)
     for d in sorted(maps_dir.iterdir()):
-        if d.is_dir() and (d / ".w3x").is_file() and d.name not in seen:
+        if d.is_dir() and (
+            (d / ".w3pack.json").is_file()
+            or (d / ".w3x").is_file()
+            or (d / "map" / "war3map.w3e").is_file()
+        ) and d.name not in seen:
             seen.add(d.name)
             names.append(d.name)
     return names
@@ -438,6 +443,14 @@ class StudioConfig:
     def ydwe_config_exe(self) -> Path:
         """软件自带的 YDWE 路径配置工具。"""
         return self.tools_path / "ydwe" / "bin" / "YDWEConfig.exe"
+
+    @property
+    def w3pack_exe(self) -> Path:
+        return self.tools_path / "w3pack" / "w3pack.exe"
+
+    @property
+    def w3pack_cache_dir(self) -> Path:
+        return self.project_path / ".w3pack_cache"
 
     @property
     def w2l_exe(self) -> Path:

@@ -6,7 +6,7 @@ $ToolsDir = Split-Path -Parent $StudioDir
 $WorkspaceDir = Split-Path -Parent $ToolsDir
 
 $AppName = 'PY作图小助手'
-$AppVersion = 'v1.4.001'
+$AppVersion = 'v1.5.000'
 
 # 打包前自动关闭已打开的 PY作图小助手 窗口，避免文件被占用
 $running = Get-Process -Name $AppName -ErrorAction SilentlyContinue
@@ -52,13 +52,21 @@ if (Test-Path (Join-Path $StudioDir 'version.json')) {
     Copy-Item -LiteralPath (Join-Path $StudioDir 'version.json') -Destination "$PortableDir\version.json"
 }
 
-# 复制全部内置工具链（编辑用自带 YDWE，启动测试用系统注册表 KKWE）
-foreach ($tool in @('ydwe', 'w3x2lni', 'pakcrate', 'templates', 'python314-32')) {
+# 复制全部内置工具链（编辑用自带 YDWE，打包用自研高速 w3pack，已移除旧版 w3x2lni，启动测试用系统注册表 KKWE）
+foreach ($tool in @('ydwe', 'pakcrate', 'templates', 'python314-32')) {
     $src = Join-Path $ToolsDir $tool
     if (Test-Path $src) {
         Write-Host "      Copying tools\$tool ..."
         Copy-Item -LiteralPath $src -Destination "$PortableDir\tools\$tool" -Recurse -Force
     }
+}
+# 精简复制 w3pack（仅拷贝可执行文件与 1.27a 静态元数据，不带 Rust 编译缓存 target/）
+$w3packExe = Join-Path $ToolsDir 'w3pack\w3pack.exe'
+if (Test-Path $w3packExe) {
+    Write-Host "      Copying tools\w3pack (exe + 1.27a metadata) ..."
+    New-Item -ItemType Directory -Force -Path "$PortableDir\tools\w3pack\data" | Out-Null
+    Copy-Item -LiteralPath $w3packExe -Destination "$PortableDir\tools\w3pack\w3pack.exe" -Force
+    Copy-Item -Path (Join-Path $ToolsDir 'w3pack\data\*.json') -Destination "$PortableDir\tools\w3pack\data\" -Force
 }
 
 # 生成双击创建桌面与开始菜单快捷方式的脚本
@@ -67,7 +75,7 @@ $shortcutBat = @(
     'chcp 65001 >nul'
     'setlocal'
     'set "APP_DIR=%~dp0"'
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.4.001''; $lnk.Save() }"'
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.5.000''; $lnk.Save() }"'
     'echo [OK] Desktop and Start Menu shortcuts created.'
     'pause'
     'endlocal'
@@ -81,7 +89,7 @@ $readmeTxt = @"
 ============================================================
 
 【开箱即用说明】
-1. 本软件为完整绿色便携版，已内置 YDWE (MemoryHack)、w3x2lni、PakCrate 与 32 位 Python 3.14.3，无需额外安装 Python。
+1. 本软件为完整绿色便携版，已内置 YDWE (MemoryHack)、自研高速 w3pack 打包内核、PakCrate 与 32 位 Python 3.14.3，无需额外安装 Python。
 2. 强烈建议将本文件夹解压到【纯英文、无空格】的路径下（例如 D:\War3PyStudio\）。
 3. 双击 $AppName.exe 即可直接启动桌面界面（无黑框）。
 4. 如需在桌面和开始菜单添加图标，双击运行「创建桌面快捷方式.bat」即可。
