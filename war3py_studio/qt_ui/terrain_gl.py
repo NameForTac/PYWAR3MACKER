@@ -210,6 +210,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         # GPU 地形分纹理批次：基底层(不透明) + 16格四角透明过渡叠加层(按优先级升序)
         self._mesh_dirty = True
         self._wpm_grid_cache: Optional[bytearray] = None
+        self._wpm_vbo_cache: Optional[Tuple[str, np.ndarray, np.ndarray]] = None
+        self._wpm_lines_cache: Optional[np.ndarray] = None
         self._gw = 0
         self._gh = 0
         self._Z_grid: Optional[np.ndarray] = None
@@ -563,6 +565,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def mark_terrain_dirty(self) -> None:
         self._mesh_dirty = True
         self._wpm_grid_cache = None
+        self._wpm_vbo_cache = None
+        self._wpm_lines_cache = None
         self._minimap_dirty = True
         self.update()
 
@@ -1918,101 +1922,150 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                             GL.glVertex3f(wx_q, wy0 + 128.0, zq1)
                 GL.glEnd()
 
-        # 2e. 32 精度 WPM 4×4 寻路微格叠加（在 wpm_fine / buildable / basic 模式下实时呈现手刷的 7 类魔兽原生通行位）
+        # 2e. 32 精度 WPM 4×4 寻路微格全图叠加（NumPy 向量化缓存 + glDrawArrays 零截断 + PolygonOffset 防山坡穿模）
         if self._pathing_mode != "off" and self._Z_grid is not None:
             w3e = self._w3e
             Z = self._Z_grid
             if self._wpm_grid_cache is None or len(self._wpm_grid_cache) != w3e.wpm_w * w3e.wpm_h:
                 self._wpm_grid_cache = w3e.build_wpm_grid(apply_override=True)
+                self._wpm_vbo_cache = None
             wpm = self._wpm_grid_cache
             pw, ph = w3e.wpm_w, w3e.wpm_h
             ov = w3e.wpm_override
             show_all_cells = (self._pathing_mode == "wpm_fine")
             has_any_ov = (ov is not None)
             if show_all_cells or has_any_ov:
-                cgx, cgy = w3e.world_to_grid(self.cam.target_x, self.cam.target_y)
-                span = 44 if show_all_cells else 56
-                px0 = max(0, int(cgx * 4) - span)
-                px1 = min(pw - 1, int(cgx * 4) + span)
-                py0 = max(0, int(cgy * 4) - span)
-                py1 = min(ph - 1, int(cgy * 4) + span)
-                GL.glDisable(GL.GL_LIGHTING)
-                GL.glEnable(GL.GL_BLEND)
-                GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                GL.glDepthMask(GL.GL_FALSE)
-                GL.glBegin(GL.GL_QUADS)
-                for py in range(py0, py1 + 1):
-                    gy = py >> 2
-                    fy0 = (py & 3) * 0.25
-                    fy1 = fy0 + 0.25
-                    wy0 = w3e.center_y + (gy + fy0) * 128.0
-                    wy1 = wy0 + 32.0
-                    row_off = py * pw
-                    for px in range(px0, px1 + 1):
-                        idx_p = row_off + px
-                        fl = wpm[idx_p]
-                        is_custom = (ov is not None and ov[idx_p] != 0xFF)
-                        if not show_all_cells and not is_custom:
-                            continue
-                        if fl == 0 and not is_custom:
-                            continue
-                        if self._pathing_mode == "walk_only" and not (fl & 0x02) and not (fl == 0 and is_custom):
-                            continue
-                        if self._pathing_mode == "fly_only" and not (fl & 0x04) and not (fl == 0 and is_custom):
-                            continue
-                        # 7 类魔兽原生 WPM 精准着色
-                        if (fl & 0x0E) == 0x0E:
-                            GL.glColor4f(0.92, 0.14, 0.56, 0.62)   # 全阻挡 (0x0E) 品红
-                        elif (fl & 0x0A) == 0x0A:
-                            GL.glColor4f(0.96, 0.22, 0.22, 0.56)   # 禁走+禁建 (0x0A) 鲜红
-                        elif (fl & 0x02) and not (fl & 0x08):
-                            GL.glColor4f(0.98, 0.56, 0.20, 0.56)   # 仅禁行走 (0x02) 橙红
-                        elif (fl & 0x04):
-                            GL.glColor4f(0.20, 0.66, 1.0, 0.56)    # 仅禁飞行 (0x04) 亮蓝
-                        elif (fl & 0x08):
-                            GL.glColor4f(0.98, 0.82, 0.14, 0.52)   # 仅禁建造 (0x08) 金黄
-                        elif fl == 0 and is_custom:
-                            GL.glColor4f(0.22, 0.94, 0.48, 0.54)   # 强制可通行 (0x00) 翠绿
-                        else:
-                            GL.glColor4f(0.75, 0.40, 0.96, 0.45)
-                        gx = px >> 2
-                        fx0 = (px & 3) * 0.25
+                if self._wpm_vbo_cache is None or self._wpm_vbo_cache[0] != self._pathing_mode:
+                    wpm_arr = np.frombuffer(wpm, dtype=np.uint8).reshape(ph, pw)
+                    if ov is not None and len(ov) == pw * ph:
+                        is_custom_arr = np.frombuffer(ov, dtype=np.uint8).reshape(ph, pw) != 0xFF
+                    else:
+                        is_custom_arr = np.zeros((ph, pw), dtype=bool)
+
+                    mask = np.ones((ph, pw), dtype=bool) if show_all_cells else is_custom_arr.copy()
+                    mask &= (wpm_arr != 0) | is_custom_arr
+                    if self._pathing_mode == "walk_only":
+                        mask &= ((wpm_arr & 0x02) != 0) | ((wpm_arr == 0) & is_custom_arr)
+                    elif self._pathing_mode == "fly_only":
+                        mask &= ((wpm_arr & 0x04) != 0) | ((wpm_arr == 0) & is_custom_arr)
+
+                    py_i, px_i = np.nonzero(mask)
+                    n_cells = len(px_i)
+                    if n_cells > 0:
+                        fl = wpm_arr[py_i, px_i]
+                        ic = is_custom_arr[py_i, px_i]
+                        cols = np.empty((n_cells, 4), dtype=np.float32)
+                        cols[:] = (0.75, 0.40, 0.96, 0.45)
+                        cols[(fl == 0) & ic] = (0.22, 0.94, 0.48, 0.50)
+                        cols[(fl & 0x08) != 0] = (0.98, 0.82, 0.14, 0.52)
+                        cols[(fl & 0x04) != 0] = (0.20, 0.66, 1.00, 0.56)
+                        cols[((fl & 0x02) != 0) & ((fl & 0x08) == 0)] = (0.98, 0.56, 0.20, 0.56)
+                        cols[(fl & 0x0A) == 0x0A] = (0.96, 0.22, 0.22, 0.56)
+                        cols[(fl & 0x0E) == 0x0E] = (0.92, 0.14, 0.56, 0.62)
+
+                        gx = np.minimum(px_i >> 2, self._gw - 2)
+                        gy = np.minimum(py_i >> 2, self._gh - 2)
+                        fx0 = (px_i & 3).astype(np.float32) * 0.25
                         fx1 = fx0 + 0.25
-                        wx0 = w3e.center_x + (gx + fx0) * 128.0
+                        fy0 = (py_i & 3).astype(np.float32) * 0.25
+                        fy1 = fy0 + 0.25
+
+                        wx0 = w3e.center_x + (gx.astype(np.float32) + fx0) * 128.0
                         wx1 = wx0 + 32.0
-                        z00, z10 = float(Z[gy, gx]), float(Z[gy, gx + 1])
-                        z01, z11 = float(Z[gy + 1, gx]), float(Z[gy + 1, gx + 1])
+                        wy0 = w3e.center_y + (gy.astype(np.float32) + fy0) * 128.0
+                        wy1 = wy0 + 32.0
+
+                        z00 = Z[gy, gx].astype(np.float32)
+                        z10 = Z[gy, gx + 1].astype(np.float32)
+                        z01 = Z[gy + 1, gx].astype(np.float32)
+                        z11 = Z[gy + 1, gx + 1].astype(np.float32)
                         zb0 = z00 + (z10 - z00) * fx0
                         zb1 = z00 + (z10 - z00) * fx1
                         zt0 = z01 + (z11 - z01) * fx0
                         zt1 = z01 + (z11 - z01) * fx1
-                        GL.glVertex3f(wx0, wy0, zb0 + (zt0 - zb0) * fy0 + 3.4)
-                        GL.glVertex3f(wx1, wy0, zb1 + (zt1 - zb1) * fy0 + 3.4)
-                        GL.glVertex3f(wx1, wy1, zb1 + (zt1 - zb1) * fy1 + 3.4)
-                        GL.glVertex3f(wx0, wy1, zb0 + (zt0 - zb0) * fy1 + 3.4)
-                GL.glEnd()
-                GL.glDepthMask(GL.GL_TRUE)
+
+                        lift = 6.5
+                        z_bl = zb0 + (zt0 - zb0) * fy0 + lift
+                        z_br = zb1 + (zt1 - zb1) * fy0 + lift
+                        z_tr = zb1 + (zt1 - zb1) * fy1 + lift
+                        z_tl = zb0 + (zt0 - zb0) * fy1 + lift
+
+                        verts = np.empty((n_cells, 4, 3), dtype=np.float32)
+                        verts[:, 0, 0], verts[:, 0, 1], verts[:, 0, 2] = wx0, wy0, z_bl
+                        verts[:, 1, 0], verts[:, 1, 1], verts[:, 1, 2] = wx1, wy0, z_br
+                        verts[:, 2, 0], verts[:, 2, 1], verts[:, 2, 2] = wx1, wy1, z_tr
+                        verts[:, 3, 0], verts[:, 3, 1], verts[:, 3, 2] = wx0, wy1, z_tl
+                        verts_flat = np.ascontiguousarray(verts.reshape(-1, 3))
+                        cols_flat = np.ascontiguousarray(np.repeat(cols, 4, axis=0))
+                    else:
+                        verts_flat = np.empty((0, 3), dtype=np.float32)
+                        cols_flat = np.empty((0, 4), dtype=np.float32)
+                    self._wpm_vbo_cache = (self._pathing_mode, verts_flat, cols_flat)
+
+                _, verts_flat, cols_flat = self._wpm_vbo_cache
+                if len(verts_flat) > 0:
+                    GL.glDisable(GL.GL_LIGHTING)
+                    GL.glDisable(GL.GL_TEXTURE_2D)
+                    GL.glEnable(GL.GL_BLEND)
+                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+                    GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+                    GL.glPolygonOffset(-2.0, -6.0)
+                    GL.glDepthMask(GL.GL_FALSE)
+                    GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                    GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts_flat)
+                    GL.glColorPointer(4, GL.GL_FLOAT, 0, cols_flat)
+                    GL.glDrawArrays(GL.GL_QUADS, 0, len(verts_flat))
+                    GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+                    GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+                    GL.glDepthMask(GL.GL_TRUE)
+                    GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+
                 if show_all_cells:
-                    GL.glLineWidth(0.7)
-                    GL.glColor4f(0.85, 0.95, 0.90, 0.20)
-                    gx0 = max(0, px0 >> 2)
-                    gx1 = min(self._gw - 2, px1 >> 2)
-                    gy0 = max(0, py0 >> 2)
-                    gy1 = min(self._gh - 2, py1 >> 2)
-                    GL.glBegin(GL.GL_LINES)
-                    for gy in range(gy0, gy1 + 1):
-                        for gx in range(gx0, gx1 + 1):
-                            wx0 = w3e.center_x + gx * 128.0
-                            wy0 = w3e.center_y + gy * 128.0
-                            z00, z10 = float(Z[gy, gx]), float(Z[gy, gx + 1])
-                            z01, z11 = float(Z[gy + 1, gx]), float(Z[gy + 1, gx + 1])
+                    if self._wpm_lines_cache is None:
+                        tw, th = self._gw - 1, self._gh - 1
+                        if tw > 0 and th > 0:
+                            gy_a, gx_a = np.mgrid[0:th, 0:tw]
+                            wx0 = (w3e.center_x + gx_a.astype(np.float32) * 128.0).ravel()
+                            wy0 = (w3e.center_y + gy_a.astype(np.float32) * 128.0).ravel()
+                            z00 = Z[:th, :tw].astype(np.float32).ravel()
+                            z10 = Z[:th, 1 : tw + 1].astype(np.float32).ravel()
+                            z01 = Z[1 : th + 1, :tw].astype(np.float32).ravel()
+                            z11 = Z[1 : th + 1, 1 : tw + 1].astype(np.float32).ravel()
+                            n_tiles = len(wx0)
+                            # 每格 4 条横线 + 4 条竖线，共 8 条线段（16 个顶点），全图静态锚定不随镜头移动
+                            segs = np.empty((n_tiles, 8, 2, 3), dtype=np.float32)
+                            lift_l = 7.0
                             for k in range(4):
                                 t = k * 0.25
-                                GL.glVertex3f(wx0, wy0 + t * 128.0, z00 + (z01 - z00) * t + 3.8)
-                                GL.glVertex3f(wx0 + 128.0, wy0 + t * 128.0, z10 + (z11 - z10) * t + 3.8)
-                                GL.glVertex3f(wx0 + t * 128.0, wy0, z00 + (z10 - z00) * t + 3.8)
-                                GL.glVertex3f(wx0 + t * 128.0, wy0 + 128.0, z01 + (z11 - z01) * t + 3.8)
-                    GL.glEnd()
+                                segs[:, k, 0, 0] = wx0
+                                segs[:, k, 0, 1] = wy0 + t * 128.0
+                                segs[:, k, 0, 2] = z00 + (z01 - z00) * t + lift_l
+                                segs[:, k, 1, 0] = wx0 + 128.0
+                                segs[:, k, 1, 1] = wy0 + t * 128.0
+                                segs[:, k, 1, 2] = z10 + (z11 - z10) * t + lift_l
+
+                                segs[:, 4 + k, 0, 0] = wx0 + t * 128.0
+                                segs[:, 4 + k, 0, 1] = wy0
+                                segs[:, 4 + k, 0, 2] = z00 + (z10 - z00) * t + lift_l
+                                segs[:, 4 + k, 1, 0] = wx0 + t * 128.0
+                                segs[:, 4 + k, 1, 1] = wy0 + 128.0
+                                segs[:, 4 + k, 1, 2] = z01 + (z11 - z01) * t + lift_l
+                            self._wpm_lines_cache = np.ascontiguousarray(segs.reshape(-1, 3))
+                        else:
+                            self._wpm_lines_cache = np.empty((0, 3), dtype=np.float32)
+
+                    if len(self._wpm_lines_cache) > 0:
+                        GL.glDisable(GL.GL_LIGHTING)
+                        GL.glDisable(GL.GL_TEXTURE_2D)
+                        GL.glEnable(GL.GL_BLEND)
+                        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+                        GL.glLineWidth(0.7)
+                        GL.glColor4f(0.85, 0.95, 0.90, 0.16)
+                        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                        GL.glVertexPointer(3, GL.GL_FLOAT, 0, self._wpm_lines_cache)
+                        GL.glDrawArrays(GL.GL_LINES, 0, len(self._wpm_lines_cache))
+                        GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
 
         # 3. 魔兽原版 45 帧动态水波 3D 透明水面（Water00~Water44.blp 15 FPS 原地荡漾，不额外平移 UV）
         if (
