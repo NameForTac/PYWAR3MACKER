@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.5.001",
-    "exe_sha256": "728b50c4c6ea2022f50c3717a8904e2a839175fbd56f03cfb7473d05a7c4e91a",
-    "changelog": "PY作图小助手 v1.5.001：新增 Qt6「🗺 地图属性」完整分页弹窗（基本信息/版本号、载入画面、迷雾环境、12玩家与队伍，保存直写 project.toml + 二进制 war3map.w3i + war3map.j），统一清理全界面 Lni 旧文案为 JSON，并同步升级 defense_rpg 模板地图为纯净 w3pack JSON 格式。"
+    "version": "1.5.002",
+    "exe_sha256": "af059e3efcc055de2e2c355769a988f40eb5a67acb13aa90852ff43f500a83a4",
+    "changelog": "PY作图小助手 v1.5.002：工作台按钮重构为 2×4 整齐布局与「更多工具」分组菜单；新增全局 QPalette 与弹出控件明暗对比度根治修复（告别浅色主题黑底黑字与日志难辨）；内嵌 3 张猫娘壁纸恢复便携版毛玻璃质感；发布流水线自动打入 src_assets.zip 并在局内释放至 WAR3PY_ASSETS_DIR（完整恢复发布版底部石雕 UI 皮肤与自定义光标）；新增空项目目录防污染拦截。"
 }

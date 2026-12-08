@@ -39,8 +39,11 @@ from game_ui.war3_assets import (
 from ui.u01_constants import format_big_number
 from ui.u14_imgui_bridge import hex_to_abgr_u32, imgui_overlay
 
+import os as _os
+
 _WC3_COLOR_RE = re.compile(r"\|c[0-9a-fA-F]{8}|\|r")
-_SKIN_DIR = Path(__file__).resolve().parent.parent / "assets" / "ui_skin"
+_ENV_ASSETS_DIR = _os.environ.get("WAR3PY_ASSETS_DIR", "").strip()
+_SKIN_DIR = (Path(_ENV_ASSETS_DIR) / "ui_skin") if _ENV_ASSETS_DIR else (Path(__file__).resolve().parent.parent / "assets" / "ui_skin")
 _SKIN_TEX_CACHE: Dict[str, str] = {}
 _SKIN_ATLAS_LOADED: bool = False
 _SKIN_ATLAS_PATH: str = ""

@@ -597,6 +597,13 @@ def smart_run_map(
 
     当 player_count >= 2 时，使用 KKWE yd_loader.dll 注入 + (璇总的)多人测试插件.mix 启动本机多人测试。
     """
+    if not (cfg.project_dir or "").strip() or not cfg.project_path.is_dir():
+        on_log("ERROR", "请先选择一个有效的地图项目目录后再启动测试。")
+        return False
+    if not (cfg.map_name or "").strip():
+        on_log("ERROR", "请先选择要测试的地图。")
+        return False
+
     is_multiplayer = int(player_count) >= 2
     cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
     kkwe_launcher = cfg.kkwe_launch_exe
@@ -1313,12 +1320,14 @@ def _build_release_war3map_py(
     ver_tag: str,
     has_resources_dll: bool = False,
     native_dlls: Optional[List[str]] = None,
+    has_src_assets: bool = False,
 ) -> str:
-    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载 PakCrate DLL 并释放可选原生扩展 DLL。"""
+    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载 PakCrate DLL 并释放可选原生扩展与 UI 资源包。"""
     ascii_name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(map_name)).strip("_")
     name_hash = hashlib.md5(f"{map_name}_{ver_tag}".encode("utf-8")).hexdigest()[:8]
     safe_tag = f"{ascii_name or 'map'}_{name_hash}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
     has_res_literal = "True" if has_resources_dll else "False"
+    has_assets_literal = "True" if has_src_assets else "False"
     native_list_literal = repr(list(native_dlls or []))
     return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，全量 DLL 内存加载，无本机路径依赖）。"""
 
@@ -1352,6 +1361,7 @@ if "_suggestions" not in sys.modules:
     sys.modules["_suggestions"] = _m
 
 _HAS_RESOURCES_DLL = {has_res_literal}
+_HAS_SRC_ASSETS = {has_assets_literal}
 _NATIVE_DLLS = {native_list_literal}
 
 
@@ -1414,6 +1424,18 @@ def _mount_internal_dlls() -> None:
             ndst = os.path.join(native_dir, ndll)
             if not os.path.isfile(ndst):
                 utils.extract_file(ndll, ndst)
+
+    # 释放地图内置的 UI 皮肤与光标资源包 (src_assets.zip -> runtime_root/assets)
+    if _HAS_SRC_ASSETS:
+        assets_dir = os.path.join(runtime_root, "assets")
+        os.makedirs(assets_dir, exist_ok=True)
+        os.environ["WAR3PY_ASSETS_DIR"] = assets_dir
+        azip = os.path.join(runtime_root, "src_assets.zip")
+        if utils.extract_file("src_assets.zip", azip):
+            import zipfile as _zf
+
+            with _zf.ZipFile(azip, "r") as zf:
+                zf.extractall(assets_dir)
 
 
 try:
@@ -1513,6 +1535,13 @@ def build_release(
     out_w3x_holder: Optional[List[Path]] = None,
 ) -> bool:
     """一键发布流水线：自动滚动版本号 -> 解析表格 -> 同步美术资源 -> 打包业务代码与 resources.dll -> 关闭控制台编译 SLK。"""
+    if not (cfg.project_dir or "").strip() or not cfg.project_path.is_dir():
+        on_log("ERROR", "发布中止：请先选择一个有效的地图项目目录。")
+        return False
+    if not (cfg.map_name or "").strip():
+        on_log("ERROR", "发布中止：请先选择要发布的地图。")
+        return False
+
     meta = load_project_meta(cfg.project_path, cfg.map_lni_dir, default_name=cfg.map_name)
     prev_version = (meta.version or "1.0.000").strip()
     release_version = bump_version(prev_version) if meta.auto_bump_version else prev_version
@@ -1608,6 +1637,23 @@ def build_release(
                 native_dll_names.append(ndll.name)
                 on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
 
+    # 自动打包 src/assets/（如 ImGui UI 皮肤图集 ui_skin/ 与自定义光标 cursors/）为 src_assets.zip 打入地图
+    has_src_assets = False
+    src_assets_dir = src_root / "assets"
+    if src_assets_dir.is_dir():
+        asset_files = [
+            p for p in sorted(src_assets_dir.rglob("*"))
+            if p.is_file() and p.name not in {".gitkeep", "README.txt", "README.md"}
+        ]
+        if asset_files:
+            azip_path = map_dir / "src_assets.zip"
+            with zipfile.ZipFile(azip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for af in asset_files:
+                    zf.write(af, arcname=str(af.relative_to(src_assets_dir)).replace("\\", "/"))
+            imp_additions.append("src_assets.zip")
+            has_src_assets = True
+            on_log("INFO", f"已打入内置 UI/光标资源包: src_assets.zip ({len(asset_files)} 个文件, {azip_path.stat().st_size // 1024} KB)")
+
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
     # 将发布版临时副本中的 war3map.py 切换为「全量 DLL 内存加载模式」（开发目录 war3map.py 保持不变）
@@ -1618,6 +1664,7 @@ def build_release(
             ver_tag,
             has_resources_dll=(resources_dll is not None),
             native_dlls=native_dll_names,
+            has_src_assets=has_src_assets,
         ),
         encoding="utf-8",
     )

@@ -385,6 +385,23 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
             self.assertEqual(w3i.map_name, "新属性测试图")
             self.assertEqual(w3i.author, "属性作者")
 
+    def test_all_themes_qss_and_log_contrast(self) -> None:
+        from PySide6.QtGui import QColor
+        from war3py_studio.qt_ui.theme import QT_THEMES, build_qss, get_log_colors
+
+        for key, theme in QT_THEMES.items():
+            qss = build_qss(key)
+            for selector in ("QMenu {", "QMenu::item {", "QToolTip {", "QMessageBox", "QGroupBox {", "QComboBox QAbstractItemView"):
+                self.assertIn(selector, qss, f"Missing {selector} in theme {key}")
+            cols = get_log_colors(key)
+            is_dark = theme["is_dark"] == "1"
+            for lv in ("OK", "INFO", "WARN", "ERROR", "CMD", "stdout"):
+                lum = QColor(cols[lv]).lightness()
+                if is_dark:
+                    self.assertGreater(lum, 130, f"Dark theme {key} {lv} too dim: {cols[lv]}")
+                else:
+                    self.assertLess(lum, 130, f"Light theme {key} {lv} too bright on white: {cols[lv]}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

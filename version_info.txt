@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 5, 1, 0),
-    prodvers=(1, 5, 1, 0),
+    filevers=(1, 5, 2, 0),
+    prodvers=(1, 5, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,11 +18,11 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'War3Py Studio'),
             StringStruct('FileDescription', 'PY作图小助手 - 魔兽3 Python 作图工具箱'),
-            StringStruct('FileVersion', '1.5.001'),
+            StringStruct('FileVersion', '1.5.002'),
             StringStruct('InternalName', 'PY作图小助手'),
             StringStruct('OriginalFilename', 'PY作图小助手.exe'),
             StringStruct('ProductName', 'PY作图小助手'),
-            StringStruct('ProductVersion', '1.5.001'),
+            StringStruct('ProductVersion', '1.5.002'),
           ]
         )
       ]

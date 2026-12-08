@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -288,8 +289,13 @@ class ImGuiOverlayBridge:
                 get_ui_backend().hide_native_command_bar()
             except Exception:
                 pass
-            # 自动加载外置光标资源包 assets/cursors/cursors.json（若存在）
-            default_pack = Path(__file__).resolve().parent.parent / "assets" / "cursors" / "cursors.json"
+            # 自动加载外置光标资源包 assets/cursors/cursors.json（发布版优先读取 WAR3PY_ASSETS_DIR）
+            _env_assets = os.environ.get("WAR3PY_ASSETS_DIR", "").strip()
+            default_pack = (
+                (Path(_env_assets) / "cursors" / "cursors.json")
+                if _env_assets
+                else (Path(__file__).resolve().parent.parent / "assets" / "cursors" / "cursors.json")
+            )
             if default_pack.is_file():
                 self.load_cursor_pack(default_pack)
             try:

@@ -187,7 +187,7 @@ class TexturePresetDialog(QDialog):
 
         lbl_hint = QLabel(target_hint)
         lbl_hint.setWordWrap(True)
-        lbl_hint.setStyleSheet("color: #93C5FD; font-size: 12px;")
+        lbl_hint.setProperty("role", "muted")
         lay.addWidget(lbl_hint)
 
         self.ed_search = QLineEdit()

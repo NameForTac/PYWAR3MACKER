@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -163,28 +164,42 @@ class QtWorkbenchPage(QWidget):
         r_main.addWidget(self.btn_kill, 1)
         al.addLayout(r_main)
 
-        # 辅助工具网格
+        # 辅助工具网格（2 排 × 4 列严格对齐：第 1 排地图核心，第 2 排高频开发 + 更多维护工具菜单）
         grid = QGridLayout()
-        grid.setSpacing(7)
-        tools_spec = [
-            ("📂 解包地图 (JSON)", lambda: self.convert_map("lni")),
-            ("⚡ 增量打包 (.w3x)", lambda: self.convert_map("obj")),
-            ("🗺 地图属性", self._on_open_map_properties),
-            ("⚔ 启动 YDWE", self._on_open_ydwe),
-            ("⚙ YDWE 配置", self._on_ydwe_config),
-            ("🔄 解析物编表", self._on_parse_tables),
-            ("🖼 同步资源", self._on_sync_assets),
-            ("🧭 同步项目路径", self._on_sync_paths),
-            ("🧪 环境体检", self._on_env_check),
-            ("🔎 触发器 GG 校验", self._on_gg_check),
-            ("💻 VSCode 打开", self._on_open_vscode),
-            ("📁 打开项目目录", self._on_open_project_dir),
-            ("🖥 实时调试终端", self.open_live_console),
+        grid.setSpacing(8)
+        primary_tools = [
+            ("🗺 地图属性", "编辑地图名称、版本号、载入图、迷雾环境、12 玩家与队伍设置", self._on_open_map_properties),
+            ("📂 解包地图 (JSON)", "使用 w3pack 将 .w3x 高速解包为 map/ + objects/*.json 工程", lambda: self.convert_map("lni")),
+            ("⚡ 增量打包 (.w3x)", "使用 w3pack 增量打包为 1.27a .w3x（兼容 YDWE/KKWE）", lambda: self.convert_map("obj")),
+            ("⚔ 启动 YDWE", "自动同步最新地形/物编并用内置 YDWE 打开地图", self._on_open_ydwe),
+            ("💻 VSCode 打开", "在 VS Code 中打开当前项目目录", self._on_open_vscode),
+            ("🖥 实时调试终端", "打开游戏内 Python 实时日志与交互调试终端", self.open_live_console),
+            ("📁 打开项目目录", "在文件资源管理器中打开当前项目文件夹", self._on_open_project_dir),
         ]
-        for idx, (text, cb) in enumerate(tools_spec):
+        for idx, (text, tip, cb) in enumerate(primary_tools):
             btn = QPushButton(text)
+            btn.setToolTip(tip)
+            btn.setMinimumHeight(32)
             btn.clicked.connect(cb)
-            grid.addWidget(btn, idx // 6, idx % 6)
+            grid.addWidget(btn, idx // 4, idx % 4)
+
+        self.btn_more_tools = QPushButton("🛠 更多工具")
+        self.btn_more_tools.setToolTip("同步配表/美术资源、环境体检、触发器校验与 YDWE 配置")
+        self.btn_more_tools.setMinimumHeight(32)
+        more_menu = QMenu(self.btn_more_tools)
+        more_menu.addAction("🔄 解析配表 (tables → src/data)", self._on_parse_tables)
+        more_menu.addAction("🖼 同步美术资源 (assets → resource)", self._on_sync_assets)
+        more_menu.addAction("🧭 同步项目路径", self._on_sync_paths)
+        more_menu.addSeparator()
+        more_menu.addAction("🧪 环境体检", self._on_env_check)
+        more_menu.addAction("🔎 触发器 GG 校验", self._on_gg_check)
+        more_menu.addSeparator()
+        more_menu.addAction("⚙ YDWE 配置", self._on_ydwe_config)
+        self.btn_more_tools.setMenu(more_menu)
+        grid.addWidget(self.btn_more_tools, 1, 3)
+
+        for col in range(4):
+            grid.setColumnStretch(col, 1)
         al.addLayout(grid)
 
         # 运行选项开关
@@ -597,15 +612,12 @@ class QtWorkbenchPage(QWidget):
         return True
 
     def _insert_colored_line(self, ts: str, lv: str, msg: str) -> None:
-        col_map = {
-            "OK": "#34D399",
-            "INFO": "#CBD5E1",
-            "WARN": "#FBBF24",
-            "ERROR": "#F87171",
-            "CMD": "#60A5FA",
-        }
+        from .theme import get_log_colors
+
+        cfg = self.get_cfg()
+        col_map = get_log_colors(cfg.theme_palette or "dark")
         fmt = QTextCharFormat()
-        fmt.setForeground(QColor(col_map.get(lv, "#E2E8F0")))
+        fmt.setForeground(QColor(col_map.get(lv, col_map["default"])))
         cur = self.txt_log.textCursor()
         cur.movePosition(QTextCursor.MoveOperation.End)
         cur.insertText(f"[{ts}] [{lv:5s}] {msg}\n", fmt)

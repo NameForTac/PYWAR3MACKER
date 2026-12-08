@@ -1091,7 +1091,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             sbl.setContentsMargins(7, 6, 7, 6)
             sbl.setSpacing(4)
             slk_hdr = QLabel(f"🧱 悬崖去草与城墙切换 ({cur_cid} · {cur_mdir})")
-            slk_hdr.setStyleSheet("font-weight: 700; font-size: 11px; color: #E2E8F0; border: none; background: transparent;")
+            slk_hdr.setStyleSheet("font-weight: 700; font-size: 11px; border: none; background: transparent;")
             sbl.addWidget(slk_hdr)
 
             # 1) 切换真实 w3e 悬崖 ID（War3 1.27a 唯一真正决定 Cliffs/CityCliffs 模型的机制）

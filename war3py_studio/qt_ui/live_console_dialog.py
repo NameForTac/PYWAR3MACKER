@@ -135,15 +135,13 @@ class QtLiveConsoleDialog(QDialog):
         root.addLayout(in_row)
 
     def _append(self, kind: str, text: str) -> None:
+        from .theme import get_log_colors
+
         ts = datetime.now().strftime("%H:%M:%S")
-        col_map = {
-            "stdout": "#E2E8F0",
-            "stderr": "#F87171",
-            "cmd": "#60A5FA",
-            "sys": "#34D399",
-        }
+        cfg = self.get_cfg()
+        col_map = get_log_colors(cfg.theme_palette or "dark")
         fmt = QTextCharFormat()
-        fmt.setForeground(QColor(col_map.get(kind, "#E2E8F0")))
+        fmt.setForeground(QColor(col_map.get(kind, col_map["default"])))
         cur = self.txt_out.textCursor()
         cur.movePosition(QTextCursor.MoveOperation.End)
         cur.insertText(f"[{ts}] {text}\n", fmt)

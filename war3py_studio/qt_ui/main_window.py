@@ -26,7 +26,7 @@ from ..object_editor.store import load_base_templates
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
 from .terrain_page import QtTerrainEditorPage
-from .theme import BackdropContainer, build_qss, get_app_qicon
+from .theme import BackdropContainer, build_qpalette, build_qss, get_app_qicon
 from .workbench_page import QtWorkbenchPage
 
 
@@ -171,13 +171,15 @@ class War3PyMainWindow(QMainWindow):
             self._pages["terrain"].refresh_unit_catalog()  # type: ignore[attr-defined]
 
     def _apply_theme_and_backdrop(self) -> None:
+        theme_key = self.cfg.theme_palette or "dark"
         qss = build_qss(
-            self.cfg.theme_palette or "dark",
+            theme_key,
             bg_opacity=float(self.cfg.catgirl_opacity or 0.32),
             show_bg=bool(self.cfg.show_catgirl_bg),
         )
         app = QApplication.instance()
         if app is not None:
+            app.setPalette(build_qpalette(theme_key))
             app.setStyleSheet(qss)
         self.backdrop.configure(self.cfg, self._active_page)
 
@@ -189,6 +191,7 @@ class War3PyMainWindow(QMainWindow):
         self._apply_theme_and_backdrop()
         self._bind_shortcuts()
         self.workbench.refresh_from_cfg()
+        self.workbench._rerender_log()
         if "terrain" in self._pages:
             tp: QtTerrainEditorPage = self._pages["terrain"]  # type: ignore[assignment]
             tp._asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from ..config import StudioConfig, get_app_base_dir
@@ -127,6 +127,39 @@ QT_THEMES: Dict[str, Dict[str, str]] = {
 }
 
 
+def get_log_colors(palette_key: str = "dark") -> Dict[str, str]:
+    """根据当前主题明暗自动返回高对比度（WCAG AA+）日志与终端文字色表。"""
+    theme = QT_THEMES.get(palette_key or "dark", QT_THEMES["dark"])
+    is_dark = theme.get("is_dark", "1") == "1"
+    if is_dark:
+        return {
+            "OK": "#34D399",
+            "INFO": "#CBD5E1",
+            "OUT": "#E2E8F0",
+            "WARN": "#FBBF24",
+            "ERROR": "#F87171",
+            "CMD": "#60A5FA",
+            "stdout": "#E2E8F0",
+            "stderr": "#F87171",
+            "cmd": "#60A5FA",
+            "sys": "#34D399",
+            "default": "#E2E8F0",
+        }
+    return {
+        "OK": "#047857",
+        "INFO": "#334155",
+        "OUT": "#0F172A",
+        "WARN": "#B45309",
+        "ERROR": "#B91C1C",
+        "CMD": "#1D4ED8",
+        "stdout": "#0F172A",
+        "stderr": "#B91C1C",
+        "cmd": "#1D4ED8",
+        "sys": "#047857",
+        "default": "#0F172A",
+    }
+
+
 def resolve_asset_file(filename: str) -> Optional[Path]:
     """在打包目录、_MEIPASS 与源码目录中定位静态资源（图标、壁纸）。"""
     candidates = []
@@ -153,6 +186,35 @@ def get_app_qicon() -> QIcon:
 
 def get_theme(key: str) -> Dict[str, str]:
     return QT_THEMES.get(key, QT_THEMES["dark"])
+
+
+def build_qpalette(theme_key: str) -> QPalette:
+    """构建与当前主题明暗严格一致的 Qt6 全局 QPalette，彻底隔离 Windows 深色/浅色系统调色板串色。"""
+    t = get_theme(theme_key)
+    pal = QPalette()
+    c_win = QColor(t["bg_window"])
+    c_base = QColor(t["bg_card_solid"])
+    c_alt = QColor("#22283A") if t["is_dark"] == "1" else QColor("#F1F5F9")
+    c_text = QColor(t["fg_text"])
+    c_muted = QColor(t["fg_muted"])
+    c_accent = QColor(t["accent"])
+    c_white = QColor("#FFFFFF")
+
+    pal.setColor(QPalette.ColorRole.Window, c_win)
+    pal.setColor(QPalette.ColorRole.WindowText, c_text)
+    pal.setColor(QPalette.ColorRole.Base, c_base)
+    pal.setColor(QPalette.ColorRole.AlternateBase, c_alt)
+    pal.setColor(QPalette.ColorRole.ToolTipBase, c_base)
+    pal.setColor(QPalette.ColorRole.ToolTipText, c_text)
+    pal.setColor(QPalette.ColorRole.Text, c_text)
+    pal.setColor(QPalette.ColorRole.Button, c_alt)
+    pal.setColor(QPalette.ColorRole.ButtonText, c_text)
+    pal.setColor(QPalette.ColorRole.BrightText, c_white)
+    pal.setColor(QPalette.ColorRole.Highlight, c_accent)
+    pal.setColor(QPalette.ColorRole.HighlightedText, c_white)
+    pal.setColor(QPalette.ColorRole.Link, c_accent)
+    pal.setColor(QPalette.ColorRole.PlaceholderText, c_muted)
+    return pal
 
 
 def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) -> str:
@@ -208,7 +270,7 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         background: transparent;
         color: {t["fg_text"]};
     }}
-    QLabel#Muted {{
+    QLabel#Muted, QLabel[role="muted"] {{
         color: {t["fg_muted"]};
         font-size: 12px;
     }}
@@ -346,6 +408,9 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         background: transparent;
         border: none;
     }}
+    QScrollArea > QWidget > QWidget {{
+        background: transparent;
+    }}
     QScrollBar:vertical {{
         background: transparent;
         width: 8px;
@@ -406,6 +471,83 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
     }}
     QSplitter::handle {{
         background: transparent;
+    }}
+    QMenu {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_text"]};
+        border: 1px solid {t["border"]};
+        border-radius: 8px;
+        padding: 5px 4px;
+    }}
+    QMenu::item {{
+        background-color: transparent;
+        color: {t["fg_text"]};
+        padding: 6px 24px 6px 14px;
+        border-radius: 5px;
+    }}
+    QMenu::item:selected {{
+        background-color: {t["accent"]};
+        color: #FFFFFF;
+    }}
+    QMenu::item:disabled {{
+        color: {t["fg_muted"]};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background: {t["border"]};
+        margin: 4px 8px;
+    }}
+    QMenuBar {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_text"]};
+    }}
+    QMenuBar::item:selected {{
+        background-color: {t["accent"]};
+        color: #FFFFFF;
+    }}
+    QToolTip {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_text"]};
+        border: 1px solid {t["accent"]};
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-size: 12px;
+    }}
+    QMessageBox, QInputDialog {{
+        background-color: {t["bg_window"]};
+        color: {t["fg_text"]};
+    }}
+    QGroupBox {{
+        color: {t["fg_text"]};
+        border: 1px solid {t["border"]};
+        border-radius: 8px;
+        margin-top: 10px;
+        padding-top: 12px;
+        font-weight: 600;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        subcontrol-position: top left;
+        left: 10px;
+        padding: 0 5px;
+        color: {t["fg_text"]};
+    }}
+    QTreeWidget::item:hover, QTableWidget::item:hover, QListWidget::item:hover {{
+        background-color: {t["bg_hover"]};
+        color: {t["fg_text"]};
+    }}
+    QComboBox QAbstractItemView::item {{
+        color: {t["fg_text"]};
+        padding: 4px 8px;
+    }}
+    QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {{
+        background-color: {t["accent"]};
+        color: #FFFFFF;
+    }}
+    QPushButton::menu-indicator {{
+        subcontrol-position: right center;
+        subcontrol-origin: padding;
+        right: 8px;
     }}
     """
 
