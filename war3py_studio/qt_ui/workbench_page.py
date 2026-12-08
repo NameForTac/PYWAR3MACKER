@@ -169,6 +169,7 @@ class QtWorkbenchPage(QWidget):
         tools_spec = [
             ("📂 解包地图 (JSON)", lambda: self.convert_map("lni")),
             ("⚡ 增量打包 (.w3x)", lambda: self.convert_map("obj")),
+            ("🗺 地图属性", self._on_open_map_properties),
             ("⚔ 启动 YDWE", self._on_open_ydwe),
             ("⚙ YDWE 配置", self._on_ydwe_config),
             ("🔄 解析物编表", self._on_parse_tables),
@@ -190,7 +191,7 @@ class QtWorkbenchPage(QWidget):
         sw_row = QHBoxLayout()
         self.chk_test = QCheckBox("启用测试模式 (enable_test)")
         self.chk_debug = QCheckBox("启用调试模式 (enable_debug)")
-        self.chk_auto_obj = QCheckBox("启动前自动将 Lni 编入地图")
+        self.chk_auto_obj = QCheckBox("启动前自动增量打包地图")
         self.chk_live_console = QCheckBox("启动时自动打开实时控制台")
         for chk in (self.chk_test, self.chk_debug, self.chk_auto_obj, self.chk_live_console):
             chk.toggled.connect(self._on_switch_changed)
@@ -293,9 +294,9 @@ class QtWorkbenchPage(QWidget):
         has_lni = (cfg.map_lni_dir / "map" / "war3map.w3e").is_file() if cfg.project_dir and cfg.map_name else False
         has_w3x = cfg.map_w3x_path.is_file() if cfg.project_dir and cfg.map_name else False
         if has_lni:
-            self._set_lamp(self.lbl_lamp_map, "● 地图: Lni 就绪", "#10B981")
+            self._set_lamp(self.lbl_lamp_map, "● 地图: JSON 就绪", "#10B981")
         elif has_w3x:
-            self._set_lamp(self.lbl_lamp_map, "● 地图: 仅 w3x (可转 Lni)", "#F59E0B")
+            self._set_lamp(self.lbl_lamp_map, "● 地图: 仅 w3x (可解包)", "#F59E0B")
         else:
             self._set_lamp(self.lbl_lamp_map, "● 地图: 未找到", "#EF4444")
 
@@ -462,6 +463,17 @@ class QtWorkbenchPage(QWidget):
     def _on_kill_war3(self) -> None:
         runner.kill_war3(on_log=self.log)
 
+    def _on_open_map_properties(self) -> None:
+        cfg = self.get_cfg()
+        if not cfg.project_dir:
+            QMessageBox.information(self, "提示", "请先选择一个地图项目目录。")
+            return
+        from .map_properties_dialog import MapPropertiesDialog
+
+        dlg = MapPropertiesDialog(cfg, on_log=self.log, parent=self)
+        if dlg.exec():
+            self.refresh_status()
+
     def _on_open_ydwe(self) -> None:
         cfg = self.get_cfg()
         self._run_bg("同步物编/地形并启动 YDWE", lambda: runner.open_ydwe(cfg, with_map=True, on_log=self.log))
@@ -507,7 +519,7 @@ class QtWorkbenchPage(QWidget):
         def _task() -> None:
             rep = checker.run_gg_check(cfg)
             if not rep.lni_available:
-                self.log("WARN", "当前地图尚未解包为 Lni，无法校验 war3map.j 中的触发器变量。")
+                self.log("WARN", "当前地图尚未解包，无法校验 war3map.j 中的触发器变量。")
                 return
             self.log(
                 "OK" if not rep.missing_vars else "WARN",

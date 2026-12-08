@@ -487,10 +487,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.warn_bar.setObjectName("Card")
         wl = QHBoxLayout(self.warn_bar)
         wl.setContentsMargins(10, 6, 10, 6)
-        wl.addWidget(QLabel("当前地图缺少 Lni 地形文件（dist/maps/<图名>/map/war3map.w3e），请先选择项目或执行「地图转 Lni」。"))
+        wl.addWidget(QLabel("当前地图缺少地形文件（dist/maps/<图名>/map/war3map.w3e），请先选择项目或执行「解包地图 (JSON)」。"))
         wl.addStretch(1)
         if self.on_request_lni:
-            b_lni = QPushButton("一键解包为 Lni")
+            b_lni = QPushButton("一键解包地图 (JSON)")
             b_lni.setProperty("accent", "amber")
             b_lni.clicked.connect(self.on_request_lni)
             wl.addWidget(b_lni)
@@ -3569,7 +3569,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def save_all(self, silent: bool = False) -> bool:
         if self._w3e is None:
             if not silent:
-                QMessageBox.warning(self, "无法保存", "当前地图尚未加载地形文件，请先解包为 Lni。")
+                QMessageBox.warning(self, "无法保存", "当前地图尚未加载地形文件，请先执行「解包地图 (JSON)」。")
             return False
         cfg = self.get_cfg()
         lni_dir = cfg.map_lni_dir

@@ -361,6 +361,30 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
             self.assertIn("A9A1", abil_ids)
             self.assertNotIn("A9Z9", abil_ids)
 
+    def test_map_properties_dialog_roundtrip(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.qt_ui.map_properties_dialog import MapPropertiesDialog
+        from war3py_studio.w3i_binary import create_blank_w3i, load_w3i, save_w3i
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(prefix="w3meta_dlg_") as td:
+            proj = Path(td)
+            map_dir = proj / "dist" / "maps" / "demo"
+            save_w3i(map_dir / "map" / "war3map.w3i", create_blank_w3i("旧图名", 64, 64))
+            cfg = StudioConfig(project_dir=str(proj), tools_dir=str(STUDIO_ROOT.parent), map_name="demo")
+            logs: list[str] = []
+            dlg = MapPropertiesDialog(cfg, on_log=lambda l, m: logs.append(f"[{l}] {m}"))
+            dlg.ed_real_name.setText("新属性测试图")
+            dlg.ed_author.setText("属性作者")
+            dlg._on_save()
+            dlg.close()
+
+            self.assertTrue((proj / "project.toml").is_file())
+            w3i = load_w3i(map_dir / "map" / "war3map.w3i")
+            self.assertEqual(w3i.map_name, "新属性测试图")
+            self.assertEqual(w3i.author, "属性作者")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

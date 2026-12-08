@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.5.000",
-    "exe_sha256": "3828a1310b732309b2b62ec15f96a6ff2e900c9fbcc53b65ba83191f06071bf1",
-    "changelog": "PY作图小助手 v1.5.000：全新自研 Rust 高速 1.27a 打包内核 w3pack（BLAKE3 已压缩分块增量缓存 + 原生中文路径 + JSON 物编），补齐 war3map.w3i v25 二进制直写与 1.27a 全量中文字段词典，新增 Python/配表感知未引用物编安全清理，发布地图完成后自动拉起 KKWE 验货，彻底移除旧版 w3x2lni 依赖（绿色版瘦身 44.5 MB）。"
+    "version": "1.5.001",
+    "exe_sha256": "728b50c4c6ea2022f50c3717a8904e2a839175fbd56f03cfb7473d05a7c4e91a",
+    "changelog": "PY作图小助手 v1.5.001：新增 Qt6「🗺 地图属性」完整分页弹窗（基本信息/版本号、载入画面、迷雾环境、12玩家与队伍，保存直写 project.toml + 二进制 war3map.w3i + war3map.j），统一清理全界面 Lni 旧文案为 JSON，并同步升级 defense_rpg 模板地图为纯净 w3pack JSON 格式。"
 }

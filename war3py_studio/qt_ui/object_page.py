@@ -559,7 +559,7 @@ class QtObjectEditorPage(QWidget):
         wl.addWidget(QLabel("当前地图缺少物编工程目录（dist/maps/<图名>/objects/），请先选择项目或执行「解包地图 (JSON)」。"))
         wl.addStretch(1)
         if self.on_request_lni:
-            b_lni = QPushButton("一键解包为 Lni")
+            b_lni = QPushButton("一键解包地图 (JSON)")
             b_lni.setProperty("accent", "amber")
             b_lni.clicked.connect(self.on_request_lni)
             wl.addWidget(b_lni)
@@ -701,12 +701,12 @@ class QtObjectEditorPage(QWidget):
         rwl.addLayout(rw_bar)
 
         self.raw_table = QTableWidget(0, 2)
-        self.raw_table.setHorizontalHeaderLabels(["字段 Key", "Lni 原始值"])
+        self.raw_table.setHorizontalHeaderLabels(["字段 Key", "字段原始值"])
         self.raw_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.raw_table.setColumnWidth(0, 160)
         self.raw_table.itemChanged.connect(self._on_raw_table_changed)
         rwl.addWidget(self.raw_table, 1)
-        self.prop_tabs.addTab(raw_tab, "全部 Lni 原始字段")
+        self.prop_tabs.addTab(raw_tab, "全部 JSON 原始字段")
 
         splitter.addWidget(right_card)
         splitter.setSizes([380, 740])
@@ -1323,10 +1323,10 @@ class QtObjectEditorPage(QWidget):
         entry = self._current_entry()
         if entry is None:
             return
-        k, ok = QInputDialog.getText(self, "新增 Lni 字段", "字段名 (如 HP / dmgplus1 / AbilList):")
+        k, ok = QInputDialog.getText(self, "新增物编字段", "字段名 (如 HP / dmgplus1 / AbilList):")
         if not ok or not k.strip():
             return
-        v, ok2 = QInputDialog.getText(self, "字段值", f"字段 {k.strip()} 的 Lni 值:")
+        v, ok2 = QInputDialog.getText(self, "字段值", f"字段 {k.strip()} 的值:")
         if not ok2:
             return
         self._push_undo()
@@ -1621,7 +1621,7 @@ class QtObjectEditorPage(QWidget):
                 save_map_objects(cfg.map_lni_dir, ck, self._entries[ck])
         self._dirty_cats.clear()
         self._update_dirty_label()
-        self.on_log("OK", f"物编已保存到 Lni（分类: {', '.join(saved_cats)}）。")
+        self.on_log("OK", f"物编已保存为 JSON（分类: {', '.join(saved_cats)}）。")
         if self.on_saved:
             self.on_saved()
         return True
