@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import io
 import struct
-from typing import Optional
+from typing import List, Optional
 
+import numpy as np
 from PIL import Image
 
 

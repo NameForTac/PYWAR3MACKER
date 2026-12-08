@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.4.000",
-    "exe_sha256": "8991fc6c7baf623bd7d4037e651ad1a0964a0cc5578af68dd55b07e635848ae8",
-    "changelog": "PY作图小助手 v1.4.000 重大升级：全新 Qt6 GPU 3D 地形与物编工作站（9档全维通行分析、32x32原生WPM画笔、悬崖去草与城墙切换、全套1.27a MPQ SLK中文校对、本机多人测试自适应下拉框）；升级 project_base 引擎框架（原生 ImGui HUD/动画钩子DLL、头顶血条、热更新、高清UI皮肤与光标）；新增 15 英雄防守 RPG 模板（defense_rpg，预览版/待持续更新）；清理旧版 Tkinter 并完成模块化重构与自动化回归测试。"
+    "version": "1.4.001",
+    "exe_sha256": "184abe4b9bf77b3424774d8caf24609121878e2c1d9c4802bc5f544038f10e2f",
+    "changelog": "PY作图小助手 v1.4.001 紧急修复版：修复 v1.4.000 模块拆分后 blp_codec.py 缺失 numpy 导入导致 3D 视口全图白模/纯色、以及 terrain_gl_hud.py 缺失导入导致右下角小地图未渲染的问题，并新增真实 BLP1 解码回归测试。"
 }

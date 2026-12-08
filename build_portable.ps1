@@ -6,7 +6,7 @@ $ToolsDir = Split-Path -Parent $StudioDir
 $WorkspaceDir = Split-Path -Parent $ToolsDir
 
 $AppName = 'PY作图小助手'
-$AppVersion = 'v1.3.004'
+$AppVersion = 'v1.4.001'
 
 # 打包前自动关闭已打开的 PY作图小助手 窗口，避免文件被占用
 $running = Get-Process -Name $AppName -ErrorAction SilentlyContinue
@@ -27,7 +27,7 @@ if (-not (Test-Path $ExePath)) {
 
 $ReleaseRoot = Join-Path $WorkspaceDir 'release_app'
 $PortableDir = Join-Path $ReleaseRoot 'War3PyStudio_Portable'
-$ZipPath = Join-Path $ReleaseRoot 'War3PyStudio_Portable.zip'
+$ZipPath = Join-Path $ReleaseRoot "War3PyStudio_${AppVersion}_Portable.zip"
 
 Write-Host "[2/4] Preparing portable folder: $PortableDir"
 # 如果旧绿色包里已有 saver\ 持久化记录，先备份并在构建后自动还原
@@ -46,8 +46,11 @@ if (Test-Path $TempSaverBackup) {
     Remove-Item $TempSaverBackup -Recurse -Force
 }
 
-# 复制主程序
+# 复制主程序与版本校验文件
 Copy-Item -LiteralPath $ExePath -Destination "$PortableDir\$AppName.exe"
+if (Test-Path (Join-Path $StudioDir 'version.json')) {
+    Copy-Item -LiteralPath (Join-Path $StudioDir 'version.json') -Destination "$PortableDir\version.json"
+}
 
 # 复制全部内置工具链（编辑用自带 YDWE，启动测试用系统注册表 KKWE）
 foreach ($tool in @('ydwe', 'w3x2lni', 'pakcrate', 'templates', 'python314-32')) {
@@ -64,7 +67,7 @@ $shortcutBat = @(
     'chcp 65001 >nul'
     'setlocal'
     'set "APP_DIR=%~dp0"'
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.3.004''; $lnk.Save() }"'
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.4.001''; $lnk.Save() }"'
     'echo [OK] Desktop and Start Menu shortcuts created.'
     'pause'
     'endlocal'

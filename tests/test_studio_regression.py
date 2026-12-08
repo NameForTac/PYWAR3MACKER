@@ -114,6 +114,11 @@ class TestRealWar3MpqSlk(unittest.TestCase):
         self.assertEqual(units["Hamg"]["name"], "大魔法师")
         self.assertEqual(doods["APms"]["name"], "蘑菇")
         self.assertEqual(doods["ATtr"]["path_tex"], r"PathTextures\4x4Default.tga")
+        # 验证 BLP1 纹理真实解码（防止缺依赖导致全图白模/纯色）
+        img = loader.load_blp(r"TerrainArt\LordaeronSummer\Lords_Dirt.blp")
+        self.assertIsNotNone(img)
+        self.assertGreaterEqual(img.width, 256)
+        self.assertEqual(img.mode, "RGBA")
 
 
 class TestQtToolbarNoOverlap(unittest.TestCase):
