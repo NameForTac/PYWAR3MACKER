@@ -1,0 +1,11 @@
+{
+  "N000": {
+    "_parent": "Nbbc",
+    "name": "剑圣 (自定义)",
+    "primary": "STR"
+  },
+  "e000": {
+    "_parent": "edcm",
+    "name": "利爪德鲁伊 (自定义)"
+  }
+}

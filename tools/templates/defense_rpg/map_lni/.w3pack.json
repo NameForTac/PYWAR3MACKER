@@ -1,0 +1,9 @@
+{
+  "format": "w3pack-json-v1",
+  "hm3w": {
+    "flags": 6160,
+    "map_name": "PY项目0001",
+    "max_players": 2
+  },
+  "war3_version": "1.27a"
+}

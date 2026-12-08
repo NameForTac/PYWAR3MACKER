@@ -1,3 +1,4 @@
+//W3x2lni Data: 2026-12-08 20:21:35.479
 globals
     constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1
     constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0
