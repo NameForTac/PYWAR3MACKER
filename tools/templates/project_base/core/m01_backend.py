@@ -89,7 +89,18 @@ class EngineBackend:
     def set_unit_owner(self, uref: Any, pref: Any, change_color: bool = True) -> None: raise NotImplementedError
     def set_unit_pathing(self, uref: Any, flag: bool) -> None: raise NotImplementedError
     def set_unit_animation(self, uref: Any, anim: str) -> None: raise NotImplementedError
+    def set_unit_animation_by_index(self, uref: Any, index: int) -> None: raise NotImplementedError
+    def queue_unit_animation(self, uref: Any, anim: str) -> None: raise NotImplementedError
     def reset_unit_animation(self, uref: Any) -> None: raise NotImplementedError
+    def set_unit_time_scale(self, uref: Any, scale: float) -> None: raise NotImplementedError
+    def set_unit_blend_time(self, uref: Any, blend_time: float) -> None: raise NotImplementedError
+    def add_unit_animation_properties(self, uref: Any, props: str, add: bool) -> None: raise NotImplementedError
+    def get_unit_animation_progress(self, uref: Any) -> Optional[float]: raise NotImplementedError
+    def set_unit_animation_progress(self, uref: Any, progress: float) -> bool: raise NotImplementedError
+    def set_unit_anim_managed(self, uref: Any, managed: bool) -> bool: raise NotImplementedError
+    def set_unit_move_disabled(self, uref: Any, disabled: bool) -> bool: raise NotImplementedError
+    def issue_unit_stop(self, uref: Any) -> None: raise NotImplementedError
+    def get_anim_hook_status(self) -> dict[str, Any]: raise NotImplementedError
     def apply_timed_life(self, uref: Any, buff_id: int, duration: float) -> None: raise NotImplementedError
     def unit_add_item(self, uref: Any, iref: Any) -> bool: raise NotImplementedError
     def unit_remove_item(self, uref: Any, iref: Any) -> None: raise NotImplementedError
@@ -123,6 +134,11 @@ class EngineBackend:
     def create_effect(self, model: str, x: float, y: float) -> Any: raise NotImplementedError
     def create_effect_target(self, model: str, target_ref: Any, attach: str) -> Any: raise NotImplementedError
     def destroy_effect(self, eref: Any) -> None: raise NotImplementedError
+    def set_effect_animation(self, eref: Any, anim: str, link: str = "") -> None: raise NotImplementedError
+    def set_effect_animation_by_index(self, eref: Any, index: int, rarity: int = 0) -> None: raise NotImplementedError
+    def set_effect_time_scale(self, eref: Any, scale: float) -> None: raise NotImplementedError
+    def get_effect_animation_progress(self, eref: Any) -> Optional[float]: raise NotImplementedError
+    def set_effect_animation_progress(self, eref: Any, progress: float) -> bool: raise NotImplementedError
     def create_lightning(self, code: str, check_vis: bool, x1: float, y1: float, z1: float, x2: float, y2: float, z2: float) -> Any: raise NotImplementedError
     def move_lightning(self, lref: Any, check_vis: bool, x1: float, y1: float, z1: float, x2: float, y2: float, z2: float) -> bool: raise NotImplementedError
     def set_lightning_color(self, lref: Any, r: float, g: float, b: float, a: float) -> bool: raise NotImplementedError
@@ -315,12 +331,151 @@ class War3Backend(EngineBackend):
     def set_unit_pathing(self, uref: Any, flag: bool) -> None:
         cj.SetUnitPathing(uref, bool(flag))
 
+    def _get_anim_hook_dll(self) -> Any:
+        dll = getattr(self, "_anim_hook_dll", None)
+        if dll is False:
+            return None
+        if dll is not None:
+            return dll
+        try:
+            from core.m22_native_dll import load_native_dll
+
+            loaded = load_native_dll("war3_anim_hook.dll", calling_convention="cdecl")
+            if loaded is not None:
+                from core.m01_platform import log_info, log_warn
+
+                installed = 0
+                try:
+                    loaded.anim_hook_init()
+                    # 自动校验 1.27a 序言特征码并挂载两大 CSprite 总闸门（不匹配自动安全跳过）
+                    installed = int(loaded.anim_hook_install_127a())
+                except Exception as exc:
+                    log_warn(f"[AnimHook] war3_anim_hook.dll 安装异常: {exc}")
+                self._anim_hook_installed = installed
+                if installed > 0:
+                    gbase = int(loaded.anim_hook_get_game_base())
+                    log_info(
+                        f"[AnimHook] war3_anim_hook.dll 已激活 "
+                        f"(Game.dll=0x{gbase:08X}, hooks={installed}/2, 1.27a 特征码校验通过)"
+                    )
+                else:
+                    log_warn(
+                        "[AnimHook] war3_anim_hook.dll 已加载但未挂载 Hook "
+                        "(非 1.27a Game.dll 或特征码不匹配，自动降级为 SoftLock)"
+                    )
+                self._anim_hook_dll = loaded
+                return loaded
+        except Exception:
+            pass
+        self._anim_hook_installed = 0
+        self._anim_hook_dll = False
+        return None
+
+    def get_anim_hook_status(self) -> dict[str, Any]:
+        dll = self._get_anim_hook_dll()
+        if dll is None:
+            return {"loaded": False, "active": False, "hooks": 0, "game_base": "0x00000000", "blocked": 0, "passed": 0}
+        try:
+            active = bool(dll.anim_hook_is_active())
+            gbase = int(dll.anim_hook_get_game_base())
+            blocked = int(dll.anim_hook_get_blocked_count())
+            passed = int(dll.anim_hook_get_passed_count())
+            hooks = int(getattr(self, "_anim_hook_installed", 2 if active else 0))
+            return {
+                "loaded": True,
+                "active": active,
+                "hooks": hooks,
+                "game_base": f"0x{gbase:08X}",
+                "blocked": blocked,
+                "passed": passed,
+            }
+        except Exception:
+            return {"loaded": True, "active": False, "hooks": 0, "game_base": "0x00000000", "blocked": 0, "passed": 0}
+
+    def install_anim_hook_rvas(
+        self,
+        rva_set_anim_idx: int,
+        rva_set_anim_tag: int = 0,
+        rva_handle_to_unit: int = 0,
+        sprite_offset: int = 0x28,
+    ) -> int:
+        """为 war3_anim_hook.dll 绑定自定义 Game.dll RVA 偏移（返回成功挂载的 Hook 数）。"""
+        dll = self._get_anim_hook_dll()
+        if dll is None:
+            return 0
+        return int(
+            dll.anim_hook_install_rvas(
+                int(rva_set_anim_idx),
+                int(rva_set_anim_tag),
+                int(rva_handle_to_unit),
+                int(sprite_offset),
+            )
+        )
+
+    def _with_anim_bypass(self, fn: Any) -> None:
+        dll = self._get_anim_hook_dll()
+        if dll is not None:
+            dll.anim_hook_begin_bypass()
+            try:
+                fn()
+            finally:
+                dll.anim_hook_end_bypass()
+        else:
+            fn()
+
     def set_unit_animation(self, uref: Any, anim: str) -> None:
-        cj.SetUnitAnimation(uref, anim)
+        self._with_anim_bypass(lambda: cj.SetUnitAnimation(uref, anim))
+
+    def set_unit_animation_by_index(self, uref: Any, index: int) -> None:
+        self._with_anim_bypass(lambda: cj.SetUnitAnimationByIndex(uref, int(index)))
+
+    def queue_unit_animation(self, uref: Any, anim: str) -> None:
+        self._with_anim_bypass(lambda: cj.QueueUnitAnimation(uref, anim))
 
     def reset_unit_animation(self, uref: Any) -> None:
-        cj.SetUnitAnimation(uref, "stand")
-        cj.QueueUnitAnimation(uref, "stand")
+        def _do() -> None:
+            cj.SetUnitAnimation(uref, "stand")
+            cj.QueueUnitAnimation(uref, "stand")
+
+        self._with_anim_bypass(_do)
+
+    def set_unit_time_scale(self, uref: Any, scale: float) -> None:
+        cj.SetUnitTimeScale(uref, float(scale))
+
+    def set_unit_blend_time(self, uref: Any, blend_time: float) -> None:
+        cj.SetUnitBlendTime(uref, float(blend_time))
+
+    def add_unit_animation_properties(self, uref: Any, props: str, add: bool) -> None:
+        cj.AddUnitAnimationProperties(uref, str(props), bool(add))
+
+    def get_unit_animation_progress(self, uref: Any) -> Optional[float]:
+        if not has_mh():
+            return None
+        val = mh_call("MHUnit_GetAnimationProgress", uref, default=None)
+        return None if val is None else float(val)
+
+    def set_unit_animation_progress(self, uref: Any, progress: float) -> bool:
+        if not has_mh():
+            return False
+        return bool(mh_call("MHUnit_SetAnimationProgress", uref, float(progress), default=False))
+
+    def set_unit_anim_managed(self, uref: Any, managed: bool) -> bool:
+        dll = self._get_anim_hook_dll()
+        if dll is None:
+            return False
+        try:
+            hid = int(cj.GetHandleId(uref)) if not isinstance(uref, int) else int(uref)
+            return bool(dll.anim_hook_set_managed_handle(hid, 1 if managed else 0))
+        except Exception:
+            return False
+
+    def set_unit_move_disabled(self, uref: Any, disabled: bool) -> bool:
+        if not has_mh():
+            return False
+        return bool(mh_call("MHUnit_DisableMove", uref, bool(disabled), default=False))
+
+    def issue_unit_stop(self, uref: Any) -> None:
+        cj.IssueImmediateOrder(uref, "stop")
 
     def apply_timed_life(self, uref: Any, buff_id: int, duration: float) -> None:
         cj.UnitApplyTimedLife(uref, buff_id, float(duration))
@@ -444,6 +599,34 @@ class War3Backend(EngineBackend):
 
     def destroy_effect(self, eref: Any) -> None:
         cj.DestroyEffect(eref)
+
+    def set_effect_animation(self, eref: Any, anim: str, link: str = "") -> None:
+        if has_mh():
+            res = mh_call("MHEffect_SetAnimationByName", eref, str(anim), str(link), default=None)
+            if res is not None:
+                return
+        kk_call("DzPlayEffectAnimation", eref, str(anim), str(link))
+
+    def set_effect_animation_by_index(self, eref: Any, index: int, rarity: int = 0) -> None:
+        if has_mh():
+            res = mh_call("MHEffect_SetAnimation", eref, int(index), int(rarity), default=None)
+            if res is not None:
+                return
+        kk_call("DzSetEffectAnimation", eref, int(index), int(rarity))
+
+    def set_effect_time_scale(self, eref: Any, scale: float) -> None:
+        mh_call("MHEffect_SetTimeScale", eref, float(scale))
+
+    def get_effect_animation_progress(self, eref: Any) -> Optional[float]:
+        if not has_mh():
+            return None
+        val = mh_call("MHEffect_GetAnimationProgress", eref, default=None)
+        return None if val is None else float(val)
+
+    def set_effect_animation_progress(self, eref: Any, progress: float) -> bool:
+        if not has_mh():
+            return False
+        return bool(mh_call("MHEffect_SetAnimationProgress", eref, float(progress), default=False))
 
     def create_lightning(self, code: str, check_vis: bool, x1: float, y1: float, z1: float, x2: float, y2: float, z2: float) -> Any:
         return cj.AddLightningEx(code, bool(check_vis), float(x1), float(y1), float(z1), float(x2), float(y2), float(z2))
@@ -690,11 +873,79 @@ class MockBackend(EngineBackend):
 
     def set_unit_animation(self, uref: Any, anim: str) -> None:
         if uref in self._units:
-            self._units[uref]["anim"] = anim
+            d = self._units[uref]
+            d["anim"] = str(anim)
+            d["anim_index"] = None
+            d["anim_progress"] = 0.0
+            d.setdefault("anim_history", []).append(("name", str(anim)))
+
+    def set_unit_animation_by_index(self, uref: Any, index: int) -> None:
+        if uref in self._units:
+            d = self._units[uref]
+            d["anim_index"] = int(index)
+            d["anim"] = f"#{int(index)}"
+            d["anim_progress"] = 0.0
+            d.setdefault("anim_history", []).append(("index", int(index)))
+
+    def queue_unit_animation(self, uref: Any, anim: str) -> None:
+        if uref in self._units:
+            self._units[uref].setdefault("anim_queue", []).append(str(anim))
 
     def reset_unit_animation(self, uref: Any) -> None:
         if uref in self._units:
-            self._units[uref]["anim"] = "stand"
+            d = self._units[uref]
+            d["anim"] = "stand"
+            d["anim_index"] = None
+            d["anim_progress"] = 0.0
+            d.setdefault("anim_queue", []).clear()
+            d.setdefault("anim_history", []).append(("reset", "stand"))
+
+    def set_unit_time_scale(self, uref: Any, scale: float) -> None:
+        if uref in self._units:
+            self._units[uref]["time_scale"] = float(scale)
+
+    def set_unit_blend_time(self, uref: Any, blend_time: float) -> None:
+        if uref in self._units:
+            self._units[uref]["blend_time"] = float(blend_time)
+
+    def add_unit_animation_properties(self, uref: Any, props: str, add: bool) -> None:
+        if uref in self._units:
+            tags: set[str] = self._units[uref].setdefault("anim_tags", set())
+            key = str(props)
+            if add:
+                tags.add(key)
+            else:
+                tags.discard(key)
+
+    def get_unit_animation_progress(self, uref: Any) -> Optional[float]:
+        if uref in self._units:
+            return float(self._units[uref].get("anim_progress", 0.0))
+        return None
+
+    def set_unit_animation_progress(self, uref: Any, progress: float) -> bool:
+        if uref in self._units:
+            self._units[uref]["anim_progress"] = float(progress)
+            return True
+        return False
+
+    def set_unit_anim_managed(self, uref: Any, managed: bool) -> bool:
+        if uref in self._units:
+            self._units[uref]["anim_managed"] = bool(managed)
+            return True
+        return False
+
+    def set_unit_move_disabled(self, uref: Any, disabled: bool) -> bool:
+        if uref in self._units:
+            self._units[uref]["move_disabled"] = bool(disabled)
+            return True
+        return False
+
+    def issue_unit_stop(self, uref: Any) -> None:
+        if uref in self._units:
+            self._units[uref]["stop_count"] = self._units[uref].get("stop_count", 0) + 1
+
+    def get_anim_hook_status(self) -> dict[str, Any]:
+        return {"loaded": False, "active": False, "hooks": 0, "game_base": "0x00000000", "blocked": 0, "passed": 0}
 
     def apply_timed_life(self, uref: Any, buff_id: int, duration: float) -> None:
         pass
@@ -837,6 +1088,38 @@ class MockBackend(EngineBackend):
 
     def destroy_effect(self, eref: Any) -> None:
         self._effects.pop(eref, None)
+
+    def set_effect_animation(self, eref: Any, anim: str, link: str = "") -> None:
+        if eref in self._effects:
+            d = self._effects[eref]
+            d["anim"] = str(anim)
+            d["anim_link"] = str(link)
+            d["anim_index"] = None
+            d["anim_progress"] = 0.0
+            d.setdefault("anim_history", []).append(("name", str(anim), str(link)))
+
+    def set_effect_animation_by_index(self, eref: Any, index: int, rarity: int = 0) -> None:
+        if eref in self._effects:
+            d = self._effects[eref]
+            d["anim_index"] = int(index)
+            d["anim"] = f"#{int(index)}"
+            d["anim_progress"] = 0.0
+            d.setdefault("anim_history", []).append(("index", int(index), int(rarity)))
+
+    def set_effect_time_scale(self, eref: Any, scale: float) -> None:
+        if eref in self._effects:
+            self._effects[eref]["time_scale"] = float(scale)
+
+    def get_effect_animation_progress(self, eref: Any) -> Optional[float]:
+        if eref in self._effects:
+            return float(self._effects[eref].get("anim_progress", 0.0))
+        return None
+
+    def set_effect_animation_progress(self, eref: Any, progress: float) -> bool:
+        if eref in self._effects:
+            self._effects[eref]["anim_progress"] = float(progress)
+            return True
+        return False
 
     def create_lightning(self, code: str, check_vis: bool, x1: float, y1: float, z1: float, x2: float, y2: float, z2: float) -> Any:
         hid = self._next_id()

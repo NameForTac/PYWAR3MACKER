@@ -56,89 +56,26 @@ class ItemCarryMixin:
         if not in_war3() or cj is None:
             return
         try:
-            if hasattr(cj, "EnableSelect"):
-                cj.EnableSelect(bool(enabled), True)
+            # 切勿调用 cj.EnableSelect(False, True)：魔兽 1.27a 会在 Game.dll 内部直接清空玩家当前选区！
+            # 底部控制台点击已由 war3_imgui.dll 的 HookedWndProc 硬拦截，仅需关闭框选即可。
             if hasattr(cj, "EnableDragSelect"):
                 cj.EnableDragSelect(bool(enabled), bool(enabled))
         except Exception:
             pass
 
-    def _request_restore_selection(self, u: Any) -> None:
-        """通过宿主 HUD 的零异步同步通道将选区还原回原英雄。"""
-        if u is None or getattr(u, "is_destroyed", False):
-            return
-        if callable(getattr(u, "is_alive", None)) and not u.is_alive():
-            return
-        fn = self._on_restore_selection or getattr(self._owner_widget, "_request_sync_select_unit", None)
-        if callable(fn):
-            try:
-                fn(u)
-            except Exception:
-                pass
-
-    def _arm_restore_selection(self, u: Any) -> None:
-        """在左键点击目标交付/丢弃后，先短暂锁定本地 HUD 展示防闪烁，再于左键松手且错开 45ms 后同步选回原英雄。"""
-        if u is None or getattr(u, "is_destroyed", False):
-            return
-        if callable(self._on_hold_selection):
-            try:
-                self._on_hold_selection(u, 280.0)
-            except Exception:
-                pass
-        now_ms = time.monotonic() * 1000.0
-        self._restore_select_unit = u
-        self._restore_select_after_ms = now_ms + 45.0
-        self._restore_select_until_ms = now_ms + 320.0
-
     def _init_carry_icon_widget(self) -> None:
-        """纯本地 DzUI 跟随鼠标的手持物品图标（不创建任何 JASS 同步句柄，零异步）。"""
-        if self._carry_icon_tex is None or getattr(self._carry_icon_tex, "destroyed", False):
-            try:
-                from ui.u04_widget import UILayer
-                from ui.u05_panel import Texture
-
-                tex = Texture(
-                    x=0,
-                    y=0,
-                    w=42,
-                    h=42,
-                    image=r"ReplaceableTextures\CommandButtons\BTNChestOfGold.blp",
-                    alpha=0.96,
-                    visible=False,
-                    level=100,
-                    layer=UILayer.OVERLAY,
-                    name="cast_carry_item_icon",
-                )
-                tex.interactive = False
-                tex.block_pointer = False
-                tex.follow_mouse(True, center=False, offset_x=-46.0, offset_y=-46.0, clamp_screen=True)
-                self._carry_icon_tex = tex
-            except Exception as exc:
-                self._log(f"[ItemCarry] 预创建跟随图标异常: {exc}")
+        """纯 ImGui 托管光标模式，无需创建旧版 DzUI 跟随图标。"""
+        return
 
     def _show_carry_icon(self, icon_path: str) -> None:
-        if self._carry_icon_tex is None or getattr(self._carry_icon_tex, "destroyed", False):
-            self._init_carry_icon_widget()
-        tex = self._carry_icon_tex
-        if tex is None:
-            return
-        try:
-            if getattr(tex, "image", None) != icon_path:
-                tex.set_image(icon_path)
-            tex.show()
-            if tex.frame_id:
-                tex.backend.bring_to_front(tex.frame_id, priority=0)
-            mx_px, my_px = pointer.mouse_pos
-            pointer._update_single_follower(tex, mx_px, my_px)
-        except Exception as exc:
-            self._log(f"[ItemCarry] 跟随图标显示异常: {exc}")
+        from ui.u14_imgui_bridge import imgui_overlay
+
+        imgui_overlay.set_cursor("carry", carry_icon=icon_path)
 
     def _hide_carry_icon(self) -> None:
-        if self._carry_icon_tex is not None and not getattr(self._carry_icon_tex, "destroyed", False):
-            try:
-                self._carry_icon_tex.hide()
-            except Exception:
-                pass
+        from ui.u14_imgui_bridge import imgui_overlay
+
+        imgui_overlay.set_cursor("normal")
 
     def begin_carry_item(self, slot: int, *, from_ui_click: bool = True) -> bool:
         """魔兽式右键拿起物品：进入手持态，随后点另一格=换格、点空地=扔地、点友军=交付、右键/ESC=取消。"""
@@ -165,16 +102,20 @@ class ItemCarryMixin:
         return True
 
     def handle_carry_drop_on_slot(self, target_slot: int) -> bool:
-        """手持物品时点击目标物品格：同步交换/合并槽位并退出手持态。"""
+        """手持物品时点击目标物品格：同步交换/合并槽位并退出手持态（保持当前英雄选区不丢失）。"""
+        from core.m04_object_manager import ObjectManager
+
         carried = self._carried_item
         if carried is None:
             return False
-        u = self._get_active_unit()
+        u = ObjectManager.get(carried.caster_hid) if carried.caster_hid else None
+        if u is None:
+            u = self._get_active_unit()
         self._carried_item = None
         self._hide_carry_icon()
         self.indicator.hide()
-        self._unblock_select_on_lmb_up = False
-        self._set_native_select_enabled(True)
+        # 延迟到鼠标完全松手后再恢复原生 3D 点选，防止点击穿透到地面取消选中当前英雄
+        self._unblock_select_on_lmb_up = True
         self._notify_state_change()
         if u is None or getattr(u, "is_destroyed", False) or not self._is_own_unit(u):
             return False
@@ -196,8 +137,7 @@ class ItemCarryMixin:
         self._carried_item = None
         self._hide_carry_icon()
         self.indicator.hide()
-        self._unblock_select_on_lmb_up = False
-        self._set_native_select_enabled(True)
+        self._unblock_select_on_lmb_up = True
         self._notify_state_change()
         if u is None or getattr(u, "is_destroyed", False) or not self._is_own_unit(u):
             return False
@@ -223,10 +163,19 @@ class ItemCarryMixin:
         u = ObjectManager.get(carried.caster_hid) if carried.caster_hid else None
         if u is None:
             u = self._get_active_unit()
+        def _is_ally_receiver(target_u: Any, caster: Any) -> bool:
+            if target_u is None or target_u is caster or not Inventory.has_inventory(target_u):
+                return False
+            c_own = getattr(caster, "owner", None)
+            t_own = getattr(target_u, "owner", None)
+            if c_own is None or t_own is None:
+                return False
+            return c_own == t_own or bool(callable(getattr(c_own, "is_ally", None)) and c_own.is_ally(t_own))
+
         if tx is None or ty is None or target_hid is None:
             ctx_x, ctx_y, ctx_thid = self._read_cursor_world(
                 exclude_hid=carried.caster_hid,
-                unit_filter=lambda target_u, c=u: target_u is not c and Inventory.has_inventory(target_u),
+                unit_filter=lambda target_u, c=u: _is_ally_receiver(target_u, c),
             )
             tx = ctx_x if tx is None else float(tx)
             ty = ctx_y if ty is None else float(ty)
@@ -242,12 +191,8 @@ class ItemCarryMixin:
             return False
         if int(target_hid or 0):
             t_obj = ObjectManager.get(int(target_hid))
-            if t_obj is not None and t_obj is not u and Inventory.has_inventory(t_obj):
+            if _is_ally_receiver(t_obj, u):
                 self._log(f"[ItemCarry] 交付物品 [{carried.stack.name}] -> {getattr(t_obj, 'name', target_hid)}")
-                ok = inventory_sync.request_give(u, carried.slot, t_obj)
-                self._arm_restore_selection(u)
-                return ok
+                return inventory_sync.request_give(u, carried.slot, t_obj)
         self._log(f"[ItemCarry] 定点丢弃 [{carried.stack.name}] -> ({float(tx):.1f}, {float(ty):.1f})")
-        ok = inventory_sync.request_drop(u, carried.slot, carried.stack.count, tx=float(tx), ty=float(ty))
-        self._arm_restore_selection(u)
-        return ok
+        return inventory_sync.request_drop(u, carried.slot, carried.stack.count, tx=float(tx), ty=float(ty))

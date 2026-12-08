@@ -272,6 +272,9 @@ class Widget:
             return
         ww, wh = px_to_war3_size(self._w, self._h)
         self.backend.set_size(self._frame_id, ww, wh)
+        # 已通过 bind_unit 锚定在 3D 单位头顶的控件只改尺寸，绝不覆写为屏幕绝对锚点
+        if self._bound_unit is not None:
+            return
         self.backend.clear_points(self._frame_id)
         if self.parent is not None and self.parent.frame_id:
             dx, dy = px_to_war3_offset(self._x, self._y)

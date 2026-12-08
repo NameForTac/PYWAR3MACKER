@@ -76,6 +76,9 @@ class UnitPool:
             backend.pause_unit(u.game_ref, False)
             backend.set_unit_invulnerable(u.game_ref, False)
             backend.reset_unit_animation(u.game_ref)
+            anim = getattr(u, "_animator", None)
+            if anim is not None and not anim.is_destroyed:
+                anim.reset_for_pool()
             u.set_hp_bar_visible(True)
             # 恢复满血满蓝（自动按 10000 固定血蓝条同步 100%）
             u.set("生命", u.get("生命上限"))
@@ -130,9 +133,12 @@ class UnitPool:
             for mid in list(attr_ctx.modifiers.keys()):
                 attr_ctx.remove_modifier(mid)
 
-        # 3. 清理对象绑定的计时器与事件监听
+        # 3. 清理对象绑定的计时器与事件监听，并将动画状态机重置休眠以供复用
         clear_object_timers(unit)
         event_off_all(unit)
+        anim = getattr(unit, "_animator", None)
+        if anim is not None and not anim.is_destroyed:
+            anim.reset_for_pool()
 
         # 4. 停泊休眠（标记非存活 + 隐藏 + 暂停 + 无敌 + 移到停泊点）
         unit._logic_alive = False

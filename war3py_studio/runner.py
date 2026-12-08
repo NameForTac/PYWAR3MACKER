@@ -161,6 +161,25 @@ def open_ydwe_config(cfg: StudioConfig, on_log: LogCallback = _default_log) -> b
     return True
 
 
+def _lni_newer_than_w3x(lni_dir: Path, w3x_path: Path) -> bool:
+    if not lni_dir.is_dir():
+        return False
+    if not w3x_path.is_file():
+        return True
+    try:
+        w3x_mt = w3x_path.stat().st_mtime
+        for sub in ("table", "map", "trigger"):
+            sdir = lni_dir / sub
+            if not sdir.is_dir():
+                continue
+            for p in sdir.rglob("*"):
+                if p.is_file() and p.stat().st_mtime > w3x_mt + 0.05:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
 def open_ydwe(cfg: StudioConfig, with_map: bool = True, on_log: LogCallback = _default_log) -> bool:
     if not cfg.ydwe_exe.is_file():
         on_log("ERROR", f"找不到 YDWE.exe: {cfg.ydwe_exe}")
@@ -169,6 +188,13 @@ def open_ydwe(cfg: StudioConfig, with_map: bool = True, on_log: LogCallback = _d
     ydwe_exe = ydwe_dir / "YDWE.exe"
     cmd = [str(ydwe_exe)]
     if with_map:
+        # 若 Lni 目录（物编 table/ 或地形 map/）比 .w3x 新，先自动编回 .w3x，确保 YDWE 看到最新物编与地形
+        if cfg.map_lni_dir.is_dir() and _lni_newer_than_w3x(cfg.map_lni_dir, cfg.map_w3x_path):
+            on_log("INFO", "检测到 Lni（物编/地形）有更新，先自动编译到 .w3x 再启动 YDWE...")
+            rc = convert_map(cfg, "obj", on_log=on_log)
+            if rc != 0:
+                on_log("ERROR", f"自动编译 Lni -> .w3x 失败（退出码 {rc}），已取消启动 YDWE。")
+                return False
         if not cfg.map_w3x_path.is_file():
             on_log("ERROR", f"找不到地图文件: {cfg.map_w3x_path}")
             return False
@@ -1205,12 +1231,18 @@ def _pack_src_bundle_zip(src_root: Path, out_zip: Path, on_log: LogCallback = _d
     return count
 
 
-def _build_release_war3map_py(map_name: str, ver_tag: str, has_resources_dll: bool = False) -> str:
-    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载地图内 PakCrate DLL（scripts.dll / resources.dll）。"""
+def _build_release_war3map_py(
+    map_name: str,
+    ver_tag: str,
+    has_resources_dll: bool = False,
+    native_dlls: Optional[List[str]] = None,
+) -> str:
+    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载 PakCrate DLL 并释放可选原生扩展 DLL。"""
     ascii_name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(map_name)).strip("_")
     name_hash = hashlib.md5(f"{map_name}_{ver_tag}".encode("utf-8")).hexdigest()[:8]
     safe_tag = f"{ascii_name or 'map'}_{name_hash}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
     has_res_literal = "True" if has_resources_dll else "False"
+    native_list_literal = repr(list(native_dlls or []))
     return f'''"""魔兽3正式发布版 Python 入口（由 PY作图小助手 自动生成，全量 DLL 内存加载，无本机路径依赖）。"""
 
 import os
@@ -1243,6 +1275,7 @@ if "_suggestions" not in sys.modules:
     sys.modules["_suggestions"] = _m
 
 _HAS_RESOURCES_DLL = {has_res_literal}
+_NATIVE_DLLS = {native_list_literal}
 
 
 def _pick_ascii_runtime_root(tag: str) -> str:
@@ -1294,6 +1327,16 @@ def _mount_internal_dlls() -> None:
         finder = _pakcrate.CrateFinder(dll_dst, sub_cache)
         sys.meta_path.insert(insert_pos, finder)
         insert_pos += 1
+
+    # 释放地图内置的 32 位原生扩展 DLL（如 war3_imgui.dll）到纯 ASCII 运行目录
+    if _NATIVE_DLLS:
+        native_dir = os.path.join(runtime_root, "native")
+        os.makedirs(native_dir, exist_ok=True)
+        os.environ["WAR3PY_NATIVE_DIR"] = native_dir
+        for ndll in _NATIVE_DLLS:
+            ndst = os.path.join(native_dir, ndll)
+            if not os.path.isfile(ndst):
+                utils.extract_file(ndll, ndst)
 
 
 try:
@@ -1476,12 +1519,29 @@ def build_release(
     if resources_dll is not None and resources_dll.is_file():
         shutil.copy2(resources_dll, map_dir / "resources.dll")
         imp_additions.append("resources.dll")
+
+    # 自动扫描并打入 src/native/*.dll（如 32 位 war3_imgui.dll）
+    native_dll_names: List[str] = []
+    native_src_dir = src_root / "native"
+    if native_src_dir.is_dir():
+        for ndll in sorted(native_src_dir.glob("*.dll")):
+            if ndll.is_file():
+                shutil.copy2(ndll, map_dir / ndll.name)
+                imp_additions.append(ndll.name)
+                native_dll_names.append(ndll.name)
+                on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
+
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
     # 将发布版临时副本中的 war3map.py 切换为「全量 DLL 内存加载模式」（开发目录 war3map.py 保持不变）
     temp_war3map = map_dir / "war3map.py"
     temp_war3map.write_text(
-        _build_release_war3map_py(cfg.map_name, ver_tag, has_resources_dll=(resources_dll is not None)),
+        _build_release_war3map_py(
+            cfg.map_name,
+            ver_tag,
+            has_resources_dll=(resources_dll is not None),
+            native_dlls=native_dll_names,
+        ),
         encoding="utf-8",
     )
     on_log("OK", "发布版 war3map.py 已切换为全量 DLL 内存加载模式（已移除本机路径并关闭控制台与调试）。")
@@ -1521,9 +1581,10 @@ def init_new_project(
     template_project: Optional[Path] = None,
     cfg: Optional[StudioConfig] = None,
     custom_w3x: Optional[Path] = None,
+    template_preset: str = "blank",
     on_log: LogCallback = _default_log,
 ) -> bool:
-    """初始化一个新的标准魔兽 Python 地图项目骨架（清爽 src/ 布局 + 纯代码空白图）。"""
+    """初始化一个新的标准魔兽 Python 地图项目骨架（支持空白框架模板或内置完整玩法模板如 defense_rpg）。"""
     if target_dir.exists() and any(target_dir.iterdir()):
         on_log("ERROR", f"目标目录非空，请选用空目录: {target_dir}")
         return False
@@ -1544,6 +1605,8 @@ def init_new_project(
         "src/core",
         "src/data",
         "src/game_ui",
+        "src/native",
+        "src/assets",
         "src/tools",
         "src/trigger/初始化",
         "src/ui",
@@ -1587,7 +1650,7 @@ def init_new_project(
                 shutil.copy2(cand, src_root_out / rel)
                 break
 
-    for rel_dir in ["ac", "core", "combat", "ui", "game_ui", "tools", "data", "war3"]:
+    for rel_dir in ["ac", "core", "combat", "ui", "game_ui", "tools", "data", "war3", "native"]:
         for src_root in base_candidates:
             cand_dir = (src_root / "src" / rel_dir) if (src_root / "src" / rel_dir).is_dir() else (src_root / rel_dir)
             if cand_dir.is_dir():
@@ -1595,8 +1658,16 @@ def init_new_project(
                     cand_dir,
                     src_root_out / rel_dir,
                     dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "version.py", "*.json"),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "version.py", "*.json", "*_new.dll"),
                 )
+                break
+
+    # 复制运行时 UI 皮肤单图集与 8 态光标资源到 src/assets/（保留 .json 索引文件）
+    for asset_sub in ("ui_skin", "cursors"):
+        for src_root in base_candidates:
+            cand_asset = (src_root / "src" / "assets" / asset_sub) if (src_root / "src" / "assets" / asset_sub).is_dir() else (src_root / "assets" / asset_sub)
+            if cand_asset.is_dir():
+                shutil.copytree(cand_asset, src_root_out / "assets" / asset_sub, dirs_exist_ok=True)
                 break
 
     # 2. 在 src/ 下生成动态路径 debug.py 与干净的 trigger 入口
@@ -1671,10 +1742,32 @@ def init_new_project(
     )
     save_project_meta(target_dir, ProjectMeta(real_name=map_name, loading_title=map_name))
 
-    # 3. 写入地图（支持自定义本地 .w3x 或纯代码从零生成全新空白地图）
+    # 3. 写入地图与可选完整玩法模板（defense_rpg 暗黑圣域防线 / 自定义 .w3x / 纯代码空白图）
     dest_lni = target_dir / "dist" / "maps" / map_name
     runtime_dir = (cfg.tools_path / "templates" / "runtime") if cfg else None
     has_map_lni = False
+
+    preset_key = (template_preset or "blank").strip().lower()
+    preset_dir: Optional[Path] = None
+    if preset_key and preset_key != "blank":
+        for cand_tpl in (
+            (cfg.tools_path / "templates" / preset_key) if cfg else None,
+            find_workspace_root() / "tools" / "templates" / preset_key,
+        ):
+            if cand_tpl is not None and cand_tpl.is_dir():
+                preset_dir = cand_tpl
+                break
+
+    if preset_dir is not None:
+        on_log("INFO", f"正在合入内置完整模板 [{preset_key}]（玩法代码、触发器与地图底图）...")
+        ign_p = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+        if (preset_dir / "src" / "gameplay").is_dir():
+            shutil.copytree(preset_dir / "src" / "gameplay", src_root_out / "gameplay", dirs_exist_ok=True, ignore=ign_p)
+        if (preset_dir / "src" / "trigger").is_dir():
+            shutil.copytree(preset_dir / "src" / "trigger", src_root_out / "trigger", dirs_exist_ok=True, ignore=ign_p)
+        for extra_d in ("tables", "design"):
+            if (preset_dir / extra_d).is_dir():
+                shutil.copytree(preset_dir / extra_d, target_dir / extra_d, dirs_exist_ok=True, ignore=ign_p)
 
     if custom_w3x and custom_w3x.is_file():
         if cfg and cfg.w2l_exe.is_file():
@@ -1691,6 +1784,10 @@ def init_new_project(
         else:
             shutil.copy2(custom_w3x, target_dir / "dist" / "maps" / f"{map_name}.w3x")
             on_log("OK", f"已复制自定义底图: {map_name}.w3x")
+    elif preset_dir is not None and (preset_dir / "map_lni").is_dir():
+        shutil.copytree(preset_dir / "map_lni", dest_lni, dirs_exist_ok=True)
+        has_map_lni = True
+        on_log("OK", f"已复制内置模板地图 Lni: {preset_key} -> {dest_lni.name}")
     elif runtime_dir and runtime_dir.is_dir():
         on_log("INFO", "正在纯代码从零生成全新 64x64 空白 Python 地图（零旧图残留）...")
         generate_blank_python_map(

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 
 from war3py_studio.cli import run_cli
-from war3py_studio.gui import launch_gui
+from war3py_studio.qt_ui import launch_qt_gui
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args:
         return run_cli(args)
-    return launch_gui()
+    return launch_qt_gui()
 
 
 if __name__ == "__main__":

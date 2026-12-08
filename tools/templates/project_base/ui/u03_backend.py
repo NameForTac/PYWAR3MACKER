@@ -760,6 +760,8 @@ class War3UIBackend(UIBackend):
         if not frame or unit_handle is None:
             return False
         try:
+            # 绑定单位头顶前先清空旧屏幕绝对锚点，防止 DzFrameBindWidget 与旧锚点冲突拉伸成全屏黑块
+            self.clear_points(int(frame))
             if self._has("DzFrameBindWidget"):
                 self._japi.DzFrameBindWidget(
                     int(frame), unit_handle, 0.0, 0.0, 120.0, 0.0, 0.0, False, True, False

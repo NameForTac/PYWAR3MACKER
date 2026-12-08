@@ -1,0 +1,217 @@
+"""3D 视口 2D HUD 状态栏、9 档通行图例与可点击小地图叠加层 Mixin。"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+
+from ..terrain_editor.store import OWNER_COLOR_MAP
+
+
+class TerrainGLHudMixin:
+    """封装 TerrainGLWidget 的 2D HUD、图例与小地图绘制及点击跳转。"""
+
+    def _paint_hud_overlay(self) -> None:
+        if self._w3e is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # 左上角 WE GPU 状态角标
+        p.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        grid_tag = f"  |  网格 {self._grid_level}" if self._grid_level > 0 else ""
+        snap_tag = f"  |  吸附 {self._snap_units}(S)" if self._snap_units > 0 else ""
+        pm_names = {
+            "basic": "标准通行",
+            "buildable": "7类可建",
+            "wpm_fine": "32微格WPM",
+            "walk_only": "地面行走",
+            "fly_only": "空中飞行",
+            "water_nav": "水域两栖",
+            "slope_heat": "坡度高地",
+            "blight_bound": "荒芜边界",
+        }
+        path_tag = f"  |  {pm_names.get(self._pathing_mode, '通行图')}(P)" if self._pathing_mode != "off" else ""
+        hud_txt = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}{grid_tag}{snap_tag}{path_tag}"
+        p.fillRect(8, 8, len(hud_txt) * 7 + 16, 22, QColor(11, 15, 25, 165))
+        p.setPen(QColor("#E2E8F0"))
+        p.drawText(14, 23, hud_txt)
+
+        # 通行图例角标（右上角，仅开启通行图时显示；完整对齐 9 档魔兽原生通行与地形分析）
+        if self._pathing_mode != "off":
+            if self._pathing_mode == "buildable":
+                items = [
+                    ("#4ADE80", "可建平地 00"),
+                    ("#F59E0B", "陡坡不可建"),
+                    ("#FACC15", "仅禁建 08"),
+                    ("#38BDF8", "仅禁飞 04"),
+                    ("#FB923C", "仅禁走 02"),
+                    ("#EF4444", "禁走建 0A"),
+                    ("#EC4899", "全阻挡 0E"),
+                ]
+            elif self._pathing_mode == "wpm_fine":
+                items = [
+                    ("#EC4899", "全阻挡 0E"),
+                    ("#EF4444", "禁走建 0A"),
+                    ("#FB923C", "仅禁走 02"),
+                    ("#38BDF8", "仅禁飞 04"),
+                    ("#FACC15", "仅禁建 08"),
+                    ("#4ADE80", "强通 00"),
+                    ("#22D3EE", "可走斜坡"),
+                ]
+            elif self._pathing_mode == "walk_only":
+                items = [
+                    ("#4ADE80", "陆地可行走"),
+                    ("#38BDF8", "浅水涉水区"),
+                    ("#22D3EE", "斜坡打通口"),
+                    ("#EF4444", "禁走/悬崖/深水"),
+                ]
+            elif self._pathing_mode == "fly_only":
+                items = [
+                    ("#34D399", "全图可飞行"),
+                    ("#38BDF8", "禁飞空气墙 04"),
+                    ("#F43F5E", "地图边界 80"),
+                ]
+            elif self._pathing_mode == "water_nav":
+                items = [
+                    ("#2563EB", "深水(船只/禁走)"),
+                    ("#22D3EE", "浅水(涉水/两栖)"),
+                    ("#84CC16", "陆地通行区"),
+                    ("#EF4444", "悬崖/边界"),
+                ]
+            elif self._pathing_mode == "slope_heat":
+                items = [
+                    ("#38BDF8", "低地层 (L1)"),
+                    ("#4ADE80", "中地层 (L2-3)"),
+                    ("#FACC15", "高地层 (L4+)"),
+                    ("#FB923C", "陡坡预警"),
+                    ("#EF4444", "悬崖断层"),
+                    ("#22D3EE", "可走斜坡"),
+                ]
+            elif self._pathing_mode == "blight_bound":
+                items = [
+                    ("#A855F7", "荒芜之地 40"),
+                    ("#F43F5E", "黑幕边界 80"),
+                    ("#22D3EE", "斜坡标记 10"),
+                ]
+            else:
+                items = [
+                    ("#EF4444", "不可通行"),
+                    ("#C084FC", "浅水/不可建"),
+                    ("#22D3EE", "可走斜坡"),
+                ]
+            lw = 112
+            lh = len(items) * 17 + 10
+            lx = self.width() - lw - 10
+            ly = 8
+            p.fillRect(lx, ly, lw, lh, QColor(11, 15, 25, 200))
+            p.setPen(QPen(QColor("#475569"), 1.0))
+            p.drawRect(lx, ly, lw, lh)
+            p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+            for ii, (chex, clbl) in enumerate(items):
+                iy = ly + 7 + ii * 17
+                p.fillRect(lx + 8, iy, 10, 10, QColor(chex))
+                p.setPen(QColor("#E2E8F0"))
+                p.drawText(lx + 24, iy + 9, clbl)
+
+        # 单位与区域名称标签
+        p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+        # 对齐 WE DNCLordaeronUnit：单位模型使用独立明亮中性光照
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.42, 0.44, 0.48, 1.0))
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.78, 0.78, 0.80, 1.0))
+        for idx, u in enumerate(self._units):
+            gx, gy = self._w3e.world_to_grid(u.x, u.y)
+            gz = self.sample_ground_z(gx, gy)
+            proj = self.project_world(u.x, u.y, gz + 95.0)
+            if proj is None:
+                continue
+            sx, sy, depth = proj
+            is_sel = idx == self._selected_unit_idx
+            if depth < 2600.0 or is_sel or u.type_id == "sloc":
+                txt = f"★ P{u.player + 1} 出生点" if u.type_id == "sloc" else self._unit_name_map.get(u.type_id, u.type_id)
+                p.setPen(QColor("#FDE047") if (is_sel or u.type_id == "sloc") else QColor("#F8FAFC"))
+                p.drawText(int(sx) - len(txt) * 4, int(sy), txt)
+
+        for idx, r in enumerate(self._regions):
+            mx, my = (r.left + r.right) * 0.5, (r.bottom + r.top) * 0.5
+            gx, gy = self._w3e.world_to_grid(mx, my)
+            proj = self.project_world(mx, my, self.sample_ground_z(gx, gy) + 20.0)
+            if proj is not None:
+                p.setPen(QColor("#FACC15") if idx == self._selected_region_idx else QColor(*r.color_rgb))
+                p.drawText(int(proj[0]) - len(r.name) * 4, int(proj[1]), f"📐 {r.name}")
+
+        # 右下角交互小地图
+        cw, ch = self.width(), self.height()
+        sz = self._minimap_size
+        if cw >= 280 and ch >= 220:
+            x0, y0 = cw - sz - 12, ch - sz - 12
+            self._minimap_rect = QRectF(x0, y0, sz, sz)
+            if self._minimap_dirty or self._minimap_pm is None:
+                import io
+                im = Image.open(io.BytesIO(self._w3e.to_ppm_bytes())).convert("RGB").resize((sz, sz), Image.Resampling.BILINEAR)
+                raw = im.tobytes("raw", "RGB")
+                qimg = QImage(raw, sz, sz, sz * 3, QImage.Format.Format_RGB888).copy()
+                self._minimap_pm = QPixmap.fromImage(qimg)
+                self._minimap_dirty = False
+
+            p.fillRect(x0 - 3, y0 - 3, sz + 6, sz + 6, QColor(11, 15, 25, 220))
+            p.setPen(QPen(QColor("#64748B"), 1.5))
+            p.drawRect(x0 - 3, y0 - 3, sz + 6, sz + 6)
+            if self._minimap_pm is not None:
+                p.drawPixmap(x0, y0, self._minimap_pm)
+
+            gw = max(1, self._w3e.grid_w - 1)
+            gh = max(1, self._w3e.grid_h - 1)
+            for u in self._units:
+                gx, gy = self._w3e.world_to_grid(u.x, u.y)
+                mx = x0 + max(0.0, min(1.0, gx / gw)) * sz
+                my = y0 + max(0.0, min(1.0, 1.0 - gy / gh)) * sz
+                col = "#FACC15" if u.type_id == "sloc" else OWNER_COLOR_MAP.get(u.player, "#F59E0B")
+                p.fillRect(int(mx) - 2, int(my) - 2, 4, 4, QColor(col))
+
+            cgx, cgy = self._w3e.world_to_grid(self.cam.target_x, self.cam.target_y)
+            tx = x0 + max(0.0, min(1.0, cgx / gw)) * sz
+            ty = y0 + max(0.0, min(1.0, 1.0 - cgy / gh)) * sz
+            p.setPen(QPen(QColor("#FDE047"), 1.5))
+            p.drawRect(int(tx) - 9, int(ty) - 7, 18, 14)
+        else:
+            self._minimap_rect = QRectF()
+
+        # 排布 / 直线铺路 / 线性坡道 顶部居中状态提示条
+        if self._placement_overlay_label:
+            p.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            lbl_txt = self._placement_overlay_label
+            bw = max(140, len(lbl_txt) * 12 + 28)
+            bx = (self.width() - bw) // 2
+            p.fillRect(bx, 12, bw, 28, QColor(15, 23, 42, 215))
+            p.setPen(QPen(QColor("#38BDF8"), 1.4))
+            p.drawRect(bx, 12, bw, 28)
+            p.setPen(QColor("#FDE047"))
+            p.drawText(bx, 12, bw, 28, Qt.AlignmentFlag.AlignCenter, lbl_txt)
+
+        # 框选多选绿色半透明选框（WE 风格）
+        if self._box_select_start is not None and self._box_select_cur is not None:
+            x0, y0 = self._box_select_start.x(), self._box_select_start.y()
+            x1, y1 = self._box_select_cur.x(), self._box_select_cur.y()
+            rx, ry = min(x0, x1), min(y0, y1)
+            rw, rh = abs(x1 - x0), abs(y1 - y0)
+            p.fillRect(int(rx), int(ry), int(rw), int(rh), QColor(34, 197, 94, 48))
+            p.setPen(QPen(QColor("#22C55E"), 1.6))
+            p.drawRect(int(rx), int(ry), int(rw), int(rh))
+
+        p.end()
+
+    # ── 鼠标交互（左键绘制/选单位、右键平移、Ctrl+右键旋转、滚轮缩放、小地图导航）─
+    def _jump_minimap(self, pos: QPointF) -> None:
+        if self._w3e is None or self._minimap_rect.isEmpty():
+            return
+        u = max(0.0, min(1.0, (pos.x() - self._minimap_rect.left()) / self._minimap_rect.width()))
+        v = max(0.0, min(1.0, (pos.y() - self._minimap_rect.top()) / self._minimap_rect.height()))
+        gx = u * (self._w3e.grid_w - 1)
+        gy = (1.0 - v) * (self._w3e.grid_h - 1)
+        wx, wy = self._w3e.grid_to_world(gx, gy)
+        self.cam.target_x = wx
+        self.cam.target_y = wy
+        self.cam.target_z = self.sample_ground_z(gx, gy)
+        self.update()
+

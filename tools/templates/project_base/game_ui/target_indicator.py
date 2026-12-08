@@ -26,6 +26,7 @@ from core.m04_object_manager import ObjectManager
 from core.m10_player import Player
 from ui.u04_widget import UILayer
 from ui.u05_panel import Texture
+from ui.u14_imgui_bridge import imgui_overlay
 
 _AOE_TEX = r"ReplaceableTextures\Selection\SpellAreaOfEffect.blp"
 _AOE_PRESET_RADII = (200, 260, 300, 360)
@@ -124,6 +125,8 @@ class TargetIndicator:
         self._active_img_r = 0.0
 
     def _init_cursor_widget(self) -> None:
+        if imgui_overlay.is_loaded:
+            return
         if self._cursor_tex is not None and not self._cursor_tex.destroyed:
             return
         tex = Texture(
@@ -144,7 +147,21 @@ class TargetIndicator:
         tex.follow_mouse(True, center=True, offset_x=0.0, offset_y=0.0, clamp_screen=False)
 
     def _set_cursor_state(self, state: str, *, force: bool = False) -> None:
-        """切换纯 DzUI 十字准星贴图状态（'normal' 直接 hide，绝不锁死魔兽原生光标帧）。"""
+        """切换准星状态：32 位实机激活 war3_imgui.dll 时由原生 60FPS 光标接管（杜绝双准星重叠），离线/降级走 DzUI。"""
+        if imgui_overlay.is_loaded:
+            if self._cursor_tex is not None and not self._cursor_tex.destroyed:
+                self._cursor_tex.hide()
+            if not force and state == self._cursor_state:
+                return
+            self._cursor_state = state
+            if state == "normal":
+                imgui_overlay.set_cursor("normal")
+            elif self._mode == "attack" or state == "enemy":
+                imgui_overlay.set_cursor("attack")
+            else:
+                imgui_overlay.set_cursor("target")
+            return
+
         if state == "normal":
             self._cursor_state = "normal"
             if self._cursor_tex is not None and not self._cursor_tex.destroyed:

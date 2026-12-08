@@ -18,16 +18,22 @@ from typing import Any, Callable, Optional
 
 from core.m05_timer import FrameTimer, loop as timer_loop
 from ui.u01_constants import DESIGN_HEIGHT, DESIGN_WIDTH
-from ui.u02_fdf import DEFAULT_TOOLTIP_BG
 from ui.u04_widget import UILayer, Widget
 from ui.u05_panel import Panel, Texture
 from ui.u06_text import Text
 
 _WAR3_COLOR_RE = re.compile(r"\|c[0-9a-fA-F]{8}|\|r", re.IGNORECASE)
+_WAR3_FIRST_HEX_RE = re.compile(r"\|c[0-9a-fA-F]{2}([0-9a-fA-F]{6})", re.IGNORECASE)
+_IMGUI_TOOLTIP_WIN_ID = "ig_global_tooltip"
 
 
 def _strip_war3_tags(text: str) -> str:
     return _WAR3_COLOR_RE.sub("", str(text))
+
+
+def _extract_war3_color(text: str, fallback: str = "#FFD700") -> str:
+    m = _WAR3_FIRST_HEX_RE.search(str(text or ""))
+    return f"#{m.group(1).upper()}" if m else fallback
 
 
 def _estimate_text_height(text: str, max_width: float, font_size: float = 15.0) -> float:
@@ -68,6 +74,57 @@ class TooltipManager:
         self._created_uid: int = 0
         self._refresh_timer: Optional[FrameTimer] = None
         self._last_render_key: Optional[tuple[str, str, str, float]] = None
+        self._imgui_visible: bool = False
+        self._imgui_title: str = ""
+        self._imgui_icon: str = ""
+
+    @staticmethod
+    def _use_imgui() -> bool:
+        try:
+            from ui.u14_imgui_bridge import imgui_overlay
+
+            return bool(imgui_overlay.is_loaded)
+        except Exception:
+            return False
+
+    def _render_imgui_tooltip(self, *, text: str, title: str, icon: str, width: float, margin: float = 12.0) -> None:
+        from ui.u03_backend import get_ui_backend
+        from ui.u14_imgui_bridge import imgui_overlay
+
+        clean_title = _strip_war3_tags(title)
+        title_col = _extract_war3_color(title, "#FFD700")
+        clean_body = _strip_war3_tags(text)
+        w = max(200.0, float(width))
+        body_h = _estimate_text_height(clean_body, w - 24.0, font_size=15.0)
+        h = body_h + (36.0 if clean_title else 14.0) + 12.0
+
+        pos = get_ui_backend().get_cursor_pos_px()
+        mx, my = (float(pos[0]), float(pos[1])) if pos is not None else (960.0, 540.0)
+        x = mx + 22.0
+        y = my + 22.0
+        if x + w > DESIGN_WIDTH - margin:
+            x = max(margin, mx - w - 18.0)
+        if y + h > DESIGN_HEIGHT - margin:
+            y = max(margin, my - h - 18.0)
+
+        widgets: list[dict[str, Any]] = []
+        if clean_title:
+            widgets.append({"type": "text", "text": clean_title, "color": title_col, "wrap": False})
+            widgets.append({"type": "separator"})
+        if clean_body:
+            widgets.append({"type": "text", "text": clean_body, "color": "#EFE8D8", "wrap": True})
+
+        imgui_overlay.set_window(_IMGUI_TOOLTIP_WIN_ID, {
+            "title": "提示",
+            "x": round(x, 1), "y": round(y, 1), "w": round(w, 1), "h": round(h, 1),
+            "no_titlebar": True, "no_scrollbar": True, "no_inputs": True,
+            "padding": [12, 9],
+            "bg_alpha": 0.94, "border_color": title_col, "accent_color": title_col, "visible": True,
+            "widgets": widgets,
+        })
+        self._imgui_visible = True
+        self._imgui_title = title
+        self._imgui_icon = icon
 
     def _ensure_ui(self) -> Panel:
         # 若有新控件在 Tooltip 之后创建，自动重建 Tooltip 确保在 War3 渲染链表最末尾（永远置顶）
@@ -142,6 +199,8 @@ class TooltipManager:
 
     @property
     def visible(self) -> bool:
+        if self._use_imgui():
+            return self._imgui_visible
         return bool(self._root is not None and not self._root.destroyed and self._root.visible)
 
     @property
@@ -198,6 +257,23 @@ class TooltipManager:
         refresh_ms: int = 0,
     ) -> None:
         self._stop_refresh_timer()
+        if self._use_imgui():
+            self._owner = owner
+            self._last_width = float(width)
+            self._last_render_key = (str(text), str(title), str(icon), self._last_width)
+            self._render_imgui_tooltip(text=text, title=title, icon=icon, width=width, margin=margin)
+            if refresh_fn is not None and refresh_ms > 0:
+                def _tick_ig(_t: Any = None) -> None:
+                    if not self.visible or self._owner is not owner or getattr(owner, "destroyed", False):
+                        self.hide()
+                        return
+                    try:
+                        nt, nti, nic = refresh_fn()
+                        self.update_text(nt, title=nti, icon=nic)
+                    except Exception:
+                        pass
+                self._refresh_timer = timer_loop(max(30, int(refresh_ms)), _tick_ig)
+            return
         root = self._ensure_ui()
         self._owner = owner
         self._last_width = float(width)
@@ -249,6 +325,12 @@ class TooltipManager:
     ) -> None:
         """显示不绑定 UI Widget 的跟随鼠标提示（如鼠标悬停在游戏世界单位/物品上）"""
         self._stop_refresh_timer()
+        if self._use_imgui():
+            self._owner = owner_token
+            self._last_width = float(width)
+            self._last_render_key = (str(text), str(title), str(icon), self._last_width)
+            self._render_imgui_tooltip(text=text, title=title, icon=icon, width=width, margin=margin)
+            return
         root = self._ensure_ui()
         self._owner = owner_token
         self._last_width = float(width)
@@ -261,6 +343,14 @@ class TooltipManager:
 
     def update_text(self, text: str, *, title: Optional[str] = None, icon: Optional[str] = None) -> None:
         """在 Tooltip 显示期间动态更新文案并重新适配高度（内容未变化时自动跳过，零闪烁）"""
+        if self._use_imgui():
+            if not self._imgui_visible:
+                return
+            cur_title = title if title is not None else self._imgui_title
+            cur_icon = icon if icon is not None else self._imgui_icon
+            self._last_render_key = (str(text), str(cur_title), str(cur_icon), self._last_width)
+            self._render_imgui_tooltip(text=text, title=cur_title, icon=cur_icon, width=self._last_width)
+            return
         if not self.visible or self._root is None or self._body is None:
             return
         cur_title = title if title is not None else (self._title.text if self._title and self._title.visible else "")
@@ -276,6 +366,14 @@ class TooltipManager:
         self._stop_refresh_timer()
         self._owner = None
         self._last_render_key = None
+        if self._imgui_visible:
+            self._imgui_visible = False
+            try:
+                from ui.u14_imgui_bridge import imgui_overlay
+
+                imgui_overlay.remove_window(_IMGUI_TOOLTIP_WIN_ID)
+            except Exception:
+                pass
         if self._root is not None and not self._root.destroyed:
             self._root.follow_mouse(False)
             self._root.hide()
@@ -286,6 +384,14 @@ class TooltipManager:
 
     def reset(self) -> None:
         self._stop_refresh_timer()
+        if self._imgui_visible:
+            self._imgui_visible = False
+            try:
+                from ui.u14_imgui_bridge import imgui_overlay
+
+                imgui_overlay.remove_window(_IMGUI_TOOLTIP_WIN_ID)
+            except Exception:
+                pass
         if self._root is not None and not self._root.destroyed:
             self._root.follow_mouse(False)
             self._root.destroy()

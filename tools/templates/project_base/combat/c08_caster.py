@@ -308,10 +308,21 @@ class SkillCaster:
                     cj.SetUnitFacing(u.game_ref, deg)
                 if spec.cast_point_ms > 0 or spec.channel_ms > 0:
                     cj.IssueImmediateOrder(u.game_ref, "stop")
-                if spec.animation:
-                    cj.SetUnitAnimation(u.game_ref, str(spec.animation))
             except Exception:
                 pass
+
+        if spec.animation:
+            anim = getattr(u, "animator", None)
+            if anim is None and callable(getattr(u, "ensure_animator", None)):
+                anim = u.ensure_animator()
+            if anim is not None and not getattr(anim, "is_destroyed", True):
+                from core.m23_animator import AnimClip
+
+                dur_ms = max(300, int(spec.cast_point_ms or 0) + int(spec.channel_ms or 0))
+                anim.play_oneshot(
+                    AnimClip(name=str(spec.animation), duration_ms=dur_ms, loop=False, queue_next="stand"),
+                    priority=30,
+                )
 
         if spec.cast_point_ms <= 0:
             self._fire_effect(uid, ctx)

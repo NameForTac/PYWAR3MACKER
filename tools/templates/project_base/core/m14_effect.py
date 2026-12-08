@@ -114,7 +114,39 @@ class Effect(GameObject):
 
     def play_animation(self, anim_name: str, link: str = "") -> None:
         if not self.is_destroyed:
-            kk_call("DzPlayEffectAnimation", self.game_ref, anim_name, link)
+            get_backend().set_effect_animation(self.game_ref, anim_name, link)
+
+    def play_animation_by_index(self, index: int, rarity: int = 0) -> None:
+        if not self.is_destroyed:
+            get_backend().set_effect_animation_by_index(self.game_ref, index, rarity)
+
+    def set_time_scale(self, scale: float) -> None:
+        if not self.is_destroyed:
+            get_backend().set_effect_time_scale(self.game_ref, scale)
+
+    def get_animation_progress(self) -> Optional[float]:
+        if self.is_destroyed:
+            return None
+        return get_backend().get_effect_animation_progress(self.game_ref)
+
+    def set_animation_progress(self, progress: float) -> bool:
+        if self.is_destroyed:
+            return False
+        return get_backend().set_effect_animation_progress(self.game_ref, progress)
+
+    @property
+    def animator(self) -> Any:
+        return getattr(self, "_animator", None)
+
+    def bind_animator(self, graph: Any = None, *, takeover_mode: str = "hybrid", **kwargs: Any) -> Any:
+        from core.m23_animator import Animator
+
+        old = getattr(self, "_animator", None)
+        if old is not None and not old.is_destroyed:
+            old.destroy()
+        anim = Animator(self, graph=graph, takeover_mode=takeover_mode, **kwargs)  # type: ignore[arg-type]
+        self._animator = anim
+        return anim
 
     def bind_to(self, parent: Any, attach_point: str = "origin") -> None:
         if not self.is_destroyed:
@@ -133,4 +165,8 @@ class Effect(GameObject):
             kk_call("DzModelRemoveFromCache", model_path)
 
     def _on_destroy(self) -> None:
+        anim = getattr(self, "_animator", None)
+        if anim is not None:
+            anim.destroy()
+            self._animator = None
         get_backend().destroy_effect(self.game_ref)

@@ -48,13 +48,15 @@ class HUDActionBarMixin:
         return self
 
     def _on_top_menu_click(self, index: int, btn: Button) -> None:
-        handler = self._top_menu_handlers.get(index)
+        handlers = getattr(self, "_top_menu_handlers", None)
+        handler = handlers.get(index) if isinstance(handlers, dict) else None
         if handler is not None:
             handler(btn)
             return
         _vk_map = (0x78, 0x79, 0x7A, 0x7B)
         if 0 <= index < 4:
             vk = _vk_map[index]
+            sent = False
             try:
                 from core.m01_platform import cj, in_war3, japi
 
@@ -63,9 +65,22 @@ class HUDActionBarMixin:
                     if callable(getattr(japi, "DzForceUiKeyboard", None)):
                         japi.DzForceUiKeyboard(lp, vk, 1)
                         japi.DzForceUiKeyboard(lp, vk, 0)
+                        sent = True
                     elif callable(getattr(japi, "DzSendKeyboard", None)):
                         japi.DzSendKeyboard(lp, vk, 1)
                         japi.DzSendKeyboard(lp, vk, 0)
+                        sent = True
+                if in_war3() and not sent:
+                    import ctypes
+
+                    u32 = ctypes.windll.user32
+                    hwnd = u32.GetActiveWindow() or u32.GetForegroundWindow()
+                    if hwnd:
+                        sc = int(u32.MapVirtualKeyW(vk, 0) or 0)
+                        lp_down = (sc << 16) | 1
+                        lp_up = (sc << 16) | 0xC0000001
+                        u32.PostMessageW(hwnd, 0x0100, vk, lp_down)  # WM_KEYDOWN
+                        u32.PostMessageW(hwnd, 0x0101, vk, lp_up)    # WM_KEYUP
             except Exception:
                 pass
         try:
@@ -158,6 +173,8 @@ class HUDActionBarMixin:
         )
 
     def _apply_skill_slot_ui(self, slot: int, cfg: Optional[SkillSlotConfig]) -> None:
+        if getattr(self, "_imgui_hud", None) is not None:
+            return
         btn = self.skill_buttons[slot]
         hk_lbl = self.skill_hotkey_labels[slot]
         if cfg is None:
@@ -185,6 +202,8 @@ class HUDActionBarMixin:
         )
 
     def _apply_item_slot_ui(self, slot: int, cfg: Optional[ItemSlotConfig], *, readonly: bool = False) -> None:
+        if getattr(self, "_imgui_hud", None) is not None:
+            return
         btn = self.item_buttons[slot]
         chg_lbl = self.item_charge_labels[slot]
         carried_slot = self.cast_controller.carried_item_slot if hasattr(self, "cast_controller") else -1
@@ -252,18 +271,20 @@ class HUDActionBarMixin:
 
     def _refresh_items_from_inventory_or_static(self, u: Any, ukey: Any, *, readonly: bool = False) -> None:
         inv = Inventory.get_readonly(u)
+        has_dz_items = getattr(self, "_imgui_hud", None) is None and hasattr(self, "item_buttons")
         if inv is not None:
             for i in range(6):
                 st = inv.get_slot(i)
                 cfg = self._inventory_stack_to_slot_cfg(st, u, readonly=readonly) if st is not None else None
                 self._items[i] = cfg
                 self._apply_item_slot_ui(i, cfg, readonly=readonly)
-                rem_ms = inv.slot_cooldown_remaining_ms(i) if st is not None else 0
-                if st is not None and rem_ms > 0:
-                    total_cd = max(cfg.cooldown_ms if cfg else 0, rem_ms)
-                    self.item_buttons[i].start_cd(total_cd, remaining_ms=rem_ms)
-                else:
-                    self.item_buttons[i].clear_cd()
+                if has_dz_items:
+                    rem_ms = inv.slot_cooldown_remaining_ms(i) if st is not None else 0
+                    if st is not None and rem_ms > 0:
+                        total_cd = max(cfg.cooldown_ms if cfg else 0, rem_ms)
+                        self.item_buttons[i].start_cd(total_cd, remaining_ms=rem_ms)
+                    else:
+                        self.item_buttons[i].clear_cd()
             return
 
         unit_it = self._unit_items.get(ukey)
@@ -312,12 +333,14 @@ class HUDActionBarMixin:
         from core.m03_game_object import resolve_handle_id
 
         u_hid = int(u.get_id() if callable(getattr(u, "get_id", None)) else resolve_handle_id(getattr(u, "game_ref", 0))) if u is not None else 0
-        for i in range(12):
-            if isinstance(self.skill_buttons[i].sync_data, dict):
-                self.skill_buttons[i].sync_data["u"] = u_hid
-        for i in range(6):
-            if isinstance(self.item_buttons[i].sync_data, dict):
-                self.item_buttons[i].sync_data["u"] = u_hid
+        has_dz_btns = getattr(self, "_imgui_hud", None) is None and hasattr(self, "skill_buttons")
+        if has_dz_btns:
+            for i in range(12):
+                if isinstance(self.skill_buttons[i].sync_data, dict):
+                    self.skill_buttons[i].sync_data["u"] = u_hid
+            for i in range(6):
+                if isinstance(self.item_buttons[i].sync_data, dict):
+                    self.item_buttons[i].sync_data["u"] = u_hid
 
         if book is not None:
             slots = book.all_slots()
@@ -326,13 +349,14 @@ class HUDActionBarMixin:
                 cfg = self._skill_instance_to_slot_cfg(inst, i) if inst is not None else None
                 self._skills[i] = cfg
                 self._apply_skill_slot_ui(i, cfg)
-                if inst is not None and inst.cooldown_remaining_ms > 0:
-                    self.skill_buttons[i].start_cd(
-                        max(inst.spec.cooldown_ms, inst.cooldown_remaining_ms),
-                        remaining_ms=inst.cooldown_remaining_ms,
-                    )
-                else:
-                    self.skill_buttons[i].clear_cd()
+                if has_dz_btns:
+                    if inst is not None and inst.cooldown_remaining_ms > 0:
+                        self.skill_buttons[i].start_cd(
+                            max(inst.spec.cooldown_ms, inst.cooldown_remaining_ms),
+                            remaining_ms=inst.cooldown_remaining_ms,
+                        )
+                    else:
+                        self.skill_buttons[i].clear_cd()
         else:
             unit_sk = self._unit_skills.get(ukey)
             if unit_sk is None:
@@ -340,7 +364,8 @@ class HUDActionBarMixin:
             for i in range(12):
                 self._skills[i] = unit_sk[i]
                 self._apply_skill_slot_ui(i, unit_sk[i])
-                self.skill_buttons[i].clear_cd()
+                if has_dz_btns:
+                    self.skill_buttons[i].clear_cd()
 
         self._skill_visual_cache = [("", False, "") for _ in range(12)]
         self._refresh_skill_bar_states()
@@ -355,7 +380,7 @@ class HUDActionBarMixin:
         - 法力不足：图标蓝暗化 (#5577CC)
         - 充能数：右下角实时显示剩余充能
         """
-        if self._destroyed:
+        if self._destroyed or getattr(self, "_imgui_hud", None) is not None:
             return
         u = self._active_unit or self._hero
         book = SkillBook.peek(u) if u is not None else None
@@ -438,7 +463,7 @@ class HUDActionBarMixin:
 
     def _on_skill_caster_executed(self, ctx: CastContext) -> None:
         """同步施法生效后刷新当前选中单位对应技能格的冷却遮罩与开关描述"""
-        if self._destroyed:
+        if self._destroyed or getattr(self, "_imgui_hud", None) is not None:
             return
         active = self._active_unit or self._hero
         if active is None or self._unit_key(active) != self._unit_key(ctx.caster):

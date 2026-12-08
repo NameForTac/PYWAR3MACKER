@@ -41,6 +41,10 @@ class Unit(GameObject):
         self.death_anim_ms: int = 1500   # 默认 1500ms：先播 "death" 动画，延迟该毫秒后再隐藏/回池（设为 0 立即隐藏）
         self._lock_engine_bars()
         ObjectManager.register(self)
+        # 全单位默认绑定共享蓝图的 hybrid 状态机（常态自动休眠，0 开销）
+        from core.m23_animator import get_default_unit_graph
+
+        self.bind_animator(get_default_unit_graph(), takeover_mode="hybrid")
         self._initialized = True
 
     def _lock_engine_bars(self) -> None:
@@ -124,9 +128,62 @@ class Unit(GameObject):
         if not self.is_destroyed:
             get_backend().set_unit_animation(self.game_ref, anim)
 
+    def set_animation_by_index(self, index: int) -> None:
+        if not self.is_destroyed:
+            get_backend().set_unit_animation_by_index(self.game_ref, index)
+
+    def queue_animation(self, anim: str) -> None:
+        if not self.is_destroyed:
+            get_backend().queue_unit_animation(self.game_ref, anim)
+
     def reset_animation(self) -> None:
         if not self.is_destroyed:
             get_backend().reset_unit_animation(self.game_ref)
+
+    def set_time_scale(self, scale: float) -> None:
+        if not self.is_destroyed:
+            get_backend().set_unit_time_scale(self.game_ref, scale)
+
+    def set_blend_time(self, blend_time: float) -> None:
+        if not self.is_destroyed:
+            get_backend().set_unit_blend_time(self.game_ref, blend_time)
+
+    def add_animation_properties(self, props: str, add: bool = True) -> None:
+        if not self.is_destroyed:
+            get_backend().add_unit_animation_properties(self.game_ref, props, add)
+
+    def get_animation_progress(self) -> Optional[float]:
+        if self.is_destroyed:
+            return None
+        return get_backend().get_unit_animation_progress(self.game_ref)
+
+    def set_animation_progress(self, progress: float) -> bool:
+        if self.is_destroyed:
+            return False
+        return get_backend().set_unit_animation_progress(self.game_ref, progress)
+
+    @property
+    def animator(self) -> Any:
+        """获取已绑定的现代动画状态机实例（未绑定返回 None）。"""
+        return getattr(self, "_animator", None)
+
+    def bind_animator(self, graph: Any = None, *, takeover_mode: str = "hybrid", **kwargs: Any) -> Any:
+        """为单位绑定（或替换）现代动画状态机。"""
+        from core.m23_animator import Animator
+
+        old = getattr(self, "_animator", None)
+        if old is not None and not old.is_destroyed:
+            old.destroy()
+        anim = Animator(self, graph=graph, takeover_mode=takeover_mode, **kwargs)  # type: ignore[arg-type]
+        self._animator = anim
+        return anim
+
+    def ensure_animator(self, graph: Any = None, *, takeover_mode: str = "hybrid", **kwargs: Any) -> Any:
+        """懒加载获取动画状态机（已绑定则直接复用）。"""
+        existing = getattr(self, "_animator", None)
+        if existing is not None and not existing.is_destroyed:
+            return existing
+        return self.bind_animator(graph=graph, takeover_mode=takeover_mode, **kwargs)
 
     def enter_pseudo_death(self, *, recycle_to_pool: bool = False) -> None:
         """进入逻辑假死：不触发魔兽原生死亡；支持先播 death 动画再延迟隐藏/回池。"""
@@ -159,9 +216,18 @@ class Unit(GameObject):
         if self.death_anim_ms > 0:
             from core.m05_timer import wait as timer_wait
 
-            backend.set_unit_animation(self.game_ref, "death")
+            anim = getattr(self, "_animator", None)
+            if anim is not None and not anim.is_destroyed:
+                anim.set_bool("is_alive", False)
+                if not anim.play("death", force=True):
+                    backend.set_unit_animation(self.game_ref, "death")
+            else:
+                backend.set_unit_animation(self.game_ref, "death")
             timer_wait(self.death_anim_ms, lambda _: _finalize())
         else:
+            anim = getattr(self, "_animator", None)
+            if anim is not None and not anim.is_destroyed:
+                anim.set_bool("is_alive", False)
             _finalize()
 
     def revive_logic(self, x: Optional[float] = None, y: Optional[float] = None, hp_ratio: float = 1.0) -> None:
@@ -182,6 +248,10 @@ class Unit(GameObject):
         backend.pause_unit(self.game_ref, False)
         backend.set_unit_invulnerable(self.game_ref, False)
         backend.reset_unit_animation(self.game_ref)
+        anim = getattr(self, "_animator", None)
+        if anim is not None and not anim.is_destroyed:
+            anim.set_bool("is_alive", True)
+            anim.return_to_base(force=True)
         self.set_hp_bar_visible(True)
 
     def kill(self, killer: Optional["Unit"] = None) -> None:
@@ -371,6 +441,10 @@ class Unit(GameObject):
         return self._attr_ctx().remove_modifier(modifier_id)
 
     def _on_destroy(self) -> None:
+        anim = getattr(self, "_animator", None)
+        if anim is not None:
+            anim.destroy()
+            self._animator = None
         get_backend().remove_unit(self.game_ref)
 
     def remove(self) -> None:

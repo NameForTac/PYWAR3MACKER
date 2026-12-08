@@ -248,7 +248,260 @@ class TickProfiler:
         self._stats.clear()
 
 
+class EngineHealthMonitor:
+    """引擎健康体检器：采集内存/显存/对象/定时器/事件/句柄指标、健康评级与一键深度释放。"""
+
+    def __init__(self) -> None:
+        self._baseline_priv_mb: Optional[float] = None
+        self._last_cleanup_summary: str = ""
+        self._cleanup_count: int = 0
+
+    @staticmethod
+    def _read_process_mem_mb() -> Tuple[float, float]:
+        """读取当前进程 (private_mb, working_set_mb)，离线/实机通用。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PMC_EX(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                    ("PrivateUsage", ctypes.c_size_t),
+                ]
+
+            pmc = _PMC_EX()
+            pmc.cb = ctypes.sizeof(_PMC_EX)
+            psapi = ctypes.WinDLL("psapi.dll")
+            k32 = ctypes.WinDLL("kernel32.dll")
+            hproc = k32.GetCurrentProcess()
+            if psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+                return (pmc.PrivateUsage / (1024.0 * 1024.0), pmc.WorkingSetSize / (1024.0 * 1024.0))
+        except Exception:
+            pass
+        return (0.0, 0.0)
+
+    def collect(self) -> Dict[str, Any]:
+        """采集完整健康体检快照（零副作用、低开销）。"""
+        import gc
+
+        st: Dict[str, Any] = {}
+        backend_name = "Offline"
+        try:
+            from ui.u14_imgui_bridge import imgui_overlay
+
+            if imgui_overlay.is_loaded:
+                st = imgui_overlay.get_perf_stats() or {}
+                backend_name = imgui_overlay.backend_name
+        except Exception:
+            pass
+
+        priv_mb = float(st.get("private_kb", 0) or 0) / 1024.0
+        ws_mb = float(st.get("working_set_kb", 0) or 0) / 1024.0
+        if priv_mb <= 0.0:
+            priv_mb, ws_mb = self._read_process_mem_mb()
+        if self._baseline_priv_mb is None and priv_mb > 0.0:
+            self._baseline_priv_mb = priv_mb
+        delta_mb = (priv_mb - self._baseline_priv_mb) if (self._baseline_priv_mb is not None and priv_mb > 0.0) else 0.0
+
+        # 托管对象 / 定时器 / 事件总线 / DzFrame / War3 句柄统计
+        obj_total = 0
+        unit_alive = 0
+        try:
+            from core.m12_unit import Unit
+
+            obj_total = len(getattr(ObjectManager, "_objects", {}))
+            unit_alive = sum(
+                1 for u in ObjectManager.all_of(Unit)
+                if not getattr(u, "is_destroyed", False) and not getattr(u, "_in_pool", False)
+            )
+        except Exception:
+            pass
+
+        timer_count = 0
+        try:
+            from core import m05_timer
+
+            t_reg = getattr(m05_timer, "_active_timers", None)
+            if t_reg is not None:
+                timer_count = len(t_reg)
+        except Exception:
+            pass
+
+        bus_subs = 0
+        try:
+            listeners = getattr(bus, "_listeners", None)
+            if isinstance(listeners, dict):
+                bus_subs = sum(len(v) for v in listeners.values())
+        except Exception:
+            pass
+
+        dz_widgets = 0
+        try:
+            from ui.u02_widget import Widget
+
+            dz_widgets = int(Widget.alive_count())
+        except Exception:
+            pass
+
+        w3_handle_max = 0
+        try:
+            from core.m01_platform import in_war3, japi
+
+            if in_war3() and japi is not None and callable(getattr(japi, "MHDebug_GetHandleMaxCount", None)):
+                w3_handle_max = int(japi.MHDebug_GetHandleMaxCount() or 0)
+        except Exception:
+            pass
+
+        tex_hits = int(st.get("tex_hits", 0) or 0)
+        tex_misses = int(st.get("tex_misses", 0) or 0)
+        hit_rate = (tex_hits * 100.0 / max(1, tex_hits + tex_misses)) if (tex_hits + tex_misses) > 0 else 100.0
+        tex_vram_mb = float(st.get("tex_vram_kb", 0) or 0) / 1024.0
+        mdx_vram_mb = float(st.get("mdx_vram_kb", 0) or 0) / 1024.0
+        gc_gen = gc.get_count()
+        fps = float(st.get("fps", 0.0) or 0.0)
+        render_us = float(st.get("render_us", 0.0) or 0.0)
+
+        # 综合健康评级与异常提示
+        warnings: List[str] = []
+        score = 100
+        if priv_mb >= 1200.0:
+            warnings.append(f"进程私有内存过高({priv_mb:.0f}MB)")
+            score -= 35
+        elif priv_mb >= 800.0:
+            warnings.append(f"进程私有内存偏高({priv_mb:.0f}MB)")
+            score -= 15
+        if delta_mb >= 200.0:
+            warnings.append(f"内存较基线持续上涨(+{delta_mb:.0f}MB)")
+            score -= 20
+        if tex_vram_mb >= 48.0:
+            warnings.append(f"纹理显存接近上限({tex_vram_mb:.1f}/64MB)")
+            score -= 10
+        if dz_widgets > 0 and backend_name in ("DX9", "OpenGL2"):
+            warnings.append(f"残留旧DzFrame控件({dz_widgets}个)")
+            score -= 10
+        if timer_count > 120:
+            warnings.append(f"活跃定时器偏多({timer_count}个)")
+            score -= 15
+        if fps > 1.0 and fps < 30.0:
+            warnings.append(f"帧率偏低({fps:.0f}FPS)")
+            score -= 15
+
+        score = max(0, min(100, score))
+        if score >= 85:
+            grade, grade_color = "优秀", "#44EE88"
+        elif score >= 60:
+            grade, grade_color = "注意", "#FFCC33"
+        else:
+            grade, grade_color = "预警", "#FF5555"
+
+        return {
+            "score": score,
+            "grade": grade,
+            "grade_color": grade_color,
+            "warnings": warnings,
+            "backend": backend_name,
+            "fps": fps,
+            "render_us": render_us,
+            "parse_us": float(st.get("parse_us", 0.0) or 0.0),
+            "private_mb": round(priv_mb, 2),
+            "working_set_mb": round(ws_mb, 2),
+            "delta_mb": round(delta_mb, 2),
+            "tex_count": int(st.get("tex_count", 0) or 0),
+            "tex_vram_mb": round(tex_vram_mb, 2),
+            "tex_hit_rate": round(hit_rate, 1),
+            "tex_errors": int(st.get("tex_errors", 0) or 0),
+            "tex_in_flight": int(st.get("tex_in_flight", 0) or 0),
+            "mdx_models": int(st.get("mdx_models", 0) or 0),
+            "mdx_slots": int(st.get("mdx_slots", 0) or 0),
+            "mdx_vram_mb": round(mdx_vram_mb, 2),
+            "vtx_count": int(st.get("vtx_count", 0) or 0),
+            "window_count": int(st.get("window_count", 0) or 0),
+            "anim_count": int(st.get("anim_count", 0) or 0),
+            "obj_total": obj_total,
+            "unit_alive": unit_alive,
+            "timer_count": timer_count,
+            "bus_subs": bus_subs,
+            "dz_widgets": dz_widgets,
+            "w3_handle_max": w3_handle_max,
+            "gc_counts": gc_gen,
+            "last_cleanup": self._last_cleanup_summary,
+            "cleanup_count": self._cleanup_count,
+        }
+
+    def run_cleanup(self, *, clear_gpu: bool = True, trim_working_set: bool = True) -> Dict[str, Any]:
+        """执行一键深度清理：释放 GPU 纹理/MDX 缓存 + Python 全代 GC + 收缩物理工作集。"""
+        import gc
+
+        before_priv, before_ws = self._read_process_mem_mb()
+        if clear_gpu:
+            try:
+                from ui.u14_imgui_bridge import imgui_overlay
+
+                if imgui_overlay.is_loaded:
+                    imgui_overlay.clear_textures()
+            except Exception:
+                pass
+        collected = int(gc.collect())
+        if trim_working_set:
+            try:
+                import ctypes
+
+                k32 = ctypes.WinDLL("kernel32.dll")
+                k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+            except Exception:
+                pass
+        after_priv, after_ws = self._read_process_mem_mb()
+        freed_ws = max(0.0, before_ws - after_ws)
+        freed_priv = max(0.0, before_priv - after_priv)
+        self._cleanup_count += 1
+        self._last_cleanup_summary = f"GC回收 {collected} 对象 | 释放工作集 {freed_ws:.1f}MB (私有 -{freed_priv:.1f}MB)"
+        log_info(f"[HealthCheck] 一键释放完成: {self._last_cleanup_summary}")
+        return {
+            "gc_collected": collected,
+            "before_priv_mb": round(before_priv, 2),
+            "after_priv_mb": round(after_priv, 2),
+            "before_ws_mb": round(before_ws, 2),
+            "after_ws_mb": round(after_ws, 2),
+            "freed_ws_mb": round(freed_ws, 2),
+            "summary": self._last_cleanup_summary,
+        }
+
+    def format_report(self) -> str:
+        r = self.collect()
+        lines = [
+            f"========== 引擎健康体检报告 [{r['grade']} {r['score']}分] ==========",
+            f"  后端: {r['backend']} | FPS: {r['fps']:.0f} | 渲染: {r['render_us']:.0f}us | 解析: {r['parse_us']:.0f}us",
+            f"  内存: 私有 {r['private_mb']:.1f}MB (基线 {r['delta_mb']:+.1f}MB) | 工作集 {r['working_set_mb']:.1f}MB",
+            f"  显存: 纹理 {r['tex_count']}/256 ({r['tex_vram_mb']:.2f}MB, 命中 {r['tex_hit_rate']:.1f}%, 队列 {r['tex_in_flight']}) | 3D MDX {r['mdx_models']}/24 模型 · {r['mdx_slots']}/4 RT ({r['mdx_vram_mb']:.2f}MB)",
+            f"  对象: 托管 {r['obj_total']} (活体单位 {r['unit_alive']}) | 定时器 {r['timer_count']} | 事件订阅 {r['bus_subs']} | DzFrame {r['dz_widgets']} | War3句柄峰值 {r['w3_handle_max']}",
+            f"  Python GC 分代: {r['gc_counts']}",
+        ]
+        if r["warnings"]:
+            lines.append("  [告警] " + " ; ".join(r["warnings"]))
+        if r["last_cleanup"]:
+            lines.append("  [最近释放] " + r["last_cleanup"])
+        return "\n".join(lines)
+
+
 desync_probe = DesyncProbe()
 profiler = TickProfiler()
+health_monitor = EngineHealthMonitor()
 
-__all__ = ["DESYNC_SYNC_KEY", "DesyncProbe", "TickProfiler", "desync_probe", "profiler"]
+__all__ = [
+    "DESYNC_SYNC_KEY",
+    "DesyncProbe",
+    "EngineHealthMonitor",
+    "TickProfiler",
+    "desync_probe",
+    "health_monitor",
+    "profiler",
+]

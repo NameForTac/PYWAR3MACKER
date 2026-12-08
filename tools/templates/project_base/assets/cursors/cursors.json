@@ -1,0 +1,58 @@
+{
+  "normal": {
+    "icon": "assets/cursors/cursor_normal.png",
+    "size": 42,
+    "hot_x": 3,
+    "hot_y": 3,
+    "spin": 0
+  },
+  "hover": {
+    "icon": "assets/cursors/cursor_hover.png",
+    "size": 44,
+    "hot_x": 5,
+    "hot_y": 5,
+    "spin": 0
+  },
+  "ally": {
+    "icon": "assets/cursors/cursor_ally.png",
+    "size": 42,
+    "hot_x": 3,
+    "hot_y": 3,
+    "spin": 0
+  },
+  "enemy": {
+    "icon": "assets/cursors/cursor_enemy.png",
+    "size": 42,
+    "hot_x": 3,
+    "hot_y": 3,
+    "spin": 0
+  },
+  "carry": {
+    "icon": "assets/cursors/cursor_carry.png",
+    "size": 44,
+    "hot_x": 3,
+    "hot_y": 3,
+    "spin": 0
+  },
+  "target": {
+    "icon": "assets/cursors/cursor_target.png",
+    "size": 48,
+    "hot_x": 24,
+    "hot_y": 24,
+    "spin": 90
+  },
+  "attack": {
+    "icon": "assets/cursors/cursor_attack.png",
+    "size": 46,
+    "hot_x": 23,
+    "hot_y": 23,
+    "spin": 0
+  },
+  "disabled": {
+    "icon": "assets/cursors/cursor_disabled.png",
+    "size": 40,
+    "hot_x": 20,
+    "hot_y": 20,
+    "spin": 0
+  }
+}

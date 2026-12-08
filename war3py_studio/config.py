@@ -7,7 +7,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def get_app_base_dir() -> Path:
@@ -227,6 +227,95 @@ def scan_project_maps(project_dir: Path) -> List[str]:
     return names
 
 
+# 全局可自定义快捷键定义：(action_key, 中文名称, 默认组合键, 说明)
+SHORTCUT_DEFS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("run_single", "单人启动测试", "F5", "使用 KKWE 启动当前地图进行单人测试"),
+    ("run_multi", "本机多人测试", "Shift+F5", "启动本机多人联机房间测试"),
+    ("save_page", "保存当前页", "Ctrl+S", "在物编编辑器或地形编辑器中保存修改到地图"),
+    ("undo", "撤销操作", "Ctrl+Z", "撤销物编或地形编辑器的上一步改动"),
+    ("redo", "重做操作", "Ctrl+Y", "重做已撤销的改动"),
+    ("global_search", "物编全局秒搜", "Ctrl+P", "在物编页跨 7 大分类模糊搜索并跳转"),
+    ("clear_log", "清空执行日志", "Ctrl+L", "清空项目工作台的实时执行日志"),
+    ("open_settings", "打开系统设置", "Ctrl+,", "从任意界面快速打开系统设置中心"),
+    ("delete_unit", "删除选中单位", "Delete", "在地形画布中删除当前选中的摆放单位"),
+)
+
+DEFAULT_SHORTCUTS: Dict[str, str] = {k: default for k, _lbl, default, _desc in SHORTCUT_DEFS}
+
+_SPECIAL_KEY_TO_TK: Dict[str, str] = {
+    ",": "comma",
+    ".": "period",
+    "/": "slash",
+    ";": "semicolon",
+    "'": "apostrophe",
+    "[": "bracketleft",
+    "]": "bracketright",
+    "-": "minus",
+    "=": "equal",
+    "`": "grave",
+    "\\": "backslash",
+    "SPACE": "space",
+    "ENTER": "Return",
+    "RETURN": "Return",
+    "ESC": "Escape",
+    "ESCAPE": "Escape",
+    "TAB": "Tab",
+    "BACKSPACE": "BackSpace",
+    "DELETE": "Delete",
+    "DEL": "Delete",
+    "INSERT": "Insert",
+    "HOME": "Home",
+    "END": "End",
+    "PAGEUP": "Prior",
+    "PAGEDOWN": "Next",
+    "UP": "Up",
+    "DOWN": "Down",
+    "LEFT": "Left",
+    "RIGHT": "Right",
+}
+
+
+def shortcut_to_tk_sequences(combo: str) -> List[str]:
+    """将可读快捷键（如 `Ctrl+Shift+S`、`F5`、`Ctrl+,`）转为 Tk bind 事件序列列表。"""
+    s = (combo or "").strip()
+    if not s:
+        return []
+    parts = [p.strip() for p in s.split("+") if p.strip()]
+    if not parts:
+        return []
+    mods: List[str] = []
+    key_raw = parts[-1]
+    for m in parts[:-1]:
+        ml = m.lower()
+        if ml in ("ctrl", "control"):
+            if "Control" not in mods:
+                mods.append("Control")
+        elif ml == "shift":
+            if "Shift" not in mods:
+                mods.append("Shift")
+        elif ml == "alt":
+            if "Alt" not in mods:
+                mods.append("Alt")
+
+    ku = key_raw.upper()
+    if ku in _SPECIAL_KEY_TO_TK:
+        tk_keys = [_SPECIAL_KEY_TO_TK[ku]]
+    elif len(key_raw) == 1 and key_raw.isalpha():
+        # 同时绑定大小写以兼容 CapsLock 状态
+        tk_keys = [key_raw.lower(), key_raw.upper()]
+    elif ku.startswith("F") and ku[1:].isdigit():
+        tk_keys = [ku]
+    else:
+        tk_keys = [key_raw]
+
+    seqs: List[str] = []
+    for k in tk_keys:
+        seq = "<" + "-".join([*mods, k]) + ">"
+        if seq not in seqs:
+            seqs.append(seq)
+    return seqs
+
+
 @dataclass
 class StudioConfig:
     """工具箱项目配置。"""
@@ -241,10 +330,20 @@ class StudioConfig:
     enable_test: bool = True
     auto_obj_before_run: bool = True
     multiplayer_count: int = 2
+    auto_open_live_console: bool = True
+    debug_bridge_port: int = 15679
+    theme_palette: str = "blue"
+    show_catgirl_bg: bool = True
+    catgirl_opacity: float = 0.34
+    custom_bg_workbench: str = ""
+    custom_bg_objects: str = ""
+    custom_bg_terrain: str = ""
     update_repo_url: str = "https://github.com/NameForTac/PYWAR3MACKER.git"
     update_branch: str = "main"
     recent_projects: List[str] = field(default_factory=list)
     workspace_maps: Dict[str, str] = field(default_factory=dict)
+    shortcuts: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
+    extra_settings: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def default(cls) -> "StudioConfig":
@@ -404,10 +503,19 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
         f'map_name = "{_toml_escape(cfg.map_name)}"',
         f'python32_dir = "{_toml_escape(cfg.python32_dir)}"',
         f'war3_dir = "{_toml_escape(cfg.war3_dir)}"',
+        f'kkwe_dir = "{_toml_escape(cfg.kkwe_dir)}"',
         f"enable_debug = {'true' if cfg.enable_debug else 'false'}",
         f"enable_test = {'true' if cfg.enable_test else 'false'}",
         f"auto_obj_before_run = {'true' if cfg.auto_obj_before_run else 'false'}",
         f"multiplayer_count = {max(2, min(12, int(cfg.multiplayer_count or 2)))}",
+        f"auto_open_live_console = {'true' if cfg.auto_open_live_console else 'false'}",
+        f"debug_bridge_port = {max(1024, min(65535, int(cfg.debug_bridge_port or 15679)))}",
+        f'theme_palette = "{_toml_escape(cfg.theme_palette or "blue")}"',
+        f"show_catgirl_bg = {'true' if cfg.show_catgirl_bg else 'false'}",
+        f"catgirl_opacity = {max(0.08, min(0.75, float(cfg.catgirl_opacity or 0.34))):.2f}",
+        f'custom_bg_workbench = "{_toml_escape(cfg.custom_bg_workbench)}"',
+        f'custom_bg_objects = "{_toml_escape(cfg.custom_bg_objects)}"',
+        f'custom_bg_terrain = "{_toml_escape(cfg.custom_bg_terrain)}"',
         f'update_repo_url = "{_toml_escape(cfg.update_repo_url)}"',
         f'update_branch = "{_toml_escape(cfg.update_branch or "main")}"',
         "recent_projects = [",
@@ -420,7 +528,28 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
         if ws_path and m_name:
             lines.append(f'"{_toml_escape(ws_path)}" = "{_toml_escape(m_name)}"')
     lines.append("")
-    target.write_text("\n".join(lines), encoding="utf-8")
+    lines.append("[shortcuts]")
+    merged_sc = dict(DEFAULT_SHORTCUTS)
+    merged_sc.update(cfg.shortcuts or {})
+    for sk, sv in merged_sc.items():
+        if sk:
+            lines.append(f'"{_toml_escape(str(sk))}" = "{_toml_escape(str(sv))}"')
+    lines.append("")
+    lines.append("[extra_settings]")
+    for ek, ev in (cfg.extra_settings or {}).items():
+        if not ek:
+            continue
+        k_esc = _toml_escape(str(ek))
+        if isinstance(ev, bool):
+            lines.append(f'"{k_esc}" = {"true" if ev else "false"}')
+        elif isinstance(ev, (int, float)):
+            lines.append(f'"{k_esc}" = {ev}')
+        else:
+            lines.append(f'"{k_esc}" = "{_toml_escape(str(ev))}"')
+    lines.append("")
+    tmp_target = target.with_suffix(target.suffix + ".tmp")
+    tmp_target.write_text("\n".join(lines), encoding="utf-8")
+    tmp_target.replace(target)
     return target
 
 
@@ -439,20 +568,32 @@ def load_config(path: Optional[Path] = None) -> StudioConfig:
         merged = {k: data.get(k, getattr(base, k)) for k in valid_keys}
         if not isinstance(merged.get("workspace_maps"), dict):
             merged["workspace_maps"] = {}
+        raw_sc = merged.get("shortcuts")
+        sc_clean = dict(DEFAULT_SHORTCUTS)
+        if isinstance(raw_sc, dict):
+            for k, v in raw_sc.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    sc_clean[k] = v.strip()
+        merged["shortcuts"] = sc_clean
+        if not isinstance(merged.get("extra_settings"), dict):
+            merged["extra_settings"] = {}
         cfg = StudioConfig(**merged)
         # 始终自动矫正到当前软件固定自带的 tools 与内置 32位 Python 目录，避免搬家后读取旧路径
         bundled = resolve_bundled_tools_dir()
         if bundled.is_dir():
             cfg.tools_dir = str(bundled)
             bundled_py = bundled / "python314-32"
-            if (bundled_py / "python.exe").is_file():
+            if (not cfg.python32_dir or not (Path(cfg.python32_dir) / "python.exe").is_file()) and (
+                bundled_py / "python.exe"
+            ).is_file():
                 cfg.python32_dir = str(bundled_py)
         if not cfg.war3_dir or not Path(cfg.war3_dir).is_dir():
             detected_war3 = detect_war3_dir()
             if detected_war3:
                 cfg.war3_dir = detected_war3
-        # KKWE 始终从系统注册表探测，不使用项目自带 YDWE
-        cfg.kkwe_dir = detect_kkwe_dir()
+        # KKWE 优先保留用户手动配置的有效目录，否则从系统注册表探测
+        if not cfg.kkwe_dir or not (Path(cfg.kkwe_dir) / "KKWE.exe").is_file():
+            cfg.kkwe_dir = detect_kkwe_dir()
         if source == legacy and not target.is_file():
             save_config(cfg, target)
         return cfg

@@ -372,26 +372,25 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             self._set_native_select_enabled(True)
             return
 
-        # 0.4 手持物品确认左键松手后立即恢复原生点选/框选
-        if self._unblock_select_on_lmb_up and not backend.is_key_down(_VK_LBUTTON):
+        # 0.2 若 ImGui 模态弹窗打开，暂停施法控制器键鼠轮询；若只是鼠标悬停在 HUD 上，仅屏蔽战场点击，绝不屏蔽键盘快捷键！
+        from ui.u14_imgui_bridge import imgui_overlay as _ig
+
+        if _ig.has_modal:
+            self._prev_down[_VK_LBUTTON] = bool(backend.is_key_down(_VK_LBUTTON))
+            self._prev_down[_VK_RBUTTON] = bool(backend.is_key_down(_VK_RBUTTON))
+            return
+        _ig_on_ui = bool(_ig.wants_mouse)
+
+        # 0.4 手持物品确认/换格/取消后，等左右键均松手再恢复原生点选/框选（防穿透失选）
+        if self._unblock_select_on_lmb_up and not backend.is_key_down(_VK_LBUTTON) and not backend.is_key_down(_VK_RBUTTON):
             self._unblock_select_on_lmb_up = False
             if self._carried_item is None:
                 self._set_native_select_enabled(True)
 
-        # 0.5 手持物品交付/丢弃后，等错开至少 45ms 且左键松手瞬间再同步选回原英雄（抵消魔兽原生松手选人）
-        if self._restore_select_unit is not None:
-            now_ms = time.monotonic() * 1000.0
-            if now_ms > self._restore_select_until_ms:
-                self._restore_select_unit = None
-            elif now_ms >= self._restore_select_after_ms and not backend.is_key_down(_VK_LBUTTON):
-                u_restore = self._restore_select_unit
-                self._restore_select_unit = None
-                self._request_restore_selection(u_restore)
-
         # 1. 瞄准态下先抢占处理左键确认（防止魔兽原生点击选人抢先切走选区触发误取消），再做有效性守卫
         if self.is_targeting:
             in_win = backend.is_cursor_in_window() if callable(getattr(backend, "is_cursor_in_window", None)) else True
-            on_ui = (not in_win) or pointer.is_point_on_ui(*pointer.mouse_pos)
+            on_ui = (not in_win) or _ig_on_ui or pointer.is_point_on_ui(*pointer.mouse_pos)
             lmb_just = self._is_key_just_pressed(_VK_LBUTTON)
             if lmb_just:
                 if not on_ui:
@@ -445,7 +444,8 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             if self.indicator.active or self.indicator._cursor_state != "normal":
                 self.indicator.hide()
             # 非瞄准态：维护选中地面掉落物存活，处理左键选中掉落物 & 右键智能移动/攻击/拾取
-            if self._hovered_loot_id and pointer.is_point_on_ui(*pointer.mouse_pos):
+            on_any_ui = _ig_on_ui or pointer.is_point_on_ui(*pointer.mouse_pos)
+            if self._hovered_loot_id and on_any_ui:
                 self._clear_hovered_loot_visual()
             if self._selected_loot_id:
                 cur_loot = world_loot.get(self._selected_loot_id)
@@ -460,7 +460,7 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             esc_pressed = self._is_key_just_pressed(_VK_ESC)
             if esc_pressed and self._selected_loot_id:
                 self.clear_selected_loot()
-            if lmb_pressed and not pointer.is_point_on_ui(*pointer.mouse_pos):
+            if lmb_pressed and not on_any_ui:
                 active_u = self._get_active_unit()
                 active_hid = int(getattr(active_u, "handle_id", 0) or 0) if active_u is not None else 0
                 tx, ty, thid = self._read_cursor_world(exclude_hid=active_hid)
@@ -474,18 +474,30 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
                     self.clear_selected_loot()
 
             if self._is_key_just_pressed(_VK_RBUTTON):
-                if not pointer.is_point_on_ui(*pointer.mouse_pos):
+                if not on_any_ui:
                     self.trigger_smart_right_click()
                 return
 
         # 1.5 采集 6 格物品栏快捷键（Num7/8/4/5/1/2）
+        in_chat: Optional[bool] = None
+        blocked_by_modal: Optional[bool] = None
+
+        def _is_modal_blocked() -> bool:
+            nonlocal blocked_by_modal
+            if blocked_by_modal is None:
+                if _ig.is_loaded:
+                    blocked_by_modal = bool(_ig.has_modal) or self._has_modal_popup_open()
+                else:
+                    blocked_by_modal = keyboard.has_blocking_ui_above(self._owner_widget)
+            return blocked_by_modal
+
         u_item = self._get_active_unit()
         inv_local = Inventory.get_readonly(u_item) if (u_item is not None and self._is_own_unit(u_item)) else None
         if inv_local is not None:
             for i_slot, _hk_name, vk_code in _ITEM_SLOT_HOTKEYS:
                 if not self._is_key_just_pressed(vk_code):
                     continue
-                if blocked_by_modal:
+                if _is_modal_blocked():
                     continue
                 if inv_local.get_slot(i_slot) is not None:
                     self.trigger_item_slot(i_slot)
@@ -511,10 +523,6 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
                         watched_vks.add(vk)
                         watch_keys.append((hk, vk))
 
-        # 懒计算聊天/模态拦截（仅在真正检测到按键上升沿时才扫描，空转帧 0 开销！）
-        in_chat: Optional[bool] = None
-        blocked_by_modal: Optional[bool] = None
-
         for hk, vk in watch_keys:
             if not self._is_key_just_pressed(vk):
                 continue
@@ -523,9 +531,7 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             if in_chat:
                 self._log(f"[SkillKey] 捕捉按键 {hk} (vk=0x{vk:02X}) -> 已拦截(聊天框/输入框获焦)")
                 continue
-            if blocked_by_modal is None:
-                blocked_by_modal = keyboard.has_blocking_ui_above(self._owner_widget)
-            if blocked_by_modal:
+            if _is_modal_blocked():
                 self._log(f"[SkillKey] 捕捉按键 {hk} (vk=0x{vk:02X}) -> 已拦截(上层存在模态阻断UI)")
                 continue
             hit = vk_to_slot.get(vk)
@@ -552,9 +558,7 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             if in_chat:
                 self._log(f"[CmdKey] 捕捉指令 {hk} ({cn_label}) -> 已拦截(聊天框/输入框获焦)")
                 continue
-            if blocked_by_modal is None:
-                blocked_by_modal = keyboard.has_blocking_ui_above(self._owner_widget)
-            if blocked_by_modal:
+            if _is_modal_blocked():
                 self._log(f"[CmdKey] 捕捉指令 {hk} ({cn_label}) -> 已拦截(上层存在模态阻断UI)")
                 continue
             self.trigger_basic_command(cmd_name)
@@ -748,22 +752,21 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             tx = ctx_x if tx is None else float(tx)
             ty = ctx_y if ty is None else float(ty)
             target_hid = ctx_thid if target_hid is None else int(target_hid)
-        # 若未指向其他单位且命中地面掉落物：仅拥有物品栏的单位才触发同步拾取，普通小兵走正常移动指令
-        if int(target_hid) == 0 or int(target_hid) == active_hid:
-            loot = world_loot.find_at_readonly(float(tx), float(ty), radius=56.0)
-            if loot is not None:
-                picker = active_u
-                if picker is None or not self._is_own_unit(picker):
-                    from core.m04_object_manager import ObjectManager
+        # 优先判定地面掉落物（即使周围有敌军重叠在 85 码内，点中光柱依然优先触发同步拾取）
+        picker = active_u
+        if picker is None or not self._is_own_unit(picker):
+            from core.m04_object_manager import ObjectManager
 
-                    picker = ObjectManager.get(int(hids[0]))
-                if picker is not None and Inventory.has_inventory(picker):
-                    self._log(
-                        f"[Loot] 右键拾取地面掉落物: [{loot.stack.name}] id={loot.loot_id} "
-                        f"({loot.x:.1f}, {loot.y:.1f})"
-                    )
-                    self.set_picking_loot_ring(loot)
-                    return world_loot.request_pickup(picker, loot.loot_id)
+            picker = ObjectManager.get(int(hids[0]))
+        if picker is not None and Inventory.has_inventory(picker):
+            loot = world_loot.find_at_readonly(float(tx), float(ty), radius=64.0)
+            if loot is not None:
+                self._log(
+                    f"[Loot] 右键拾取地面掉落物: [{loot.stack.name}] id={loot.loot_id} "
+                    f"({loot.x:.1f}, {loot.y:.1f})"
+                )
+                self.set_picking_loot_ring(loot)
+                return world_loot.request_pickup(picker, loot.loot_id)
         self._log(
             f"[CmdExec] 右键智能指令: tx={float(tx):.1f} ty={float(ty):.1f} target_hid={int(target_hid)} ({len(hids)} 个单位)"
         )
@@ -960,8 +963,7 @@ class CastController(LootInteractionMixin, ItemCarryMixin):
             iname = self._carried_item.stack.name
             self._carried_item = None
             self._hide_carry_icon()
-            self._unblock_select_on_lmb_up = False
-            self._set_native_select_enabled(True)
+            self._unblock_select_on_lmb_up = True
             changed = True
             self._log(f"[ItemCarry] 取消手持物品: [{iname}]{tag}")
         if self._pending is not None:

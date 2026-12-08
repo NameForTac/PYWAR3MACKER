@@ -57,6 +57,7 @@ from tools import (
     resolve_vk,
 )
 from ui.u12_pointer import PointerManager, pointer
+from ui.u14_imgui_bridge import ImGuiOverlayBridge, imgui_overlay
 from ui.u14_mdx_camera import MdxCameraInfo, ResolvedPortrait, parse_mdx_camera, resolve_unit_portrait
 from tools.keyboard_events import set_ui_hooks as _set_kb_ui_hooks
 
@@ -69,11 +70,13 @@ def hide_war3_native_ui(*, keep_minimap: bool = False) -> None:
     get_ui_backend().hide_native_ui(keep_minimap=keep_minimap)
 
 
-def init_ui(*, load_fdf: bool = True, release_root: str | None = None) -> bool:
-    """初始化 UI 子系统（加载 FDF 模板 + 创建 5 级父容器 + 挂载联机同步桥 + 启动全局指针与键盘路由）"""
+def init_ui(*, load_fdf: bool = True, release_root: str | None = None, enable_imgui: bool = True) -> bool:
+    """初始化 UI 子系统（优先加载 ImGui 原生渲染器，跳过旧版 FDF 与 DzUI 层创建）"""
     ui_sync.init()
     pointer.start()
     keyboard.start()
+    if enable_imgui and imgui_overlay.init():
+        return True
     ok = fdf.load_all(release_root=release_root) if load_fdf else True
     UILayer.ensure_initialized()
     return ok
@@ -82,6 +85,8 @@ def init_ui(*, load_fdf: bool = True, release_root: str | None = None) -> bool:
 __all__ = [
     # 初始化
     "init_ui",
+    "ImGuiOverlayBridge",
+    "imgui_overlay",
     # 常量与坐标
     "Anchor",
     "FrameEvent",

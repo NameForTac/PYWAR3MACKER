@@ -134,6 +134,36 @@ class War3UnitProxy:
         except Exception:
             return False
 
+    @property
+    def is_hero(self) -> bool:
+        return self.is_hero_unit()
+
+    @property
+    def x(self) -> float:
+        try:
+            from core.m01_platform import cj
+
+            return float(cj.GetUnitX(self.game_ref) or 0.0)
+        except Exception:
+            return 0.0
+
+    @property
+    def y(self) -> float:
+        try:
+            from core.m01_platform import cj
+
+            return float(cj.GetUnitY(self.game_ref) or 0.0)
+        except Exception:
+            return 0.0
+
+    @property
+    def level(self) -> int:
+        return self.get_level() if self.is_hero_unit() else 1
+
+    @property
+    def xp(self) -> int:
+        return self.get_experience() if self.is_hero_unit() else 0
+
     def get_level(self) -> int:
         try:
             from core.m01_platform import cj

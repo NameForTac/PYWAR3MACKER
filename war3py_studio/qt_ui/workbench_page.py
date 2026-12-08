@@ -1,0 +1,608 @@
+"""Qt6 原生项目工作台页面（项目管理、一键测试/多人联机、Lni 转换、打包发布与流式日志）。"""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import checker, runner
+from ..config import StudioConfig, save_config, scan_project_maps
+from ..path_sync import sync_all_paths
+from .live_console_dialog import QtLiveConsoleDialog
+
+
+class QtWorkbenchPage(QWidget):
+    sig_log = Signal(str, str)
+    sig_busy = Signal(bool, str)
+    sig_refresh_needed = Signal()
+
+    def __init__(
+        self,
+        get_cfg: Callable[[], StudioConfig],
+        on_project_changed: Callable[[], None],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.get_cfg = get_cfg
+        self.on_project_changed = on_project_changed
+        self._busy = False
+        self._log_buffer: List[Tuple[str, str, str]] = []  # (ts, level, msg)
+        self._live_console: Optional[QtLiveConsoleDialog] = None
+
+        self.sig_log.connect(self._append_log_ui)
+        self.sig_busy.connect(self._set_busy_ui)
+        self.sig_refresh_needed.connect(self.refresh_from_cfg)
+
+        self._build_ui()
+        self.refresh_from_cfg()
+
+    def log(self, level: str, msg: str) -> None:
+        self.sig_log.emit(level, msg)
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(10)
+
+        # ── 1. 项目与地图选择卡片 ─────────────────────────────────────────────
+        proj_card = QFrame()
+        proj_card.setObjectName("Card")
+        pl = QVBoxLayout(proj_card)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        lbl_p = QLabel("当前项目:")
+        lbl_p.setObjectName("SectionTitle")
+        self.cmb_project = QComboBox()
+        self.cmb_project.setEditable(False)
+        self.cmb_project.setMinimumWidth(260)
+        self.cmb_project.currentIndexChanged.connect(self._on_project_combo_changed)
+
+        btn_browse = QPushButton("📂 选择目录")
+        btn_browse.clicked.connect(self._on_browse_project)
+        btn_new = QPushButton("✨ 新建项目")
+        btn_new.setProperty("accent", "purple")
+        btn_new.clicked.connect(self._on_init_project)
+
+        lbl_m = QLabel("  当前地图:")
+        lbl_m.setObjectName("SectionTitle")
+        self.cmb_map = QComboBox()
+        self.cmb_map.setMinimumWidth(150)
+        self.cmb_map.currentTextChanged.connect(self._on_map_changed)
+
+        row1.addWidget(lbl_p)
+        row1.addWidget(self.cmb_project, 2)
+        row1.addWidget(btn_browse)
+        row1.addWidget(btn_new)
+        row1.addWidget(lbl_m)
+        row1.addWidget(self.cmb_map, 1)
+        pl.addLayout(row1)
+
+        # 环境状态指示灯行
+        row2 = QHBoxLayout()
+        self.lbl_lamp_map = QLabel("● 地图: 检测中")
+        self.lbl_lamp_war3 = QLabel("● 魔兽目录: 检测中")
+        self.lbl_lamp_py32 = QLabel("● Python32: 检测中")
+        self.lbl_lamp_kkwe = QLabel("● KKWE: 检测中")
+        for lbl in (self.lbl_lamp_map, self.lbl_lamp_war3, self.lbl_lamp_py32, self.lbl_lamp_kkwe):
+            row2.addWidget(lbl)
+            row2.addSpacing(12)
+        row2.addStretch(1)
+        self.lbl_status = QLabel("就绪")
+        self.lbl_status.setObjectName("Muted")
+        row2.addWidget(self.lbl_status)
+        pl.addLayout(row2)
+        root.addWidget(proj_card)
+
+        # ── 2. 核心工作流操作卡 ───────────────────────────────────────────────
+        act_card = QFrame()
+        act_card.setObjectName("Card")
+        al = QVBoxLayout(act_card)
+        al.setContentsMargins(14, 12, 14, 12)
+        al.setSpacing(10)
+
+        # 主操作行
+        r_main = QHBoxLayout()
+        r_main.setSpacing(8)
+        self.btn_run_single = QPushButton("▶ 单人启动测试 (F5)")
+        self.btn_run_single.setProperty("accent", "green")
+        self.btn_run_single.setMinimumHeight(36)
+        self.btn_run_single.clicked.connect(self.run_single_test)
+
+        self.btn_run_multi = QPushButton("👥 本机多人测试 (Shift+F5)")
+        self.btn_run_multi.setProperty("accent", "primary")
+        self.btn_run_multi.setMinimumHeight(36)
+        self.btn_run_multi.clicked.connect(self.run_multi_test)
+
+        self.cmb_players = QComboBox()
+        self.cmb_players.setFixedWidth(78)
+        self.cmb_players.setMinimumHeight(36)
+        self.cmb_players.setToolTip("本机联机测试人数（上限自动读取当前地图最大玩家数）")
+        for n_p in range(2, 13):
+            self.cmb_players.addItem(f"{n_p} 人", n_p)
+        self.cmb_players.currentIndexChanged.connect(self._on_switch_changed)
+
+        self.btn_pack = QPushButton("📦 打包发布地图")
+        self.btn_pack.setProperty("accent", "amber")
+        self.btn_pack.setMinimumHeight(36)
+        self.btn_pack.clicked.connect(self._on_release)
+
+        self.btn_kill = QPushButton("⛔ 结束魔兽")
+        self.btn_kill.setProperty("accent", "red")
+        self.btn_kill.setMinimumHeight(36)
+        self.btn_kill.clicked.connect(self._on_kill_war3)
+
+        r_main.addWidget(self.btn_run_single, 2)
+        r_main.addWidget(self.btn_run_multi, 2)
+        r_main.addWidget(self.cmb_players)
+        r_main.addWidget(self.btn_pack, 2)
+        r_main.addWidget(self.btn_kill, 1)
+        al.addLayout(r_main)
+
+        # 辅助工具网格
+        grid = QGridLayout()
+        grid.setSpacing(7)
+        tools_spec = [
+            ("📂 地图转 Lni", lambda: self.convert_map("lni")),
+            ("🔧 Lni 转地图 (.w3x)", lambda: self.convert_map("obj")),
+            ("⚔ 启动 YDWE", self._on_open_ydwe),
+            ("⚙ YDWE 配置", self._on_ydwe_config),
+            ("🔄 解析物编表", self._on_parse_tables),
+            ("🖼 同步资源", self._on_sync_assets),
+            ("🧭 同步项目路径", self._on_sync_paths),
+            ("🧪 环境体检", self._on_env_check),
+            ("🔎 触发器 GG 校验", self._on_gg_check),
+            ("💻 VSCode 打开", self._on_open_vscode),
+            ("📁 打开项目目录", self._on_open_project_dir),
+            ("🖥 实时调试终端", self.open_live_console),
+        ]
+        for idx, (text, cb) in enumerate(tools_spec):
+            btn = QPushButton(text)
+            btn.clicked.connect(cb)
+            grid.addWidget(btn, idx // 6, idx % 6)
+        al.addLayout(grid)
+
+        # 运行选项开关
+        sw_row = QHBoxLayout()
+        self.chk_test = QCheckBox("启用测试模式 (enable_test)")
+        self.chk_debug = QCheckBox("启用调试模式 (enable_debug)")
+        self.chk_auto_obj = QCheckBox("启动前自动将 Lni 编入地图")
+        self.chk_live_console = QCheckBox("启动时自动打开实时控制台")
+        for chk in (self.chk_test, self.chk_debug, self.chk_auto_obj, self.chk_live_console):
+            chk.toggled.connect(self._on_switch_changed)
+            sw_row.addWidget(chk)
+        sw_row.addStretch(1)
+        al.addLayout(sw_row)
+
+        root.addWidget(act_card)
+
+        # ── 3. 实时流式执行日志卡 ─────────────────────────────────────────────
+        log_card = QFrame()
+        log_card.setObjectName("Card")
+        ll = QVBoxLayout(log_card)
+        ll.setContentsMargins(14, 10, 14, 12)
+        ll.setSpacing(6)
+
+        lh = QHBoxLayout()
+        lbl_lt = QLabel("📋 实时执行日志")
+        lbl_lt.setObjectName("SectionTitle")
+        self.cmb_log_level = QComboBox()
+        self.cmb_log_level.addItems(["全部", "OK", "INFO", "WARN", "ERROR"])
+        self.cmb_log_level.currentTextChanged.connect(self._rerender_log)
+        self.ed_log_filter = QLineEdit()
+        self.ed_log_filter.setPlaceholderText("过滤日志关键词...")
+        self.ed_log_filter.setMaximumWidth(220)
+        self.ed_log_filter.textChanged.connect(self._rerender_log)
+        btn_copy = QPushButton("复制日志")
+        btn_copy.clicked.connect(self._copy_log)
+        btn_clear = QPushButton("清空 (Ctrl+L)")
+        btn_clear.clicked.connect(self.clear_log)
+
+        lh.addWidget(lbl_lt)
+        lh.addStretch(1)
+        lh.addWidget(QLabel("级别:"))
+        lh.addWidget(self.cmb_log_level)
+        lh.addWidget(self.ed_log_filter)
+        lh.addWidget(btn_copy)
+        lh.addWidget(btn_clear)
+        ll.addLayout(lh)
+
+        self.txt_log = QPlainTextEdit()
+        self.txt_log.setReadOnly(True)
+        self.txt_log.setMaximumBlockCount(4000)
+        self.txt_log.setFont(QFont("Consolas", 10))
+        ll.addWidget(self.txt_log, 1)
+
+        root.addWidget(log_card, 1)
+
+    # ── 配置同步与刷新 ───────────────────────────────────────────────────────
+    def refresh_from_cfg(self) -> None:
+        cfg = self.get_cfg()
+        self.cmb_project.blockSignals(True)
+        self.cmb_project.clear()
+        projs = list(cfg.recent_projects or [])
+        if cfg.project_dir and cfg.project_dir not in projs:
+            projs.insert(0, cfg.project_dir)
+        for p in projs:
+            self.cmb_project.addItem(p)
+        if cfg.project_dir:
+            idx = self.cmb_project.findText(cfg.project_dir)
+            if idx >= 0:
+                self.cmb_project.setCurrentIndex(idx)
+        self.cmb_project.blockSignals(False)
+
+        self.cmb_map.blockSignals(True)
+        self.cmb_map.clear()
+        maps = scan_project_maps(cfg.project_path) if cfg.project_dir else []
+        if cfg.map_name and cfg.map_name not in maps:
+            maps.insert(0, cfg.map_name)
+        self.cmb_map.addItems(maps)
+        if cfg.map_name:
+            self.cmb_map.setCurrentText(cfg.map_name)
+        self.cmb_map.blockSignals(False)
+
+        for w, val in (
+            (self.chk_test, cfg.enable_test),
+            (self.chk_debug, cfg.enable_debug),
+            (self.chk_auto_obj, cfg.auto_obj_before_run),
+            (self.chk_live_console, cfg.auto_open_live_console),
+        ):
+            w.blockSignals(True)
+            w.setChecked(bool(val))
+            w.blockSignals(False)
+
+        max_p = self._detect_map_max_players(cfg)
+        want_p = max(2, min(max_p, int(cfg.multiplayer_count or 2)))
+        self.cmb_players.blockSignals(True)
+        self.cmb_players.clear()
+        for n_p in range(2, max_p + 1):
+            self.cmb_players.addItem(f"{n_p} 人", n_p)
+        idx_p = self.cmb_players.findData(want_p)
+        self.cmb_players.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+        self.cmb_players.setToolTip(f"本机联机测试人数（当前地图最大玩家数：{max_p} 人）")
+        self.cmb_players.blockSignals(False)
+
+        self._refresh_lamps()
+
+    def _refresh_lamps(self) -> None:
+        cfg = self.get_cfg()
+        has_lni = (cfg.map_lni_dir / "map" / "war3map.w3e").is_file() if cfg.project_dir and cfg.map_name else False
+        has_w3x = cfg.map_w3x_path.is_file() if cfg.project_dir and cfg.map_name else False
+        if has_lni:
+            self._set_lamp(self.lbl_lamp_map, "● 地图: Lni 就绪", "#10B981")
+        elif has_w3x:
+            self._set_lamp(self.lbl_lamp_map, "● 地图: 仅 w3x (可转 Lni)", "#F59E0B")
+        else:
+            self._set_lamp(self.lbl_lamp_map, "● 地图: 未找到", "#EF4444")
+
+        war3_ok = bool(cfg.war3_dir and Path(cfg.war3_dir).is_dir())
+        self._set_lamp(self.lbl_lamp_war3, "● 魔兽目录: 正常" if war3_ok else "● 魔兽目录: 未配置", "#10B981" if war3_ok else "#EF4444")
+
+        py32_ok = bool(cfg.python32_dir and (Path(cfg.python32_dir) / "python.exe").is_file())
+        self._set_lamp(self.lbl_lamp_py32, "● Python32: 正常" if py32_ok else "● Python32: 未配置", "#10B981" if py32_ok else "#F59E0B")
+
+        kkwe_ok = bool(cfg.kkwe_dir and (Path(cfg.kkwe_dir) / "KKWE.exe").is_file())
+        self._set_lamp(self.lbl_lamp_kkwe, "● KKWE: 正常" if kkwe_ok else "● KKWE: 未配置", "#10B981" if kkwe_ok else "#F59E0B")
+
+    @staticmethod
+    def _set_lamp(lbl: QLabel, text: str, color: str) -> None:
+        lbl.setText(text)
+        lbl.setStyleSheet(f"color: {color}; font-weight: 700;")
+
+    def _on_project_combo_changed(self, _idx: int) -> None:
+        p = self.cmb_project.currentText().strip()
+        if not p:
+            return
+        cfg = self.get_cfg()
+        if p == cfg.project_dir:
+            return
+        cfg.project_dir = p
+        rem = cfg.get_remembered_map(p)
+        maps = scan_project_maps(Path(p))
+        cfg.map_name = rem if (rem and rem in maps) else (maps[0] if maps else (rem or cfg.map_name))
+        cfg.record_recent_project(p, cfg.map_name)
+        save_config(cfg)
+        self.refresh_from_cfg()
+        self.on_project_changed()
+
+    def _on_map_changed(self, name: str) -> None:
+        name = name.strip()
+        if not name:
+            return
+        cfg = self.get_cfg()
+        if name == cfg.map_name:
+            return
+        cfg.map_name = name
+        cfg.record_recent_project(cfg.project_dir, name)
+        save_config(cfg)
+        self._refresh_lamps()
+        self.on_project_changed()
+
+    def _on_switch_changed(self, *_args) -> None:
+        cfg = self.get_cfg()
+        cfg.enable_test = self.chk_test.isChecked()
+        cfg.enable_debug = self.chk_debug.isChecked()
+        cfg.auto_obj_before_run = self.chk_auto_obj.isChecked()
+        cfg.auto_open_live_console = self.chk_live_console.isChecked()
+        cfg.multiplayer_count = int(self.cmb_players.currentData() or 2)
+        save_config(cfg)
+
+    def _on_browse_project(self) -> None:
+        cfg = self.get_cfg()
+        d = QFileDialog.getExistingDirectory(self, "选择 War3Py 项目根目录", cfg.project_dir or "")
+        if d:
+            cfg.project_dir = d
+            rem = cfg.get_remembered_map(d)
+            maps = scan_project_maps(Path(d))
+            cfg.map_name = rem if (rem and rem in maps) else (maps[0] if maps else (rem or ""))
+            cfg.record_recent_project(d, cfg.map_name)
+            save_config(cfg)
+            self.refresh_from_cfg()
+            self.on_project_changed()
+
+    # ── 后台任务封装 ─────────────────────────────────────────────────────────
+    def _set_busy_ui(self, busy: bool, text: str) -> None:
+        self._busy = busy
+        self.lbl_status.setText(text or ("执行中..." if busy else "就绪"))
+        for b in (self.btn_run_single, self.btn_run_multi, self.btn_pack):
+            b.setEnabled(not busy)
+
+    def _run_bg(self, title: str, fn: Callable[[], None]) -> None:
+        if self._busy:
+            self.log("WARN", "已有后台任务正在执行，请稍候...")
+            return
+        self.sig_busy.emit(True, f"正在执行: {title}")
+        self.log("INFO", f"━━ 开始：{title} ━━")
+
+        def _worker() -> None:
+            try:
+                fn()
+            except Exception as exc:
+                self.log("ERROR", f"{title} 发生异常: {exc}")
+            finally:
+                self.sig_busy.emit(False, "就绪")
+                self.sig_refresh_needed.emit()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    # ── 业务动作 ─────────────────────────────────────────────────────────────
+    def open_live_console(self) -> None:
+        cfg = self.get_cfg()
+        if self._live_console is not None and self._live_console.isVisible():
+            self._live_console.raise_()
+            self._live_console.activateWindow()
+            return
+        self._live_console = QtLiveConsoleDialog(
+            self,
+            port=int(cfg.debug_bridge_port or 15679),
+            on_parse_tables=self._on_parse_tables,
+        )
+        self._live_console.show()
+
+    def run_single_test(self) -> None:
+        cfg = self.get_cfg()
+        if cfg.auto_open_live_console:
+            self.open_live_console()
+        self._run_bg("单人启动测试", lambda: runner.smart_run_map(cfg, on_log=self.log, player_count=1))
+
+    @staticmethod
+    def _detect_map_max_players(cfg: StudioConfig) -> int:
+        """读取当前地图的最大人类玩家数（优先 w3i/project.toml 玩家槽位，回退 players 文本，范围 2..12）。"""
+        import re as _re
+        if not cfg.project_dir:
+            return 12
+        try:
+            from ..project_meta import load_project_meta
+            lni = cfg.map_lni_dir if cfg.map_name else None
+            meta = load_project_meta(cfg.project_path, lni)
+            user_cnt = sum(1 for ps in meta.player_slots if int(getattr(ps, "controller", 0)) == 1)
+            if user_cnt >= 2:
+                return min(12, user_cnt)
+            nums = [int(x) for x in _re.findall(r"\d+", str(meta.players or ""))]
+            if nums:
+                return max(2, min(12, max(nums)))
+        except Exception:
+            pass
+        return 12
+
+    def run_multi_test(self) -> None:
+        cfg = self.get_cfg()
+        n = int(self.cmb_players.currentData() or 2)
+        if cfg.auto_open_live_console:
+            self.open_live_console()
+        self._run_bg(f"本机 {n} 人联机测试", lambda: runner.smart_run_map(cfg, on_log=self.log, player_count=n))
+
+    def convert_map(self, mode: str) -> None:
+        cfg = self.get_cfg()
+        title = "地图转 Lni" if mode == "lni" else "Lni 转地图 (.w3x)"
+
+        def _task() -> None:
+            rc = runner.convert_map(cfg, mode, on_log=self.log)
+            if rc == 0:
+                self.log("OK", f"{title} 完成！")
+                self.on_project_changed()
+
+        self._run_bg(title, _task)
+
+    def _on_release(self) -> None:
+        cfg = self.get_cfg()
+        self._run_bg("打包发布地图", lambda: runner.build_release(cfg, on_log=self.log))
+
+    def _on_kill_war3(self) -> None:
+        runner.kill_war3(on_log=self.log)
+
+    def _on_open_ydwe(self) -> None:
+        cfg = self.get_cfg()
+        self._run_bg("同步物编/地形并启动 YDWE", lambda: runner.open_ydwe(cfg, with_map=True, on_log=self.log))
+
+    def _on_ydwe_config(self) -> None:
+        runner.open_ydwe_config(self.get_cfg(), on_log=self.log)
+
+    def _on_parse_tables(self) -> None:
+        cfg = self.get_cfg()
+        self._run_bg("解析物编表", lambda: runner.run_parse_tables(cfg, on_log=self.log))
+
+    def _on_sync_assets(self) -> None:
+        cfg = self.get_cfg()
+        self._run_bg("同步地图资源", lambda: runner.run_sync_assets(cfg, on_log=self.log))
+
+    def _on_sync_paths(self) -> None:
+        cfg = self.get_cfg()
+
+        def _task() -> None:
+            logs = sync_all_paths(cfg)
+            for line in logs:
+                self.log("INFO", line)
+            self.log("OK", f"项目路径同步完成（共 {len(logs)} 项）。")
+
+        self._run_bg("同步项目路径配置", _task)
+
+    def _on_env_check(self) -> None:
+        cfg = self.get_cfg()
+
+        def _task() -> None:
+            items = checker.run_env_check(cfg)
+            for it in items:
+                msg = f"[{it.category}] {it.title} — {it.detail}"
+                if it.hint:
+                    msg += f"（建议: {it.hint}）"
+                self.log(it.level, msg)
+
+        self._run_bg("环境体检", _task)
+
+    def _on_gg_check(self) -> None:
+        cfg = self.get_cfg()
+
+        def _task() -> None:
+            rep = checker.run_gg_check(cfg)
+            if not rep.lni_available:
+                self.log("WARN", "当前地图尚未解包为 Lni，无法校验 war3map.j 中的触发器变量。")
+                return
+            self.log(
+                "OK" if not rep.missing_vars else "WARN",
+                f"GG 校验：代码引用 {len(rep.referenced_vars)} 个，地图已定义 {len(rep.defined_vars)} 个，缺失 {len(rep.missing_vars)} 个。",
+            )
+            for m in sorted(rep.missing_vars)[:30]:
+                self.log("WARN", f"  缺失触发器变量: {m}")
+
+        self._run_bg("触发器 GG 校验", _task)
+
+    def _on_open_vscode(self) -> None:
+        runner.open_in_vscode(self.get_cfg().project_path, on_log=self.log)
+
+    def _on_open_project_dir(self) -> None:
+        runner.open_folder(self.get_cfg().project_path, create_if_missing=False, on_log=self.log)
+
+    def _on_open_release_dir(self) -> None:
+        runner.open_folder(self.get_cfg().project_path / "dist", create_if_missing=True, on_log=self.log)
+
+    def _on_init_project(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "选择新建项目存放目录")
+        if not d:
+            return
+        name, ok = QInputDialog.getText(self, "新建 War3Py 地图项目", "请输入地图/项目名称:", text="MyWar3Map")
+        if not ok or not name.strip():
+            return
+        mname = name.strip()
+        presets = [
+            ("暗黑圣域防线完整模板 (纯ImGui·DX9/OpenGL2·15英雄·纯Python建造·健康体检)", "defense_rpg"),
+            ("空白 6 层纯 Python 引擎模板 (仅底层框架 + 空白图)", "blank"),
+        ]
+        choice, ok_tpl = QInputDialog.getItem(
+            self,
+            "选择项目模板",
+            "请选择要创建的地图模板:",
+            [p[0] for p in presets],
+            0,
+            False,
+        )
+        if not ok_tpl:
+            return
+        preset_key = dict(presets).get(choice, "defense_rpg")
+        target = Path(d) / mname
+        cfg = self.get_cfg()
+
+        def _task() -> None:
+            ok_init = runner.init_new_project(target, mname, cfg=cfg, template_preset=preset_key, on_log=self.log)
+            if ok_init:
+                cfg.project_dir = str(target)
+                cfg.map_name = mname
+                cfg.record_recent_project(str(target), mname)
+                save_config(cfg)
+                self.sig_refresh_needed.emit()
+                self.on_project_changed()
+
+        self._run_bg(f"初始化项目 {mname}", _task)
+
+    # ── 日志展示 ─────────────────────────────────────────────────────────────
+    def _append_log_ui(self, level: str, msg: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        lv = (level or "INFO").upper()
+        self._log_buffer.append((ts, lv, msg))
+        if len(self._log_buffer) > 4000:
+            self._log_buffer = self._log_buffer[-3000:]
+        if self._matches_filter(lv, msg):
+            self._insert_colored_line(ts, lv, msg)
+
+    def _matches_filter(self, lv: str, msg: str) -> bool:
+        sel = self.cmb_log_level.currentText()
+        if sel != "全部" and lv != sel:
+            return False
+        q = self.ed_log_filter.text().strip().lower()
+        if q and q not in msg.lower() and q not in lv.lower():
+            return False
+        return True
+
+    def _insert_colored_line(self, ts: str, lv: str, msg: str) -> None:
+        col_map = {
+            "OK": "#34D399",
+            "INFO": "#CBD5E1",
+            "WARN": "#FBBF24",
+            "ERROR": "#F87171",
+            "CMD": "#60A5FA",
+        }
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(col_map.get(lv, "#E2E8F0")))
+        cur = self.txt_log.textCursor()
+        cur.movePosition(QTextCursor.MoveOperation.End)
+        cur.insertText(f"[{ts}] [{lv:5s}] {msg}\n", fmt)
+        self.txt_log.setTextCursor(cur)
+        self.txt_log.ensureCursorVisible()
+
+    def _rerender_log(self) -> None:
+        self.txt_log.clear()
+        for ts, lv, msg in self._log_buffer:
+            if self._matches_filter(lv, msg):
+                self._insert_colored_line(ts, lv, msg)
+
+    def clear_log(self) -> None:
+        self._log_buffer.clear()
+        self.txt_log.clear()
+
+    def _copy_log(self) -> None:
+        QApplication.clipboard().setText(self.txt_log.toPlainText())
+        self.log("INFO", "已复制当前日志到剪贴板。")

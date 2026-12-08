@@ -29,7 +29,7 @@ from core.m07_sync import sync
 from data.registry import render_template
 
 INVENTORY_SYNC_KEY = "inv:op"
-ITEM_DROP_RANGE = 220.0
+ITEM_DROP_RANGE = 320.0
 ITEM_GIVE_RANGE = 240.0
 
 
@@ -869,6 +869,15 @@ class InventorySync:
                 if math.hypot(tx - float(unit.x), ty - float(unit.y)) <= ITEM_DROP_RANGE:
                     self._pending_transfers.pop(hid, None)
                     self._execute_drop_now(unit, inv, slot, req["count"], tx, ty)
+                else:
+                    # 防止身边有敌军自动索敌打断走近丢弃，每 500ms 补发一次移动指令
+                    ticks = int(req.get("ticks", 0)) + 1
+                    req["ticks"] = ticks
+                    if ticks % 5 == 0 and in_war3() and cj is not None and getattr(unit, "game_ref", None) is not None:
+                        try:
+                            cj.IssuePointOrder(unit.game_ref, "move", tx, ty)
+                        except Exception:
+                            pass
             elif req["op"] == "give":
                 target = req["target"]
                 if (

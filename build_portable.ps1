@@ -7,6 +7,15 @@ $WorkspaceDir = Split-Path -Parent $ToolsDir
 
 $AppName = 'PY作图小助手'
 $AppVersion = 'v1.3.004'
+
+# 打包前自动关闭已打开的 PY作图小助手 窗口，避免文件被占用
+$running = Get-Process -Name $AppName -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "[0/4] Closing running $AppName.exe..."
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+}
+
 $ExePath = Join-Path $StudioDir "dist\$AppName.exe"
 if (-not (Test-Path $ExePath)) {
     Write-Host "[1/4] Building $AppName.exe..."

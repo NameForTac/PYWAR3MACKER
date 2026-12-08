@@ -13,10 +13,21 @@ src/game_ui — 魔兽争霸 III 局内业务 UI 层（基于 src/tools 与 src/
 """
 from __future__ import annotations
 
+from game_ui.build_controller import (
+    BUILD_CANCEL_SYNC_KEY,
+    BUILD_SYNC_KEY,
+    BuildController,
+    BuildingOption,
+    ConstructionSite,
+    PendingBuildOrder,
+    build_grid_cell_centers,
+    snap_to_build_grid,
+)
 from game_ui.cast_controller import CastController
 from game_ui.hud_action_bar import HUDActionBarMixin
 from game_ui.hud_minimap import HUDMinimapMixin
 from game_ui.hud_models import ItemSlotConfig, SkillSlotConfig, War3UnitProxy
+from game_ui.hud_overhead_bars import UnitOverheadBarManager
 from game_ui.hud_portrait_info import HUDPortraitInfoMixin
 from game_ui.target_indicator import TargetIndicator
 from game_ui.war3_assets import BUILTIN_UNIT_VISUALS, DEFAULT_HOTKEYS, to_disabled_icon
@@ -24,9 +35,18 @@ from game_ui.war3_hud import CustomWar3HUD, hide_war3_native_ui
 from ui.u01_constants import format_big_number
 
 __all__ = [
+    "BUILD_CANCEL_SYNC_KEY",
+    "BUILD_SYNC_KEY",
+    "BuildController",
+    "BuildingOption",
+    "ConstructionSite",
+    "PendingBuildOrder",
+    "build_grid_cell_centers",
+    "snap_to_build_grid",
     "CastController",
     "TargetIndicator",
     "CustomWar3HUD",
+    "UnitOverheadBarManager",
     "HUDPortraitInfoMixin",
     "HUDMinimapMixin",
     "HUDActionBarMixin",

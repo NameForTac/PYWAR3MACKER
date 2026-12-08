@@ -1,0 +1,258 @@
+"""War3Py Studio Qt6 原生主窗口与启动入口。"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut, QSurfaceFormat
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import __version__
+from ..config import DEFAULT_SHORTCUTS, StudioConfig, load_config
+from ..object_editor.store import load_base_templates
+from .object_page import QtObjectEditorPage
+from .settings_dialog import QtSettingsDialog
+from .terrain_page import QtTerrainEditorPage
+from .theme import BackdropContainer, build_qss, get_app_qicon
+from .workbench_page import QtWorkbenchPage
+
+
+class War3PyMainWindow(QMainWindow):
+    def __init__(self, cfg: StudioConfig) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self._shortcuts: List[QShortcut] = []
+        self._active_page = "workbench"
+        self._pages: Dict[str, QWidget] = {}
+
+        self.setWindowTitle(f"PY作图小助手 v{__version__} — 魔兽3 Python 作图工具箱 (Qt6 GPU)")
+        self.setWindowIcon(get_app_qicon())
+        self.resize(1360, 860)
+        self.setMinimumSize(1080, 680)
+
+        self._build_ui()
+        self._apply_theme_and_backdrop()
+        self._bind_shortcuts()
+
+        # 后台静默预热物编模板缓存
+        threading.Thread(target=self._prewarm_bg, daemon=True).start()
+
+    def _prewarm_bg(self) -> None:
+        try:
+            load_base_templates(self.cfg.tools_path, "unit")
+        except Exception:
+            pass
+
+    def _build_ui(self) -> None:
+        self.backdrop = BackdropContainer(self)
+        self.setCentralWidget(self.backdrop)
+
+        root = QHBoxLayout(self.backdrop)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ── 左侧毛玻璃导航栏 ──────────────────────────────────────────────────
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(188)
+        sl = QVBoxLayout(sidebar)
+        sl.setContentsMargins(12, 16, 12, 14)
+        sl.setSpacing(6)
+
+        # macOS 风格三色点
+        dots = QHBoxLayout()
+        dots.setSpacing(6)
+        for c in ("#FF5F56", "#FFBD2E", "#27C93F"):
+            d = QLabel()
+            d.setFixedSize(11, 11)
+            d.setStyleSheet(f"background:{c}; border-radius:5px;")
+            dots.addWidget(d)
+        dots.addStretch(1)
+        sl.addLayout(dots)
+        sl.addSpacing(8)
+
+        lbl_brand = QLabel("PY作图小助手")
+        lbl_brand.setStyleSheet("font-size:16px; font-weight:800;")
+        lbl_ver = QLabel(f"v{__version__} · Qt6 GPU")
+        lbl_ver.setObjectName("Muted")
+        sl.addWidget(lbl_brand)
+        sl.addWidget(lbl_ver)
+        sl.addSpacing(12)
+
+        self._nav_btns: Dict[str, QPushButton] = {}
+        nav_items = [
+            ("workbench", "🏠  项目工作台"),
+            ("objects", "🧩  物编编辑器"),
+            ("terrain", "🗺  地形与单位 (GPU)"),
+        ]
+        for key, text in nav_items:
+            b = QPushButton(text)
+            b.setObjectName("NavBtn")
+            b.setCheckable(True)
+            b.setChecked(key == "workbench")
+            b.clicked.connect(lambda _=False, k=key: self.switch_page(k))
+            sl.addWidget(b)
+            self._nav_btns[key] = b
+
+        sl.addStretch(1)
+
+        btn_settings = QPushButton("⚙  系统设置")
+        btn_settings.clicked.connect(self.open_settings)
+        sl.addWidget(btn_settings)
+
+        lbl_hint = QLabel("F5 单人 / Shift+F5 多人\nCtrl+S 保存 / Ctrl+, 设置")
+        lbl_hint.setObjectName("Muted")
+        lbl_hint.setStyleSheet("font-size:11px; margin-top:4px;")
+        sl.addWidget(lbl_hint)
+
+        root.addWidget(sidebar)
+
+        # ── 右侧页面栈（按需懒加载物编页与 GPU 地形页） ───────────────────────
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
+
+        self.workbench = QtWorkbenchPage(lambda: self.cfg, self._on_project_changed)
+        self._pages["workbench"] = self.workbench
+        self.stack.addWidget(self.workbench)
+
+    def _ensure_page(self, key: str) -> QWidget:
+        if key in self._pages:
+            return self._pages[key]
+        if key == "objects":
+            page = QtObjectEditorPage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+                on_request_lni=lambda: self.workbench.convert_map("lni"),
+                on_saved=self._on_objects_saved,
+            )
+            page.reload(force=True)
+        elif key == "terrain":
+            page = QtTerrainEditorPage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+                on_request_lni=lambda: self.workbench.convert_map("lni"),
+            )
+            page.reload(force=True)
+        else:
+            return self.workbench
+        self._pages[key] = page
+        self.stack.addWidget(page)
+        return page
+
+    def switch_page(self, key: str) -> None:
+        self._active_page = key
+        for k, b in self._nav_btns.items():
+            b.setChecked(k == key)
+        page = self._ensure_page(key)
+        self.stack.setCurrentWidget(page)
+        self.backdrop.set_page(key)
+
+    def _on_project_changed(self) -> None:
+        if "objects" in self._pages:
+            self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
+        if "terrain" in self._pages:
+            self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+
+    def _on_objects_saved(self) -> None:
+        if "terrain" in self._pages:
+            self._pages["terrain"].refresh_unit_catalog()  # type: ignore[attr-defined]
+
+    def _apply_theme_and_backdrop(self) -> None:
+        qss = build_qss(
+            self.cfg.theme_palette or "dark",
+            bg_opacity=float(self.cfg.catgirl_opacity or 0.32),
+            show_bg=bool(self.cfg.show_catgirl_bg),
+        )
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(qss)
+        self.backdrop.configure(self.cfg, self._active_page)
+
+    def open_settings(self) -> None:
+        dlg = QtSettingsDialog(self, self.cfg, self._on_settings_applied)
+        dlg.exec()
+
+    def _on_settings_applied(self) -> None:
+        self._apply_theme_and_backdrop()
+        self._bind_shortcuts()
+        self.workbench.refresh_from_cfg()
+        if "terrain" in self._pages:
+            tp: QtTerrainEditorPage = self._pages["terrain"]  # type: ignore[assignment]
+            tp._asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
+            tp.gl_view.update()
+
+    # ── 全局可自定义快捷键绑定 ───────────────────────────────────────────────
+    def _bind_shortcuts(self) -> None:
+        for sc in self._shortcuts:
+            sc.setParent(None)
+            sc.deleteLater()
+        self._shortcuts.clear()
+
+        action_map = {
+            "run_single": self.workbench.run_single_test,
+            "run_multi": self.workbench.run_multi_test,
+            "save_page": self._sc_save,
+            "undo": self._sc_undo,
+            "redo": self._sc_redo,
+            "global_search": self._sc_global_search,
+            "clear_log": self.workbench.clear_log,
+            "open_settings": self.open_settings,
+            "delete_unit": self._sc_delete,
+        }
+        for key, fn in action_map.items():
+            combo = (self.cfg.shortcuts or {}).get(key, DEFAULT_SHORTCUTS.get(key, ""))
+            if not combo:
+                continue
+            sc = QShortcut(QKeySequence(combo), self)
+            sc.activated.connect(fn)
+            self._shortcuts.append(sc)
+
+    def _sc_save(self) -> None:
+        if self._active_page == "objects" and "objects" in self._pages:
+            self._pages["objects"].save_all()  # type: ignore[attr-defined]
+        elif self._active_page == "terrain" and "terrain" in self._pages:
+            self._pages["terrain"].save_all(silent=False)  # type: ignore[attr-defined]
+
+    def _sc_undo(self) -> None:
+        if self._active_page in ("objects", "terrain") and self._active_page in self._pages:
+            self._pages[self._active_page].undo()  # type: ignore[attr-defined]
+
+    def _sc_redo(self) -> None:
+        if self._active_page in ("objects", "terrain") and self._active_page in self._pages:
+            self._pages[self._active_page].redo()  # type: ignore[attr-defined]
+
+    def _sc_global_search(self) -> None:
+        self.switch_page("objects")
+        self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
+
+    def _sc_delete(self) -> None:
+        if self._active_page == "terrain" and "terrain" in self._pages:
+            self._pages["terrain"].delete_selected()  # type: ignore[attr-defined]
+
+
+def launch_qt_gui() -> int:
+    fmt = QSurfaceFormat()
+    fmt.setDepthBufferSize(24)
+    fmt.setSamples(4)
+    QSurfaceFormat.setDefaultFormat(fmt)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setWindowIcon(get_app_qicon())
+
+    cfg = load_config()
+    win = War3PyMainWindow(cfg)
+    win.show()
+    return app.exec()

@@ -1,0 +1,262 @@
+"""Qt6 原生系统设置中心（外观与分界面壁纸、快捷键录制器、环境路径、可扩展设置）。"""
+
+from __future__ import annotations
+
+from typing import Callable, Dict, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QKeySequenceEdit,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import DEFAULT_SHORTCUTS, SHORTCUT_DEFS, StudioConfig, save_config
+from .theme import QT_THEMES, get_app_qicon
+
+
+class QtSettingsDialog(QDialog):
+    def __init__(
+        self,
+        parent: QWidget,
+        cfg: StudioConfig,
+        on_applied: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self.on_applied = on_applied
+
+        self.setWindowTitle("系统设置中心 — PY作图小助手")
+        self.setWindowIcon(get_app_qicon())
+        self.resize(700, 540)
+        self.setModal(True)
+
+        root_lay = QVBoxLayout(self)
+        root_lay.setContentsMargins(14, 14, 14, 14)
+        root_lay.setSpacing(10)
+
+        self.tabs = QTabWidget()
+        root_lay.addWidget(self.tabs, 1)
+
+        self._build_appearance_tab()
+        self._build_shortcuts_tab()
+        self._build_paths_tab()
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_apply = QPushButton("应用")
+        btn_apply.clicked.connect(lambda: self._save(close_after=False))
+        btn_ok = QPushButton("保存并关闭")
+        btn_ok.setProperty("accent", "primary")
+        btn_ok.clicked.connect(lambda: self._save(close_after=True))
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_apply)
+        btn_row.addWidget(btn_ok)
+        root_lay.addLayout(btn_row)
+
+    # ── 1. 外观与背景 ────────────────────────────────────────────────────────
+    def _build_appearance_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        self.cmb_theme = QComboBox()
+        self._theme_keys = list(QT_THEMES.keys())
+        for k in self._theme_keys:
+            self.cmb_theme.addItem(QT_THEMES[k]["name"], k)
+        cur_idx = self._theme_keys.index(self.cfg.theme_palette) if self.cfg.theme_palette in self._theme_keys else 0
+        self.cmb_theme.setCurrentIndex(cur_idx)
+        form.addRow("主题配色:", self.cmb_theme)
+
+        self.chk_bg = QCheckBox("启用动漫二次元壁纸背景（GPU 单窗合成，零卡顿）")
+        self.chk_bg.setChecked(bool(self.cfg.show_catgirl_bg))
+        form.addRow("背景开关:", self.chk_bg)
+
+        op_row = QHBoxLayout()
+        self.sld_opacity = QSlider(Qt.Orientation.Horizontal)
+        self.sld_opacity.setRange(10, 75)
+        self.sld_opacity.setValue(int(round(float(self.cfg.catgirl_opacity) * 100)))
+        self.lbl_opacity = QLabel(f"{self.sld_opacity.value()}%")
+        self.lbl_opacity.setMinimumWidth(42)
+        self.sld_opacity.valueChanged.connect(lambda v: self.lbl_opacity.setText(f"{v}%"))
+        op_row.addWidget(self.sld_opacity, 1)
+        op_row.addWidget(self.lbl_opacity)
+        form.addRow("壁纸可见度:", op_row)
+
+        self.ed_bg_wb = self._make_bg_picker(form, "工作台自定义壁纸:", self.cfg.custom_bg_workbench)
+        self.ed_bg_obj = self._make_bg_picker(form, "物编页自定义壁纸:", self.cfg.custom_bg_objects)
+        self.ed_bg_ter = self._make_bg_picker(form, "地形页自定义壁纸:", self.cfg.custom_bg_terrain)
+
+        lay.addLayout(form)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "🎨 外观与壁纸")
+
+    def _make_bg_picker(self, form: QFormLayout, label: str, init_val: str) -> QLineEdit:
+        row = QHBoxLayout()
+        ed = QLineEdit(init_val or "")
+        ed.setPlaceholderText("留空则使用内置专属插画")
+        btn_pick = QPushButton("选择图片")
+        btn_pick.clicked.connect(lambda: self._pick_image(ed))
+        btn_clr = QPushButton("恢复默认")
+        btn_clr.clicked.connect(lambda: ed.setText(""))
+        row.addWidget(ed, 1)
+        row.addWidget(btn_pick)
+        row.addWidget(btn_clr)
+        form.addRow(label, row)
+        return ed
+
+    def _pick_image(self, target: QLineEdit) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择壁纸图片", "", "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if path:
+            target.setText(path)
+
+    # ── 2. 快捷键设置 ────────────────────────────────────────────────────────
+    def _build_shortcuts_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        tip = QLabel("点击输入框直接按下目标组合键即可录制，自动检测按键冲突。")
+        tip.setObjectName("Muted")
+        btn_reset = QPushButton("恢复全部默认快捷键")
+        btn_reset.clicked.connect(self._reset_shortcuts)
+        head.addWidget(tip, 1)
+        head.addWidget(btn_reset)
+        lay.addLayout(head)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        form = QFormLayout(inner)
+        form.setSpacing(8)
+
+        self._shortcut_edits: Dict[str, QKeySequenceEdit] = {}
+        for key, label, default_val, desc in SHORTCUT_DEFS:
+            cur = (self.cfg.shortcuts or {}).get(key, default_val)
+            row = QHBoxLayout()
+            kse = QKeySequenceEdit(QKeySequence(cur))
+            kse.setMaximumSequenceLength(1)
+            kse.setToolTip(desc)
+            btn_clr = QPushButton("清除")
+            btn_clr.setFixedWidth(56)
+            btn_clr.clicked.connect(lambda _=False, w=kse: w.clear())
+            lbl_desc = QLabel(desc)
+            lbl_desc.setObjectName("Muted")
+            row.addWidget(kse, 0)
+            row.addWidget(btn_clr, 0)
+            row.addWidget(lbl_desc, 1)
+            form.addRow(f"{label}:", row)
+            self._shortcut_edits[key] = kse
+
+        scroll.setWidget(inner)
+        lay.addWidget(scroll, 1)
+        self.tabs.addTab(tab, "⌨ 快捷键")
+
+    def _reset_shortcuts(self) -> None:
+        for key, kse in self._shortcut_edits.items():
+            kse.setKeySequence(QKeySequence(DEFAULT_SHORTCUTS.get(key, "")))
+
+    # ── 3. 环境与路径 ────────────────────────────────────────────────────────
+    def _build_paths_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(10)
+
+        self.ed_war3 = self._make_dir_picker(form, "魔兽3 客户端目录:", self.cfg.war3_dir)
+        self.ed_kkwe = self._make_dir_picker(form, "KKWE 目录:", self.cfg.kkwe_dir)
+        self.ed_py32 = self._make_dir_picker(form, "32位 Python 目录:", self.cfg.python32_dir)
+
+        self.spn_port = QSpinBox()
+        self.spn_port.setRange(1024, 65535)
+        self.spn_port.setValue(int(self.cfg.debug_bridge_port or 15679))
+        form.addRow("实时调试桥端口:", self.spn_port)
+
+        self.ed_repo = QLineEdit(self.cfg.update_repo_url or "")
+        form.addRow("更新仓库地址:", self.ed_repo)
+
+        lay.addLayout(form)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "⚙ 环境与路径")
+
+    def _make_dir_picker(self, form: QFormLayout, label: str, init_val: str) -> QLineEdit:
+        row = QHBoxLayout()
+        ed = QLineEdit(init_val or "")
+        btn = QPushButton("浏览...")
+        btn.clicked.connect(lambda: self._pick_dir(ed))
+        row.addWidget(ed, 1)
+        row.addWidget(btn)
+        form.addRow(label, row)
+        return ed
+
+    def _pick_dir(self, target: QLineEdit) -> None:
+        d = QFileDialog.getExistingDirectory(self, "选择目录", target.text().strip())
+        if d:
+            target.setText(d)
+
+    # ── 保存与应用 ───────────────────────────────────────────────────────────
+    def _save(self, close_after: bool) -> None:
+        # 校验快捷键冲突
+        seen: Dict[str, str] = {}
+        new_shortcuts: Dict[str, str] = {}
+        label_map = {k: lbl for k, lbl, _d, _desc in SHORTCUT_DEFS}
+        for key, kse in self._shortcut_edits.items():
+            seq_str = kse.keySequence().toString(QKeySequence.SequenceFormat.PortableText).strip()
+            if seq_str:
+                low = seq_str.lower()
+                if low in seen:
+                    QMessageBox.warning(
+                        self,
+                        "快捷键冲突",
+                        f"快捷键 [{seq_str}] 同时分配给了「{seen[low]}」与「{label_map[key]}」，请修改后再保存。",
+                    )
+                    return
+                seen[low] = label_map[key]
+            new_shortcuts[key] = seq_str
+
+        self.cfg.theme_palette = str(self.cmb_theme.currentData() or "dark")
+        self.cfg.show_catgirl_bg = self.chk_bg.isChecked()
+        self.cfg.catgirl_opacity = round(self.sld_opacity.value() / 100.0, 2)
+        self.cfg.custom_bg_workbench = self.ed_bg_wb.text().strip()
+        self.cfg.custom_bg_objects = self.ed_bg_obj.text().strip()
+        self.cfg.custom_bg_terrain = self.ed_bg_ter.text().strip()
+        self.cfg.shortcuts = new_shortcuts
+        self.cfg.war3_dir = self.ed_war3.text().strip()
+        self.cfg.kkwe_dir = self.ed_kkwe.text().strip()
+        self.cfg.python32_dir = self.ed_py32.text().strip()
+        self.cfg.debug_bridge_port = int(self.spn_port.value())
+        self.cfg.update_repo_url = self.ed_repo.text().strip()
+
+        save_config(self.cfg)
+        self.on_applied()
+        if close_after:
+            self.accept()

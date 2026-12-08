@@ -19,7 +19,8 @@ import socket
 import sys
 import threading
 import traceback
-from typing import Any, Dict, List, Optional
+import types
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 15679
@@ -195,7 +196,7 @@ def start(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, repl_globals: Opti
 
 
 def _list_project_modules() -> List[str]:
-    prefixes = ("trigger", "core", "ac", "data", "utils", "war3", "async_engine")
+    prefixes = ("trigger", "core", "combat", "ui", "data", "utils", "war3", "async_engine")
     mods = [
         name
         for name, mod in sys.modules.items()
@@ -230,20 +231,162 @@ def _exec_in_main_thread(code_str: str) -> None:
         _broadcast({"type": "error", "text": traceback.format_exc()})
 
 
+_SKIP_CLASS_ATTRS = frozenset(
+    {
+        "__dict__",
+        "__weakref__",
+        "__module__",
+        "__qualname__",
+        "__slots__",
+        "__mro__",
+        "__bases__",
+        "__base__",
+        "__class__",
+        "__subclasses__",
+    }
+)
+
+
+def _rebind_super_cells(func: Any, new_cls: type, old_cls: type) -> None:
+    """修正新方法闭包中无参 super() 引用的 __class__ cell，使其指向 old_cls。"""
+    closure = getattr(func, "__closure__", None)
+    if not closure:
+        return
+    for cell in closure:
+        try:
+            if cell.cell_contents is new_cls:
+                cell.cell_contents = old_cls
+        except ValueError:
+            pass
+
+
+def _is_callable_descriptor(val: Any) -> bool:
+    return isinstance(val, (types.FunctionType, classmethod, staticmethod, property))
+
+
+def _patch_class_inplace(old_cls: type, new_cls: type) -> None:
+    """将 new_cls 的方法与描述符原地补丁到 old_cls，保留旧类身份以兼容所有子类与存活实例。"""
+    # 1. 写入/更新新类的方法与属性（保留旧类上可能存在的运行期静态容器，如 _all_widgets）
+    for attr, val in new_cls.__dict__.items():
+        if attr in _SKIP_CLASS_ATTRS:
+            continue
+        if isinstance(val, types.FunctionType):
+            _rebind_super_cells(val, new_cls, old_cls)
+        elif isinstance(val, (classmethod, staticmethod)):
+            _rebind_super_cells(val.__func__, new_cls, old_cls)
+        elif isinstance(val, property):
+            for fn in (val.fget, val.fset, val.fdel):
+                if fn is not None:
+                    _rebind_super_cells(fn, new_cls, old_cls)
+        else:
+            # 若旧类已有可变运行期容器（dict/list/set）且新类是同类空容器，保留旧容器避免丢失存活对象表
+            if attr in old_cls.__dict__:
+                old_val = old_cls.__dict__[attr]
+                if isinstance(old_val, (dict, list, set)) and type(old_val) is type(val) and len(val) == 0:
+                    continue
+        try:
+            setattr(old_cls, attr, val)
+        except (AttributeError, TypeError):
+            pass
+
+    # 2. 清理新类中已删除的方法/描述符（不动数据字段）
+    for attr in list(old_cls.__dict__.keys()):
+        if attr in _SKIP_CLASS_ATTRS or attr in new_cls.__dict__:
+            continue
+        if _is_callable_descriptor(old_cls.__dict__[attr]):
+            try:
+                delattr(old_cls, attr)
+            except (AttributeError, TypeError):
+                pass
+
+
+def _patch_func_inplace(old_fn: types.FunctionType, new_fn: types.FunctionType) -> bool:
+    """原地更新顶层函数的字节码与默认参数，使外部已持有的函数引用立即生效。"""
+    old_c = old_fn.__closure__ or ()
+    new_c = new_fn.__closure__ or ()
+    if len(old_c) != len(new_c):
+        return False
+    try:
+        old_fn.__code__ = new_fn.__code__
+        old_fn.__defaults__ = new_fn.__defaults__
+        old_fn.__kwdefaults__ = new_fn.__kwdefaults__
+        old_fn.__doc__ = new_fn.__doc__
+        old_fn.__annotations__ = new_fn.__annotations__
+        return True
+    except Exception:
+        return False
+
+
+def hot_reload_module(mod_name: str) -> Tuple[Any, int, int]:
+    """
+    智能热重载模块（支持父类/子类/已有实例方法原地热更新 + 保留静态注册表 + on_hot_reload 钩子）。
+    返回: (module, patched_class_count, patched_func_count)
+    """
+    mod = sys.modules.get(mod_name)
+    if mod is None:
+        return importlib.import_module(mod_name), 0, 0
+
+    # 重载前快照本模块定义的类与顶层函数
+    old_classes: Dict[str, type] = {}
+    old_funcs: Dict[str, types.FunctionType] = {}
+    for name, obj in list(mod.__dict__.items()):
+        if getattr(obj, "__module__", None) != mod_name:
+            continue
+        if isinstance(obj, type) and not hasattr(obj, "__members__"):
+            old_classes[name] = obj
+        elif isinstance(obj, types.FunctionType):
+            old_funcs[name] = obj
+
+    # 清理同名 .pyc 缓存，避免 Windows 秒级 mtime 精度导致 1 秒内等长修改命中旧字节码
+    src_file = getattr(mod, "__file__", None)
+    if src_file and src_file.endswith(".py"):
+        try:
+            pyc = importlib.util.cache_from_source(src_file)
+            if os.path.exists(pyc):
+                os.remove(pyc)
+        except Exception:
+            pass
+    importlib.invalidate_caches()
+
+    mod = importlib.reload(mod)
+
+    patched_cls = 0
+    for name, old_cls in old_classes.items():
+        new_cls = mod.__dict__.get(name)
+        if isinstance(new_cls, type) and new_cls is not old_cls:
+            _patch_class_inplace(old_cls, new_cls)
+            setattr(mod, name, old_cls)
+            patched_cls += 1
+
+    patched_fn = 0
+    for name, old_fn in old_funcs.items():
+        new_fn = mod.__dict__.get(name)
+        if isinstance(new_fn, types.FunctionType) and new_fn is not old_fn:
+            if _patch_func_inplace(old_fn, new_fn):
+                setattr(mod, name, old_fn)
+                patched_fn += 1
+
+    # 优先刷新 data 缓存（若重载 data 模块）
+    if hasattr(mod, "clear_cache") and callable(mod.clear_cache):
+        mod.clear_cache()
+
+    # 可选模块级热重载钩子（如 UI 面板重建排版）
+    hook = getattr(mod, "on_hot_reload", None)
+    if callable(hook):
+        hook()
+
+    return mod, patched_cls, patched_fn
+
+
 def _reload_module_in_main_thread(mod_name: str) -> None:
     mod_name = (mod_name or "").strip()
     if not mod_name:
         _broadcast({"type": "error", "text": "请指定要热重载的模块名（例如 trigger.初始化 或 data）。"})
         return
     try:
-        # 优先刷新 data 缓存（若重载 data 模块）
-        if mod_name in sys.modules and sys.modules[mod_name] is not None:
-            mod = importlib.reload(sys.modules[mod_name])
-        else:
-            mod = importlib.import_module(mod_name)
-        if hasattr(mod, "clear_cache") and callable(mod.clear_cache):
-            mod.clear_cache()
-        _broadcast({"type": "result", "text": f"热重载成功: {mod_name}"})
+        _mod, n_cls, n_fn = hot_reload_module(mod_name)
+        detail = f" (原地更新 {n_cls} 个类, {n_fn} 个函数)" if (n_cls or n_fn) else ""
+        _broadcast({"type": "result", "text": f"热重载成功: {mod_name}{detail}"})
     except Exception:
         _broadcast({"type": "error", "text": f"热重载 {mod_name} 失败:\n{traceback.format_exc()}"})
 

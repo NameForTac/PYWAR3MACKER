@@ -116,6 +116,7 @@ class StateManager:
 
         if not was_active:
             self._apply_native_state(key, True)
+            self._sync_animator_state(key, True)
             bus.emit("state:added", self.unit, key, src)
         return True
 
@@ -142,6 +143,7 @@ class StateManager:
         if not bucket:
             self._states.pop(key, None)
             self._apply_native_state(key, False)
+            self._sync_animator_state(key, False)
             bus.emit("state:removed", self.unit, key, src)
         return True
 
@@ -223,8 +225,17 @@ class StateManager:
         self._timers.clear()
         for key in list(self._states.keys()):
             self._apply_native_state(key, False)
+            self._sync_animator_state(key, False)
         self._states.clear()
         self._tags.clear()
+
+    def _sync_animator_state(self, state_key: str, active: bool) -> None:
+        if state_key != UnitState.STUN.value or self.unit is None:
+            return
+        anim = getattr(self.unit, "animator", None)
+        if anim is not None and not getattr(anim, "is_destroyed", True):
+            anim.set_bool("is_stunned", bool(active))
+            anim.update(0)
 
     def _apply_native_state(self, state_key: str, active: bool) -> None:
         if not in_war3() or cj is None or self.unit is None:

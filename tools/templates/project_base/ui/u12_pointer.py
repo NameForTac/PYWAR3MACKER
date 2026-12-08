@@ -253,9 +253,14 @@ class PointerManager:
                 self._handle_window_inactive()
                 return
 
-            # 2. 读取光标坐标并更新 Z-Order 悬停态（静止时由 _poll_war3 内部节流降频）
+            # 2. 读取光标坐标；纯 ImGui 模式下短路旧版 DzFrame Z-Order 命中遍历，零多余开销
             px, py = self._read_war3_mouse_px()
-            self.update_pointer(px, py, allow_idle_skip=True)
+            from ui.u14_imgui_bridge import imgui_overlay as _ig
+
+            if _ig.is_loaded:
+                self._mouse_px = (px, py)
+            else:
+                self.update_pointer(px, py, allow_idle_skip=True)
 
             # 拖拽/长按期间跳过世界单位悬停查询，常规状态每 3 帧（30ms）查询一次降低开销
             if not self._left_down and not self._right_down:
@@ -267,6 +272,15 @@ class PointerManager:
             # 3. 通过 Windows GetAsyncKeyState 读取鼠标左/右键边沿并按 Z-Order 派发
             cur_left = backend.is_key_down(VK_LBUTTON)
             cur_right = backend.is_key_down(VK_RBUTTON)
+
+            # 若 ImGui 正在接管鼠标焦点（如选英雄大厅/锻造商店/天赋三选一），让渡事件避免双系统抢鼠标
+            from ui.u14_imgui_bridge import imgui_overlay as _ig
+
+            if _ig.wants_mouse:
+                self._left_down = cur_left
+                self._right_down = cur_right
+                self._clear_unit_hover()
+                return
 
             if cur_left and not self._left_down:
                 self.press_left()

@@ -21,11 +21,14 @@ from core.m02_event import bus
 from core.m05_timer import FrameTimer, clock as logic_clock_ms, loop as timer_loop, wait as timer_wait
 from core.m10_player import Player
 from core.m21_diagnostics import profiler
+from game_ui.build_controller import BuildController, BuildingOption
 from game_ui.cast_controller import CastController
 from game_ui.hud_action_bar import HUDActionBarMixin
 from game_ui.hud_minimap import HUDMinimapMixin
 from game_ui.hud_models import ItemSlotConfig, SkillSlotConfig, War3UnitProxy
+from game_ui.hud_overhead_bars import UnitOverheadBarManager
 from game_ui.hud_portrait_info import HUDPortraitInfoMixin
+from game_ui.imgui_hud import ImGuiBottomHUDRenderer
 from game_ui.war3_assets import (
     BUILTIN_UNIT_VISUALS,
     DEFAULT_BUFF_ICON,
@@ -88,6 +91,7 @@ from ui.u07_button import Button
 from ui.u08_progress import Progress
 from ui.u09_model_edit import Model
 from ui.u11_sync_bridge import ui_sync
+from ui.u14_imgui_bridge import imgui_overlay
 from ui.u14_mdx_camera import normalize_mdx_path, resolve_unit_portrait
 
 
@@ -107,10 +111,14 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         minimap_texture: str = WAR3_MINIMAP_TERRAIN,
         refresh_ms: int = 100,
         sync_prefix: str = "hud",
+        show_overhead_bars: bool = True,
     ) -> None:
         self._sync_prefix = str(sync_prefix)
         self._minimap_terrain_tex: str = str(minimap_texture or WAR3_MINIMAP_TERRAIN)
         self._destroyed: bool = False
+        self.overhead_bars: Optional[UnitOverheadBarManager] = (
+            UnitOverheadBarManager(max_bars=80) if show_overhead_bars else None
+        )
         self._hero: Any = None
         self._active_unit: Any = None
         self._selected_units: List[Any] = []
@@ -130,6 +138,7 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         self._type_skills: Dict[str, List[Optional[SkillSlotConfig]]] = {}
         self._displayed_bar_unit_key: Any = None
         self._refresh_timer: Optional[FrameTimer] = None
+        self._world_bars_timer: Optional[FrameTimer] = None
         self._camera_locked_hero: bool = False
         self._minimap_dragging: bool = False
         self._minimap_last_cam: Optional[tuple[float, float]] = None
@@ -146,12 +155,66 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         self._mm_show_terrain: bool = True
         self._mm_show_creeps: bool = True
         self._mm_formation_on: bool = True
+        self._active_sel_idx: int = 0
+        self._hk_prev_down: Dict[int, bool] = {}
+        self._sel_group: Any = None
+        try:
+            from core.m01_platform import cj as _cj_g, in_war3 as _in_w3_g
+
+            if _in_w3_g() and _cj_g is not None and callable(getattr(_cj_g, "CreateGroup", None)):
+                self._sel_group = _cj_g.CreateGroup()
+        except Exception:
+            self._sel_group = None
+        self.build_controller: BuildController = BuildController(
+            get_active_unit=lambda: self._active_unit or self._hero,
+            is_own_unit=self._is_owned_by_local_player,
+            on_state_change=self._on_build_state_change,
+        )
         ui_sync.on(self._mm_rclick_sync_key, self._on_sync_minimap_right_click)
         ui_sync.on(self._mm_ping_sync_key, self._on_sync_minimap_signal)
         ui_sync.on(self._select_unit_sync_key, self._on_sync_select_unit)
 
         if hide_native:
             hide_war3_native_ui(keep_minimap=False)
+
+        # =====================================================================
+        # 纯 Dear ImGui 模式（32 位魔兽实机）：从源头彻底跳过全部 100+ 旧版 DzFrame 创建，
+        # 零 DzFrame 句柄消耗、零隐藏控件幽灵占位、零进图卡顿闪烁！
+        # =====================================================================
+        if imgui_overlay.is_loaded:
+            self._use_native_portrait: bool = False
+            self._native_portrait_fid: int = 0
+            self._native_arch_mask_fid: int = 0
+            self._top_menu_handlers: Dict[int, Callable[[Any], None]] = {}
+            self._selected_ground_loot: Any = None
+            self._map_bounds = self._read_map_bounds()
+            self._displayed_skillbook_ver: int = -1
+            self.hero_bar_slots: List[Dict[str, Any]] = []
+            self.cast_controller = CastController(
+                get_active_unit=lambda: self._active_unit or self._hero,
+                is_own_unit=self._is_owned_by_local_player,
+                get_selected_units=lambda: list(self._selected_units),
+                owner_widget=None,
+                on_state_change=self._refresh_skill_bar_states,
+            )
+            self._selection_hold_unit: Any = None
+            self._selection_hold_until_ms: float = 0.0
+            self.cast_controller.install()
+            self.cast_controller._on_loot_selected = self._on_ground_loot_selected
+            self.cast_controller._on_restore_selection = self._request_sync_select_unit
+            self.cast_controller._on_hold_selection = self.hold_selection_display
+            skill_caster.set_cast_hook(self._on_skill_caster_executed)
+            self._inv_change_sub = bus.on("inventory:changed", self._on_inventory_changed)
+            self._imgui_hud: Optional[ImGuiBottomHUDRenderer] = ImGuiBottomHUDRenderer(self)
+            self._nuke_war3_native_ui()
+            if refresh_ms > 0:
+                self._refresh_timer = timer_loop(max(50, int(refresh_ms)), lambda _t=None: self.refresh())
+                self._sel_poll_timer = timer_loop(35, self._tick_fast_selection)
+                if not imgui_overlay.has_native_unit_reader and self.overhead_bars is not None:
+                    self._world_bars_timer = timer_loop(16, self._tick_fast_world_bars)
+            self._imgui_hud.sync()
+            imgui_overlay.flush()
+            return
 
         # =====================================================================
         # 严格按魔兽 1.27a 创建顺序分层（同属 UILayer.HUD 且统一 level=0，确保 Z 轴 100% 确定）：
@@ -217,7 +280,8 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             level=0,
         )
         self._current_portrait_key = (_init_p.model_path or DEFAULT_HERO_PORTRAIT_MODEL, 0)
-        self._init_native_portrait_and_arch_mask()
+        if not imgui_overlay.is_loaded:
+            self._init_native_portrait_and_arch_mask()
 
         # --- 第 2 层：底部 4 块魔兽原生人族石雕底板（HumanUITile01~04.blp，硬件裁剪 y=776..1080） ---
         self.console_root = Panel(x=0, y=776.0, w=1920, h=304.0, image="", alpha=0.0, level=0, layer=UILayer.HUD, name="hud_console_root")
@@ -863,10 +927,19 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         skill_caster.set_cast_hook(self._on_skill_caster_executed)
         self._inv_change_sub = bus.on("inventory:changed", self._on_inventory_changed)
 
-        # 启动定期刷新（主刷新 100ms + 轻量 15ms 选区变动极速响应）
+        # 若 32 位魔兽内 war3_imgui.dll 已激活，彻底清除魔兽原生 UI 与上下黑边，全量切换为 Dear ImGui 主 HUD
+        self._imgui_hud: Optional[ImGuiBottomHUDRenderer] = None
+        if imgui_overlay.is_loaded:
+            self._imgui_hud = ImGuiBottomHUDRenderer(self)
+            self._imgui_hud.hide_legacy_dz_frames()
+            self._nuke_war3_native_ui()
+
+        # 启动定期刷新（主刷新 100ms + 35ms 选区响应；若 DLL 支持原生 60FPS 单位直读则免去 Python 16ms 高频定时器）
         if refresh_ms > 0:
             self._refresh_timer = timer_loop(max(50, int(refresh_ms)), lambda _t=None: self.refresh())
             self._sel_poll_timer = timer_loop(35, self._tick_fast_selection)
+            if imgui_overlay.is_loaded and not imgui_overlay.has_native_unit_reader and self.overhead_bars is not None:
+                self._world_bars_timer = timer_loop(16, self._tick_fast_world_bars)
 
     @property
     def destroyed(self) -> bool:
@@ -898,7 +971,7 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                 model_path or cur_model,
                 portrait_model if portrait_model is not None else cur_portrait,
             )
-        if model_path or portrait_model:
+        if (model_path or portrait_model) and getattr(self, "_imgui_hud", None) is None:
             owner_pid = int(getattr(self._local_player, "id", 0) or 0) if self._local_player is not None else 0
             self._apply_portrait_model(
                 model_path or DEFAULT_HERO_MODEL,
@@ -906,7 +979,7 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                 owner_pid=owner_pid,
                 explicit_portrait=portrait_model,
             )
-        if icon_path:
+        if icon_path and getattr(self, "hero_bar_btn", None) is not None:
             self.hero_bar_btn.normal_image = icon_path
             self.hero_bar_btn.set_image(icon_path)
         self.refresh()
@@ -932,6 +1005,30 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         if portrait_camera is not None:
             self._unit_portrait_cameras[str(type_id)] = portrait_camera
         return self
+
+    def _on_build_state_change(self) -> None:
+        if self._destroyed:
+            return
+        if getattr(self, "_imgui_hud", None) is not None:
+            self._imgui_hud._last_skills_sig = None
+            self._imgui_hud.sync()
+
+    def register_build_menu(self, unit_or_type: Any, options: List[BuildingOption]) -> "CustomWar3HUD":
+        """为单位实例或 4 字符物编类型（如 'hpea'）注册纯 ImGui 建造子菜单。"""
+        if isinstance(unit_or_type, str):
+            self.build_controller.register_for_type(unit_or_type, options)
+        else:
+            self.build_controller.register_for_unit(unit_or_type, options)
+        self._on_build_state_change()
+        return self
+
+    def open_build_menu(self) -> bool:
+        if hasattr(self, "cast_controller"):
+            self.cast_controller.cancel_targeting()
+        return self.build_controller.open_menu()
+
+    def close_build_menu(self) -> None:
+        self.build_controller.close_menu()
 
     def set_selected_units(self, units: List[Any]) -> "CustomWar3HUD":
         """手动设置当前选中单位列表（支持单选、多选 2~12 个、空选），并立即刷新底部 HUD"""
@@ -963,23 +1060,18 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             return self._unit_visuals[tid]
         if tid and tid in self._slk_visual_cache:
             return self._slk_visual_cache[tid]
-        # 魔兽运行时优先直接查物编 SLK（100% 通用：全原版单位、野怪、建筑、自定义物编与导入模型）
+        # 魔兽运行时优先查通用物编解析器（jass.slk + Storm MPQ war3map.w3u/UnitUI.slk/*UnitFunc.txt + MHSlk_GetStr）
         if tid and len(tid) == 4:
             try:
-                from core.m01_platform import in_war3, japi
+                from game_ui.unit_visual_resolver import unit_visual_resolver
 
-                if in_war3() and japi is not None and callable(getattr(japi, "MHSlk_GetStr", None)):
-                    tid_int = int.from_bytes(tid.encode("latin1"), "big")
-                    slk_art = str(japi.MHSlk_GetStr("unit", tid_int, "Art") or "").split(",")[0].strip()
-                    slk_file = str(japi.MHSlk_GetStr("unit", tid_int, "file") or "").split(",")[0].strip()
-                    if slk_art or slk_file:
-                        icon = slk_art or (DEFAULT_HERO_ICON if self._is_hero_unit(u) else DEFAULT_UNIT_ICON)
-                        mdl = normalize_mdx_path(slk_file) if slk_file else (
-                            DEFAULT_HERO_MODEL if self._is_hero_unit(u) else DEFAULT_UNIT_MODEL
-                        )
-                        res = (icon, mdl, None)
-                        self._slk_visual_cache[tid] = res
-                        return res
+                slk_art, slk_mdl = unit_visual_resolver.resolve(tid)
+                if slk_art or slk_mdl:
+                    icon = slk_art or (DEFAULT_HERO_ICON if self._is_hero_unit(u) else DEFAULT_UNIT_ICON)
+                    mdl = slk_mdl or (DEFAULT_HERO_MODEL if self._is_hero_unit(u) else DEFAULT_UNIT_MODEL)
+                    res = (icon, mdl, None)
+                    self._slk_visual_cache[tid] = res
+                    return res
             except Exception:
                 pass
         if tid in BUILTIN_UNIT_VISUALS:
@@ -1062,28 +1154,81 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         }
         return _fallback_names.get(tc, str(u))
 
+    def _tick_fast_world_bars(self, _t: Any = None) -> None:
+        """16ms (60Hz) 头顶血条二进制极速刷新（复用已过滤候选列表，丝滑跟手）。"""
+        if self._destroyed or self.overhead_bars is None:
+            return
+        self.overhead_bars.refresh_fast()
+
     def _tick_fast_selection(self, _t: Any = None) -> None:
-        """35ms O(1) 轻量本地选区变动检测（仅选区句柄集合变化时才解析对象并刷新 HUD）"""
-        if self._destroyed or self._is_selection_held():
+        """35ms O(1) 轻量本地选区变动 + 光标阵营状态检测"""
+        if self._destroyed:
+            return
+        if self._imgui_hud is not None:
+            self._imgui_hud._sync_cursor_state()
+        if self._is_selection_held():
             return
         from core.m01_platform import in_war3, japi
 
         if not in_war3() or japi is None:
             return
+        self._poll_hud_hotkeys()
         raw_handles = self._read_selected_handles_fast()
         if raw_handles != self._last_sel_signature:
             self._last_sel_signature = raw_handles
             self._poll_selected_units(raw_handles)
             self.refresh()
 
-    @staticmethod
-    def _read_selected_handles_fast() -> tuple[Any, ...]:
-        """纯 O(1) 读取当前本地选区原始句柄元组（零 ObjectManager 遍历、零对象分配）。"""
-        from core.m01_platform import japi
+    def _hk_just_pressed(self, vk: int) -> bool:
+        try:
+            down = bool(get_ui_backend().is_key_down(vk))
+        except Exception:
+            down = False
+        was = self._hk_prev_down.get(vk, False)
+        self._hk_prev_down[vk] = down
+        return down and not was
 
-        if japi is None:
-            return ()
-        if callable(getattr(japi, "DzGetLocalSelectUnitCount", None)) and callable(
+    def _poll_hud_hotkeys(self) -> None:
+        """本地 HUD 快捷热键（Tab 框选切组 / B 打开建造菜单 / 建造子菜单热键 / ESC 取消施工）。"""
+        bc = getattr(self, "build_controller", None)
+        cc = getattr(self, "cast_controller", None)
+        if bc is not None and bc.is_placing:
+            return
+        if cc is not None and getattr(cc, "is_targeting", False):
+            return
+        # Tab (0x09)：多单位框选时循环切换激活子编组领队
+        if len(self._selected_units) >= 2 and self._hk_just_pressed(0x09):
+            self.cycle_selection_subgroup()
+            return
+        u = self._active_unit
+        if u is None or getattr(u, "is_destroyed", False) or not self._is_owned_by_local_player(u):
+            return
+        if bc is None:
+            return
+        # ESC (0x1B)：关闭建造子菜单，或取消当前选中建筑的施工
+        if self._hk_just_pressed(0x1B):
+            if bc.is_menu_open:
+                self.close_build_menu()
+            elif bc.get_construction_site(u) is not None:
+                bc.request_cancel_construction(u)
+            return
+        # 建造子菜单打开时：按各建筑配置热键（如 T/F/B）直接进入选址
+        if bc.is_menu_open:
+            for opt in bc.get_options_for_unit(u):
+                hk = (opt.hotkey or "").strip().upper()
+                if len(hk) == 1 and "A" <= hk <= "Z" and self._hk_just_pressed(ord(hk)):
+                    bc.begin_placement(opt)
+                    return
+            return
+        # B (0x42)：普通态下快速打开建造子菜单
+        if bc.get_options_for_unit(u) and self._hk_just_pressed(0x42):
+            self.open_build_menu()
+
+    def _read_selected_handles_fast(self) -> tuple[Any, ...]:
+        """纯 O(1) 读取当前本地选区原始句柄元组（支持 12 单位框选，零全图遍历）。"""
+        from core.m01_platform import cj, japi
+
+        if japi is not None and callable(getattr(japi, "DzGetLocalSelectUnitCount", None)) and callable(
             getattr(japi, "DzGetLocalSelectUnit", None)
         ):
             cnt = min(12, max(0, int(japi.DzGetLocalSelectUnitCount() or 0)))
@@ -1099,10 +1244,31 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                     seen.add(h)
                     out.append(h)
             return tuple(out)
+        # 无 Dz 多选接口时使用预分配复用的本地 Group 读取完整 12 单位框选（零句柄泄漏）
+        if (
+            self._sel_group is not None
+            and cj is not None
+            and callable(getattr(cj, "GroupEnumUnitsSelected", None))
+            and callable(getattr(cj, "FirstOfGroup", None))
+        ):
+            try:
+                cj.GroupClear(self._sel_group)
+                cj.GroupEnumUnitsSelected(self._sel_group, cj.GetLocalPlayer(), None)
+                out_g: List[Any] = []
+                while len(out_g) < 12:
+                    u_h = cj.FirstOfGroup(self._sel_group)
+                    if not u_h:
+                        break
+                    cj.GroupRemoveUnit(self._sel_group, u_h)
+                    out_g.append(u_h)
+                if out_g:
+                    return tuple(out_g)
+            except Exception:
+                pass
         lead_h = None
-        if callable(getattr(japi, "MHPlayer_GetSelectUnit", None)):
+        if japi is not None and callable(getattr(japi, "MHPlayer_GetSelectUnit", None)):
             lead_h = japi.MHPlayer_GetSelectUnit()
-        elif callable(getattr(japi, "DzGetSelectedLeaderUnit", None)):
+        elif japi is not None and callable(getattr(japi, "DzGetSelectedLeaderUnit", None)):
             lead_h = japi.DzGetSelectedLeaderUnit()
         return (lead_h,) if lead_h else ()
 
@@ -1204,8 +1370,11 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             if not gref:
                 return
             if is_local:
-                cj.ClearSelection()
-                cj.SelectUnit(gref, True)
+                if data.get("remove"):
+                    cj.SelectUnit(gref, False)
+                else:
+                    cj.ClearSelection()
+                    cj.SelectUnit(gref, True)
         except Exception:
             pass
 
@@ -1216,9 +1385,57 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         u = self._selected_units[idx]
         if u is None or getattr(u, "is_destroyed", False):
             return
+        self._active_sel_idx = 0
         self._request_sync_select_unit(u)
         self._last_sel_signature = (getattr(u, "game_ref", id(u)),)
         self.set_selected_units([u])
+
+    def _on_multi_select_card_remove(self, idx: int) -> None:
+        """右键点击多选网格中的第 idx 张单位卡片 -> 将其移出当前框选编组。"""
+        if not (0 <= idx < len(self._selected_units)):
+            return
+        u = self._selected_units[idx]
+        remaining = [x for i, x in enumerate(self._selected_units) if i != idx and x is not None and not getattr(x, "is_destroyed", False)]
+        if u is not None and not getattr(u, "is_destroyed", False):
+            from core.m01_platform import in_war3
+            from core.m03_game_object import resolve_handle_id
+
+            if in_war3():
+                hid = int(u.get_id() if callable(getattr(u, "get_id", None)) else resolve_handle_id(getattr(u, "game_ref", 0)))
+                if hid:
+                    ui_sync.emit_click(self._select_unit_sync_key, {"u": hid, "remove": True})
+        self._active_sel_idx = 0
+        self.set_selected_units(remaining)
+
+    def cycle_selection_subgroup(self) -> Optional[Any]:
+        """魔兽原生 Tab 切组：在当前框选的 2~12 个单位中循环切换激活领队（优先切换不同单位类型，同类型则轮换下一只）。"""
+        sel = [x for x in self._selected_units if x is not None and not getattr(x, "is_destroyed", False)][:12]
+        if len(sel) < 2:
+            return self._active_unit
+        cur = self._active_unit
+        cur_idx = 0
+        if cur is not None:
+            cur_k = self._unit_key(cur)
+            for i, su in enumerate(sel):
+                if self._unit_key(su) == cur_k:
+                    cur_idx = i
+                    break
+        cur_tc = self._unit_type_id_str(sel[cur_idx])
+        # 优先跳到下一个不同单位类型的首位（经典魔兽 Tab 子编组体验）
+        next_idx = -1
+        for step in range(1, len(sel)):
+            cand = (cur_idx + step) % len(sel)
+            if self._unit_type_id_str(sel[cand]) != cur_tc:
+                next_idx = cand
+                break
+        if next_idx < 0:
+            next_idx = (cur_idx + 1) % len(sel)
+        self._active_sel_idx = next_idx
+        self._active_unit = sel[next_idx]
+        if hasattr(self, "build_controller"):
+            self.build_controller.close_menu()
+        self.refresh()
+        return self._active_unit
 
     # ------------------------------------------------------------------
     # 定时刷新（资源 / 64 位血蓝 / 战斗属性 / Buff 栏 / 局内时间）
@@ -1234,9 +1451,60 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                 profiler.record("hud.refresh", (time.perf_counter() - _prof_t0) * 1000.0)
 
     def _refresh_body(self) -> None:
-        # 1. 局内时钟与自研小地图雷达点（War3 实机雷达点 5Hz 降频，镜头视口框仍保持 10Hz 丝滑刷新）
+        # 0. Dear ImGui 纯净快路径：彻底跳过全部旧 DzFrame 刷新与 .show()（0 旧界面回弹、0 多余 JAPI 开销）
+        if self._imgui_hud is not None:
+            if self.overhead_bars is not None:
+                self.overhead_bars.refresh(self._local_player)
+            from core.m01_platform import in_war3
+
+            if in_war3():
+                selected = self._poll_selected_units()
+            elif self._manual_selection_override:
+                selected = [x for x in self._selected_units if x is not None and not getattr(x, "is_destroyed", False)][:12]
+                self._selected_units = selected
+            elif self._hero is not None and not getattr(self._hero, "is_destroyed", False):
+                selected = [self._hero]
+                self._selected_units = selected
+            else:
+                selected = []
+                self._selected_units = []
+
+            gloot = self._selected_ground_loot
+            if gloot is not None and getattr(gloot, "is_destroyed", False):
+                self._selected_ground_loot = None
+                gloot = None
+
+            if gloot is None:
+                if not selected:
+                    self._active_unit = None
+                    self._active_sel_idx = 0
+                else:
+                    # 保留 Tab 切组选中的领队（只要仍在当前框选列表中）
+                    cur_active = self._active_unit
+                    chosen = None
+                    if cur_active is not None:
+                        cur_k = self._unit_key(cur_active)
+                        for si, su in enumerate(selected):
+                            if self._unit_key(su) == cur_k:
+                                chosen = su
+                                self._active_sel_idx = si
+                                break
+                    if chosen is None:
+                        self._active_sel_idx = 0
+                        chosen = selected[0]
+                    self._active_unit = chosen
+                    if self._is_owned_by_local_player(chosen):
+                        self._sync_action_bars_for_unit(chosen)
+                    else:
+                        self._sync_items_only_for_unit(chosen)
+            self._imgui_hud.sync()
+            return
+
+        # 1. 局内时钟、单位头顶血条与自研小地图雷达点（War3 实机雷达点 5Hz 降频，镜头视口框仍保持 10Hz 丝滑刷新）
         sec = int(logic_clock_ms() // 1000)
         self.clock_text.set_text(f"{sec // 60:02d}:{sec % 60:02d}")
+        if self.overhead_bars is not None:
+            self.overhead_bars.refresh(self._local_player)
         from core.m01_platform import in_war3 as _in_w3_mm
 
         mm_tick = getattr(self, "_mm_blip_tick", 0)
@@ -1372,6 +1640,8 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             self._set_single_info_visible(False)
             self._set_inventory_visible(False)
             self.skill_panel.hide()
+            if self._imgui_hud is not None:
+                self._imgui_hud.sync()
             return
 
         # 4b. 框选 2~12 个单位：底部中央切换为魔兽 2×6 单位卡片网格，左侧头像显示领队单位
@@ -1564,6 +1834,8 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                 btn.hide()
 
         self._refresh_skill_bar_states()
+        if self._imgui_hud is not None:
+            self._imgui_hud.sync()
 
     @staticmethod
     def _safe_attr(u: Any, name: str, default: float = 0.0) -> float:
@@ -1585,7 +1857,9 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         self._selected_ground_loot = loot
         if loot is None or getattr(loot, "is_destroyed", False):
             self._selected_ground_loot = None
-            self.loot_hud_panel.hide()
+            lp = getattr(self, "loot_hud_panel", None)
+            if lp is not None and not getattr(lp, "destroyed", True):
+                lp.hide()
             self.refresh()
         else:
             self._selected_units = []
@@ -1660,8 +1934,36 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             return True
         return self._is_hero_unit(u) or self._unit_key(u) in self._unit_items
 
+    def _nuke_war3_native_ui(self) -> None:
+        """消除魔兽原生上下黑边，仅保留定位到暗金头像框内的原生 3D 动态大头像。"""
+        try:
+            from core.m01_platform import japi, log_info
+
+            if japi is None:
+                return
+            log_info("[HUD] 开始执行 _nuke_war3_native_ui")
+            if callable(getattr(japi, "DzFrameEditBlackBorders", None)):
+                japi.DzFrameEditBlackBorders(0.0, 0.0)
+            if callable(getattr(japi, "DzFrameHideInterface", None)):
+                japi.DzFrameHideInterface()
+            get_ui_backend().hide_native_command_bar()
+            if callable(getattr(japi, "DzFrameGetPortrait", None)) and callable(getattr(japi, "DzFrameShow", None)):
+                try:
+                    pfid = int(japi.DzFrameGetPortrait() or 0)
+                    if pfid:
+                        self._native_portrait_fid = pfid
+                        self._use_native_portrait = False
+                        japi.DzFrameShow(pfid, False)
+                except Exception:
+                    pass
+            log_info("[HUD] ImGui 纯净主界面初始化完成（魔兽原生界面已彻底隐藏）")
+        except Exception:
+            pass
+
     def _set_inventory_visible(self, has_inventory: bool) -> None:
         """有物品栏显示 6 个透明格子，无物品栏用魔兽原生一整张遮盖图盖住该区域。"""
+        if getattr(self, "_imgui_hud", None) is not None:
+            return
         if has_inventory:
             self.item_cover.hide()
             self.item_panel.show()
@@ -1680,15 +1982,18 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
             self._sync_action_bars_for_unit(active)
         else:
             self._sync_items_only_for_unit(active)
-        self.item_panel.show()
+        if getattr(self, "_imgui_hud", None) is not None:
+            self._imgui_hud.sync()
+        else:
+            self.item_panel.show()
 
     def destroy(self) -> None:
         if self._destroyed:
             return
         self._destroyed = True
-        if self._camera_locked_hero:
+        if self._camera_locked_hero and getattr(self, "hero_bar_btn", None) is not None:
             self._on_hero_bar_up(self.hero_bar_btn)
-        if self._minimap_dragging:
+        if self._minimap_dragging and getattr(self, "minimap_canvas", None) is not None:
             self._on_minimap_up(self.minimap_canvas)
         ui_sync.off(self._mm_rclick_sync_key, self._on_sync_minimap_right_click)
         ui_sync.off(self._mm_ping_sync_key, self._on_sync_minimap_signal)
@@ -1711,6 +2016,26 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         if self._sel_poll_timer is not None:
             self._sel_poll_timer.remove()
             self._sel_poll_timer = None
+        if self._world_bars_timer is not None:
+            self._world_bars_timer.remove()
+            self._world_bars_timer = None
+        if getattr(self, "_imgui_hud", None) is not None:
+            self._imgui_hud.destroy()
+            self._imgui_hud = None
+        if getattr(self, "overhead_bars", None) is not None:
+            self.overhead_bars.destroy()
+            self.overhead_bars = None
+        if getattr(self, "_sel_group", None) is not None:
+            try:
+                from core.m01_platform import cj as _cj_d, in_war3 as _in_w3_d
+
+                if _in_w3_d() and _cj_d is not None and callable(getattr(_cj_d, "DestroyGroup", None)):
+                    _cj_d.DestroyGroup(self._sel_group)
+            except Exception:
+                pass
+            self._sel_group = None
+        if getattr(self, "build_controller", None) is not None:
+            self.build_controller.destroy()
         if getattr(self, "cast_controller", None) is not None:
             self.cast_controller.destroy()
         skill_caster.set_cast_hook(None)
@@ -1724,15 +2049,16 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
                 pass
             self._native_arch_mask_fid = 0
         for root in (
-            self.console_black_bg,
-            self.top_bar,
-            *(slot["panel"] for slot in self.hero_bar_slots),
-            self.console_root,
-            self.minimap_box,
-            self.portrait_bg,
-            self.hero_panel,
-            self.item_panel,
-            self.skill_panel,
+            getattr(self, "console_black_bg", None),
+            getattr(self, "top_bar", None),
+            *(slot["panel"] for slot in getattr(self, "hero_bar_slots", ())),
+            getattr(self, "console_root", None),
+            getattr(self, "minimap_box", None),
+            getattr(self, "portrait_bg", None),
+            getattr(self, "portrait_model", None),
+            getattr(self, "hero_panel", None),
+            getattr(self, "item_panel", None),
+            getattr(self, "skill_panel", None),
         ):
-            if root is not None and not root.destroyed:
+            if root is not None and not getattr(root, "destroyed", True):
                 root.destroy()
