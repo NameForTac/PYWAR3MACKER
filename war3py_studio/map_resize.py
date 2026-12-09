@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,7 +162,7 @@ def _resize_w3e_grid(w3e: W3eMap, add_left: int, add_right: int, add_bottom: int
                     gh_arr[dst_i] = old_gh_arr[src_i]
                     wr_arr[dst_i] = 0x2000
                     ft_arr[dst_i] = old_ft_arr[src_i] & 0x0F
-                    dt_arr[dst_i] = 0
+                    dt_arr[dst_i] = (random.randint(0, 2) << 5) | random.randint(0, 15)
                     cl_arr[dst_i] = 0xF0 | (old_cl_arr[src_i] & 0x0F)
         else:
             c_oy = 0 if oy < 0 else old_gh - 1
@@ -174,7 +175,7 @@ def _resize_w3e_grid(w3e: W3eMap, add_left: int, add_right: int, add_bottom: int
                 gh_arr[dst_i] = old_gh_arr[src_i]
                 wr_arr[dst_i] = 0x2000
                 ft_arr[dst_i] = old_ft_arr[src_i] & 0x0F
-                dt_arr[dst_i] = 0
+                dt_arr[dst_i] = (random.randint(0, 2) << 5) | random.randint(0, 15)
                 cl_arr[dst_i] = 0xF0 | (old_cl_arr[src_i] & 0x0F)
 
     # 同步迁移 32x32 手刷 WPM 通行覆盖位

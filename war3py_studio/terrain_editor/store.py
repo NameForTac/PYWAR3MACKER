@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 import struct
 from dataclasses import dataclass, field
@@ -167,18 +168,29 @@ class W3eMap:
     def get_tex(self, gx: int, gy: int) -> int:
         return self.flags_and_texs[self.idx(gx, gy)] & 0x0F
 
-    def set_tex(self, gx: int, gy: int, tex_idx: int) -> None:
+    def set_tex(self, gx: int, gy: int, tex_idx: int, variation: Optional[int] = None) -> None:
         i = self.idx(gx, gy)
         self.flags_and_texs[i] = (self.flags_and_texs[i] & 0xF0) | (tex_idx & 0x0F)
+        gvar = (random.randint(0, 15) if variation is None else int(variation)) & 0x1F
+        self.details[i] = (self.details[i] & 0xE0) | gvar
 
     def get_layer(self, gx: int, gy: int) -> int:
         return self.cliff_and_layers[self.idx(gx, gy)] & 0x0F
 
-    def set_layer(self, gx: int, gy: int, layer: int, cliff_tex: Optional[int] = None) -> None:
+    def set_layer(
+        self,
+        gx: int,
+        gy: int,
+        layer: int,
+        cliff_tex: Optional[int] = None,
+        cliff_var: Optional[int] = None,
+    ) -> None:
         i = self.idx(gx, gy)
         lv = max(0, min(14, int(layer)))
         hi = (cliff_tex << 4) if cliff_tex is not None else (self.cliff_and_layers[i] & 0xF0)
         self.cliff_and_layers[i] = hi | lv
+        cvar = (random.randint(0, 2) if cliff_var is None else int(cliff_var)) & 0x07
+        self.details[i] = (self.details[i] & 0x1F) | (cvar << 5)
 
     def has_water(self, gx: int, gy: int) -> bool:
         return bool(self.flags_and_texs[self.idx(gx, gy)] & 0x40)

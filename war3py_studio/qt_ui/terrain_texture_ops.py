@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox
 
 from ..terrain_editor.store import tile_label_and_rgb
 from .terrain_dialogs import (
+    AddTileSlotDialog as _AddTileSlotDialog,
     CLIFF_QUICK_PRESETS as _CLIFF_QUICK_PRESETS,
     FULL_TILESET_THEMES as _FULL_TILESET_THEMES,
     GROUND_QUICK_PRESETS as _GROUND_QUICK_PRESETS,
@@ -113,25 +114,46 @@ class TerrainTextureOpsMixin:
         pm.fill(QColor(*fallback_rgb))
         return QIcon(pm)
 
+    def _tile_display_label(self, code: str, idx: int = 0) -> Tuple[str, Tuple[int, int, int]]:
+        """优先显示原版官方中文名（含图块集），无 MPQ 时回退内置表。"""
+        lbl, rgb = tile_label_and_rgb(code, idx)
+        if lbl.startswith("纹理 ") and self._asset_loader is not None:
+            for item in self._asset_loader.get_terrain_tile_catalog():
+                if item["id"] == code:
+                    return (f"{item['name']} ({code})", rgb)
+        return (lbl, rgb)
+
     def _on_add_tile_slot(self) -> None:
         if self._w3e is None:
             return
         if len(self._w3e.ground_tiles) >= 16:
             QMessageBox.information(self, "已达上限", "魔兽3 单张地图最多支持 16 个地表纹理槽。")
             return
-        slk_codes = list(self._asset_loader.get_terrain_slk().keys()) if self._asset_loader is not None else []
-        merged_codes: List[str] = []
-        for c in list(_TILE_CODE_TO_BLP.keys()) + slk_codes:
-            if not c.startswith("__") and c not in self._w3e.ground_tiles and c not in merged_codes:
-                merged_codes.append(c)
-        if not merged_codes:
+        existing = set(self._w3e.ground_tiles)
+        catalog = self._asset_loader.get_terrain_tile_catalog() if self._asset_loader is not None else []
+        candidates = [it for it in catalog if it["id"] not in existing]
+        if not candidates:
+            # 无客户端 MPQ 时的离线兜底
+            for c in _TILE_CODE_TO_BLP.keys():
+                if not c.startswith("__") and c not in existing:
+                    lbl, _ = tile_label_and_rgb(c, 0)
+                    candidates.append(
+                        {"id": c, "name": lbl.split(" (")[0], "tileset_char": c[:1].upper(), "tileset_dir": "", "tileset_cn": "常用地表", "blp": _TILE_CODE_TO_BLP[c]}
+                    )
+        if not candidates:
             QMessageBox.information(self, "提示", "所有原版地表纹理槽均已添加。")
             return
-        opts = [f"{c} — {tile_label_and_rgb(c, i)[0]}" for i, c in enumerate(merged_codes)]
-        picked, ok = QInputDialog.getItem(self, "新增地表纹理槽", "选择要加入地图的地表纹理:", opts, 0, False)
-        if not ok or not picked:
+        ts_raw = self._w3e.tileset
+        cur_ts = (ts_raw.decode("ascii", errors="ignore") if isinstance(ts_raw, (bytes, bytearray)) else str(ts_raw or "L"))[:1].upper()
+        dlg = _AddTileSlotDialog(
+            self,
+            candidates=candidates,
+            current_tileset=cur_ts,
+            icon_builder=lambda code: self._make_tile_icon(code, tile_label_and_rgb(code, 0)[1]),
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.picked_code:
             return
-        code = picked.split(" — ", 1)[0].strip()
+        code = dlg.picked_code
         self._push_undo()
         self._w3e.ground_tiles.append(code)
         self._w3e.custom_tileset = 1
@@ -140,7 +162,8 @@ class TerrainTextureOpsMixin:
         self._rebuild_tool_options()
         self.gl_view.invalidate_terrain_textures()
         self._schedule_autosync()
-        self.on_log("OK", f"已为地图新增地表纹理槽 [{code}]（当前共 {len(self._w3e.ground_tiles)}/16 槽）。")
+        lbl, _ = self._tile_display_label(code, self._tex_idx)
+        self.on_log("OK", f"已为地图新增地表纹理槽 [{lbl}]（当前共 {len(self._w3e.ground_tiles)}/16 槽）。")
 
     def _on_remove_tile_slot(self) -> None:
         if self._w3e is None or not (0 <= self._tex_idx < len(self._w3e.ground_tiles)):

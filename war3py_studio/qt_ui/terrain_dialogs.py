@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -294,3 +295,117 @@ class TexturePresetDialog(QDialog):
         self.selected_label = name
         self.selected_code = code
         self.accept()
+
+
+class AddTileSlotDialog(QDialog):
+    """按图块集分类 + 官方中文名 + 真实 BLP 缩略图预览的新增地表纹理槽弹窗。"""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        *,
+        candidates: List[Dict[str, str]],
+        current_tileset: str,
+        icon_builder: Callable[[str], QIcon],
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("新增地表纹理槽")
+        self.resize(520, 480)
+        self._candidates = candidates
+        self._icon_builder = icon_builder
+        self._icon_cache: Dict[str, QIcon] = {}
+        self.picked_code: Optional[str] = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+
+        flt = QHBoxLayout()
+        flt.addWidget(QLabel("图块集:"))
+        self.cmb_ts = QComboBox()
+        # 汇总所有包含候选项的图块集，当前地图图块集置顶
+        ts_groups: Dict[str, Tuple[str, int]] = {}
+        for it in candidates:
+            ch = it.get("tileset_char", "")
+            cn = it.get("tileset_cn", ch)
+            ts_groups[cn] = (ch, ts_groups.get(cn, (ch, 0))[1] + 1)
+
+        self.cmb_ts.addItem(f"全部图块集 ({len(candidates)})", "__ALL__")
+        cur_idx = 0
+        ordered_groups = sorted(
+            ts_groups.items(),
+            key=lambda kv: (0 if kv[1][0] == current_tileset else 1, kv[0]),
+        )
+        for cn, (ch, cnt) in ordered_groups:
+            tag = " ★当前" if ch == current_tileset else ""
+            self.cmb_ts.addItem(f"{cn} ({cnt}){tag}", cn)
+            if ch == current_tileset and cur_idx == 0:
+                cur_idx = self.cmb_ts.count() - 1
+        self.cmb_ts.setCurrentIndex(cur_idx)
+        self.cmb_ts.currentIndexChanged.connect(self._refill)
+        flt.addWidget(self.cmb_ts, 1)
+
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("🔍 搜中文名或 4 字符 ID（如 大理石 / 雪 / Ywmb）...")
+        self.ed_search.textChanged.connect(self._refill)
+        flt.addWidget(self.ed_search, 1)
+        lay.addLayout(flt)
+
+        self.list_w = QListWidget()
+        self.list_w.setIconSize(QSize(32, 32))
+        self.list_w.setSpacing(2)
+        self.list_w.itemDoubleClicked.connect(lambda _it: self._accept_current())
+        lay.addWidget(self.list_w, 1)
+
+        btn_row = QHBoxLayout()
+        self.lbl_hint = QLabel("")
+        self.lbl_hint.setObjectName("Muted")
+        btn_row.addWidget(self.lbl_hint, 1)
+        b_cancel = QPushButton("取消")
+        b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("＋ 添加到地图")
+        b_ok.setProperty("accent", "primary")
+        b_ok.clicked.connect(self._accept_current)
+        btn_row.addWidget(b_cancel)
+        btn_row.addWidget(b_ok)
+        lay.addLayout(btn_row)
+
+        self._refill()
+
+    def _get_icon(self, code: str) -> QIcon:
+        ic = self._icon_cache.get(code)
+        if ic is None:
+            ic = self._icon_builder(code)
+            self._icon_cache[code] = ic
+        return ic
+
+    def _refill(self) -> None:
+        sel_ts = self.cmb_ts.currentData()
+        q = self.ed_search.text().strip().lower()
+        self.list_w.clear()
+        shown = 0
+        for it in self._candidates:
+            if sel_ts != "__ALL__" and not q and it.get("tileset_cn") != sel_ts:
+                continue
+            code = it["id"]
+            name = it["name"]
+            ts_cn = it.get("tileset_cn", "")
+            if q and (q not in name.lower()) and (q not in code.lower()) and (q not in ts_cn.lower()):
+                continue
+            row_txt = f"{name} ({code})   ·   {ts_cn}"
+            li = QListWidgetItem(self._get_icon(code), row_txt)
+            li.setData(Qt.ItemDataRole.UserRole, code)
+            li.setToolTip(f"{name} ({code})\n图块集: {ts_cn}\n路径: {it.get('blp', '')}")
+            self.list_w.addItem(li)
+            shown += 1
+        if self.list_w.count() > 0:
+            self.list_w.setCurrentRow(0)
+        self.lbl_hint.setText(f"共 {shown} 种可选原版地表（已自动过滤 36 个内部悬崖专用格）")
+
+    def _accept_current(self) -> None:
+        it = self.list_w.currentItem()
+        if it is None:
+            return
+        self.picked_code = str(it.data(Qt.ItemDataRole.UserRole) or "")
+        if self.picked_code:
+            self.accept()

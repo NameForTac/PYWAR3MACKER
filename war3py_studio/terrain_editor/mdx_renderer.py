@@ -887,6 +887,7 @@ class War3AssetLoader:
         self._tex_model_cache: Dict[str, Optional[MdxTexturedModel]] = {}
         self._blp_cache: Dict[str, Optional[Image.Image]] = {}
         self._slk_terrain: Optional[Dict[str, str]] = None
+        self._slk_terrain_catalog: Optional[List[Dict[str, str]]] = None
         self._slk_cliffs: Optional[Dict[str, Dict[str, str]]] = None
         self._slk_water: Optional[Dict[str, Dict[str, object]]] = None
         self._slk_units: Optional[Dict[str, Dict[str, str]]] = None
@@ -910,6 +911,7 @@ class War3AssetLoader:
             self._tex_model_cache.clear()
             self._blp_cache.clear()
             self._slk_terrain = None
+            self._slk_terrain_catalog = None
             self._slk_cliffs = None
             self._slk_water = None
             self._slk_units = None
@@ -923,6 +925,7 @@ class War3AssetLoader:
             self._tex_model_cache.clear()
             self._blp_cache.clear()
             self._slk_terrain = None
+            self._slk_terrain_catalog = None
             self._slk_cliffs = None
             self._slk_water = None
             self._slk_units = None
@@ -1014,6 +1017,60 @@ class War3AssetLoader:
         self._slk_terrain = res
         return res
 
+    _TILESET_DIR_CN: Dict[str, Tuple[str, str]] = {
+        "LordaeronSummer": ("L", "洛丹伦·夏季"),
+        "LordaeronFall": ("F", "洛丹伦·秋季"),
+        "LordaeronWinter": ("W", "洛丹伦·冬季"),
+        "Barrens": ("B", "贫瘠之地"),
+        "Ashenvale": ("A", "灰谷"),
+        "Felwood": ("C", "费伍德森林"),
+        "Northrend": ("N", "诺森德"),
+        "Cityscape": ("Y", "城邦"),
+        "Village": ("V", "村庄"),
+        "VillageFall": ("Q", "村庄·秋季"),
+        "Dalaran": ("X", "达拉然"),
+        "DalaranRuins": ("J", "达拉然废墟"),
+        "Dungeon": ("D", "地下城"),
+        "Dungeon2": ("G", "地下城2"),
+        "Icecrown": ("I", "冰冠冰川"),
+        "Outland": ("O", "外域"),
+        "BlackCitadel": ("K", "黑暗城堡"),
+        "Ruins": ("Z", "沉没废墟"),
+    }
+
+    def get_terrain_tile_catalog(self) -> List[Dict[str, str]]:
+        """返回可供地图添加的 141 种原版地表目录（已过滤 36 个内部悬崖专用格，附带官方中文名与图块集分类）。"""
+        if self._slk_terrain_catalog is not None:
+            return self._slk_terrain_catalog
+        we = self.get_we_strings()
+        out: List[Dict[str, str]] = []
+        for row in self._parse_slk_rows(r"TerrainArt\Terrain.slk", mpq_only=True):
+            tid = row.get("tileID", "").strip()
+            d = row.get("dir", "").strip()
+            f = row.get("file", "").strip()
+            if not (tid and d and f):
+                continue
+            # 过滤 36 个内部悬崖专用格（cAc1 / cLc2 等，WE 不允许作为普通地表槽添加）
+            cliff_set = row.get("cliffSet", "-1").strip()
+            if cliff_set not in ("-1", "") or tid.startswith("c"):
+                continue
+            we_key = row.get("name", "").strip()
+            cn_name = we.get(we_key, "").strip() or row.get("comment", "").strip() or tid
+            ts_dir = d.replace("/", "\\").split("\\")[-1]
+            ts_char, ts_cn = self._TILESET_DIR_CN.get(ts_dir, (tid[:1].upper(), ts_dir))
+            out.append(
+                {
+                    "id": tid,
+                    "name": cn_name,
+                    "tileset_char": ts_char,
+                    "tileset_dir": ts_dir,
+                    "tileset_cn": ts_cn,
+                    "blp": f"{d}\\{f}.blp",
+                }
+            )
+        self._slk_terrain_catalog = out
+        return out
+
     def get_cliff_slk(self) -> Dict[str, Dict[str, str]]:
         """解析 TerrainArt\\CliffTypes.slk -> {cliffID: {tex, model_dir, ramp_dir, ground_tile, upper_tile, cliff_class}}。"""
         if self._slk_cliffs is not None:
@@ -1050,6 +1107,7 @@ class War3AssetLoader:
         """清空所有 SLK 与贴图缓存。"""
         self._slk_cliffs = None
         self._slk_terrain = None
+        self._slk_terrain_catalog = None
         self._slk_water = None
         self._slk_units = None
         self._we_strings = None

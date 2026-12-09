@@ -994,6 +994,23 @@ class TestTerrainPageExternalResizeSync(unittest.TestCase):
             self.assertEqual(cls(512, 512), (True, 4, 4))
             self.assertEqual(cls(2048, 1024), (True, 8, 4))
 
+            # 4. 空白地图与地图扩充/画笔均自动分配非全零的地表变体(0~15)与悬崖变体(0~2)
+            from war3py_studio.blank_map import _build_w3e
+
+            raw_blank = _build_w3e(32, 32)
+            bw3e_p = proj / "blank_var.w3e"
+            bw3e_p.write_bytes(raw_blank)
+            bw3e = load_w3e(bw3e_p)
+            g_vars = {d & 0x1F for d in bw3e.details}
+            c_vars = {(d >> 5) & 0x07 for d in bw3e.details}
+            self.assertGreater(len(g_vars), 8)
+            self.assertEqual(c_vars, {0, 1, 2})
+            # 扩充区域同样具有随机地表与悬崖变体
+            ext_g_vars = {reloaded_disk.details[reloaded_disk.idx(x, 0)] & 0x1F for x in range(32)}
+            ext_c_vars = {(reloaded_disk.details[reloaded_disk.idx(x, 0)] >> 5) & 0x07 for x in range(32)}
+            self.assertGreater(len(ext_g_vars), 4)
+            self.assertGreater(len(ext_c_vars), 1)
+
             page._ext_poll_timer.stop()
             page.close()
             app.processEvents()

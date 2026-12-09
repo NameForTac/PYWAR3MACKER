@@ -1054,7 +1054,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             il.setSpacing(4)
 
             for idx, code in enumerate(tiles):
-                t_lbl, rgb = tile_label_and_rgb(code, idx)
+                t_lbl, rgb = self._tile_display_label(code, idx)
                 is_cur = (idx == self._tex_idx)
                 is_custom = self._is_tile_replaced(code)
                 mark = "✓  " if is_cur else "    "

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import shutil
 import struct
 from pathlib import Path
@@ -37,9 +38,13 @@ def _build_w3e(width: int = 64, height: int = 64, tileset: bytes = b"L") -> byte
 
     # 每个顶点 7 字节：平坦草地（ground_height=0x2000, water=0x2000, ground_tex=4(Lgrs), layer=2）
     # flags_and_tex: bits 0-3 = ground texture index (4 = Lgrs), bits 4-7 = flags (0)
+    # details: bits 0-4 = 地表变体 (0~15), bits 5-7 = 悬崖变体 (0~2)，避免全图锁死第 0 格重复铺砖
     # cliff_and_layer: bits 0-3 = layer height (2), bits 4-7 = cliff texture (0xF = none/default)
-    tile_point = struct.pack("<HHBBB", 0x2000, 0x2000, 0x04, 0x00, 0xF2)
-    buf.extend(tile_point * (grid_w * grid_h))
+    rng = random.Random()
+    pack_pt = struct.Struct("<HHBBB").pack
+    for _ in range(grid_w * grid_h):
+        details = (rng.randint(0, 2) << 5) | rng.randint(0, 15)
+        buf.extend(pack_pt(0x2000, 0x2000, 0x04, details, 0xF2))
     return bytes(buf)
 
 
