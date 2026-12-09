@@ -739,15 +739,18 @@ class TestCodeStructureManager(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 业务脚本：引用存在的自定义物编 h001、悬空自定义物编 A999、悬空区域 Region_007，以及普通 4 字母词不应误报
+            # 业务脚本：引用存在的自定义物编 h001、悬空自定义物编 A999、悬空区域 Region_007，以及非物编短词不应误报
             (proj / "src" / "gameplay" / "wave.py").write_text(
-                '"""波次刷怪管理器。"""\n\n'
+                '"""波次刷怪管理器（注：h888 在注释中不应误报）。"""\n\n'
+                "from src.gameplay.heroes import h16_knight\n\n"
                 "class WaveManager:\n"
                 '    """控制刷怪波次。"""\n\n'
                 '    HERO_ID = "h001"\n'
                 '    BAD_SKILL = "A999"\n'
                 '    SPAWN_RCT = "Region_007"\n'
-                '    NORMAL_WORD = "name"\n\n'
+                '    NORMAL_WORD = "name"\n'
+                '    UI_KEY = "btn2"\n'
+                '    VER_TAG = "v100"\n\n'
                 "    def start(self, wave: int) -> None:\n"
                 "        pass\n",
                 encoding="utf-8",
@@ -783,6 +786,20 @@ class TestCodeStructureManager(unittest.TestCase):
             self.assertIn("Region_007", refs_by_id)
             self.assertEqual(refs_by_id["Region_007"].status, "missing")
             self.assertNotIn("name", refs_by_id)
+            self.assertNotIn("btn2", refs_by_id)
+            self.assertNotIn("v100", refs_by_id)
+            self.assertNotIn("h888", refs_by_id)  # docstring 里的 ID 不应误报
+
+            # 模块双向依赖校验
+            self.assertIn("src/gameplay/heroes/h16_knight.py", by_rel["src/gameplay/wave.py"].internal_deps)
+            self.assertIn("src/gameplay/wave.py", by_rel["src/gameplay/heroes/h16_knight.py"].imported_by)
+
+            # 忽略列表持久化校验
+            from war3py_studio.code_structure import save_ignored_ref_ids
+
+            save_ignored_ref_ids(proj, {"A999"})
+            rep2 = scan_project_structure(proj, lni_dir=lni, tools_dir=None)
+            self.assertNotIn("A999", {r.ref_id for r in rep2.refs})
 
 
 if __name__ == "__main__":

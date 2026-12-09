@@ -1,17 +1,18 @@
-"""Qt6 代码结构管理器页面（分层模块树 + AST 符号大纲 + 源码预览 + 代码↔物编/地形双向引用检查）。"""
+"""Qt6 代码结构管理器页面（子目录折叠树 + 模块剖析/双向依赖 + 层级 AST 大纲 + 行号源码预览 + 聚合式物编/区域双向引用）。"""
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QPainter,
     QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
@@ -32,8 +33,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
     QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
@@ -47,7 +46,9 @@ from ..code_structure import (
     FileStructureInfo,
     ProjectStructureReport,
     create_module_from_template,
+    load_ignored_ref_ids,
     open_in_external_editor,
+    save_ignored_ref_ids,
     scan_project_structure,
 )
 from ..config import StudioConfig
@@ -55,11 +56,12 @@ from ..object_editor.store import OBJECT_CATEGORIES
 
 _CAT_LABEL_MAP: Dict[str, str] = {c[0]: c[1] for c in OBJECT_CATEGORIES}
 _CAT_LABEL_MAP["region"] = "地图区域"
-_CAT_LABEL_MAP["unknown"] = "未知分类"
+_CAT_LABEL_MAP["unknown"] = "未知"
+_LAYER_LABEL_MAP: Dict[str, str] = {k: v for k, v in LAYER_ORDER}
 
 
 class _PythonMiniHighlighter(QSyntaxHighlighter):
-    """轻量级 Python 语法高亮器（用于源码只读预览）。"""
+    """轻量级 Python 语法高亮器。"""
 
     _KW_RE = re.compile(
         r"\b(?:def|class|return|if|elif|else|for|while|break|continue|pass|import|from|as|"
@@ -94,6 +96,81 @@ class _PythonMiniHighlighter(QSyntaxHighlighter):
         m_cmt = self._CMT_RE.search(text)
         if m_cmt:
             self.setFormat(m_cmt.start(), m_cmt.end() - m_cmt.start(), self._fmt_cmt)
+
+
+class _LineNumberArea(QWidget):
+    def __init__(self, editor: "_CodePreviewEdit") -> None:
+        super().__init__(editor)
+        self._editor = editor
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._editor.line_number_area_width(), 0)
+
+    def paintEvent(self, event) -> None:
+        self._editor.paint_line_numbers(event)
+
+
+class _CodePreviewEdit(QPlainTextEdit):
+    """带左侧行号边栏的只读源码预览器。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        mono = QFont("Consolas", 10)
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self.setFont(mono)
+        self._line_area = _LineNumberArea(self)
+        self.blockCountChanged.connect(self._update_line_area_width)
+        self.updateRequest.connect(self._update_line_area)
+        self._update_line_area_width(0)
+
+    def line_number_area_width(self) -> int:
+        digits = max(3, len(str(max(1, self.blockCount()))))
+        return 12 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def _update_line_area_width(self, _count: int) -> None:
+        self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+
+    def _update_line_area(self, rect: QRect, dy: int) -> None:
+        if dy:
+            self._line_area.scroll(0, dy)
+        else:
+            self._line_area.update(0, rect.y(), self._line_area.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self._update_line_area_width(0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self._line_area.setGeometry(QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
+
+    def paint_line_numbers(self, event) -> None:
+        p = QPainter(self._line_area)
+        p.fillRect(event.rect(), QColor(15, 23, 42, 42))
+        block = self.firstVisibleBlock()
+        block_num = block.blockNumber()
+        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + int(self.blockBoundingRect(block).height())
+        cur_block_num = self.textCursor().blockNumber()
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                is_cur = block_num == cur_block_num
+                p.setPen(QColor("#38BDF8") if is_cur else QColor("#64748B"))
+                p.drawText(
+                    0,
+                    top,
+                    self._line_area.width() - 6,
+                    self.fontMetrics().height(),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    str(block_num + 1),
+                )
+            block = block.next()
+            top = bottom
+            bottom = top + int(self.blockBoundingRect(block).height())
+            block_num += 1
+        p.end()
 
 
 class _NewModuleDialog(QDialog):
@@ -140,8 +217,23 @@ class _NewModuleDialog(QDialog):
         self.accept()
 
 
+def _strip_layer_prefix(layer: str, rel_path: str) -> str:
+    """剥离分层树的冗余前缀（如 src/gameplay/），让子目录结构更清爽。"""
+    prefixes = {
+        "trigger": ("src/trigger/", "trigger/"),
+        "gameplay": ("src/gameplay/", "gameplay/", "src/"),
+        "tables": ("tables/",),
+        "design": ("design/",),
+    }.get(layer, ())
+    low = rel_path.lower()
+    for pre in prefixes:
+        if low.startswith(pre.lower()):
+            return rel_path[len(pre) :]
+    return rel_path
+
+
 class QtCodeStructurePage(QWidget):
-    """代码结构管理器：分层模块树 + AST 符号大纲 + 源码预览 + 代码↔物编/地形双向引用。"""
+    """代码结构管理器：子目录折叠树 + 模块剖析/双向依赖 + 层级 AST 大纲 + 行号预览 + 聚合式物编/区域双向引用。"""
 
     def __init__(
         self,
@@ -159,7 +251,7 @@ class QtCodeStructurePage(QWidget):
         self._file_map: Dict[str, FileStructureInfo] = {}
         self._current_file: Optional[FileStructureInfo] = None
         self._current_line: int = 1
-        self._visible_refs: List[CodeRefItem] = []
+        self._tree_item_by_rel: Dict[str, QTreeWidgetItem] = {}
 
         self._build_ui()
 
@@ -176,7 +268,7 @@ class QtCodeStructurePage(QWidget):
         tl.setSpacing(8)
 
         self.ed_search = QLineEdit()
-        self.ed_search.setPlaceholderText("🔍 搜索文件、类、函数或物编 ID (如 h001 / boss_ai)...")
+        self.ed_search.setPlaceholderText("🔍 搜索文件名、类/函数、中文职责或物编 ID...")
         self.ed_search.setClearButtonEnabled(True)
         self.ed_search.textChanged.connect(self._apply_filters)
         tl.addWidget(self.ed_search, 2)
@@ -191,7 +283,7 @@ class QtCodeStructurePage(QWidget):
         tl.addWidget(btn_new)
 
         btn_open = QPushButton("🚀 编辑器打开")
-        btn_open.setToolTip("使用 VS Code / Cursor 精准跳转到当前文件及行号")
+        btn_open.setToolTip("使用 Cursor / VS Code 精准跳转到当前文件及行号")
         btn_open.clicked.connect(self._on_open_current_external)
         tl.addWidget(btn_open)
 
@@ -205,21 +297,33 @@ class QtCodeStructurePage(QWidget):
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.setHandleWidth(5)
 
-        # 1. 左栏：分层模块树
+        # 1. 左栏：子目录折叠式分层树
         left_card = QFrame()
         left_card.setObjectName("Card")
         ll = QVBoxLayout(left_card)
         ll.setContentsMargins(8, 8, 8, 8)
         ll.setSpacing(6)
-        lbl_tree = QLabel("🗂 项目分层结构")
+        tree_head = QHBoxLayout()
+        lbl_tree = QLabel("🗂 项目模块树")
         lbl_tree.setObjectName("SectionTitle")
-        ll.addWidget(lbl_tree)
+        tree_head.addWidget(lbl_tree, 1)
+        b_col = QPushButton("折叠")
+        b_col.setFixedHeight(24)
+        b_col.clicked.connect(self.file_tree_collapse_all)
+        b_exp = QPushButton("展开")
+        b_exp.setFixedHeight(24)
+        b_exp.clicked.connect(self.file_tree_expand_business)
+        tree_head.addWidget(b_col)
+        tree_head.addWidget(b_exp)
+        ll.addLayout(tree_head)
 
         self.file_tree = QTreeWidget()
-        self.file_tree.setHeaderLabels(["模块 / 文件", "行数", "状态"])
-        self.file_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.file_tree.setColumnWidth(1, 52)
-        self.file_tree.setColumnWidth(2, 74)
+        self.file_tree.setHeaderLabels(["模块 / 文件", "职责摘要 / 状态", "行"])
+        self.file_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.file_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.file_tree.setColumnWidth(0, 155)
+        self.file_tree.setColumnWidth(2, 42)
+        self.file_tree.setIndentation(14)
         self.file_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.file_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         self.file_tree.currentItemChanged.connect(self._on_tree_item_changed)
@@ -227,112 +331,150 @@ class QtCodeStructurePage(QWidget):
         ll.addWidget(self.file_tree, 1)
         main_split.addWidget(left_card)
 
-        # 2. 中栏：AST 符号大纲 + 源码预览
+        # 2. 中栏：模块剖析卡片 + 层级 AST 符号树 + 带行号源码预览
+        mid_wrap = QWidget()
+        ml = QVBoxLayout(mid_wrap)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(6)
+
+        # 2a. 模块剖析卡片（职责 + 双向依赖互跳）
+        brief_card = QFrame()
+        brief_card.setObjectName("Card")
+        bl = QVBoxLayout(brief_card)
+        bl.setContentsMargins(10, 8, 10, 8)
+        bl.setSpacing(4)
+        self.lbl_mod_title = QLabel("📄 选择左侧模块查看结构剖析与依赖关系")
+        self.lbl_mod_title.setWordWrap(True)
+        bl.addWidget(self.lbl_mod_title)
+
+        self.lbl_mod_deps = QLabel("")
+        self.lbl_mod_deps.setWordWrap(True)
+        self.lbl_mod_deps.setOpenExternalLinks(False)
+        self.lbl_mod_deps.linkActivated.connect(lambda rel: self._focus_file_in_tree(rel))
+        bl.addWidget(self.lbl_mod_deps)
+        ml.addWidget(brief_card)
+
         mid_split = QSplitter(Qt.Orientation.Vertical)
         mid_split.setHandleWidth(5)
 
+        # 2b. 层级 AST 符号大纲树
         sym_card = QFrame()
         sym_card.setObjectName("Card")
         sl = QVBoxLayout(sym_card)
         sl.setContentsMargins(8, 8, 8, 8)
-        sl.setSpacing(6)
+        sl.setSpacing(4)
         sym_head = QHBoxLayout()
-        self.lbl_sym_title = QLabel("🧭 AST 符号大纲")
+        self.lbl_sym_title = QLabel("🧭 符号大纲 (类 / 方法 / 函数)")
         self.lbl_sym_title.setObjectName("SectionTitle")
         sym_head.addWidget(self.lbl_sym_title, 1)
-        sym_head.addWidget(QLabel("单击定位 · 双击跳外部编辑器"))
+        hint_sym = QLabel("单击定位 · 双击跳编辑器")
+        hint_sym.setProperty("role", "muted")
+        sym_head.addWidget(hint_sym)
         sl.addLayout(sym_head)
 
-        self.tbl_symbols = QTableWidget(0, 4)
-        self.tbl_symbols.setHorizontalHeaderLabels(["符号", "类型", "行号", "签名 / 说明"])
-        self.tbl_symbols.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.tbl_symbols.setColumnWidth(0, 150)
-        self.tbl_symbols.setColumnWidth(1, 62)
-        self.tbl_symbols.setColumnWidth(2, 52)
-        self.tbl_symbols.verticalHeader().setVisible(False)
-        self.tbl_symbols.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_symbols.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_symbols.cellClicked.connect(self._on_symbol_clicked)
-        self.tbl_symbols.cellDoubleClicked.connect(self._on_symbol_double_clicked)
-        sl.addWidget(self.tbl_symbols, 1)
+        self.sym_tree = QTreeWidget()
+        self.sym_tree.setHeaderLabels(["符号名称", "行号", "参数与说明"])
+        self.sym_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.sym_tree.setColumnWidth(0, 175)
+        self.sym_tree.setColumnWidth(1, 50)
+        self.sym_tree.setIndentation(14)
+        self.sym_tree.itemClicked.connect(self._on_symbol_clicked)
+        self.sym_tree.itemDoubleClicked.connect(self._on_symbol_double_clicked)
+        sl.addWidget(self.sym_tree, 1)
         mid_split.addWidget(sym_card)
 
+        # 2c. 带左侧行号栏的源码预览
         code_card = QFrame()
         code_card.setObjectName("Card")
         cl = QVBoxLayout(code_card)
         cl.setContentsMargins(8, 8, 8, 8)
-        cl.setSpacing(6)
+        cl.setSpacing(4)
         code_head = QHBoxLayout()
-        self.lbl_file_info = QLabel("📄 选择左侧文件查看源码与符号大纲")
-        self.lbl_file_info.setWordWrap(True)
+        self.lbl_file_info = QLabel("源码预览")
+        self.lbl_file_info.setProperty("role", "muted")
         code_head.addWidget(self.lbl_file_info, 1)
-        btn_open_line = QPushButton("跳到此行编辑")
+        btn_open_line = QPushButton("🚀 跳到此行编辑")
+        btn_open_line.setFixedHeight(26)
         btn_open_line.clicked.connect(self._on_open_current_external)
         code_head.addWidget(btn_open_line)
         cl.addLayout(code_head)
 
-        self.code_view = QPlainTextEdit()
-        self.code_view.setReadOnly(True)
-        self.code_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        mono = QFont("Consolas", 10)
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        self.code_view.setFont(mono)
+        self.code_view = _CodePreviewEdit()
         self._highlighter = _PythonMiniHighlighter(self.code_view.document())
         cl.addWidget(self.code_view, 1)
         mid_split.addWidget(code_card)
-        mid_split.setSizes([240, 420])
-        main_split.addWidget(mid_split)
+        mid_split.setSizes([210, 410])
+        ml.addWidget(mid_split, 1)
+        main_split.addWidget(mid_wrap)
 
-        # 3. 右栏：代码 ↔ 物编 / 地形双向引用
+        # 3. 右栏：按 ID 分组聚合的物编 / 区域双向引用树
         right_card = QFrame()
         right_card.setObjectName("Card")
         rl = QVBoxLayout(right_card)
         rl.setContentsMargins(8, 8, 8, 8)
         rl.setSpacing(6)
 
-        ref_title = QLabel("🧩 代码 ↔ 物编 / 区域引用")
-        ref_title.setObjectName("SectionTitle")
-        rl.addWidget(ref_title)
+        ref_head = QHBoxLayout()
+        self.lbl_ref_title = QLabel("🧩 物编 / 区域引用")
+        self.lbl_ref_title.setObjectName("SectionTitle")
+        ref_head.addWidget(self.lbl_ref_title, 1)
+        self.chk_only_cur_file = QCheckBox("仅当前文件")
+        self.chk_only_cur_file.toggled.connect(self._refresh_ref_tree)
+        ref_head.addWidget(self.chk_only_cur_file)
+        rl.addLayout(ref_head)
 
-        ref_filter_row = QHBoxLayout()
-        ref_filter_row.setSpacing(6)
         self.cmb_ref_filter = QComboBox()
-        self.cmb_ref_filter.addItem("全部引用", "all")
+        self.cmb_ref_filter.addItem("全部引用（按 ID 聚合）", "all")
         self.cmb_ref_filter.addItem("❌ 仅悬空未定义", "missing")
         self.cmb_ref_filter.addItem("✅ 自定义物编", "custom")
         self.cmb_ref_filter.addItem("📦 原版物编", "base")
         self.cmb_ref_filter.addItem("📐 地图区域", "region")
-        self.cmb_ref_filter.currentIndexChanged.connect(self._refresh_ref_table)
-        ref_filter_row.addWidget(self.cmb_ref_filter, 1)
+        self.cmb_ref_filter.currentIndexChanged.connect(self._refresh_ref_tree)
+        rl.addWidget(self.cmb_ref_filter)
 
-        self.chk_only_cur_file = QCheckBox("仅当前文件")
-        self.chk_only_cur_file.toggled.connect(self._refresh_ref_table)
-        ref_filter_row.addWidget(self.chk_only_cur_file)
-        rl.addLayout(ref_filter_row)
-
-        self.tbl_refs = QTableWidget(0, 4)
-        self.tbl_refs.setHorizontalHeaderLabels(["ID / 区域", "状态", "名称 (分类)", "代码位置"])
-        self.tbl_refs.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.tbl_refs.setColumnWidth(0, 82)
-        self.tbl_refs.setColumnWidth(1, 70)
-        self.tbl_refs.setColumnWidth(2, 128)
-        self.tbl_refs.verticalHeader().setVisible(False)
-        self.tbl_refs.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_refs.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_refs.cellClicked.connect(self._on_ref_clicked)
-        self.tbl_refs.cellDoubleClicked.connect(self._on_ref_double_clicked)
-        rl.addWidget(self.tbl_refs, 1)
+        self.ref_tree = QTreeWidget()
+        self.ref_tree.setHeaderLabels(["ID / 位置", "状态", "名称 / 代码片段"])
+        self.ref_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.ref_tree.setColumnWidth(0, 128)
+        self.ref_tree.setColumnWidth(1, 66)
+        self.ref_tree.setIndentation(14)
+        self.ref_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.ref_tree.customContextMenuRequested.connect(self._on_ref_context_menu)
+        self.ref_tree.itemClicked.connect(self._on_ref_item_clicked)
+        self.ref_tree.itemDoubleClicked.connect(self._on_ref_item_double_clicked)
+        rl.addWidget(self.ref_tree, 1)
 
         ref_btn_row = QHBoxLayout()
-        b_jump_obj = QPushButton("🧩 跳转到物编编辑器")
+        ref_btn_row.setSpacing(6)
+        b_jump_obj = QPushButton("🧩 跳转物编")
         b_jump_obj.setToolTip("在物编编辑器中定位当前选中的自定义物编 ID")
         b_jump_obj.clicked.connect(self._on_jump_selected_ref_to_object)
+        self.btn_restore_ignored = QPushButton("👁 恢复忽略 (0)")
+        self.btn_restore_ignored.setToolTip("清空当前项目的忽略 ID 列表并重新扫描")
+        self.btn_restore_ignored.clicked.connect(self._on_restore_ignored_ids)
         ref_btn_row.addWidget(b_jump_obj, 1)
+        ref_btn_row.addWidget(self.btn_restore_ignored)
         rl.addLayout(ref_btn_row)
 
         main_split.addWidget(right_card)
-        main_split.setSizes([310, 480, 390])
+        main_split.setSizes([330, 500, 360])
         root.addWidget(main_split, 1)
+
+    def file_tree_collapse_all(self) -> None:
+        self.file_tree.collapseAll()
+
+    def file_tree_expand_business(self) -> None:
+        for i in range(self.file_tree.topLevelItemCount()):
+            top = self.file_tree.topLevelItem(i)
+            if top is None:
+                continue
+            lkey = top.data(0, Qt.ItemDataRole.UserRole + 1)
+            if lkey != "framework":
+                top.setExpanded(True)
+                for j in range(top.childCount()):
+                    ch = top.child(j)
+                    if ch is not None and ch.childCount() > 0:
+                        ch.setExpanded(True)
 
     # ── 数据加载与刷新 ────────────────────────────────────────────────────────
     def reload(self, force: bool = False) -> None:
@@ -340,9 +482,10 @@ class QtCodeStructurePage(QWidget):
         if not cfg.project_dir or not cfg.project_path.is_dir():
             self._report = None
             self._file_map.clear()
+            self._tree_item_by_rel.clear()
             self.file_tree.clear()
-            self.tbl_symbols.setRowCount(0)
-            self.tbl_refs.setRowCount(0)
+            self.sym_tree.clear()
+            self.ref_tree.clear()
             self.code_view.setPlainText("")
             self.lbl_stats.setText("未选择项目")
             return
@@ -361,15 +504,20 @@ class QtCodeStructurePage(QWidget):
         if rep is None:
             self.lbl_stats.setText("未扫描")
             return
-        miss = rep.missing_ref_count
+        ign_n = len(rep.ignored_ids)
+        self.btn_restore_ignored.setText(f"👁 恢复忽略 ({ign_n})")
+        self.btn_restore_ignored.setEnabled(ign_n > 0)
+
+        miss_u = rep.unique_missing_ids
         syn = rep.syntax_error_count
-        txt = f"{rep.py_file_count} 脚本 · {rep.total_py_lines:,} 行 · 引用 {len(rep.refs)}"
-        if miss > 0 or syn > 0:
+        uniq_refs = len({r.ref_id for r in rep.refs})
+        txt = f"{rep.py_file_count} 脚本 · {rep.total_py_lines:,} 行 · {uniq_refs} 个引用 ID"
+        if miss_u > 0 or syn > 0:
             warns = []
             if syn:
                 warns.append(f"语法错 {syn}")
-            if miss:
-                warns.append(f"悬空ID {miss}")
+            if miss_u:
+                warns.append(f"悬空 {miss_u} 个")
             txt += f" · ⚠ {' / '.join(warns)}"
             self.lbl_stats.setStyleSheet("color:#F59E0B; font-weight:700;")
         else:
@@ -379,10 +527,11 @@ class QtCodeStructurePage(QWidget):
 
     def _apply_filters(self) -> None:
         self._refresh_file_tree()
-        self._refresh_ref_table()
+        self._refresh_ref_tree()
 
     def _refresh_file_tree(self) -> None:
         self.file_tree.clear()
+        self._tree_item_by_rel.clear()
         rep = self._report
         if rep is None:
             return
@@ -409,57 +558,80 @@ class QtCodeStructurePage(QWidget):
                 continue
             grp_item = QTreeWidgetItem([f"{layer_label} ({len(flist)})", "", ""])
             grp_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            grp_item.setData(0, Qt.ItemDataRole.UserRole + 1, layer_key)
             font_b = grp_item.font(0)
             font_b.setBold(True)
             grp_item.setFont(0, font_b)
             self.file_tree.addTopLevelItem(grp_item)
 
-            for f in flist:
-                status_txt = ""
-                status_col: Optional[QColor] = None
-                if f.syntax_error:
-                    status_txt = "❌ 语法错"
-                    status_col = QColor("#EF4444")
-                elif f.missing_ref_count > 0:
-                    status_txt = f"⚠ {f.missing_ref_count} 悬空"
-                    status_col = QColor("#F59E0B")
-                elif f.refs:
-                    status_txt = f"🧩 {len(f.refs)}"
-                    status_col = QColor("#38BDF8")
+            # 在当前分组内部按子目录递归建树，避免长路径挤占
+            folder_nodes: Dict[Tuple[str, ...], QTreeWidgetItem] = {}
+            folder_counts: Dict[Tuple[str, ...], int] = {}
 
-                child = QTreeWidgetItem([f.rel_path, str(f.line_count), status_txt])
+            for f in flist:
+                short_rel = _strip_layer_prefix(layer_key, f.rel_path)
+                parts = Path(short_rel).parts
+                parent_node = grp_item
+                if len(parts) > 1:
+                    cur_key: Tuple[str, ...] = ()
+                    for folder_name in parts[:-1]:
+                        cur_key = cur_key + (folder_name,)
+                        folder_counts[cur_key] = folder_counts.get(cur_key, 0) + 1
+                        if cur_key not in folder_nodes:
+                            fn_item = QTreeWidgetItem([f"📁 {folder_name}", "", ""])
+                            fn_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                            parent_node.addChild(fn_item)
+                            folder_nodes[cur_key] = fn_item
+                        parent_node = folder_nodes[cur_key]
+
+                fname = parts[-1] if parts else f.rel_path
+                desc_col = f.summary
+                col_color: Optional[QColor] = None
+                if f.syntax_error:
+                    desc_col = f"❌ {f.syntax_error}"
+                    col_color = QColor("#EF4444")
+                elif f.missing_ref_count > 0:
+                    miss_u = len({r.ref_id for r in f.refs if r.status == "missing"})
+                    desc_col = f"⚠ {miss_u} 悬空" + (f" · {f.summary}" if f.summary else "")
+                    col_color = QColor("#F59E0B")
+
+                child = QTreeWidgetItem([fname, desc_col, str(f.line_count)])
                 child.setData(0, Qt.ItemDataRole.UserRole, f.rel_path)
-                if f.summary:
-                    child.setToolTip(0, f"{f.rel_path}\n{f.summary}")
-                if status_col is not None:
-                    child.setForeground(2, status_col)
-                grp_item.addChild(child)
+                child.setToolTip(0, f"{f.rel_path}\n{f.summary}" if f.summary else f.rel_path)
+                if col_color is not None:
+                    child.setForeground(1, col_color)
+                elif f.summary:
+                    child.setForeground(1, QColor("#94A3B8"))
+                parent_node.addChild(child)
+                self._tree_item_by_rel[f.rel_path] = child
                 if prev_rel and f.rel_path == prev_rel:
                     restore_item = child
+
+            # 给子目录补上文件计数，文件数 > 8 的子目录默认折叠（搜索时全展开）
+            for fkey, fnode in folder_nodes.items():
+                cnt = folder_counts.get(fkey, 0)
+                fnode.setText(0, f"📁 {fkey[-1]} ({cnt})")
+                fnode.setExpanded(bool(q) or (layer_key != "framework" and cnt <= 8))
 
             grp_item.setExpanded(bool(q) or layer_key != "framework")
 
         if restore_item is not None:
             self.file_tree.setCurrentItem(restore_item)
 
-    def _refresh_ref_table(self) -> None:
-        self.tbl_refs.setRowCount(0)
-        self._visible_refs.clear()
+    def _refresh_ref_tree(self) -> None:
+        self.ref_tree.clear()
         rep = self._report
         if rep is None:
+            self.lbl_ref_title.setText("🧩 物编 / 区域引用")
             return
+
         mode = str(self.cmb_ref_filter.currentData() or "all")
         q = self.ed_search.text().strip().lower()
         only_cur = self.chk_only_cur_file.isChecked()
         cur_rel = self._current_file.rel_path if self._current_file else None
 
-        status_badge = {
-            "missing": ("❌ 悬空", QColor("#EF4444")),
-            "custom": ("✅ 自定义", QColor("#10B981")),
-            "base": ("📦 原版", QColor("#94A3B8")),
-            "region": ("📐 区域", QColor("#38BDF8")),
-        }
-
+        # 按 (kind, ref_id, status) 聚合
+        groups: "OrderedDict[Tuple[str, str, str], List[CodeRefItem]]" = OrderedDict()
         for r in rep.refs:
             if mode != "all" and r.status != mode:
                 continue
@@ -472,24 +644,57 @@ class QtCodeStructurePage(QWidget):
                 or q in r.line_text.lower()
             ):
                 continue
-            self._visible_refs.append(r)
+            key = (r.kind, r.ref_id, r.status)
+            groups.setdefault(key, []).append(r)
 
-        self.tbl_refs.setRowCount(len(self._visible_refs))
-        for row_i, r in enumerate(self._visible_refs):
-            it_id = QTableWidgetItem(r.ref_id)
-            st_lbl, st_col = status_badge.get(r.status, (r.status, QColor("#CBD5E1")))
-            it_st = QTableWidgetItem(st_lbl)
-            it_st.setForeground(st_col)
-            cat_lbl = _CAT_LABEL_MAP.get(r.category, r.category)
-            it_nm = QTableWidgetItem(f"{r.display_name} ({cat_lbl})")
-            it_loc = QTableWidgetItem(f"{r.file_rel}:{r.line_no}")
-            it_loc.setToolTip(r.line_text)
-            self.tbl_refs.setItem(row_i, 0, it_id)
-            self.tbl_refs.setItem(row_i, 1, it_st)
-            self.tbl_refs.setItem(row_i, 2, it_nm)
-            self.tbl_refs.setItem(row_i, 3, it_loc)
+        status_badge = {
+            "missing": ("❌ 悬空", QColor("#EF4444")),
+            "custom": ("✅ 自定义", QColor("#10B981")),
+            "base": ("📦 原版", QColor("#94A3B8")),
+            "region": ("📐 区域", QColor("#38BDF8")),
+        }
 
-    # ── 文件选中、源码预览与定位 ──────────────────────────────────────────────
+        total_occ = sum(len(v) for v in groups.values())
+        self.lbl_ref_title.setText(f"🧩 物编 / 区域引用 ({len(groups)} 个 · {total_occ} 处)")
+
+        for (_kind, ref_id, status), items in groups.items():
+            head = items[0]
+            st_lbl, st_col = status_badge.get(status, (status, QColor("#CBD5E1")))
+            cat_lbl = _CAT_LABEL_MAP.get(head.category, head.category)
+            top = QTreeWidgetItem(
+                [f"{ref_id} ({len(items)}处)", st_lbl, f"{head.display_name} [{cat_lbl}]"]
+            )
+            top.setForeground(1, st_col)
+            top.setData(0, Qt.ItemDataRole.UserRole, ("group", head))
+            f_bold = top.font(0)
+            f_bold.setBold(True)
+            top.setFont(0, f_bold)
+            self.ref_tree.addTopLevelItem(top)
+
+            for r in items:
+                short_f = Path(r.file_rel).name
+                ch = QTreeWidgetItem([f"↳ {short_f}:{r.line_no}", "", r.line_text])
+                ch.setData(0, Qt.ItemDataRole.UserRole, ("ref", r))
+                ch.setToolTip(0, f"{r.file_rel}:{r.line_no}")
+                ch.setToolTip(2, r.line_text)
+                ch.setForeground(2, QColor("#94A3B8"))
+                top.addChild(ch)
+
+            # 悬空错误默认展开前几条方便排查
+            if status == "missing" and len(groups) <= 15:
+                top.setExpanded(True)
+
+    # ── 文件选中、模块剖析与源码高亮 ──────────────────────────────────────────
+    def _focus_file_in_tree(self, rel_path: str, line_no: int = 1) -> None:
+        item = self._tree_item_by_rel.get(rel_path)
+        if item is not None:
+            p = item.parent()
+            while p is not None:
+                p.setExpanded(True)
+                p = p.parent()
+            self.file_tree.setCurrentItem(item)
+        self._select_file(rel_path, line_no)
+
     def _select_file(self, rel_path: str, line_no: int = 1) -> None:
         f = self._file_map.get(rel_path)
         if f is None:
@@ -497,41 +702,74 @@ class QtCodeStructurePage(QWidget):
         self._current_file = f
         self._current_line = max(1, int(line_no))
 
-        # 填充符号大纲
-        self.tbl_symbols.setRowCount(len(f.symbols))
-        kind_lbl = {"class": "类", "function": "函数", "method": "方法"}
-        kind_col = {"class": QColor("#38BDF8"), "function": QColor("#34D399"), "method": QColor("#C084FC")}
-        for idx, s in enumerate(f.symbols):
-            disp = f"  ↳ {s.name}" if s.kind == "method" else s.name
-            it_n = QTableWidgetItem(disp)
-            it_k = QTableWidgetItem(kind_lbl.get(s.kind, s.kind))
-            it_k.setForeground(kind_col.get(s.kind, QColor("#CBD5E1")))
-            it_l = QTableWidgetItem(str(s.line_no))
+        # 1. 更新顶部模块剖析卡片
+        layer_lbl = _LAYER_LABEL_MAP.get(f.layer, f.layer)
+        sum_s = f" — {f.summary}" if f.summary else ""
+        if f.syntax_error:
+            self.lbl_mod_title.setText(
+                f"<b>{Path(f.rel_path).name}</b> [{layer_lbl}] · <span style='color:#EF4444;'>❌ {f.syntax_error}</span>"
+            )
+        else:
+            self.lbl_mod_title.setText(
+                f"<b>{Path(f.rel_path).name}</b> [{layer_lbl}] · {f.line_count} 行{sum_s}"
+            )
+
+        dep_parts: List[str] = []
+        if f.internal_deps:
+            links = ", ".join(f"<a href='{d}' style='color:#38BDF8; text-decoration:none;'>{Path(d).name}</a>" for d in f.internal_deps[:8])
+            more = f" +{len(f.internal_deps) - 8}" if len(f.internal_deps) > 8 else ""
+            dep_parts.append(f"📥 引入({len(f.internal_deps)}): {links}{more}")
+        if f.imported_by:
+            links = ", ".join(f"<a href='{d}' style='color:#34D399; text-decoration:none;'>{Path(d).name}</a>" for d in f.imported_by[:8])
+            more = f" +{len(f.imported_by) - 8}" if len(f.imported_by) > 8 else ""
+            dep_parts.append(f"📤 被引用({len(f.imported_by)}): {links}{more}")
+        if f.refs:
+            c_cnt = len({r.ref_id for r in f.refs if r.status == "custom"})
+            b_cnt = len({r.ref_id for r in f.refs if r.status == "base"})
+            m_cnt = len({r.ref_id for r in f.refs if r.status == "missing"})
+            dep_parts.append(f"🧩 物编/区域: 自定义 {c_cnt} · 原版 {b_cnt}" + (f" · <span style='color:#EF4444;'>悬空 {m_cnt}</span>" if m_cnt else ""))
+        self.lbl_mod_deps.setText("  |  ".join(dep_parts) if dep_parts else f"<span style='color:#94A3B8;'>路径: {f.rel_path}（无内部模块依赖）</span>")
+
+        # 2. 更新层级 AST 符号大纲树
+        self.sym_tree.clear()
+        class_nodes: Dict[str, QTreeWidgetItem] = {}
+        cls_cnt = 0
+        fn_cnt = 0
+        for s in f.symbols:
             sig_doc = f"{s.signature}  {s.doc}".strip()
-            it_d = QTableWidgetItem(sig_doc)
-            self.tbl_symbols.setItem(idx, 0, it_n)
-            self.tbl_symbols.setItem(idx, 1, it_k)
-            self.tbl_symbols.setItem(idx, 2, it_l)
-            self.tbl_symbols.setItem(idx, 3, it_d)
+            if s.kind == "class":
+                cls_cnt += 1
+                it = QTreeWidgetItem([f"🔷 {s.name}", str(s.line_no), s.doc])
+                it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                it.setForeground(0, QColor("#38BDF8"))
+                self.sym_tree.addTopLevelItem(it)
+                class_nodes[s.name] = it
+                it.setExpanded(True)
+            elif s.kind == "method" and s.parent_class in class_nodes:
+                fn_cnt += 1
+                it = QTreeWidgetItem([f"🔹 {s.name}", str(s.line_no), sig_doc])
+                it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                it.setForeground(0, QColor("#C084FC"))
+                class_nodes[s.parent_class].addChild(it)
+            else:
+                fn_cnt += 1
+                it = QTreeWidgetItem([f"⚡ {s.name}", str(s.line_no), sig_doc])
+                it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                it.setForeground(0, QColor("#34D399"))
+                self.sym_tree.addTopLevelItem(it)
+        self.lbl_sym_title.setText(f"🧭 符号大纲 ({cls_cnt} 类 · {fn_cnt} 函数/方法)")
 
-        self.lbl_sym_title.setText(f"🧭 AST 符号大纲 ({len(f.symbols)})")
-
-        # 填充源码预览
+        # 3. 填充源码预览
         try:
             text = f.path.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             text = f"# 读取失败: {exc}"
         self.code_view.setPlainText(text)
-        summary_s = f" — {f.summary}" if f.summary else ""
-        if f.syntax_error:
-            self.lbl_file_info.setText(f"<span style='color:#EF4444;'>❌ {f.rel_path} · {f.syntax_error}</span>")
-            self._highlight_code_line(f.syntax_error_line or 1)
-        else:
-            self.lbl_file_info.setText(f"<b>{f.rel_path}</b> ({f.line_count} 行){summary_s}")
-            self._highlight_code_line(self._current_line)
+        self.lbl_file_info.setText(f"📄 {f.rel_path}")
+        self._highlight_code_line(f.syntax_error_line if f.syntax_error else self._current_line)
 
         if self.chk_only_cur_file.isChecked():
-            self._refresh_ref_table()
+            self._refresh_ref_tree()
 
     def _highlight_code_line(self, line_no: int) -> None:
         self._current_line = max(1, int(line_no))
@@ -583,42 +821,88 @@ class QtCodeStructurePage(QWidget):
         elif picked is not None and picked == act_reveal and rel in self._file_map:
             subprocess.Popen(["explorer", "/select,", str(self._file_map[rel].path)])
 
-    def _on_symbol_clicked(self, row: int, _col: int) -> None:
-        if self._current_file is None or not (0 <= row < len(self._current_file.symbols)):
-            return
-        self._highlight_code_line(self._current_file.symbols[row].line_no)
+    def _on_symbol_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        ln = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(ln, int):
+            self._highlight_code_line(ln)
 
-    def _on_symbol_double_clicked(self, row: int, _col: int) -> None:
-        if self._current_file is None or not (0 <= row < len(self._current_file.symbols)):
+    def _on_symbol_double_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        if self._current_file is None:
             return
-        ln = self._current_file.symbols[row].line_no
-        ok, msg = open_in_external_editor(self._current_file.path, ln)
-        self.on_log("OK" if ok else "WARN", msg)
+        ln = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(ln, int):
+            ok, msg = open_in_external_editor(self._current_file.path, ln)
+            self.on_log("OK" if ok else "WARN", msg)
 
-    def _on_ref_clicked(self, row: int, _col: int) -> None:
-        if not (0 <= row < len(self._visible_refs)):
-            return
-        ref = self._visible_refs[row]
-        self._select_file(ref.file_rel, ref.line_no)
+    def _get_selected_ref(self) -> Optional[Tuple[str, CodeRefItem]]:
+        item = self.ref_tree.currentItem()
+        if item is None:
+            return None
+        payload = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(payload, tuple) and len(payload) == 2:
+            return payload[0], payload[1]
+        return None
 
-    def _on_ref_double_clicked(self, row: int, _col: int) -> None:
-        if not (0 <= row < len(self._visible_refs)):
+    def _on_ref_item_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        payload = item.data(0, Qt.ItemDataRole.UserRole)
+        if not (isinstance(payload, tuple) and len(payload) == 2):
             return
-        ref = self._visible_refs[row]
-        if ref.kind == "object" and ref.status == "custom" and self.on_jump_to_object is not None:
+        kind, ref = payload
+        if kind == "ref":
+            self._focus_file_in_tree(ref.file_rel, ref.line_no)
+
+    def _on_ref_item_double_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        payload = item.data(0, Qt.ItemDataRole.UserRole)
+        if not (isinstance(payload, tuple) and len(payload) == 2):
+            return
+        kind, ref = payload
+        if kind == "group" and ref.kind == "object" and ref.status == "custom" and self.on_jump_to_object is not None:
             self.on_jump_to_object(ref.category, ref.ref_id)
-        else:
-            self._select_file(ref.file_rel, ref.line_no)
+        elif kind == "ref":
+            self._focus_file_in_tree(ref.file_rel, ref.line_no)
             if ref.file_rel in self._file_map:
                 ok, msg = open_in_external_editor(self._file_map[ref.file_rel].path, ref.line_no)
                 self.on_log("OK" if ok else "WARN", msg)
 
+    def _on_ref_context_menu(self, pos) -> None:
+        item = self.ref_tree.itemAt(pos)
+        if item is None:
+            return
+        payload = item.data(0, Qt.ItemDataRole.UserRole)
+        if not (isinstance(payload, tuple) and len(payload) == 2):
+            return
+        _kind, ref = payload
+        menu = QMenu(self)
+        act_jump = menu.addAction(f"🧩 在物编编辑器中查看 {ref.ref_id}") if (ref.kind == "object" and ref.status == "custom") else None
+        act_ignore = menu.addAction(f"🙈 忽略「{ref.ref_id}」（不再显示/报悬空）")
+        picked = menu.exec(self.ref_tree.viewport().mapToGlobal(pos))
+        if picked is None:
+            return
+        if picked == act_jump and self.on_jump_to_object is not None:
+            self.on_jump_to_object(ref.category, ref.ref_id)
+        elif picked == act_ignore:
+            cfg = self.get_cfg()
+            if cfg.project_dir and cfg.project_path.is_dir():
+                ignored = load_ignored_ref_ids(cfg.project_path)
+                ignored.add(ref.ref_id)
+                save_ignored_ref_ids(cfg.project_path, ignored)
+                self.on_log("INFO", f"已忽略引用 ID: {ref.ref_id}（可随时点右下角「恢复忽略」还原）。")
+                self.reload(force=True)
+
+    def _on_restore_ignored_ids(self) -> None:
+        cfg = self.get_cfg()
+        if not cfg.project_dir or not cfg.project_path.is_dir():
+            return
+        save_ignored_ref_ids(cfg.project_path, set())
+        self.on_log("OK", "已清空忽略列表并重新扫描。")
+        self.reload(force=True)
+
     def _on_jump_selected_ref_to_object(self) -> None:
-        row = self.tbl_refs.currentRow()
-        if not (0 <= row < len(self._visible_refs)):
+        sel = self._get_selected_ref()
+        if sel is None:
             QMessageBox.information(self, "提示", "请先在右侧引用列表中选中一条物编引用。")
             return
-        ref = self._visible_refs[row]
+        _kind, ref = sel
         if ref.kind != "object":
             QMessageBox.information(self, "提示", f"「{ref.ref_id}」是地图区域引用，不是物编 ID。")
             return
@@ -626,7 +910,7 @@ class QtCodeStructurePage(QWidget):
             QMessageBox.information(
                 self,
                 "提示",
-                f"「{ref.ref_id}」当前状态为「{ref.display_name}」，不是地图自定义物编（可在物编编辑器中新建或查看原版模板）。",
+                f"「{ref.ref_id}」当前为「{ref.display_name}」，不是地图自定义物编。",
             )
             return
         if self.on_jump_to_object is not None:
@@ -660,4 +944,4 @@ class QtCodeStructurePage(QWidget):
         rel = created.relative_to(cfg.project_path).as_posix()
         self.on_log("OK", f"已创建模块: {rel}")
         self.reload(force=True)
-        self._select_file(rel, 1)
+        self._focus_file_in_tree(rel, 1)
