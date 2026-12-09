@@ -310,16 +310,18 @@ def ensure_hd_minimap(
     *,
     assets_dir: Optional[Path] = None,
     size: int = 512,
+    force: bool = False,
     on_log: Optional[LogFn] = None,
 ) -> Optional[Path]:
     """
     自动确保 Lni 地图目录拥有高清 `war3mapMap.blp`：
-    - 若已有 `war3mapMap.blp`，直接静默跳过并返回现有路径；
-    - 若缺失，则从 `war3map.w3e` + `war3map.shd` 渲染 512×512 高清 BLP1 写入 `resource/war3mapMap.blp`。
+    - 若已有 `war3mapMap.blp` 且 `force=False`，直接静默跳过并返回现有路径；
+    - 若缺失或 `force=True`，则从 `war3map.w3e` + `war3map.shd` 渲染 512×512 高清 BLP1 写入 `resource/war3mapMap.blp`。
     """
-    existing = has_existing_minimap_blp(lni_dir, assets_dir)
-    if existing is not None:
-        return existing
+    if not force:
+        existing = has_existing_minimap_blp(lni_dir, assets_dir)
+        if existing is not None:
+            return existing
 
     w3e_path = lni_dir / "map" / "war3map.w3e"
     if not w3e_path.is_file():

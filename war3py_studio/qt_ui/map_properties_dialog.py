@@ -31,6 +31,16 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import StudioConfig
+from ..map_resize import (
+    MAX_MAP_SIZE,
+    MIN_MAP_SIZE,
+    SIZE_STEP,
+    STANDARD_MAP_SIZES,
+    MapSizeInfo,
+    compute_camera_bounds,
+    read_map_size_info,
+    resize_map_lni,
+)
 from ..project_meta import (
     CAMPAIGN_LOADING_SCREENS,
     CONTROLLER_LABELS,
@@ -84,6 +94,13 @@ class MapPropertiesDialog(QDialog):
         self.resize(860, 640)
 
         self._meta = load_project_meta(cfg.project_path, cfg.map_lni_dir, default_name=cfg.map_name or "War3Py Map")
+        self._size_info: MapSizeInfo | None = None
+        self._syncing_size_ui = False
+        self.map_resized = False
+        try:
+            self._size_info = read_map_size_info(cfg.map_lni_dir)
+        except Exception:
+            self._size_info = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
@@ -91,6 +108,7 @@ class MapPropertiesDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_basic_tab(), "📝 基本信息与版本")
+        self.tabs.addTab(self._build_size_tab(), "📐 地图大小与镜头")
         self.tabs.addTab(self._build_loading_tab(), "🖼 载入画面")
         self.tabs.addTab(self._build_env_tab(), "🌦 选项与迷雾环境")
         self.tabs.addTab(self._build_players_teams_tab(), "🚩 玩家与队伍")
@@ -134,6 +152,288 @@ class MapPropertiesDialog(QDialog):
         form.addRow("推荐玩家:", self.ed_players)
         form.addRow("地图简介:", self.ed_desc)
         return tab
+
+    # ── Tab 2: 地图大小与镜头范围 ────────────────────────────────────────────
+    def _build_size_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        inner = QWidget()
+        lay = QVBoxLayout(inner)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(10)
+
+        info = self._size_info
+        if info is None:
+            warn = QLabel(
+                "未在当前项目的 Lni 目录中找到 map/war3map.w3e。\n"
+                "请先在项目工作台执行「解包地图 (转 Lni)」或创建地图后，再来调整地图大小。"
+            )
+            warn.setWordWrap(True)
+            lay.addWidget(warn)
+            lay.addStretch(1)
+            scroll.setWidget(inner)
+            return scroll
+
+        # 1. 当前状态概览
+        gb_cur = QGroupBox("当前地图尺寸")
+        cf = QFormLayout(gb_cur)
+        min_wx = info.center_x
+        max_wx = info.center_x + info.width * 128.0
+        min_wy = info.center_y
+        max_wy = info.center_y + info.height * 128.0
+        self.lbl_cur_size = QLabel(
+            f"<b>{info.width} × {info.height}</b> 格（可玩区 {info.playable_width} × {info.playable_height} 格）"
+        )
+        self.lbl_cur_world = QLabel(f"X: [{min_wx:.0f}, {max_wx:.0f}]   Y: [{min_wy:.0f}, {max_wy:.0f}]")
+        self.lbl_cur_world.setProperty("role", "muted")
+        cf.addRow("当前大小:", self.lbl_cur_size)
+        cf.addRow("世界坐标范围:", self.lbl_cur_world)
+        lay.addWidget(gb_cur)
+
+        # 2. 快捷目标尺寸
+        gb_quick = QGroupBox("快捷设置目标尺寸（自动计算四边扩充/裁剪）")
+        qg = QGridLayout(gb_quick)
+        qg.setHorizontalSpacing(10)
+        qg.setVerticalSpacing(8)
+
+        self.cmb_target_w = QComboBox()
+        self.cmb_target_h = QComboBox()
+        sizes = list(STANDARD_MAP_SIZES)
+        if info.width not in sizes:
+            sizes.append(info.width)
+        if info.height not in sizes:
+            sizes.append(info.height)
+        sizes = sorted(set(sizes))
+        for s in sizes:
+            self.cmb_target_w.addItem(f"{s} 格", s)
+            self.cmb_target_h.addItem(f"{s} 格", s)
+        self.cmb_target_w.setCurrentIndex(max(0, self.cmb_target_w.findData(info.width)))
+        self.cmb_target_h.setCurrentIndex(max(0, self.cmb_target_h.findData(info.height)))
+
+        self.cmb_resize_anchor = QComboBox()
+        self.cmb_resize_anchor.addItem("居中对称扩充（推荐，保持地图中心不变）", "center")
+        self.cmb_resize_anchor.addItem("向东 / 向北扩展（保持左下角不变）", "ne")
+        self.cmb_resize_anchor.addItem("向东 / 向南扩展（保持左上角不变）", "se")
+        self.cmb_resize_anchor.addItem("向西 / 向北扩展（保持右下角不变）", "nw")
+        self.cmb_resize_anchor.addItem("向西 / 向南扩展（保持右上角不变）", "sw")
+
+        btn_reset_size = QPushButton("重置为当前尺寸")
+        btn_reset_size.clicked.connect(self._reset_map_size_inputs)
+
+        qg.addWidget(QLabel("目标宽度:"), 0, 0)
+        qg.addWidget(self.cmb_target_w, 0, 1)
+        qg.addWidget(QLabel("目标高度:"), 0, 2)
+        qg.addWidget(self.cmb_target_h, 0, 3)
+        qg.addWidget(QLabel("扩充方向:"), 1, 0)
+        qg.addWidget(self.cmb_resize_anchor, 1, 1, 1, 2)
+        qg.addWidget(btn_reset_size, 1, 3)
+        lay.addWidget(gb_quick)
+
+        # 3. 四边独立增减（正数扩充，负数裁剪）
+        gb_edges = QGroupBox("四边独立微调（正数 = 扩充格数，负数 = 裁剪格数；总宽高须为 32 的倍数）")
+        eg = QGridLayout(gb_edges)
+        eg.setHorizontalSpacing(10)
+        eg.setVerticalSpacing(8)
+
+        def _make_edge_spin() -> QSpinBox:
+            sp = QSpinBox()
+            sp.setRange(-448, 448)
+            sp.setSingleStep(16)
+            sp.setSuffix(" 格")
+            sp.setValue(0)
+            return sp
+
+        self.sp_add_top = _make_edge_spin()
+        self.sp_add_bottom = _make_edge_spin()
+        self.sp_add_left = _make_edge_spin()
+        self.sp_add_right = _make_edge_spin()
+
+        self.lbl_size_preview = QLabel()
+        self.lbl_size_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_size_preview.setWordWrap(True)
+
+        eg.addWidget(QLabel("北边 (上):"), 0, 1, Qt.AlignmentFlag.AlignRight)
+        eg.addWidget(self.sp_add_top, 0, 2)
+        eg.addWidget(QLabel("西边 (左):"), 1, 0, Qt.AlignmentFlag.AlignRight)
+        eg.addWidget(self.sp_add_left, 1, 1)
+        eg.addWidget(self.lbl_size_preview, 1, 2)
+        eg.addWidget(QLabel("东边 (右):"), 1, 3, Qt.AlignmentFlag.AlignRight)
+        eg.addWidget(self.sp_add_right, 1, 4)
+        eg.addWidget(QLabel("南边 (下):"), 2, 1, Qt.AlignmentFlag.AlignRight)
+        eg.addWidget(self.sp_add_bottom, 2, 2)
+        lay.addWidget(gb_edges)
+
+        # 4. 镜头边界边距与小地图选项
+        gb_cam = QGroupBox("镜头不可见边距 (Camera Complements) 与小地图")
+        cam_lay = QVBoxLayout(gb_cam)
+        cam_row = QHBoxLayout()
+        cl, cr, cb, ct = info.camera_complements
+        self.sp_cam_l = QSpinBox()
+        self.sp_cam_r = QSpinBox()
+        self.sp_cam_b = QSpinBox()
+        self.sp_cam_t = QSpinBox()
+        for lbl_txt, sp, val in (
+            ("左边距:", self.sp_cam_l, cl),
+            ("右边距:", self.sp_cam_r, cr),
+            ("下边距:", self.sp_cam_b, cb),
+            ("上边距:", self.sp_cam_t, ct),
+        ):
+            sp.setRange(0, 64)
+            sp.setValue(int(val))
+            sp.setSuffix(" 格")
+            cam_row.addWidget(QLabel(lbl_txt))
+            cam_row.addWidget(sp)
+        cam_row.addStretch(1)
+        cam_lay.addLayout(cam_row)
+
+        self.lbl_cam_preview = QLabel()
+        self.lbl_cam_preview.setProperty("role", "muted")
+        self.lbl_cam_preview.setWordWrap(True)
+        cam_lay.addWidget(self.lbl_cam_preview)
+
+        self.chk_regen_minimap = QCheckBox("调整地图尺寸后自动重绘小地图 (resource/war3mapMap.blp)")
+        self.chk_regen_minimap.setChecked(True)
+        cam_lay.addWidget(self.chk_regen_minimap)
+        lay.addWidget(gb_cam)
+
+        lay.addStretch(1)
+
+        # 绑定联动信号
+        self.cmb_target_w.currentIndexChanged.connect(self._on_quick_size_changed)
+        self.cmb_target_h.currentIndexChanged.connect(self._on_quick_size_changed)
+        self.cmb_resize_anchor.currentIndexChanged.connect(self._on_quick_size_changed)
+        for sp in (
+            self.sp_add_left,
+            self.sp_add_right,
+            self.sp_add_bottom,
+            self.sp_add_top,
+            self.sp_cam_l,
+            self.sp_cam_r,
+            self.sp_cam_b,
+            self.sp_cam_t,
+        ):
+            sp.valueChanged.connect(self._update_size_preview)
+
+        self._update_size_preview()
+        scroll.setWidget(inner)
+        return scroll
+
+    def _reset_map_size_inputs(self) -> None:
+        info = self._size_info
+        if info is None:
+            return
+        self._syncing_size_ui = True
+        try:
+            self.cmb_target_w.setCurrentIndex(max(0, self.cmb_target_w.findData(info.width)))
+            self.cmb_target_h.setCurrentIndex(max(0, self.cmb_target_h.findData(info.height)))
+            self.sp_add_left.setValue(0)
+            self.sp_add_right.setValue(0)
+            self.sp_add_bottom.setValue(0)
+            self.sp_add_top.setValue(0)
+            cl, cr, cb, ct = info.camera_complements
+            self.sp_cam_l.setValue(cl)
+            self.sp_cam_r.setValue(cr)
+            self.sp_cam_b.setValue(cb)
+            self.sp_cam_t.setValue(ct)
+        finally:
+            self._syncing_size_ui = False
+        self._update_size_preview()
+
+    def _on_quick_size_changed(self) -> None:
+        if self._syncing_size_ui or self._size_info is None:
+            return
+        info = self._size_info
+        tw = int(self.cmb_target_w.currentData() or info.width)
+        th = int(self.cmb_target_h.currentData() or info.height)
+        dw = tw - info.width
+        dh = th - info.height
+        anchor = str(self.cmb_resize_anchor.currentData() or "center")
+
+        if anchor == "center":
+            add_l = dw // 2
+            add_r = dw - add_l
+            add_b = dh // 2
+            add_t = dh - add_b
+        elif anchor == "ne":
+            add_l, add_r, add_b, add_t = 0, dw, 0, dh
+        elif anchor == "se":
+            add_l, add_r, add_b, add_t = 0, dw, dh, 0
+        elif anchor == "nw":
+            add_l, add_r, add_b, add_t = dw, 0, 0, dh
+        else:  # sw
+            add_l, add_r, add_b, add_t = dw, 0, dh, 0
+
+        self._syncing_size_ui = True
+        try:
+            self.sp_add_left.setValue(add_l)
+            self.sp_add_right.setValue(add_r)
+            self.sp_add_bottom.setValue(add_b)
+            self.sp_add_top.setValue(add_t)
+        finally:
+            self._syncing_size_ui = False
+        self._update_size_preview()
+
+    def _get_pending_size_changes(self) -> Tuple[int, int, int, int, Tuple[int, int, int, int], bool, bool]:
+        """返回 (add_l, add_r, add_b, add_t, cam_comp, grid_changed, cam_changed)。"""
+        info = self._size_info
+        if info is None or not hasattr(self, "sp_add_left"):
+            return 0, 0, 0, 0, (6, 6, 4, 8), False, False
+        al = int(self.sp_add_left.value())
+        ar = int(self.sp_add_right.value())
+        ab = int(self.sp_add_bottom.value())
+        at = int(self.sp_add_top.value())
+        comp = (
+            int(self.sp_cam_l.value()),
+            int(self.sp_cam_r.value()),
+            int(self.sp_cam_b.value()),
+            int(self.sp_cam_t.value()),
+        )
+        grid_changed = any((al, ar, ab, at))
+        cam_changed = comp != info.camera_complements
+        return al, ar, ab, at, comp, grid_changed, cam_changed
+
+    def _update_size_preview(self) -> None:
+        info = self._size_info
+        if info is None or not hasattr(self, "lbl_size_preview"):
+            return
+        al, ar, ab, at, comp, grid_changed, cam_changed = self._get_pending_size_changes()
+        new_w = info.width + al + ar
+        new_h = info.height + ab + at
+
+        valid_w = MIN_MAP_SIZE <= new_w <= MAX_MAP_SIZE and (new_w % SIZE_STEP == 0)
+        valid_h = MIN_MAP_SIZE <= new_h <= MAX_MAP_SIZE and (new_h % SIZE_STEP == 0)
+
+        if not (valid_w and valid_h):
+            self.lbl_size_preview.setText(
+                f"<span style='color:#ff6b6b;'><b>目标：{new_w} × {new_h}（不合法）</b><br>"
+                f"宽高须在 {MIN_MAP_SIZE}~{MAX_MAP_SIZE} 之间且为 {SIZE_STEP} 的倍数</span>"
+            )
+            self.lbl_cam_preview.setText("请调整四边偏移，使新宽高为 32 的倍数。")
+            return
+
+        new_cx = info.center_x - al * 128.0
+        new_cy = info.center_y - ab * 128.0
+        bounds, eff_comp, pw, ph = compute_camera_bounds(new_cx, new_cy, new_w, new_h, comp)
+
+        has_crop = any(v < 0 for v in (al, ar, ab, at))
+        if not grid_changed and not cam_changed:
+            status_html = f"<b>保持 {new_w} × {new_h} 格</b><br><span style='color:#8e95a3;'>未修改地图尺寸</span>"
+        elif has_crop:
+            status_html = (
+                f"<b>{info.width}×{info.height} → {new_w}×{new_h} 格</b><br>"
+                "<span style='color:#f59f00;'>⚠ 包含裁剪边，超出范围的旧地形将被移除；保留区世界坐标不变</span>"
+            )
+        else:
+            status_html = (
+                f"<b>{info.width}×{info.height} → {new_w}×{new_h} 格</b><br>"
+                "<span style='color:#51cf66;'>✓ 合法扩充，已有地形与单位世界坐标保持不变</span>"
+            )
+        self.lbl_size_preview.setText(status_html)
+        self.lbl_cam_preview.setText(
+            f"调整后可玩区：{pw} × {ph} 格 | "
+            f"镜头范围 X: [{bounds[0]:.0f}, {bounds[2]:.0f}]  Y: [{bounds[1]:.0f}, {bounds[3]:.0f}]"
+            f"（有效边距 L/R/B/T = {eff_comp[0]}/{eff_comp[1]}/{eff_comp[2]}/{eff_comp[3]}）"
+        )
 
     # ── Tab 2: 载入画面 ─────────────────────────────────────────────────────
     def _build_loading_tab(self) -> QWidget:
@@ -481,8 +781,54 @@ class MapPropertiesDialog(QDialog):
         if not self.cfg.project_dir:
             QMessageBox.warning(self, "未选择项目", "请先选择一个地图项目目录。")
             return
+
+        # 若用户修改了地图大小或镜头边距，先校验合法性
+        al, ar, ab, at, comp, grid_changed, cam_changed = self._get_pending_size_changes()
+        if self._size_info is not None and (grid_changed or cam_changed):
+            new_w = self._size_info.width + al + ar
+            new_h = self._size_info.height + ab + at
+            if not (MIN_MAP_SIZE <= new_w <= MAX_MAP_SIZE and new_w % SIZE_STEP == 0) or not (
+                MIN_MAP_SIZE <= new_h <= MAX_MAP_SIZE and new_h % SIZE_STEP == 0
+            ):
+                QMessageBox.warning(
+                    self,
+                    "地图尺寸不合法",
+                    f"目标尺寸 {new_w} × {new_h} 不符合魔兽争霸3规范：\n"
+                    f"宽度与高度均必须在 {MIN_MAP_SIZE}~{MAX_MAP_SIZE} 之间，且为 {SIZE_STEP} 的倍数。",
+                )
+                self.tabs.setCurrentIndex(1)
+                return
+            if any(v < 0 for v in (al, ar, ab, at)):
+                ret = QMessageBox.question(
+                    self,
+                    "确认裁剪地图",
+                    f"当前设置包含负数边（西:{al}, 东:{ar}, 南:{ab}, 北:{at}），\n"
+                    f"将把地图从 {self._size_info.width}×{self._size_info.height} 调整为 {new_w}×{new_h}，\n"
+                    "被裁剪区域外的地形数据将被永久移除。是否继续？",
+                )
+                if ret != QMessageBox.StandardButton.Yes:
+                    return
+
         meta = self._collect_meta()
         save_project_meta(self.cfg.project_path, meta)
         msg = apply_meta_to_lni(meta, self.cfg.map_lni_dir, include_version=False)
         self.on_log("OK", f"已保存 project.toml；{msg}")
+
+        if self._size_info is not None and (grid_changed or cam_changed):
+            try:
+                _new_info, resize_msg = resize_map_lni(
+                    self.cfg.map_lni_dir,
+                    add_left=al,
+                    add_right=ar,
+                    add_bottom=ab,
+                    add_top=at,
+                    camera_complements=comp,
+                    regenerate_minimap=bool(self.chk_regen_minimap.isChecked()),
+                )
+                self.map_resized = True
+                self.on_log("OK", resize_msg)
+            except Exception as exc:
+                QMessageBox.critical(self, "调整地图尺寸失败", f"调整地图大小时出错：\n{exc}")
+                return
+
         self.accept()

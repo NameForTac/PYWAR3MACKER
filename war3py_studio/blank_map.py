@@ -196,9 +196,16 @@ z轴终点 = 5000.0000
 '''
 
 
-def _build_minimal_war3map_j(enable_console: bool = True) -> str:
+def _build_minimal_war3map_j(enable_console: bool = True, width: int = 64, height: int = 64) -> str:
     """自带 MemoryHack 与 Python 引导的空白 war3map.j（新建后不经 YDWE 保存即可直接启动控制台与 Python）。"""
     c_val = "true" if enable_console else "false"
+    half_w = width * 64.0
+    half_h = height * 64.0
+    cam_l = -half_w + 6 * 128.0
+    cam_r = half_w - 6 * 128.0
+    cam_b = -half_h + 4 * 128.0
+    cam_t = half_h - 8 * 128.0
+    cam_bounds_args = f"{cam_l:.1f}, {cam_b:.1f}, {cam_r:.1f}, {cam_t:.1f}, {cam_l:.1f}, {cam_t:.1f}, {cam_r:.1f}, {cam_b:.1f}"
     return f'''globals
     constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1
     constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0
@@ -245,7 +252,7 @@ endfunction
 
 function main takes nothing returns nothing
     call memhack_init()
-    call SetCameraBounds(-3584.0, -3584.0, 3584.0, 3584.0, -3584.0, 3584.0, 3584.0, -3584.0)
+    call SetCameraBounds({cam_bounds_args})
     call SetDayNightModels("Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronTerrain\\\\DNCLordaeronTerrain.mdl", "Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronUnit\\\\DNCLordaeronUnit.mdl")
     call NewSoundEnvironment("Default")
     call SetAmbientDaySound("LordaeronSummerDay")
@@ -329,7 +336,7 @@ def generate_blank_python_map(
     (map_dir / "war3map.w3r").write_bytes(_build_empty_w3r())
     (map_dir / "war3map.w3c").write_bytes(_build_empty_w3c())
     (map_dir / "war3map.w3s").write_bytes(_build_empty_w3s())
-    (map_dir / "war3map.j").write_text(_build_minimal_war3map_j(), encoding="utf-8")
+    (map_dir / "war3map.j").write_text(_build_minimal_war3map_j(width=width, height=height), encoding="utf-8")
 
     # 3. 写入 Python + MemoryHack 启动核心文件（tiara.ai / tiara.blp / _pakcrate.pyd / war3map.py）
     for fname in ("tiara.ai", "_pakcrate.pyd", "war3map.py"):

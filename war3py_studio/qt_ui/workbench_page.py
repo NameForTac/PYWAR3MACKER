@@ -487,6 +487,8 @@ class QtWorkbenchPage(QWidget):
         dlg = MapPropertiesDialog(cfg, on_log=self.log, parent=self)
         if dlg.exec():
             self.refresh_status()
+            if getattr(dlg, "map_resized", False):
+                self.on_project_changed()
 
     def _on_open_ydwe(self) -> None:
         cfg = self.get_cfg()

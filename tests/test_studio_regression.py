@@ -538,5 +538,81 @@ def on_post_stage(stage_dir: Path, ctx: dict) -> None:
             self.assertFalse((stage_legacy / "obfuscate_plugin.py").exists())
 
 
+class TestMapResize(unittest.TestCase):
+    def test_resize_expand_and_crop_preserves_world_coords_and_syncs_files(self) -> None:
+        from war3py_studio.blank_map import generate_blank_python_map
+        from war3py_studio.map_resize import read_map_size_info, resize_map_lni
+        from war3py_studio.terrain_editor.store import load_w3e, save_w3e
+        from war3py_studio.w3i_binary import load_w3i
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            proj.mkdir()
+            lni = proj / "dist" / "maps" / "demo"
+            runtime_assets = root / "empty_runtime"
+            runtime_assets.mkdir()
+
+            generate_blank_python_map(lni, "DemoResize", proj, runtime_assets, width=64, height=64)
+
+            # 在旧图 (32, 32)（世界坐标 0,0）写入特征高度/贴图、WPM 覆盖位与 SHD 阴影
+            w3e_path = lni / "map" / "war3map.w3e"
+            w3e = load_w3e(w3e_path)
+            orig_world = w3e.grid_to_world(32, 32)
+            self.assertEqual(orig_world, (0.0, 0.0))
+            i0 = w3e.idx(32, 32)
+            w3e.ground_heights[i0] = 0x2456
+            w3e.set_tex(32, 32, 2)
+            w3e.set_wpm_override(128, 128, 0x0E)
+            save_w3e(w3e_path, w3e, also_update_wpm=True)
+
+            shd_path = lni / "map" / "war3map.shd"
+            shd = bytearray(shd_path.read_bytes())
+            shd[128 * (64 * 4) + 128] = 0xFF
+            shd_path.write_bytes(bytes(shd))
+
+            # 1. 居中对称扩充 64x64 -> 128x128（四边各 +32）
+            info, msg = resize_map_lni(lni, add_left=32, add_right=32, add_bottom=32, add_top=32, regenerate_minimap=False)
+            self.assertEqual((info.width, info.height), (128, 128))
+            self.assertEqual((info.playable_width, info.playable_height), (116, 116))
+            self.assertIn("64×64 -> 128×128", msg)
+
+            w3e2 = load_w3e(w3e_path)
+            self.assertEqual((w3e2.grid_w, w3e2.grid_h), (129, 129))
+            self.assertEqual(w3e2.grid_to_world(64, 64), (0.0, 0.0))
+            self.assertEqual(w3e2.ground_heights[w3e2.idx(64, 64)], 0x2456)
+            self.assertEqual(w3e2.get_tex(64, 64), 2)
+
+            # WPM 覆盖位同步平移 (+128, +128) -> (256, 256)
+            grid2 = w3e2.build_wpm_grid(apply_override=True)
+            self.assertEqual(grid2[256 * w3e2.wpm_w + 256], 0x0E)
+
+            # SHD 阴影同步平移到 (256, 256)
+            shd2 = shd_path.read_bytes()
+            self.assertEqual(len(shd2), 512 * 512)
+            self.assertEqual(shd2[256 * 512 + 256], 0xFF)
+
+            # W3I 与 war3map.j / w3i.ini 同步
+            w3i2 = load_w3i(lni / "map" / "war3map.w3i")
+            self.assertEqual((w3i2.playable_width, w3i2.playable_height), (116, 116))
+            j_txt = (lni / "map" / "war3map.j").read_text(encoding="utf-8")
+            self.assertIn("call SetCameraBounds(-7424.0, -7680.0, 7424.0, 7168.0", j_txt)
+            ini_txt = (lni / "table" / "w3i.ini").read_text(encoding="utf-8")
+            self.assertIn("地图宽度 = 128", ini_txt)
+            self.assertIn("地图长度 = 128", ini_txt)
+
+            # 2. 非对称裁剪回 96x64（西 -32，北 -64），原世界 (0,0) 移动到 (32, 64) 仍保持世界坐标 (0,0)
+            info3, _ = resize_map_lni(lni, add_left=-32, add_right=0, add_bottom=0, add_top=-64, regenerate_minimap=False)
+            self.assertEqual((info3.width, info3.height), (96, 64))
+            w3e3 = load_w3e(w3e_path)
+            self.assertEqual(w3e3.grid_to_world(32, 64), (0.0, 0.0))
+            self.assertEqual(w3e3.ground_heights[w3e3.idx(32, 64)], 0x2456)
+            self.assertEqual(read_map_size_info(lni).width, 96)  # type: ignore[union-attr]
+
+            # 3. 非法尺寸校验（非 32 倍数）
+            with self.assertRaises(ValueError):
+                resize_map_lni(lni, add_right=10, regenerate_minimap=False)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

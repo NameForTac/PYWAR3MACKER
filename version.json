@@ -1,6 +1,6 @@
 {
     "app":  "PY作图小助手",
-    "version":  "1.5.005",
-    "exe_sha256":  "48815eb2af870dec19e5bb7c23b3387adf64ff2f874c068fef0df5bc121138e5",
-    "changelog":  "PY作图小助手 v1.5.005：新增发布期项目私有混淆插件机制（obfuscate_plugin.py / project.toml [release.obfuscation]），支持每图独立随机种子与 5 个可选钩子（transform_python/transform_json/transform_jass/on_post_stage/on_pre_pack_map），插件仅在发布临时目录执行、绝不打进地图，且内置 Python 语法校验失败自动回退。"
+    "version":  "1.5.006",
+    "exe_sha256":  "52023fa22cc2d51dd96633fd49a60442e5a7d81cbb648f714f413219f8f65fb6",
+    "changelog":  "PY作图小助手 v1.5.006：在「地图属性设置」新增「地图大小与镜头」标签页，支持在界面中直接对已有地图进行四边扩充/裁剪与镜头边距调整，同步无损更新 war3map.w3e/wpm/shd/w3i/w3i.ini/war3map.j 与小地图，保持原有单位与地形世界坐标不变，保存后自动刷新地形编辑器。"
 }
