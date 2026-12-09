@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import DEFAULT_SHORTCUTS, StudioConfig, load_config
 from ..object_editor.store import load_base_templates
+from .code_structure_page import QtCodeStructurePage
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
 from .terrain_page import QtTerrainEditorPage
@@ -97,6 +98,7 @@ class War3PyMainWindow(QMainWindow):
             ("workbench", "🏠  项目工作台"),
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
+            ("code_structure", "🗂  代码结构"),
         ]
         for key, text in nav_items:
             b = QPushButton(text)
@@ -146,6 +148,13 @@ class War3PyMainWindow(QMainWindow):
                 on_request_lni=lambda: self.workbench.convert_map("lni"),
             )
             page.reload(force=True)
+        elif key == "code_structure":
+            page = QtCodeStructurePage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+                on_jump_to_object=self._on_jump_to_object,
+            )
+            page.reload(force=True)
         else:
             return self.workbench
         self._pages[key] = page
@@ -165,10 +174,20 @@ class War3PyMainWindow(QMainWindow):
             self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
         if "terrain" in self._pages:
             self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+        if "code_structure" in self._pages:
+            self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
 
     def _on_objects_saved(self) -> None:
         if "terrain" in self._pages:
             self._pages["terrain"].refresh_unit_catalog()  # type: ignore[attr-defined]
+        if "code_structure" in self._pages:
+            self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
+
+    def _on_jump_to_object(self, cat_key: str, obj_id: str) -> None:
+        self.switch_page("objects")
+        obj_page = self._pages.get("objects")
+        if obj_page is not None and hasattr(obj_page, "jump_to_object"):
+            obj_page.jump_to_object(cat_key, obj_id)  # type: ignore[attr-defined]
 
     def _apply_theme_and_backdrop(self) -> None:
         theme_key = self.cfg.theme_palette or "dark"

@@ -50,6 +50,59 @@ def rect_select_vertices(
     return out
 
 
+def _point_on_segment(px: float, py: float, x1: float, y1: float, x2: float, y2: float, eps: float = 0.25) -> bool:
+    dx = x2 - x1
+    dy = y2 - y1
+    seg_len2 = dx * dx + dy * dy
+    if seg_len2 <= 1e-9:
+        return (px - x1) ** 2 + (py - y1) ** 2 <= eps * eps
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len2))
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    return (px - proj_x) ** 2 + (py - proj_y) ** 2 <= eps * eps
+
+
+def polygon_select_vertices(
+    w3e: W3eMap,
+    polygon_grid_pts: Sequence[Tuple[float, float]],
+) -> Set[Tuple[int, int]]:
+    """钢笔 / 自由套索闭合选区：选中闭合多边形内部（含边界）的所有 W3E 顶点。"""
+    pts = [(float(p[0]), float(p[1])) for p in polygon_grid_pts]
+    n = len(pts)
+    if n == 0:
+        return set()
+    if n == 1:
+        gx, gy = int(round(pts[0][0])), int(round(pts[0][1]))
+        return {(gx, gy)} if w3e.in_bounds(gx, gy) else set()
+    if n == 2:
+        return rect_select_vertices(w3e, pts[0][0], pts[0][1], pts[1][0], pts[1][1])
+
+    min_x = max(0, min(w3e.grid_w - 1, int(min(p[0] for p in pts)) - 1))
+    max_x = max(0, min(w3e.grid_w - 1, int(max(p[0] for p in pts)) + 1))
+    min_y = max(0, min(w3e.grid_h - 1, int(min(p[1] for p in pts)) - 1))
+    max_y = max(0, min(w3e.grid_h - 1, int(max(p[1] for p in pts)) + 1))
+
+    edges = [(pts[i][0], pts[i][1], pts[(i + 1) % n][0], pts[(i + 1) % n][1]) for i in range(n)]
+    out: Set[Tuple[int, int]] = set()
+    for gy in range(min_y, max_y + 1):
+        py = float(gy)
+        for gx in range(min_x, max_x + 1):
+            px = float(gx)
+            inside = False
+            on_edge = False
+            for x1, y1, x2, y2 in edges:
+                if _point_on_segment(px, py, x1, y1, x2, y2):
+                    on_edge = True
+                    break
+                if (y1 > py) != (y2 > py):
+                    x_inter = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+                    if px < x_inter:
+                        inside = not inside
+            if on_edge or inside:
+                out.add((gx, gy))
+    return out
+
+
 def magic_wand_select_vertices(
     w3e: W3eMap,
     start_gx: float,

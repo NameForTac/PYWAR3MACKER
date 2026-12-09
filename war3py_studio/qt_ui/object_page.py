@@ -1562,10 +1562,20 @@ class QtObjectEditorPage(QWidget):
         dlg = _GlobalSearchDialog(self, items)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.picked:
             ck, oid = dlg.picked
-            if ck != self._cat_key:
-                self._switch_cat(ck)
-            self._selected_id = oid
-            self._refresh_list()
+            self.jump_to_object(ck, oid)
+
+    def jump_to_object(self, cat_key: str, obj_id: str) -> bool:
+        """切换到指定物编分类并精准选中目标 4 字符物编 ID。"""
+        valid_cats = {c[0] for c in OBJECT_CATEGORIES}
+        if cat_key not in valid_cats:
+            return False
+        if cat_key != self._cat_key:
+            self._switch_cat(cat_key)
+        else:
+            self._ensure_cat_loaded(cat_key)
+        self._selected_id = obj_id
+        self._refresh_list()
+        return True
 
     def _push_undo(self) -> None:
         self._undo_stack.append((self._cat_key, copy.deepcopy(self._entries.get(self._cat_key, []))))

@@ -59,6 +59,7 @@ from ..terrain_editor.terrain_clipboard import (
     copy_terrain_patch,
     magic_wand_select_vertices,
     paste_terrain_patch,
+    polygon_select_vertices,
     rect_select_vertices,
     transform_terrain_patch,
 )
@@ -211,12 +212,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._pathing_brush_flag: int = 0x0A  # 0x0A=禁走+禁建, 0x0E=全阻挡, 0x08=禁建, 0x04=禁飞, 0x02=禁走, 0x00=强通, -1=还原默认
 
         # 地形魔棒 / 框选复制粘贴状态
-        self._tcopy_select_mode: str = "rect"  # "rect" | "wand"
+        self._tcopy_select_mode: str = "rect"  # "rect" | "wand" | "lasso"
         self._tcopy_wand_mode: str = "tex_and_layer"  # "tex_and_layer" | "tex" | "layer" | "height"
         self._tcopy_height_tol: int = 128
         self._tcopy_selected_verts: set[Tuple[int, int]] = set()
         self._tcopy_drag_start: Optional[Tuple[float, float]] = None
         self._tcopy_drag_cur: Optional[Tuple[float, float]] = None
+        self._tcopy_lasso_pts: List[Tuple[float, float]] = []
+        self._tcopy_lasso_dragged: bool = False
+        self._tcopy_lasso_press_mods = Qt.KeyboardModifier.NoModifier
         self._tcopy_raw_patch: Optional[TerrainPatch] = None
         self._tcopy_patch: Optional[TerrainPatch] = None
         self._tcopy_paste_mode: bool = False
@@ -268,6 +272,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             QShortcut(QKeySequence(str(num_i)), self).activated.connect(lambda k=tkey: self._set_tool(k))
         QShortcut(QKeySequence("0"), self).activated.connect(lambda: self._set_tool("terrain_copy"))
         QShortcut(QKeySequence("R"), self).activated.connect(self._on_shortcut_rotate_terrain_patch)
+        QShortcut(QKeySequence("Return"), self).activated.connect(self._on_shortcut_finish_lasso)
+        QShortcut(QKeySequence("Enter"), self).activated.connect(self._on_shortcut_finish_lasso)
+        QShortcut(QKeySequence("Backspace"), self).activated.connect(self._on_shortcut_undo_lasso_point)
         QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_shortcut_escape)
 
     def _build_ui(self) -> None:
@@ -819,10 +826,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._terrain_line_cur = None
         self._tcopy_drag_start = None
         self._tcopy_drag_cur = None
+        self._tcopy_lasso_pts.clear()
+        self._tcopy_lasso_dragged = False
         if tool != "terrain_copy":
             self._tcopy_paste_mode = False
             self.gl_view.set_terrain_paste_preview(active=False)
             self.gl_view.set_terrain_selection(verts=set(), drag_rect=None)
+            self.gl_view.set_terrain_lasso(pts=[], active=False)
         else:
             self._sync_terrain_copy_overlay()
         self.gl_view.set_placement_overlay()
@@ -1302,7 +1312,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             lay.addWidget(lbl)
 
             hint_tc = QLabel(
-                "先框选或魔棒点选地形（Shift 加选 / Ctrl 减选），点「复制选区 (Ctrl+C)」后，直接在地图目标位置左键点击粘贴！"
+                "支持矩形框选、魔棒泛洪、钢笔套索（选起点自由画线松手自动闭合，或逐点画折线点回起点/按 Enter 闭合）；Shift 加选 / Ctrl 减选。"
             )
             hint_tc.setObjectName("Muted")
             hint_tc.setWordWrap(True)
@@ -1310,13 +1320,29 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
             # 1. 选区方式
             mode_row = QHBoxLayout()
-            mode_row.setSpacing(6)
-            for mk, mlbl in (("rect", "⬜ 矩形框选"), ("wand", "🪄 魔棒选取")):
+            mode_row.setSpacing(4)
+            for mk, mlbl in (("rect", "⬜ 框选"), ("wand", "🪄 魔棒"), ("lasso", "✒ 钢笔套索")):
                 rb = QRadioButton(mlbl)
                 rb.setChecked(self._tcopy_select_mode == mk and not self._tcopy_paste_mode)
                 rb.clicked.connect(lambda _=False, v=mk: self._set_tcopy_select_mode(v))
                 mode_row.addWidget(rb)
             lay.addLayout(mode_row)
+
+            # 钢笔路径控制条（仅在钢笔模式或存在未闭合锚点时显示）
+            if self._tcopy_select_mode == "lasso" or self._tcopy_lasso_pts:
+                lasso_row = QHBoxLayout()
+                lasso_row.setSpacing(4)
+                b_close = QPushButton(f"✅ 闭合选区 ({len(self._tcopy_lasso_pts)}点)")
+                b_close.setToolTip("闭合当前钢笔路径并选中内部地形 (Enter)")
+                b_close.setEnabled(len(self._tcopy_lasso_pts) >= 3)
+                b_close.clicked.connect(self._finish_terrain_lasso)
+                b_back = QPushButton("↩ 退一点")
+                b_back.setToolTip("撤销上一个钢笔锚点 (Backspace)")
+                b_back.setEnabled(len(self._tcopy_lasso_pts) > 0)
+                b_back.clicked.connect(self._on_shortcut_undo_lasso_point)
+                lasso_row.addWidget(b_close, 1)
+                lasso_row.addWidget(b_back)
+                lay.addLayout(lasso_row)
 
             # 2. 魔棒匹配规则 + 高度容差
             wand_row = QHBoxLayout()
@@ -2526,6 +2552,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _set_tcopy_select_mode(self, mode: str) -> None:
         self._tcopy_select_mode = mode
         self._tcopy_paste_mode = False
+        if mode != "lasso":
+            self._tcopy_lasso_pts.clear()
+            self._tcopy_lasso_dragged = False
         self._sync_terrain_copy_overlay()
         self._rebuild_tool_options()
 
@@ -2536,6 +2565,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             else None
         )
         self.gl_view.set_terrain_selection(verts=self._tcopy_selected_verts, drag_rect=drag_rect)
+        self.gl_view.set_terrain_lasso(
+            pts=self._tcopy_lasso_pts,
+            active=(self._tool == "terrain_copy" and self._tcopy_select_mode == "lasso" and not self._tcopy_paste_mode),
+        )
         if self._tcopy_paste_mode and self._tcopy_patch is not None:
             self.gl_view.set_terrain_paste_preview(
                 offsets=list(self._tcopy_patch.vertices.keys()),
@@ -2544,6 +2577,33 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             )
         else:
             self.gl_view.set_terrain_paste_preview(active=False)
+
+    def _finish_terrain_lasso(self, mods=None) -> None:
+        if self._w3e is None or len(self._tcopy_lasso_pts) < 3:
+            return
+        picked = polygon_select_vertices(self._w3e, self._tcopy_lasso_pts)
+        eff_mods = mods if mods is not None else self._tcopy_lasso_press_mods
+        if bool(eff_mods & Qt.KeyboardModifier.ShiftModifier):
+            self._tcopy_selected_verts |= picked
+        elif bool(eff_mods & Qt.KeyboardModifier.ControlModifier):
+            self._tcopy_selected_verts -= picked
+        else:
+            self._tcopy_selected_verts = picked
+        self._tcopy_lasso_pts.clear()
+        self._tcopy_lasso_dragged = False
+        self._sync_terrain_copy_overlay()
+        self._rebuild_tool_options()
+        self.on_log("INFO", f"钢笔套索已闭合，选中 {len(self._tcopy_selected_verts)} 个地形格点（按 Ctrl+C 复制）。")
+
+    def _on_shortcut_finish_lasso(self) -> None:
+        if self._tool == "terrain_copy" and len(self._tcopy_lasso_pts) >= 3:
+            self._finish_terrain_lasso(QApplication.keyboardModifiers())
+
+    def _on_shortcut_undo_lasso_point(self) -> None:
+        if self._tool == "terrain_copy" and self._tcopy_lasso_pts:
+            self._tcopy_lasso_pts.pop()
+            self._sync_terrain_copy_overlay()
+            self._rebuild_tool_options()
 
     def _rebuild_transformed_patch(self) -> None:
         if self._tcopy_raw_patch is None:
@@ -2605,6 +2665,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._tcopy_selected_verts.clear()
         self._tcopy_drag_start = None
         self._tcopy_drag_cur = None
+        self._tcopy_lasso_pts.clear()
+        self._tcopy_lasso_dragged = False
         self._tcopy_paste_mode = False
         self._sync_terrain_copy_overlay()
         if self._tool == "terrain_copy":
@@ -2642,7 +2704,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _on_shortcut_escape(self) -> None:
         if self._tool == "terrain_copy":
-            if self._tcopy_paste_mode:
+            if self._tcopy_lasso_pts:
+                self._tcopy_lasso_pts.clear()
+                self._tcopy_lasso_dragged = False
+                self._sync_terrain_copy_overlay()
+                self._rebuild_tool_options()
+            elif self._tcopy_paste_mode:
                 self._tcopy_paste_mode = False
                 self._sync_terrain_copy_overlay()
                 self._rebuild_tool_options()
@@ -2706,6 +2773,20 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._sync_terrain_copy_overlay()
                 self._rebuild_tool_options()
                 self.on_log("INFO", f"魔棒已选中 {len(self._tcopy_selected_verts)} 个地形格点（按 Ctrl+C 复制）。")
+                return
+            if self._tcopy_select_mode == "lasso":
+                gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
+                gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
+                # 若已有 >= 3 个锚点且点回起点附近，直接闭合
+                if len(self._tcopy_lasso_pts) >= 3 and math.hypot(gxc - self._tcopy_lasso_pts[0][0], gyc - self._tcopy_lasso_pts[0][1]) <= 1.25:
+                    self._finish_terrain_lasso(mods)
+                    return
+                if not self._tcopy_lasso_pts:
+                    self._tcopy_lasso_press_mods = mods
+                self._tcopy_lasso_pts.append((gxc, gyc))
+                self._tcopy_lasso_dragged = False
+                self._sync_terrain_copy_overlay()
+                self._rebuild_tool_options()
                 return
             # 矩形框选起点
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
@@ -2804,7 +2885,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             lay.addWidget(lbl)
 
             hint_tc = QLabel(
-                "先框选或魔棒点选地形（Shift 加选 / Ctrl 减选），点「复制选区 (Ctrl+C)」后，直接在地图目标位置左键点击粘贴！"
+                "支持矩形框选、魔棒泛洪、钢笔套索（选起点自由画线松手自动闭合，或逐点画折线点回起点/按 Enter 闭合）；Shift 加选 / Ctrl 减选。"
             )
             hint_tc.setObjectName("Muted")
             hint_tc.setWordWrap(True)
@@ -2812,13 +2893,29 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
             # 1. 选区方式
             mode_row = QHBoxLayout()
-            mode_row.setSpacing(6)
-            for mk, mlbl in (("rect", "⬜ 矩形框选"), ("wand", "🪄 魔棒选取")):
+            mode_row.setSpacing(4)
+            for mk, mlbl in (("rect", "⬜ 框选"), ("wand", "🪄 魔棒"), ("lasso", "✒ 钢笔套索")):
                 rb = QRadioButton(mlbl)
                 rb.setChecked(self._tcopy_select_mode == mk and not self._tcopy_paste_mode)
                 rb.clicked.connect(lambda _=False, v=mk: self._set_tcopy_select_mode(v))
                 mode_row.addWidget(rb)
             lay.addLayout(mode_row)
+
+            # 钢笔路径控制条（仅在钢笔模式或存在未闭合锚点时显示）
+            if self._tcopy_select_mode == "lasso" or self._tcopy_lasso_pts:
+                lasso_row = QHBoxLayout()
+                lasso_row.setSpacing(4)
+                b_close = QPushButton(f"✅ 闭合选区 ({len(self._tcopy_lasso_pts)}点)")
+                b_close.setToolTip("闭合当前钢笔路径并选中内部地形 (Enter)")
+                b_close.setEnabled(len(self._tcopy_lasso_pts) >= 3)
+                b_close.clicked.connect(self._finish_terrain_lasso)
+                b_back = QPushButton("↩ 退一点")
+                b_back.setToolTip("撤销上一个钢笔锚点 (Backspace)")
+                b_back.setEnabled(len(self._tcopy_lasso_pts) > 0)
+                b_back.clicked.connect(self._on_shortcut_undo_lasso_point)
+                lasso_row.addWidget(b_close, 1)
+                lasso_row.addWidget(b_back)
+                lay.addLayout(lasso_row)
 
             # 2. 魔棒匹配规则 + 高度容差
             wand_row = QHBoxLayout()
@@ -3042,6 +3139,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._tcopy_drag_cur = (gxc, gyc)
             self._sync_terrain_copy_overlay()
             return
+        if self._tool == "terrain_copy" and self._tcopy_select_mode == "lasso" and self._tcopy_lasso_pts and not self._tcopy_paste_mode:
+            gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
+            gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
+            lx, ly = self._tcopy_lasso_pts[-1]
+            if math.hypot(gxc - lx, gyc - ly) >= 0.35:
+                self._tcopy_lasso_dragged = True
+                self._tcopy_lasso_pts.append((gxc, gyc))
+                self._sync_terrain_copy_overlay()
+            return
         if self._terrain_line_start is not None:
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
             gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
@@ -3129,6 +3235,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._sync_terrain_copy_overlay()
             self._rebuild_tool_options()
             self.on_log("INFO", f"已框选 {len(self._tcopy_selected_verts)} 个地形格点（按 Ctrl+C 复制）。")
+        if self._tool == "terrain_copy" and self._tcopy_select_mode == "lasso" and self._tcopy_lasso_dragged:
+            # 自由手绘套索松手自动首尾闭合
+            self._tcopy_lasso_dragged = False
+            if len(self._tcopy_lasso_pts) >= 3:
+                self._finish_terrain_lasso(QApplication.keyboardModifiers() or self._tcopy_lasso_press_mods)
         if self._terrain_line_start is not None and self._terrain_line_cur is not None and self._w3e is not None:
             g0, g1 = self._terrain_line_start, self._terrain_line_cur
             self._terrain_line_start = self._terrain_line_cur = None

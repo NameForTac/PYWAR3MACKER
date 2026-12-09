@@ -265,6 +265,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         # 地形魔棒/框选选区与粘贴预览状态
         self._terrain_sel_verts: Set[Tuple[int, int]] = set()
         self._terrain_sel_drag: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
+        self._terrain_lasso_pts: List[Tuple[float, float]] = []
+        self._terrain_lasso_active: bool = False
         self._terrain_paste_offsets: List[Tuple[int, int]] = []
         self._terrain_paste_size: Tuple[int, int] = (0, 0)
         self._terrain_paste_active: bool = False
@@ -299,6 +301,15 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if verts is not None:
             self._terrain_sel_verts = set(verts)
         self._terrain_sel_drag = drag_rect
+        self.update()
+
+    def set_terrain_lasso(
+        self,
+        pts: Optional[List[Tuple[float, float]]] = None,
+        active: bool = False,
+    ) -> None:
+        self._terrain_lasso_pts = list(pts) if pts else []
+        self._terrain_lasso_active = bool(active)
         self.update()
 
     def set_terrain_paste_preview(
@@ -2645,7 +2656,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _draw_terrain_selection_gl(self) -> None:
         if self._w3e is None:
             return
-        if not self._terrain_sel_verts and self._terrain_sel_drag is None and not self._terrain_paste_active:
+        if (
+            not self._terrain_sel_verts
+            and self._terrain_sel_drag is None
+            and not self._terrain_lasso_pts
+            and not self._terrain_paste_active
+        ):
             return
 
         w3e = self._w3e
@@ -2726,6 +2742,47 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             for wx, wy in ((w0x, w0y), (w1x, w0y), (w1x, w1y), (w0x, w1y)):
                 gx_c, gy_c = w3e.world_to_grid(wx, wy)
                 GL.glVertex3f(wx, wy, self.sample_ground_z(gx_c, gy_c) + 15.0)
+            GL.glEnd()
+
+        # 2b. 钢笔 / 自由套索实时绘制路径 + 起点闭合圆环
+        if self._terrain_lasso_pts:
+            pts_l = self._terrain_lasso_pts
+            GL.glLineWidth(2.8)
+            GL.glColor4f(0.98, 0.80, 0.18, 0.98)
+            GL.glBegin(GL.GL_LINE_STRIP)
+            for lgx, lgy in pts_l:
+                wx, wy = w3e.grid_to_world(lgx, lgy)
+                GL.glVertex3f(wx, wy, self.sample_ground_z(lgx, lgy) + 16.0)
+            GL.glEnd()
+
+            # 从末点到当前鼠标的橡皮筋预览线，以及靠近起点时的闭合高亮
+            close_snap = False
+            if self._terrain_lasso_active and self._hover_grid is not None:
+                hgx, hgy = self._hover_grid
+                if 0.0 <= hgx <= w3e.grid_w - 1 and 0.0 <= hgy <= w3e.grid_h - 1:
+                    if len(pts_l) >= 3 and math.hypot(hgx - pts_l[0][0], hgy - pts_l[0][1]) <= 1.25:
+                        close_snap = True
+                    lx, ly = pts_l[-1]
+                    w0x, w0y = w3e.grid_to_world(lx, ly)
+                    w1x, w1y = w3e.grid_to_world(pts_l[0][0], pts_l[0][1]) if close_snap else w3e.grid_to_world(hgx, hgy)
+                    GL.glLineWidth(2.0)
+                    GL.glColor4f(0.35, 1.0, 0.65, 0.92) if close_snap else GL.glColor4f(0.98, 0.92, 0.55, 0.72)
+                    GL.glBegin(GL.GL_LINES)
+                    GL.glVertex3f(w0x, w0y, self.sample_ground_z(lx, ly) + 16.0)
+                    GL.glVertex3f(w1x, w1y, self.sample_ground_z(pts_l[0][0] if close_snap else hgx, pts_l[0][1] if close_snap else hgy) + 16.0)
+                    GL.glEnd()
+
+            # 起点（“头”）醒目圆环标记：靠近可闭合时变亮绿放大
+            s_gx, s_gy = pts_l[0]
+            swx, swy = w3e.grid_to_world(s_gx, s_gy)
+            swz = self.sample_ground_z(s_gx, s_gy) + 18.0
+            r_head = 76.0 if close_snap else 46.0
+            GL.glLineWidth(3.0 if close_snap else 2.2)
+            GL.glColor4f(0.20, 1.0, 0.55, 1.0) if close_snap else GL.glColor4f(1.0, 0.45, 0.25, 1.0)
+            GL.glBegin(GL.GL_LINE_LOOP)
+            for seg_i in range(20):
+                ang = 2.0 * math.pi * seg_i / 20.0
+                GL.glVertex3f(swx + math.cos(ang) * r_head, swy + math.sin(ang) * r_head, swz)
             GL.glEnd()
 
         # 3. 粘贴模式实时悬停预览（翠绿色贴地虚影 + 中心准星）

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Callable, List, Tuple
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -76,6 +78,194 @@ def _rgba_spin_row(rgba: Tuple[int, int, int, int]) -> Tuple[QWidget, Tuple[QSpi
         spins.append(sp)
     lay.addStretch(1)
     return w, (spins[0], spins[1], spins[2], spins[3])
+
+
+def _load_terrain_preview_pixmap(lni_dir: Path) -> Optional[QPixmap]:
+    """从当前 Lni 的 war3map.w3e + war3map.shd 实时渲染真实地形俯视图 QPixmap。"""
+    w3e_path = lni_dir / "map" / "war3map.w3e"
+    if not w3e_path.is_file():
+        return None
+    try:
+        from ..minimap_gen import _render_rgb_grid
+
+        shd_path = lni_dir / "map" / "war3map.shd"
+        gw, gh, rgb = _render_rgb_grid(w3e_path, shd_path if shd_path.is_file() else None)
+        img = QImage(bytes(rgb), gw, gh, gw * 3, QImage.Format.Format_RGB888).copy()
+        return QPixmap.fromImage(img)
+    except Exception:
+        return None
+
+
+class MapResizePreviewWidget(QWidget):
+    """实时地图扩充 / 裁剪与镜头范围渲染预览画布。"""
+
+    def __init__(self, terrain_pm: Optional[QPixmap], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._terrain_pm = terrain_pm
+        self._old_w = 64
+        self._old_h = 64
+        self._add_l = 0
+        self._add_r = 0
+        self._add_b = 0
+        self._add_t = 0
+        self._cam_comp = (6, 6, 4, 8)
+        self._valid = True
+        self.setMinimumSize(280, 220)
+
+    def set_preview_state(
+        self,
+        old_w: int,
+        old_h: int,
+        add_l: int,
+        add_r: int,
+        add_b: int,
+        add_t: int,
+        cam_comp: Tuple[int, int, int, int],
+        is_valid: bool,
+    ) -> None:
+        self._old_w = max(1, int(old_w))
+        self._old_h = max(1, int(old_h))
+        self._add_l = int(add_l)
+        self._add_r = int(add_r)
+        self._add_b = int(add_b)
+        self._add_t = int(add_t)
+        self._cam_comp = cam_comp
+        self._valid = bool(is_valid)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        p.setBrush(QColor("#0F172A"))
+        p.setPen(QPen(QColor("#334155"), 1.0))
+        p.drawRoundedRect(rect, 8, 8)
+
+        # 顶部图例条
+        legend_h = 24
+        ly = rect.top() + 5
+        lx = rect.left() + 10
+        f = p.font()
+        f.setPointSize(8)
+        p.setFont(f)
+        for col, txt in (
+            ("#4ADE80", "新增扩充"),
+            ("#F87171", "裁剪移除"),
+            ("#38BDF8", "新地图边界"),
+            ("#FACC15", "镜头范围"),
+        ):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(col))
+            p.drawRoundedRect(lx, ly + 3, 9, 9, 2, 2)
+            p.setPen(QColor("#CBD5E1"))
+            p.drawText(lx + 13, ly, 66, 15, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
+            lx += 76
+
+        # 计算联合包围盒（以原图左下角为 (0, 0)，魔兽 Y 轴向上）
+        new_x0 = -self._add_l
+        new_x1 = self._old_w + self._add_r
+        new_y0 = -self._add_b
+        new_y1 = self._old_h + self._add_t
+
+        u_x0 = min(0, new_x0)
+        u_x1 = max(self._old_w, new_x1)
+        u_y0 = min(0, new_y0)
+        u_y1 = max(self._old_h, new_y1)
+        u_w = max(1.0, float(u_x1 - u_x0))
+        u_h = max(1.0, float(u_y1 - u_y0))
+
+        pad = 16
+        area_x = rect.left() + pad
+        area_y = rect.top() + legend_h + 6
+        area_w = max(20.0, float(rect.width() - pad * 2))
+        area_h = max(20.0, float(rect.height() - legend_h - pad - 8))
+
+        scale = min(area_w / u_w, area_h / u_h)
+        draw_w = u_w * scale
+        draw_h = u_h * scale
+        ox = area_x + (area_w - draw_w) * 0.5
+        oy = area_y + (area_h - draw_h) * 0.5
+
+        def _to_screen(mx: float, my: float) -> Tuple[float, float]:
+            sx = ox + (mx - u_x0) * scale
+            sy = oy + (u_y1 - my) * scale
+            return sx, sy
+
+        def _rect_m(x0: float, y0: float, x1: float, y1: float) -> QRectF:
+            sx0, sy_top = _to_screen(min(x0, x1), max(y0, y1))
+            sx1, sy_bot = _to_screen(max(x0, x1), min(y0, y1))
+            return QRectF(sx0, sy_top, max(0.0, sx1 - sx0), max(0.0, sy_bot - sy_top))
+
+        old_rect = _rect_m(0, 0, self._old_w, self._old_h)
+        new_valid_rect = new_x1 > new_x0 and new_y1 > new_y0
+        new_rect = _rect_m(new_x0, new_y0, new_x1, new_y1) if new_valid_rect else QRectF()
+
+        # 1. 新增扩充底色（翠绿半透明 + 网格）
+        if new_valid_rect:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(34, 197, 94, 62))
+            p.drawRect(new_rect)
+            p.setBrush(QBrush(QColor(74, 222, 128, 70), Qt.BrushStyle.CrossPattern))
+            p.drawRect(new_rect)
+
+        # 2. 绘制现有地图真实地形渲染图
+        if self._terrain_pm is not None and not self._terrain_pm.isNull():
+            p.drawPixmap(old_rect, self._terrain_pm, QRectF(self._terrain_pm.rect()))
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#3F6212"))
+            p.drawRect(old_rect)
+
+        # 3. 标注被裁剪移除的区域（红色斜线遮罩）
+        if new_valid_rect:
+            crop_brush = QBrush(QColor(239, 68, 68, 130), Qt.BrushStyle.BDiagPattern)
+            crop_fill = QColor(239, 68, 68, 75)
+            p.setPen(Qt.PenStyle.NoPen)
+            if self._add_l < 0:
+                cr = _rect_m(0, 0, min(self._old_w, new_x0), self._old_h)
+                p.fillRect(cr, crop_fill)
+                p.fillRect(cr, crop_brush)
+            if self._add_r < 0:
+                cr = _rect_m(max(0, new_x1), 0, self._old_w, self._old_h)
+                p.fillRect(cr, crop_fill)
+                p.fillRect(cr, crop_brush)
+            if self._add_b < 0:
+                cr = _rect_m(0, 0, self._old_w, min(self._old_h, new_y0))
+                p.fillRect(cr, crop_fill)
+                p.fillRect(cr, crop_brush)
+            if self._add_t < 0:
+                cr = _rect_m(0, max(0, new_y1), self._old_w, self._old_h)
+                p.fillRect(cr, crop_fill)
+                p.fillRect(cr, crop_brush)
+
+        # 4. 原图柔和边框
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(226, 232, 240, 140), 1.0, Qt.PenStyle.DotLine))
+        p.drawRect(old_rect)
+
+        # 5. 新地图边界 + 镜头范围虚线框
+        if new_valid_rect:
+            border_pen = (
+                QPen(QColor("#38BDF8"), 2.0, Qt.PenStyle.SolidLine)
+                if self._valid
+                else QPen(QColor("#F87171"), 2.0, Qt.PenStyle.DashLine)
+            )
+            p.setPen(border_pen)
+            p.drawRect(new_rect)
+
+            cl, cr_m, cb, ct = self._cam_comp
+            cam_x0 = new_x0 + cl
+            cam_x1 = new_x1 - cr_m
+            cam_y0 = new_y0 + cb
+            cam_y1 = new_y1 - ct
+            if cam_x1 > cam_x0 and cam_y1 > cam_y0:
+                cam_rect = _rect_m(cam_x0, cam_y0, cam_x1, cam_y1)
+                p.setPen(QPen(QColor("#FACC15"), 1.5, Qt.PenStyle.DashLine))
+                p.drawRect(cam_rect)
+
+        p.end()
 
 
 class MapPropertiesDialog(QDialog):
@@ -229,8 +419,8 @@ class MapPropertiesDialog(QDialog):
         qg.addWidget(btn_reset_size, 1, 3)
         lay.addWidget(gb_quick)
 
-        # 3. 四边独立增减（正数扩充，负数裁剪）
-        gb_edges = QGroupBox("四边独立微调（正数 = 扩充格数，负数 = 裁剪格数；总宽高须为 32 的倍数）")
+        # 3. 四边独立增减（正数扩充，负数裁剪） + 实时地形渲染预览图
+        gb_edges = QGroupBox("四边独立微调与实时地形预览（直接输入数字：正数扩充，负数裁剪；总宽高须为 32 的倍数）")
         eg = QGridLayout(gb_edges)
         eg.setHorizontalSpacing(10)
         eg.setVerticalSpacing(8)
@@ -239,6 +429,9 @@ class MapPropertiesDialog(QDialog):
             sp = QSpinBox()
             sp.setRange(-448, 448)
             sp.setSingleStep(16)
+            sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sp.setFixedWidth(74)
             sp.setSuffix(" 格")
             sp.setValue(0)
             return sp
@@ -248,19 +441,46 @@ class MapPropertiesDialog(QDialog):
         self.sp_add_left = _make_edge_spin()
         self.sp_add_right = _make_edge_spin()
 
+        self.size_preview_canvas = MapResizePreviewWidget(_load_terrain_preview_pixmap(self.cfg.map_lni_dir))
         self.lbl_size_preview = QLabel()
         self.lbl_size_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_size_preview.setWordWrap(True)
 
-        eg.addWidget(QLabel("北边 (上):"), 0, 1, Qt.AlignmentFlag.AlignRight)
-        eg.addWidget(self.sp_add_top, 0, 2)
-        eg.addWidget(QLabel("西边 (左):"), 1, 0, Qt.AlignmentFlag.AlignRight)
-        eg.addWidget(self.sp_add_left, 1, 1)
-        eg.addWidget(self.lbl_size_preview, 1, 2)
-        eg.addWidget(QLabel("东边 (右):"), 1, 3, Qt.AlignmentFlag.AlignRight)
-        eg.addWidget(self.sp_add_right, 1, 4)
-        eg.addWidget(QLabel("南边 (下):"), 2, 1, Qt.AlignmentFlag.AlignRight)
-        eg.addWidget(self.sp_add_bottom, 2, 2)
+        top_box = QHBoxLayout()
+        top_box.addStretch(1)
+        top_box.addWidget(QLabel("北边 (上):"))
+        top_box.addWidget(self.sp_add_top)
+        top_box.addStretch(1)
+
+        bot_box = QHBoxLayout()
+        bot_box.addStretch(1)
+        bot_box.addWidget(QLabel("南边 (下):"))
+        bot_box.addWidget(self.sp_add_bottom)
+        bot_box.addStretch(1)
+
+        left_box = QVBoxLayout()
+        left_box.addStretch(1)
+        left_lbl = QLabel("西边 (左)")
+        left_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left_box.addWidget(left_lbl)
+        left_box.addWidget(self.sp_add_left, 0, Qt.AlignmentFlag.AlignCenter)
+        left_box.addStretch(1)
+
+        right_box = QVBoxLayout()
+        right_box.addStretch(1)
+        right_lbl = QLabel("东边 (右)")
+        right_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right_box.addWidget(right_lbl)
+        right_box.addWidget(self.sp_add_right, 0, Qt.AlignmentFlag.AlignCenter)
+        right_box.addStretch(1)
+
+        eg.addLayout(top_box, 0, 1)
+        eg.addLayout(left_box, 1, 0)
+        eg.addWidget(self.size_preview_canvas, 1, 1)
+        eg.addLayout(right_box, 1, 2)
+        eg.addLayout(bot_box, 2, 1)
+        eg.addWidget(self.lbl_size_preview, 3, 0, 1, 3)
+        eg.setColumnStretch(1, 1)
         lay.addWidget(gb_edges)
 
         # 4. 镜头边界边距与小地图选项
@@ -279,6 +499,9 @@ class MapPropertiesDialog(QDialog):
             ("上边距:", self.sp_cam_t, ct),
         ):
             sp.setRange(0, 64)
+            sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+            sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            sp.setFixedWidth(58)
             sp.setValue(int(val))
             sp.setSuffix(" 格")
             cam_row.addWidget(QLabel(lbl_txt))
@@ -402,8 +625,14 @@ class MapPropertiesDialog(QDialog):
 
         valid_w = MIN_MAP_SIZE <= new_w <= MAX_MAP_SIZE and (new_w % SIZE_STEP == 0)
         valid_h = MIN_MAP_SIZE <= new_h <= MAX_MAP_SIZE and (new_h % SIZE_STEP == 0)
+        is_valid = valid_w and valid_h
 
-        if not (valid_w and valid_h):
+        if hasattr(self, "size_preview_canvas"):
+            self.size_preview_canvas.set_preview_state(
+                info.width, info.height, al, ar, ab, at, comp, is_valid
+            )
+
+        if not is_valid:
             self.lbl_size_preview.setText(
                 f"<span style='color:#ff6b6b;'><b>目标：{new_w} × {new_h}（不合法）</b><br>"
                 f"宽高须在 {MIN_MAP_SIZE}~{MAX_MAP_SIZE} 之间且为 {SIZE_STEP} 的倍数</span>"

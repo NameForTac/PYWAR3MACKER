@@ -621,6 +621,7 @@ class TestTerrainClipboard(unittest.TestCase):
             copy_terrain_patch,
             magic_wand_select_vertices,
             paste_terrain_patch,
+            polygon_select_vertices,
             rect_select_vertices,
             transform_terrain_patch,
         )
@@ -709,6 +710,79 @@ class TestTerrainClipboard(unittest.TestCase):
         )
         self.assertEqual(w3e.ground_heights[w3e.idx(14, 14)], 0x1999)
         self.assertEqual(w3e.get_tex(14, 14), 2)
+
+        # 5. 钢笔 / 自由套索凹多边形闭合选区（L 形）
+        l_poly = [(2.0, 2.0), (6.0, 2.0), (6.0, 4.0), (4.0, 4.0), (4.0, 6.0), (2.0, 6.0)]
+        poly_sel = polygon_select_vertices(w3e, l_poly)
+        self.assertIn((3, 3), poly_sel)
+        self.assertIn((3, 5), poly_sel)
+        self.assertIn((5, 3), poly_sel)
+        self.assertNotIn((5, 5), poly_sel)  # 凹口外部不应被选中
+        self.assertNotIn((1, 1), poly_sel)
+
+
+class TestCodeStructureManager(unittest.TestCase):
+    def test_scan_layers_ast_symbols_cross_refs_and_scaffold(self) -> None:
+        from war3py_studio.code_structure import create_module_from_template, scan_project_structure
+
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "demo_proj"
+            (proj / "src" / "trigger" / "玩法").mkdir(parents=True)
+            (proj / "src" / "gameplay").mkdir(parents=True)
+            (proj / "tables").mkdir(parents=True)
+            (proj / "design").mkdir(parents=True)
+            (proj / "core").mkdir(parents=True)
+            lni = proj / "dist" / "maps" / "demo"
+            (lni / "objects").mkdir(parents=True)
+            (lni / "objects" / "unit.json").write_text(
+                '{"h001": {"_parent": "hfoo", "Name": "圣光守卫"}}\n',
+                encoding="utf-8",
+            )
+
+            # 业务脚本：引用存在的自定义物编 h001、悬空自定义物编 A999、悬空区域 Region_007，以及普通 4 字母词不应误报
+            (proj / "src" / "gameplay" / "wave.py").write_text(
+                '"""波次刷怪管理器。"""\n\n'
+                "class WaveManager:\n"
+                '    """控制刷怪波次。"""\n\n'
+                '    HERO_ID = "h001"\n'
+                '    BAD_SKILL = "A999"\n'
+                '    SPAWN_RCT = "Region_007"\n'
+                '    NORMAL_WORD = "name"\n\n'
+                "    def start(self, wave: int) -> None:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            # 带语法错误的触发器脚本
+            (proj / "src" / "trigger" / "玩法" / "broken.py").write_text("def oops(:\n    pass\n", encoding="utf-8")
+            (proj / "core" / "unit.py").write_text('"""底层单位封装。"""\nclass Unit:\n    pass\n', encoding="utf-8")
+
+            # 脚手架新建模块
+            created = create_module_from_template(proj, "hero", "h16_knight", "圣骑士英雄")
+            self.assertTrue(created.is_file())
+            self.assertEqual(created.name, "h16_knight.py")
+
+            rep = scan_project_structure(proj, lni_dir=lni, tools_dir=None)
+            self.assertEqual(rep.syntax_error_count, 1)
+            by_rel = {f.rel_path: f for f in rep.files}
+            self.assertEqual(by_rel["src/gameplay/wave.py"].layer, "gameplay")
+            self.assertEqual(by_rel["core/unit.py"].layer, "framework")
+            self.assertEqual(by_rel["src/gameplay/heroes/h16_knight.py"].layer, "gameplay")
+
+            # AST 符号提取校验
+            wave_syms = [(s.name, s.kind) for s in by_rel["src/gameplay/wave.py"].symbols]
+            self.assertIn(("WaveManager", "class"), wave_syms)
+            self.assertIn(("start", "method"), wave_syms)
+
+            # 代码↔物编/区域双向引用校验
+            refs_by_id = {r.ref_id: r for r in by_rel["src/gameplay/wave.py"].refs}
+            self.assertIn("h001", refs_by_id)
+            self.assertEqual(refs_by_id["h001"].status, "custom")
+            self.assertEqual(refs_by_id["h001"].display_name, "圣光守卫")
+            self.assertIn("A999", refs_by_id)
+            self.assertEqual(refs_by_id["A999"].status, "missing")
+            self.assertIn("Region_007", refs_by_id)
+            self.assertEqual(refs_by_id["Region_007"].status, "missing")
+            self.assertNotIn("name", refs_by_id)
 
 
 if __name__ == "__main__":
