@@ -179,7 +179,7 @@ class War3PyMainWindow(QMainWindow):
 
     def _on_objects_saved(self) -> None:
         if "terrain" in self._pages:
-            self._pages["terrain"].refresh_unit_catalog()  # type: ignore[attr-defined]
+            self._pages["terrain"].sync_object_catalogs()  # type: ignore[attr-defined]
         if "code_structure" in self._pages:
             self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
 

@@ -1023,6 +1023,44 @@ class TestTerrainPageExternalResizeSync(unittest.TestCase):
             self.assertGreater(len(ext_g_vars), 4)
             self.assertGreater(len(ext_c_vars), 1)
 
+            # 5. 外部修改 war3mapUnits.doo（摆放/移动单位）触发轻量热重载且不重置当前镜头位置
+            from war3py_studio.terrain_editor.store import PlacedUnit, save_units_doo
+
+            page.gl_view.cam.target_x = 1234.0
+            page.gl_view.cam.target_y = -2345.0
+            units_p = map_dir / "war3mapUnits.doo"
+            save_units_doo(
+                units_p,
+                [PlacedUnit(type_id="hfoo", x=1200.0, y=-2300.0, z=0.0, angle_deg=270.0, player=0, creation_id=1)],
+            )
+            self.assertTrue(page._check_external_changes())
+            self.assertEqual(len(page._units), 1)
+            self.assertEqual(page._units[0].type_id, "hfoo")
+            self.assertEqual(len(page.gl_view._units), 1)
+            self.assertAlmostEqual(page.gl_view.cam.target_x, 1234.0, places=1)
+            self.assertAlmostEqual(page.gl_view.cam.target_y, -2345.0, places=1)
+
+            # 6. 物编 objects/unit.json 与 .war3py_object_folders.json 更新后，地形页无损即时同步单位目录、收纳分组与 3D 元数据
+            import json
+            from war3py_studio.object_editor.store import ObjectEntry, save_map_objects
+
+            save_map_objects(
+                lni_dir,
+                "unit",
+                [ObjectEntry(obj_id="h001", fields={"_parent": '"hfoo"', "Name": '"实时同步测试兵"', "modelScale": "1.8"})],
+            )
+            (proj / ".war3py_object_folders.json").write_text(
+                json.dumps({"demo": {"unit": {"folders": ["英雄", "进攻怪物"], "assign": {"h001": "进攻怪物"}}}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            page._set_tool("place_unit")
+            self.assertTrue(page._check_external_changes())
+            self.assertEqual(page._unit_name_map.get("h001"), "实时同步测试兵")
+            self.assertEqual(page.gl_view._unit_name_map.get("h001"), "实时同步测试兵")
+            self.assertEqual(page.gl_view._unit_meta_map.get("h001", {}).get("model_scale"), "1.8")
+            top_labels = [page._ucat_tree.topLevelItem(i).text(0) for i in range(page._ucat_tree.topLevelItemCount())]
+            self.assertTrue(any("进攻怪物 (1)" in t for t in top_labels), f"Expected folder in {top_labels}")
+
             page._ext_poll_timer.stop()
             page.close()
             app.processEvents()

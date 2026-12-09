@@ -294,6 +294,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = None
+        self._xy_grid_cache = None
+        self._w3i_bounds_cache = None
+        self._shd_cache_loaded = False
+        self._shd_cached_rgba = None
         self._shadow_img_rgba = None
         self._shadow_overlay_batch = None
         self._minimap_pm = None
@@ -614,12 +618,13 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     self._shore_gl_tex = tid
         return self._shore_gl_tex
 
-    def mark_terrain_dirty(self) -> None:
+    def mark_terrain_dirty(self, rebuild_minimap: bool = True) -> None:
         self._mesh_dirty = True
         self._wpm_grid_cache = None
         self._wpm_vbo_cache = None
         self._wpm_lines_cache = None
-        self._minimap_dirty = True
+        if rebuild_minimap:
+            self._minimap_dirty = True
         self.update()
 
     def set_doodads(self, doodads: List[PlacedDoodad], doodad_meta_map: Optional[Dict[str, Dict[str, str]]] = None) -> None:
@@ -1028,9 +1033,15 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         Z = (gh_arr - 8192.0) * 0.25 + (layer.astype(np.float32) - 2.0) * 128.0 + ramp_mid_lift
         self._Z_grid = Z
 
-        xs = w3e.center_x + np.arange(gw, dtype=np.float32) * 128.0
-        ys = w3e.center_y + np.arange(gh, dtype=np.float32) * 128.0
-        XX, YY = np.meshgrid(xs, ys)
+        xy_key = (gw, gh, float(w3e.center_x), float(w3e.center_y))
+        xy_cache = getattr(self, "_xy_grid_cache", None)
+        if xy_cache is not None and xy_cache[0] == xy_key:
+            XX, YY = xy_cache[1], xy_cache[2]
+        else:
+            xs = w3e.center_x + np.arange(gw, dtype=np.float32) * 128.0
+            ys = w3e.center_y + np.arange(gh, dtype=np.float32) * 128.0
+            XX, YY = np.meshgrid(xs, ys)
+            self._xy_grid_cache = (xy_key, XX, YY)
 
         # 平滑顶点法线（严格对齐 WE：仅对地形起伏与斜坡过渡求导，绝不混入陡崖阶跃）
         Z_gh = (gh_arr - 8192.0) * 0.25 + ramp_mid_lift
@@ -1366,9 +1377,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._terr_batches = batches
         self._terr_overlay_batches = overlays
 
-        # 4. 魔兽原版 4x4 阴影贴图（严格对齐 WE：仅在地图存在非空 war3map.shd 时叠加，不在平顶凭空生成方块阴影）
+        # 4. 魔兽原版 4x4 阴影贴图（缓存已加载的 war3map.shd，避免画笔拖拽每帧重读磁盘）
         if not self._show_pathing:
-            self._shadow_img_rgba = self._load_war3_shd_rgba(w3e)
+            if not getattr(self, "_shd_cache_loaded", False):
+                self._shd_cached_rgba = self._load_war3_shd_rgba(w3e)
+                self._shd_cache_loaded = True
+            self._shadow_img_rgba = self._shd_cached_rgba
             if self._shadow_img_rgba is not None:
                 ys_n, xs_n = np.nonzero(normal_mask)
                 if len(ys_n) > 0:
@@ -1510,7 +1524,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._mesh_dirty = False
 
     def _read_w3i_camera_bounds(self, w3e: W3eMap) -> Tuple[float, float, float, float]:
-        """读取地图镜头范围（优先二进制 map/war3map.w3i，回退旧版 table/w3i.ini），无文件时默认四边内缩 4 格。"""
+        """读取地图镜头范围（优先二进制 map/war3map.w3i，回退旧版 table/w3i.ini），带缓存避免拖拽每帧读盘。"""
+        cached = getattr(self, "_w3i_bounds_cache", None)
+        if cached is not None:
+            return cached
         min_x = w3e.center_x + 4.0 * 128.0
         min_y = w3e.center_y + 4.0 * 128.0
         max_x = w3e.center_x + (w3e.grid_w - 5.0) * 128.0
@@ -1526,7 +1543,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     if len(cb) >= 4:
                         xs_b = cb[0::2]
                         ys_b = cb[1::2]
-                        return (float(min(xs_b)), float(min(ys_b)), float(max(xs_b)), float(max(ys_b)))
+                        res = (float(min(xs_b)), float(min(ys_b)), float(max(xs_b)), float(max(ys_b)))
+                        self._w3i_bounds_cache = res
+                        return res
                 except Exception:
                     pass
             w3i = base_dir / "table" / "w3i.ini"
@@ -1544,7 +1563,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                             min_y, max_y = min(ys_b), max(ys_b)
                 except Exception:
                     pass
-        return (min_x, min_y, max_x, max_y)
+        res = (min_x, min_y, max_x, max_y)
+        self._w3i_bounds_cache = res
+        return res
 
     def _compute_boundary_fade(self, XX: np.ndarray, YY: np.ndarray, hard_mask: np.ndarray, w3e: W3eMap) -> np.ndarray:
         """计算魔兽3 地图边界与黑幕的柔和渐变阴影因子（0.14 边界黑幕 -> 约 2 格平滑过渡到 1.0 可玩区）。"""

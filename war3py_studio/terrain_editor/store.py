@@ -299,24 +299,60 @@ class W3eMap:
 
     def sanitize_ramps(self) -> int:
         """保留所有满足魔兽3 原版 `L* L* (L+1)*` 2 格深规则的合法斜坡顶点，清理孤立/破损 0x10 标记。"""
+        ft = self.flags_and_texs
+        if not any(b & 0x10 for b in ft):
+            return 0
         w, h = self.grid_w, self.grid_h
         keep = [False] * (w * h)
         for cy in range(h - 1):
+            row0 = cy * w
+            row1 = row0 + w
             for cx in range(w - 1):
-                fp = self.get_ramp_footprint(cx, cy)
-                if fp is not None and all(self.has_ramp(rx, ry) for rx, ry in fp):
-                    for rx, ry in fp:
-                        keep[self.idx(rx, ry)] = True
+                if (ft[row0 + cx] & 0x10) and (ft[row0 + cx + 1] & 0x10) and (ft[row1 + cx] & 0x10) and (ft[row1 + cx + 1] & 0x10):
+                    fp = self.get_ramp_footprint(cx, cy)
+                    if fp is not None and all(self.has_ramp(rx, ry) for rx, ry in fp):
+                        for rx, ry in fp:
+                            keep[self.idx(rx, ry)] = True
         cleared = 0
         for i in range(w * h):
-            if (self.flags_and_texs[i] & 0x10) and not keep[i]:
-                self.flags_and_texs[i] &= ~0x10
+            if (ft[i] & 0x10) and not keep[i]:
+                ft[i] &= ~0x10
                 cleared += 1
         return cleared
 
     def sanitize_cliffs(self) -> int:
         """对齐魔兽 WE 规则：平滑全图相邻顶点悬崖层差使其 <= 2，彻底杜绝跨 3~4 层导致的悬空桥洞/透底缺口。"""
         w, h = self.grid_w, self.grid_h
+        if w < 2 or h < 2:
+            return 0
+        try:
+            import numpy as np
+        except Exception:
+            np = None  # type: ignore[assignment]
+        if np is not None:
+            cl = np.asarray(self.cliff_and_layers, dtype=np.uint8).reshape(h, w)
+            lv = (cl & 0x0F).astype(np.int16)
+            fixed = 0
+            for _ in range(8):
+                pad = np.pad(lv, 1, mode="edge")
+                nb_max = np.maximum.reduce(
+                    [
+                        pad[:-2, :-2], pad[:-2, 1:-1], pad[:-2, 2:],
+                        pad[1:-1, :-2],                 pad[1:-1, 2:],
+                        pad[2:, :-2],  pad[2:, 1:-1],  pad[2:, 2:],
+                    ]
+                )
+                need = (nb_max - lv) > 2
+                cnt = int(np.count_nonzero(need))
+                if cnt == 0:
+                    break
+                lv = np.where(need, nb_max - 2, lv)
+                fixed += cnt
+            if fixed > 0:
+                new_cl = ((cl & 0xF0) | (lv.astype(np.uint8) & 0x0F)).ravel().tolist()
+                self.cliff_and_layers[:] = new_cl
+            return fixed
+
         fixed = 0
         for _ in range(8):
             changed = False
@@ -450,8 +486,34 @@ class W3eMap:
         cells_h = self.grid_h - 1
         pw = cells_w * 4
         ph = cells_h * 4
-        data = bytearray(pw * ph)
+        try:
+            import numpy as np
+        except Exception:
+            np = None  # type: ignore[assignment]
+        if np is not None and cells_w > 0 and cells_h > 0:
+            cl = (np.asarray(self.cliff_and_layers, dtype=np.uint8) & 0x0F).reshape(self.grid_h, self.grid_w)
+            ft = np.asarray(self.flags_and_texs, dtype=np.uint8).reshape(self.grid_h, self.grid_w)
+            l00, l10, l01, l11 = cl[:-1, :-1], cl[:-1, 1:], cl[1:, :-1], cl[1:, 1:]
+            l_min = np.minimum(np.minimum(l00, l10), np.minimum(l01, l11))
+            l_max = np.maximum(np.maximum(l00, l10), np.maximum(l01, l11))
+            ft_or = ft[:-1, :-1] | ft[:-1, 1:] | ft[1:, :-1] | ft[1:, 1:]
+            has_water = (ft_or & 0x40) != 0
+            has_ramp = (ft_or & 0x10) != 0
+            has_bound = (ft_or & 0x80) != 0
 
+            flag = np.zeros((cells_h, cells_w), dtype=np.uint8)
+            block_mask = has_bound | ((l_max != l_min) & (~has_ramp)) | (has_water & (l_min == 0))
+            shallow_mask = (~block_mask) & has_water
+            flag[block_mask] = 0x0A
+            flag[shallow_mask] = 0x08
+
+            grid = np.repeat(np.repeat(flag, 4, axis=0), 4, axis=1).ravel()
+            if apply_override and self.wpm_override is not None and len(self.wpm_override) == grid.size:
+                ov = np.frombuffer(self.wpm_override, dtype=np.uint8)
+                grid = np.where(ov != 0xFF, ov, grid)
+            return bytearray(grid.tobytes())
+
+        data = bytearray(pw * ph)
         for gy in range(cells_h):
             for gx in range(cells_w):
                 i00 = self.idx(gx, gy)
@@ -610,17 +672,31 @@ def save_w3e(w3e_path: Path, w3e: W3eMap, also_update_wpm: bool = True) -> None:
     buf.extend(struct.pack("<IIff", w3e.grid_w, w3e.grid_h, w3e.center_x, w3e.center_y))
 
     total = w3e.grid_w * w3e.grid_h
-    for i in range(total):
-        buf.extend(
-            struct.pack(
-                "<HHBBB",
-                w3e.ground_heights[i] & 0xFFFF,
-                w3e.water_raws[i] & 0xFFFF,
-                w3e.flags_and_texs[i] & 0xFF,
-                w3e.details[i] & 0xFF,
-                w3e.cliff_and_layers[i] & 0xFF,
+    try:
+        import numpy as np
+    except Exception:
+        np = None  # type: ignore[assignment]
+    if np is not None and total > 0:
+        dt_rec = np.dtype([("gh", "<u2"), ("wr", "<u2"), ("ft", "u1"), ("dt", "u1"), ("cl", "u1")])
+        rec = np.empty(total, dtype=dt_rec)
+        rec["gh"] = np.asarray(w3e.ground_heights[:total], dtype=np.uint16)
+        rec["wr"] = np.asarray(w3e.water_raws[:total], dtype=np.uint16)
+        rec["ft"] = np.asarray(w3e.flags_and_texs[:total], dtype=np.uint8)
+        rec["dt"] = np.asarray(w3e.details[:total], dtype=np.uint8)
+        rec["cl"] = np.asarray(w3e.cliff_and_layers[:total], dtype=np.uint8)
+        buf.extend(rec.tobytes())
+    else:
+        for i in range(total):
+            buf.extend(
+                struct.pack(
+                    "<HHBBB",
+                    w3e.ground_heights[i] & 0xFFFF,
+                    w3e.water_raws[i] & 0xFFFF,
+                    w3e.flags_and_texs[i] & 0xFF,
+                    w3e.details[i] & 0xFF,
+                    w3e.cliff_and_layers[i] & 0xFF,
+                )
             )
-        )
     w3e_path.parent.mkdir(parents=True, exist_ok=True)
     w3e_path.write_bytes(bytes(buf))
 
