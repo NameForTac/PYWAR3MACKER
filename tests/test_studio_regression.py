@@ -106,7 +106,19 @@ class TestRealWar3MpqSlk(unittest.TestCase):
         loader = War3AssetLoader()
         loader.configure(WAR3_DIR, None, None)
         self.assertEqual(len(loader.get_cliff_slk()), 36)
-        self.assertEqual(len(loader.get_terrain_slk()), 177)
+        terrain_slk = loader.get_terrain_slk()
+        self.assertEqual(len(terrain_slk), 177)
+        # 校对内置地表表与快捷预设 100% 合法存在于真实 Terrain.slk 且路径一致
+        from war3py_studio.qt_ui.terrain_dialogs import GROUND_QUICK_PRESETS
+        from war3py_studio.qt_ui.terrain_gl import _TILE_CODE_TO_BLP
+
+        for k, v in _TILE_CODE_TO_BLP.items():
+            if not k.startswith("__"):
+                self.assertIn(k, terrain_slk, f"Invalid tile code in _TILE_CODE_TO_BLP: {k}")
+                self.assertEqual(terrain_slk[k].lower(), v.lower())
+        for code, _name, rel in GROUND_QUICK_PRESETS:
+            self.assertIn(code, terrain_slk, f"Invalid preset tile code: {code}")
+            self.assertEqual(terrain_slk[code].lower(), rel.lower())
         units = loader.get_unit_slk()
         doods = loader.get_doodad_catalog()
         self.assertEqual(len(units), 836)

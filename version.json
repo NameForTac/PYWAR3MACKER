@@ -1,6 +1,6 @@
 {
     "app": "PY作图小助手",
-    "version": "1.5.015",
-    "exe_sha256": "dc47df68fbdfa1244a518052376773f8e3a5df4c6be3c86c551511af49729c48",
-    "changelog": "PY作图小助手 v1.5.015：1) 修复地表与悬崖变体锁死第 0 格问题（空白图、扩充图、刷地表与刷悬崖均自动分配随机地表变体 0~15 与悬崖变体 0~2）；2) 重构「新增地表纹理槽」为可视化弹窗：自动过滤 36 个内部悬崖专用格，按 18 个官方图块集分类筛选，显示 WorldEditStrings 官方中文名与 32x32 真实 BLP 缩略图预览。"
+    "version": "1.5.016",
+    "exe_sha256": "fe184f7d228d54a9e15216cb50529eff158ca8a89cbe45960bd0c37714b61e30",
+    "changelog": "PY作图小助手 v1.5.016：修复内置地表表 _TILE_CODE_TO_BLP 中 4 处与魔兽 1.27a 原版 Terrain.slk 不一致的错误（非法 ID Arok->Arck、Bgrs->Bgrr，及 Vgrs/Ddrt 路径修正），并新增全量 Terrain.slk 自动化校对测试。"
 }
