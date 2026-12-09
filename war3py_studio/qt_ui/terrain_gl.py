@@ -288,6 +288,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._unit_meta_map = unit_meta_map
         self._asset_loader = asset_loader
         self._mdx_tex_cache.clear()
+        self._gl_tex_cache.clear()
+        self._gl_tex_meta.clear()
         self._water_anim_tex_ids.clear()
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
@@ -736,8 +738,18 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 return t_slk[tex_key]
         return _TILE_CODE_TO_BLP.get(tex_key)
 
+    @staticmethod
+    def _classify_terrain_atlas(w: int, h: int) -> Tuple[bool, int, int]:
+        """判定魔兽地表图集维度（支持标清 256/512 与高清 512x512/1024x512/2048x1024：恒定 4 行，2:1 为 8×4，1:1 为 4×4）。"""
+        if h >= 256 and w >= 256 and h % 4 == 0:
+            if w == h * 2:
+                return (True, 8, 4)
+            if w == h:
+                return (True, 4, 4)
+        return (False, 1, 1)
+
     def _probe_terrain_atlas_meta(self, tex_key: str) -> Tuple[bool, int, int]:
-        """探测地表纹理是否为魔兽 16/32 格透明过渡图集 (512x256 -> 8x4, 256x256 -> 4x4)。"""
+        """探测地表纹理是否为魔兽 16/32 格透明过渡图集（兼容标清与 2x/4x 高清图集：8x4 或 4x4）。"""
         if tex_key in self._gl_tex_meta:
             return self._gl_tex_meta[tex_key]
         if tex_key.startswith("__cliff__") or tex_key == "__water__":
@@ -755,10 +767,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     im = decode_blp1(raw) if raw[:4] == b"BLP1" else Image.open(p)
                     if im is not None:
                         w, h = im.size
-                        if raw[:4] == b"BLP1" and h >= 256 and w >= 256 and w % 64 == 0 and h % 64 == 0:
-                            meta = (True, w // 64, h // 64)
-                        else:
-                            meta = (False, 1, 1)
+                        meta = self._classify_terrain_atlas(w, h) if raw[:4] == b"BLP1" else (False, 1, 1)
                         self._gl_tex_meta[tex_key] = meta
                         return meta
             except Exception:
@@ -768,10 +777,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             raw_img = self._asset_loader.load_blp(blp_path)
             if raw_img is not None:
                 w, h = raw_img.size
-                if h >= 256 and w >= 256 and w % 64 == 0 and h % 64 == 0:
-                    meta = (True, w // 64, h // 64)
-                else:
-                    meta = (False, 1, 1)
+                meta = self._classify_terrain_atlas(w, h)
                 self._gl_tex_meta[tex_key] = meta
                 return meta
         meta = (False, 1, 1)
@@ -784,6 +790,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return self._gl_tex_cache[tex_key]
         img_rgba: Optional[Image.Image] = None
         is_atlas = False
+        atlas_cols, atlas_rows = 1, 1
 
         # 1. 优先使用项目内绑定的自定义纹理图（.blp/.png/.tga/.jpg）
         override_path = self._custom_tex_overrides.get(tex_key)
@@ -798,7 +805,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     if im is not None:
                         img_rgba = im.convert("RGBA")
                         w, h = img_rgba.size
-                        is_atlas = bool(raw[:4] == b"BLP1" and w >= 256 and h >= 256 and w % 64 == 0 and h % 64 == 0)
+                        if raw[:4] == b"BLP1":
+                            is_atlas, atlas_cols, atlas_rows = self._classify_terrain_atlas(w, h)
             except Exception:
                 img_rgba = None
 
@@ -810,11 +818,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 w, h = img_rgba.size
                 if tex_key.startswith("__cliff__") or tex_key == "__water__":
                     if tex_key == "__cliff_rock__":
-                        img_rgba = img_rgba.crop((0, 0, 64, 64)) if (w >= 256 and h >= 256) else img_rgba
-                    is_atlas = False
-                elif w >= 256 and h >= 256 and w % 64 == 0 and h % 64 == 0:
-                    # 完整加载魔兽 512x256 (8x4) / 256x256 (4x4) RGBA 过渡图集，保留 15 格透明过渡与 16 格变体
-                    is_atlas = True
+                        tpx = h // 4 if (h >= 256 and (w == h or w == h * 2)) else 64
+                        img_rgba = img_rgba.crop((0, 0, tpx, tpx)) if (w >= 256 and h >= 256) else img_rgba
+                    is_atlas, atlas_cols, atlas_rows = False, 1, 1
+                else:
+                    # 完整加载魔兽 8x4 / 4x4 RGBA 过渡图集（兼容 512x256 / 256x256 及 2x/4x 高清 1024x512 / 512x512）
+                    is_atlas, atlas_cols, atlas_rows = self._classify_terrain_atlas(w, h)
 
         if img_rgba is None:
             # 兜底程序化纹理
@@ -824,10 +833,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             rgb_arr = np.clip(base * noise, 0, 255).astype(np.uint8)
             a_arr = np.full((64, 64, 1), 255, dtype=np.uint8)
             img_rgba = Image.fromarray(np.concatenate([rgb_arr, a_arr], axis=-1), "RGBA")
-            is_atlas = False
+            is_atlas, atlas_cols, atlas_rows = False, 1, 1
 
         tw, th = img_rgba.size
-        self._gl_tex_meta[tex_key] = (is_atlas, tw // 64 if is_atlas else 1, th // 64 if is_atlas else 1)
+        self._gl_tex_meta[tex_key] = (is_atlas, atlas_cols, atlas_rows)
         tid = int(GL.glGenTextures(1))
         GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)

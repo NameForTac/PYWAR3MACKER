@@ -216,7 +216,8 @@ class TexturePresetDialog(QDialog):
             if is_cliff:
                 crop = ic.crop((0, 0, min(128, w), min(128, h))) if (w >= 128 and h >= 128) else ic
             else:
-                crop = ic.crop((0, 0, 64, 64)) if (w >= 256 and h >= 256) else ic
+                tpx = h // 4 if (w >= 256 and h >= 256 and (w == h or w == h * 2)) else 64
+                crop = ic.crop((0, 0, tpx, tpx)) if (w >= 256 and h >= 256) else ic
             sm = crop.resize((56, 56), Image.Resampling.BILINEAR)
             qimg = QImage(sm.tobytes("raw", "RGB"), 56, 56, 56 * 3, QImage.Format.Format_RGB888).copy()
             self._all_items.append((code, name, rel_blp, QIcon(QPixmap.fromImage(qimg))))

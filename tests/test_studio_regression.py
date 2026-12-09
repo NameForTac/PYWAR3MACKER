@@ -986,6 +986,14 @@ class TestTerrainPageExternalResizeSync(unittest.TestCase):
             reloaded_disk = load_w3e(w3e_p)
             self.assertEqual((reloaded_disk.grid_w, reloaded_disk.grid_h), (129, 129))
 
+            # 3. 标清与高清 (2x/4x) 地表图集维度分类校验（恒定 4 行，2:1 为 8x4，1:1 为 4x4）
+            cls = page.gl_view._classify_terrain_atlas
+            self.assertEqual(cls(512, 256), (True, 8, 4))
+            self.assertEqual(cls(256, 256), (True, 4, 4))
+            self.assertEqual(cls(1024, 512), (True, 8, 4))
+            self.assertEqual(cls(512, 512), (True, 4, 4))
+            self.assertEqual(cls(2048, 1024), (True, 8, 4))
+
             page._ext_poll_timer.stop()
             page.close()
             app.processEvents()

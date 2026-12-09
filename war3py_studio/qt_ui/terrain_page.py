@@ -1920,6 +1920,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 "war3map.w3r",
             ):
                 files.append(map_dir / fname)
+            # 同时索引项目 assets/（美术源目录）与地图内 resource/ 下的地表与悬崖自定义贴图
+            for base_res in (cfg.project_path / "assets", cfg.map_lni_dir / "resource"):
+                for sub in ("TerrainArt", "ReplaceableTextures/Cliff"):
+                    sub_dir = base_res / sub
+                    if sub_dir.is_dir():
+                        for p in sub_dir.rglob("*.blp"):
+                            if p.is_file():
+                                files.append(p)
         return files
 
     def _compute_disk_snapshot(self) -> Dict[str, Tuple[int, int]]:
@@ -1947,7 +1955,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         if cfg.project_dir and cfg.project_path.is_dir():
             watch_dirs.append(str(cfg.project_path))
         if cfg.project_dir and cfg.map_name:
-            for d in (cfg.map_lni_dir, cfg.map_lni_dir / "map"):
+            for d in (
+                cfg.project_path / "assets",
+                cfg.project_path / "assets" / "TerrainArt",
+                cfg.project_path / "assets" / "ReplaceableTextures" / "Cliff",
+                cfg.map_lni_dir,
+                cfg.map_lni_dir / "map",
+                cfg.map_lni_dir / "resource",
+                cfg.map_lni_dir / "resource" / "TerrainArt",
+                cfg.map_lni_dir / "resource" / "ReplaceableTextures" / "Cliff",
+            ):
                 if d.is_dir():
                     watch_dirs.append(str(d))
         for p in self._watched_terrain_files():
@@ -2044,6 +2061,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._doodads = load_doodads_doo(lni_dir / "map" / "war3map.doo")
         self._regions = load_w3r(lni_dir / "map" / "war3map.w3r")
         self._asset_loader.configure(cfg.war3_dir, lni_dir, cfg.project_path)
+        self._asset_loader.invalidate_resource_caches()
+        self.gl_view._custom_tex_overrides.clear()
         self._load_scene_folders()
         self._selected_unit_idx = None
         self._selected_doodad_idx = None

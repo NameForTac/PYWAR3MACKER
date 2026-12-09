@@ -934,10 +934,11 @@ class War3AssetLoader:
         if not rel_path:
             return None
         norm = rel_path.strip().replace("/", "\\").lstrip("\\")
-        # 1. 优先查地图 Lni resource/ 与项目 assets/
+        # 1. 优先索引项目美术源目录 assets/，其次查地图内 resource/ 与 map/
         for base in (
-            self._map_lni_dir / "resource" if self._map_lni_dir else None,
             self._project_dir / "assets" if self._project_dir else None,
+            self._map_lni_dir / "resource" if self._map_lni_dir else None,
+            self._map_lni_dir / "map" if self._map_lni_dir else None,
         ):
             if base and base.is_dir():
                 cand = base / Path(norm.replace("\\", "/"))
@@ -1038,6 +1039,12 @@ class War3AssetLoader:
                 }
         self._slk_cliffs = res
         return res
+
+    def invalidate_resource_caches(self) -> None:
+        """清空贴图与模型缓存（保留 MPQ 句柄与原版 SLK 基表，用于重载地图内 resource/ 自定义资源）。"""
+        self._mesh_cache.clear()
+        self._tex_model_cache.clear()
+        self._blp_cache.clear()
 
     def invalidate_slk_caches(self) -> None:
         """清空所有 SLK 与贴图缓存。"""

@@ -38,7 +38,10 @@ class TerrainTextureOpsMixin:
         rel_p = Path(blp_rel.replace("\\", "/"))
         if cfg.project_dir and (cfg.project_path / "assets" / rel_p).is_file():
             return True
-        if cfg.map_name and (cfg.map_lni_dir / "resource" / rel_p).is_file():
+        if cfg.map_name and (
+            (cfg.map_lni_dir / "resource" / rel_p).is_file()
+            or (cfg.map_lni_dir / "map" / rel_p).is_file()
+        ):
             return True
         return False
 
@@ -83,7 +86,11 @@ class TerrainTextureOpsMixin:
                 if im is not None:
                     ic = im.convert("RGB")
                     w, h = ic.size
-                    img_rgb = ic.crop((0, 0, 64, 64)) if (raw[:4] == b"BLP1" and w >= 256 and h >= 256) else ic
+                    if raw[:4] == b"BLP1" and w >= 256 and h >= 256 and (w == h or w == h * 2):
+                        tpx = h // 4
+                        img_rgb = ic.crop((0, 0, tpx, tpx))
+                    else:
+                        img_rgb = ic
             except Exception:
                 img_rgb = None
         if img_rgb is None:
@@ -93,7 +100,11 @@ class TerrainTextureOpsMixin:
                 if im is not None:
                     ic = im.convert("RGB")
                     w, h = ic.size
-                    img_rgb = ic.crop((0, 0, 64, 64)) if (w >= 256 and h >= 256) else ic
+                    if w >= 256 and h >= 256 and (w == h or w == h * 2):
+                        tpx = h // 4
+                        img_rgb = ic.crop((0, 0, tpx, tpx))
+                    else:
+                        img_rgb = ic
         if img_rgb is not None:
             sm = img_rgb.resize((24, 24), Image.Resampling.BILINEAR)
             qimg = QImage(sm.tobytes("raw", "RGB"), 24, 24, 24 * 3, QImage.Format.Format_RGB888).copy()
@@ -453,7 +464,10 @@ class TerrainTextureOpsMixin:
         rel_p = Path(blp_rel.replace("\\", "/"))
         if cfg.project_dir and (cfg.project_path / "assets" / rel_p).is_file():
             return True
-        if cfg.map_name and (cfg.map_lni_dir / "resource" / rel_p).is_file():
+        if cfg.map_name and (
+            (cfg.map_lni_dir / "resource" / rel_p).is_file()
+            or (cfg.map_lni_dir / "map" / rel_p).is_file()
+        ):
             return True
         return False
 

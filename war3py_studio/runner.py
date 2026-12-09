@@ -354,6 +354,34 @@ def _is_lni_newer_than_w3x(cfg: StudioConfig) -> bool:
     return False
 
 
+_IGNORED_ASSET_NAMES = {".gitkeep", "readme.txt", "readme.md", "thumbs.db", ".ds_store"}
+
+
+def _is_assets_newer_than_resource(cfg: StudioConfig) -> bool:
+    """检测项目美术源目录 assets/ 是否有新增或更新文件尚未同步到 dist/maps/<map>/resource/。"""
+    assets_dir = cfg.project_path / "assets"
+    if not (assets_dir.is_dir() and cfg.map_lni_dir.is_dir()):
+        return False
+    res_dir = cfg.map_lni_dir / "resource"
+    for p in assets_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.name.lower() in _IGNORED_ASSET_NAMES or p.name.startswith("."):
+            continue
+        rel = p.relative_to(assets_dir)
+        dst = res_dir / rel
+        if not dst.is_file():
+            return True
+        try:
+            st_src = p.stat()
+            st_dst = dst.stat()
+            if st_src.st_size != st_dst.st_size or st_src.st_mtime > st_dst.st_mtime:
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def _compute_tables_manifest(tables_dir: Path) -> Dict[str, str]:
     """计算 tables/ 下所有 .xlsx/.csv 文件的相对路径 -> SHA-256 内容哈希映射。"""
     if not tables_dir.is_dir():
@@ -723,13 +751,21 @@ def smart_run_map(
             on_log("ERROR", "配表自动解析失败，已中止启动魔兽。")
             return False
 
+    force_rebuild_obj = False
+    # 检测美术资源源目录 (assets/) 是否有新增或更新，若有则在启动测试前自动同步至地图 resource/
+    if cfg.auto_obj_before_run and _is_assets_newer_than_resource(cfg):
+        on_log("INFO", "检测到美术资源目录 (assets/) 有更新，启动测试前先自动同步至地图 resource/...")
+        if run_sync_assets(cfg, on_log=on_log) != 0:
+            on_log("ERROR", "美术资源同步失败，已中止启动魔兽。")
+            return False
+        force_rebuild_obj = True
+
     # 如果存在 Lni 目录且开启自动编译，联动同步 war3map.py 调试/测试开关
     if is_multiplayer:
         on_log("INFO", "本机多人调试策略：已禁用 debugpy (VSCode F5)，仅主机开启 PY作图小助手实时调试终端 (15679)。")
 
     lni_war3map = cfg.map_lni_dir / "map" / "war3map.py"
     dist_war3map = cfg.project_path / "dist" / "war3map.py"
-    force_rebuild_obj = False
     if lni_war3map.is_file():
         sync_msg = sync_war3map_file(
             lni_war3map,
