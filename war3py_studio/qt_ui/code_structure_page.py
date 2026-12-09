@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStackedWidget,
+    QTextBrowser,
     QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
@@ -73,6 +75,7 @@ class _PythonMiniHighlighter(QSyntaxHighlighter):
 
     def __init__(self, parent) -> None:
         super().__init__(parent)
+        self.enabled: bool = True
         self._fmt_kw = QTextCharFormat()
         self._fmt_kw.setForeground(QColor("#C084FC"))
         self._fmt_kw.setFontWeight(QFont.Weight.Bold)
@@ -87,6 +90,8 @@ class _PythonMiniHighlighter(QSyntaxHighlighter):
         self._fmt_cmt.setForeground(QColor("#94A3B8"))
 
     def highlightBlock(self, text: str) -> None:
+        if not self.enabled:
+            return
         for m in self._KW_RE.finditer(text):
             self.setFormat(m.start(), m.end() - m.start(), self._fmt_kw)
         for m in self._NUM_RE.finditer(text):
@@ -251,6 +256,7 @@ class QtCodeStructurePage(QWidget):
         self._file_map: Dict[str, FileStructureInfo] = {}
         self._current_file: Optional[FileStructureInfo] = None
         self._current_line: int = 1
+        self._md_render_mode: bool = True
         self._tree_item_by_rel: Dict[str, QTreeWidgetItem] = {}
 
         self._build_ui()
@@ -383,7 +389,7 @@ class QtCodeStructurePage(QWidget):
         sl.addWidget(self.sym_tree, 1)
         mid_split.addWidget(sym_card)
 
-        # 2c. 带左侧行号栏的源码预览
+        # 2c. 预览区（支持带行号源码预览 + Markdown 富文本阅读视图一键切换）
         code_card = QFrame()
         code_card.setObjectName("Card")
         cl = QVBoxLayout(code_card)
@@ -393,15 +399,47 @@ class QtCodeStructurePage(QWidget):
         self.lbl_file_info = QLabel("源码预览")
         self.lbl_file_info.setProperty("role", "muted")
         code_head.addWidget(self.lbl_file_info, 1)
+        self.btn_toggle_md = QPushButton("📝 查看源码")
+        self.btn_toggle_md.setFixedHeight(26)
+        self.btn_toggle_md.setVisible(False)
+        self.btn_toggle_md.clicked.connect(self._on_toggle_md_mode)
+        code_head.addWidget(self.btn_toggle_md)
         btn_open_line = QPushButton("🚀 跳到此行编辑")
         btn_open_line.setFixedHeight(26)
         btn_open_line.clicked.connect(self._on_open_current_external)
         code_head.addWidget(btn_open_line)
         cl.addLayout(code_head)
 
+        self.preview_stack = QStackedWidget()
         self.code_view = _CodePreviewEdit()
         self._highlighter = _PythonMiniHighlighter(self.code_view.document())
-        cl.addWidget(self.code_view, 1)
+        self.preview_stack.addWidget(self.code_view)
+
+        self.md_view = QTextBrowser()
+        self.md_view.setOpenExternalLinks(True)
+        self.md_view.setReadOnly(True)
+        md_font = QFont("Microsoft YaHei UI", 10)
+        self.md_view.setFont(md_font)
+        self.md_view.document().setDocumentMargin(14)
+        self.md_view.document().setDefaultStyleSheet(
+            "body { line-height: 1.65; }"
+            "h1 { font-size: 17pt; font-weight: 700; margin-top: 8px; margin-bottom: 10px; }"
+            "h2 { font-size: 13.5pt; font-weight: 700; margin-top: 14px; margin-bottom: 6px; }"
+            "h3 { font-size: 11.5pt; font-weight: 700; margin-top: 10px; margin-bottom: 4px; }"
+            "h4 { font-size: 10.5pt; font-weight: 700; margin-top: 8px; margin-bottom: 4px; }"
+            "p { margin-top: 4px; margin-bottom: 8px; }"
+            "ul, ol { margin-top: 4px; margin-bottom: 8px; }"
+            "li { margin-bottom: 3px; }"
+            "blockquote { margin: 8px 0; padding: 6px 12px; border-left: 3px solid #38BDF8; background-color: rgba(56,189,248,0.08); }"
+            "code { font-family: Consolas, monospace; background-color: rgba(148,163,184,0.18); padding: 1px 4px; }"
+            "pre { font-family: Consolas, monospace; background-color: rgba(15,23,42,0.12); padding: 8px 10px; margin: 8px 0; }"
+            "table { border-collapse: collapse; margin: 8px 0; }"
+            "th, td { border: 1px solid rgba(148,163,184,0.45); padding: 4px 8px; }"
+            "th { background-color: rgba(148,163,184,0.16); font-weight: 700; }"
+            "hr { border: none; border-top: 1px solid rgba(148,163,184,0.35); margin: 12px 0; }"
+        )
+        self.preview_stack.addWidget(self.md_view)
+        cl.addWidget(self.preview_stack, 1)
         mid_split.addWidget(code_card)
         mid_split.setSizes([210, 410])
         ml.addWidget(mid_split, 1)
@@ -762,46 +800,92 @@ class QtCodeStructurePage(QWidget):
             dep_parts.append(f"🧩 物编/区域: 自定义 {c_cnt} · 原版 {b_cnt}" + (f" · <span style='color:#EF4444;'>悬空 {m_cnt}</span>" if m_cnt else ""))
         self.lbl_mod_deps.setText("  |  ".join(dep_parts) if dep_parts else f"<span style='color:#94A3B8;'>路径: {f.rel_path}（无内部模块依赖）</span>")
 
-        # 2. 更新层级 AST 符号大纲树
+        # 2. 更新层级 AST 符号大纲 / Markdown 文档目录树
         self.sym_tree.clear()
-        class_nodes: Dict[str, QTreeWidgetItem] = {}
-        cls_cnt = 0
-        fn_cnt = 0
-        for s in f.symbols:
-            sig_doc = f"{s.signature}  {s.doc}".strip()
-            if s.kind == "class":
-                cls_cnt += 1
-                it = QTreeWidgetItem([f"🔷 {s.name}", str(s.line_no), s.doc])
+        if f.ext == ".md":
+            for s in f.symbols:
+                lvl = int(s.signature[1:]) if s.signature.startswith("H") and s.signature[1:].isdigit() else 1
+                indent = "  " * max(0, lvl - 1)
+                prefix = "📌 " if lvl == 1 else ("▸ " if lvl == 2 else "· ")
+                it = QTreeWidgetItem([f"{indent}{prefix}{s.name}", str(s.line_no), s.signature])
                 it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
-                it.setForeground(0, QColor("#38BDF8"))
+                it.setData(0, Qt.ItemDataRole.UserRole + 1, s.name)
+                if lvl == 1:
+                    f_b = it.font(0)
+                    f_b.setBold(True)
+                    it.setFont(0, f_b)
+                    it.setForeground(0, QColor("#38BDF8"))
                 self.sym_tree.addTopLevelItem(it)
-                class_nodes[s.name] = it
-                it.setExpanded(True)
-            elif s.kind == "method" and s.parent_class in class_nodes:
-                fn_cnt += 1
-                it = QTreeWidgetItem([f"🔹 {s.name}", str(s.line_no), sig_doc])
-                it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
-                it.setForeground(0, QColor("#C084FC"))
-                class_nodes[s.parent_class].addChild(it)
-            else:
-                fn_cnt += 1
-                it = QTreeWidgetItem([f"⚡ {s.name}", str(s.line_no), sig_doc])
-                it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
-                it.setForeground(0, QColor("#34D399"))
-                self.sym_tree.addTopLevelItem(it)
-        self.lbl_sym_title.setText(f"🧭 符号大纲 ({cls_cnt} 类 · {fn_cnt} 函数/方法)")
+            self.lbl_sym_title.setText(f"📑 文档目录 ({len(f.symbols)} 个标题)")
+        else:
+            class_nodes: Dict[str, QTreeWidgetItem] = {}
+            cls_cnt = 0
+            fn_cnt = 0
+            for s in f.symbols:
+                sig_doc = f"{s.signature}  {s.doc}".strip()
+                if s.kind == "class":
+                    cls_cnt += 1
+                    it = QTreeWidgetItem([f"🔷 {s.name}", str(s.line_no), s.doc])
+                    it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                    it.setForeground(0, QColor("#38BDF8"))
+                    self.sym_tree.addTopLevelItem(it)
+                    class_nodes[s.name] = it
+                    it.setExpanded(True)
+                elif s.kind == "method" and s.parent_class in class_nodes:
+                    fn_cnt += 1
+                    it = QTreeWidgetItem([f"🔹 {s.name}", str(s.line_no), sig_doc])
+                    it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                    it.setForeground(0, QColor("#C084FC"))
+                    class_nodes[s.parent_class].addChild(it)
+                else:
+                    fn_cnt += 1
+                    it = QTreeWidgetItem([f"⚡ {s.name}", str(s.line_no), sig_doc])
+                    it.setData(0, Qt.ItemDataRole.UserRole, s.line_no)
+                    it.setForeground(0, QColor("#34D399"))
+                    self.sym_tree.addTopLevelItem(it)
+            self.lbl_sym_title.setText(f"🧭 符号大纲 ({cls_cnt} 类 · {fn_cnt} 函数/方法)")
 
-        # 3. 填充源码预览
+        # 3. 填充预览区（.md 自动渲染阅读模式，非 .py 关闭 Python 高亮）
         try:
             text = f.path.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             text = f"# 读取失败: {exc}"
+
+        self._highlighter.enabled = f.ext == ".py"
+        self.code_view.setLineWrapMode(
+            QPlainTextEdit.LineWrapMode.WidgetWidth
+            if f.ext in (".md", ".txt")
+            else QPlainTextEdit.LineWrapMode.NoWrap
+        )
         self.code_view.setPlainText(text)
         self.lbl_file_info.setText(f"📄 {f.rel_path}")
+
+        if f.ext == ".md":
+            self.md_view.setMarkdown(text)
+            self.btn_toggle_md.setVisible(True)
+            self._apply_md_view_mode()
+        else:
+            self.btn_toggle_md.setVisible(False)
+            self.preview_stack.setCurrentWidget(self.code_view)
+
         self._highlight_code_line(f.syntax_error_line if f.syntax_error else self._current_line)
 
         if self.chk_only_cur_file.isChecked():
             self._refresh_ref_tree()
+
+    def _apply_md_view_mode(self) -> None:
+        if self._md_render_mode:
+            self.preview_stack.setCurrentWidget(self.md_view)
+            self.btn_toggle_md.setText("📝 查看源码")
+        else:
+            self.preview_stack.setCurrentWidget(self.code_view)
+            self.btn_toggle_md.setText("📖 渲染预览")
+
+    def _on_toggle_md_mode(self) -> None:
+        self._md_render_mode = not self._md_render_mode
+        self._apply_md_view_mode()
+        if not self._md_render_mode:
+            self._highlight_code_line(self._current_line)
 
     def _highlight_code_line(self, line_no: int) -> None:
         self._current_line = max(1, int(line_no))
@@ -864,7 +948,15 @@ class QtCodeStructurePage(QWidget):
     def _on_symbol_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         ln = item.data(0, Qt.ItemDataRole.UserRole)
         if isinstance(ln, int):
-            self._highlight_code_line(ln)
+            self._current_line = max(1, ln)
+            if self._current_file is not None and self._current_file.ext == ".md" and self._md_render_mode:
+                heading_txt = str(item.data(0, Qt.ItemDataRole.UserRole + 1) or "")
+                if heading_txt:
+                    self.md_view.moveCursor(QTextCursor.MoveOperation.Start)
+                    self.md_view.find(heading_txt)
+                    self.md_view.ensureCursorVisible()
+            else:
+                self._highlight_code_line(ln)
 
     def _on_symbol_double_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         if self._current_file is None:

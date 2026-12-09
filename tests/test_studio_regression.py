@@ -767,7 +767,10 @@ class TestCodeStructureManager(unittest.TestCase):
             (proj / "src" / "data" / "items.py").write_text('"""装备数据定义。"""\n', encoding="utf-8")
             (proj / "tables" / "cfg.csv").write_text("id,name\n1,a\n", encoding="utf-8")
             (proj / "README.md").write_text("# 根目录说明\n", encoding="utf-8")
-            (proj / "design" / "README.md").write_text("# 策划总览\n", encoding="utf-8")
+            (proj / "design" / "README.md").write_text(
+                "# 策划总览\n\n## 核心玩法\n\n```python\n# 代码块里的注释不应被提取成标题\n```\n",
+                encoding="utf-8",
+            )
             (proj / ".war3py_object_favorites.json").write_text("{}\n", encoding="utf-8")
 
             # 脚手架新建模块
@@ -787,6 +790,8 @@ class TestCodeStructureManager(unittest.TestCase):
             self.assertEqual(by_rel["tables/cfg.csv"].layer, "data")
             self.assertEqual(by_rel["README.md"].layer, "other")
             self.assertEqual(by_rel["design/README.md"].layer, "design")
+            md_headings = [(s.name, s.signature) for s in by_rel["design/README.md"].symbols]
+            self.assertEqual(md_headings, [("策划总览", "H1"), ("核心玩法", "H2")])
             self.assertNotIn(".war3py_object_favorites.json", by_rel)
             self.assertTrue(by_rel["src/gameplay/wave.py"].summary.startswith("波次刷怪管理器"))
             self.assertEqual(by_rel["src/tools/win32_input.py"].summary, "输入封装")

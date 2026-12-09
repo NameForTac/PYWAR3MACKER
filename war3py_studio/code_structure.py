@@ -507,6 +507,36 @@ def _resolve_internal_dependencies(files: List[FileStructureInfo]) -> None:
             f.imported_by = sorted(set(f.imported_by))
 
 
+_MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
+
+
+def _extract_markdown_headings(lines: List[str]) -> List[SymbolInfo]:
+    """提取 Markdown 文档中的标题（跳过代码块内的 # 注释）。"""
+    headings: List[SymbolInfo] = []
+    in_fence = False
+    for idx, ln in enumerate(lines, start=1):
+        stripped = ln.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _MD_HEADING_RE.match(stripped)
+        if m:
+            level = len(m.group(1))
+            title = m.group(2).strip()
+            if title:
+                headings.append(
+                    SymbolInfo(
+                        name=title,
+                        kind="heading",
+                        line_no=idx,
+                        signature=f"H{level}",
+                    )
+                )
+    return headings
+
+
 def scan_project_structure(
     project_dir: Path,
     lni_dir: Optional[Path] = None,
@@ -552,6 +582,7 @@ def scan_project_structure(
                     fp, rel_str, layer, custom_objs, base_objs, known_regions, ignored_ids, scan_refs
                 )
             else:
+                md_syms: List[SymbolInfo] = []
                 try:
                     raw_text = fp.read_text(encoding="utf-8", errors="ignore")
                     raw_lines = raw_text.splitlines()
@@ -568,6 +599,8 @@ def scan_project_structure(
                         except Exception:
                             first_non_empty = "JSON 配置"
                     else:
+                        if ext == ".md":
+                            md_syms = _extract_markdown_headings(raw_lines)
                         first_non_empty = next(
                             (_clean_summary_text(ln.strip().lstrip("#").strip()) for ln in raw_lines if ln.strip()),
                             "",
@@ -582,6 +615,7 @@ def scan_project_structure(
                     ext=ext,
                     line_count=lcnt,
                     summary=first_non_empty,
+                    symbols=md_syms,
                 )
             collected.append(finfo)
 
