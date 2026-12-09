@@ -54,6 +54,14 @@ from ..terrain_editor.scene_transforms import (
     rotate_group as _tr_rotate,
     scale_group_spacing as _tr_scale_spacing,
 )
+from ..terrain_editor.terrain_clipboard import (
+    TerrainPatch,
+    copy_terrain_patch,
+    magic_wand_select_vertices,
+    paste_terrain_patch,
+    rect_select_vertices,
+    transform_terrain_patch,
+)
 from ..terrain_editor.store import (
     BUILTIN_QUICK_DOODADS,
     BUILTIN_QUICK_UNITS,
@@ -202,6 +210,30 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._flag_mode = "ramp_on"
         self._pathing_brush_flag: int = 0x0A  # 0x0A=禁走+禁建, 0x0E=全阻挡, 0x08=禁建, 0x04=禁飞, 0x02=禁走, 0x00=强通, -1=还原默认
 
+        # 地形魔棒 / 框选复制粘贴状态
+        self._tcopy_select_mode: str = "rect"  # "rect" | "wand"
+        self._tcopy_wand_mode: str = "tex_and_layer"  # "tex_and_layer" | "tex" | "layer" | "height"
+        self._tcopy_height_tol: int = 128
+        self._tcopy_selected_verts: set[Tuple[int, int]] = set()
+        self._tcopy_drag_start: Optional[Tuple[float, float]] = None
+        self._tcopy_drag_cur: Optional[Tuple[float, float]] = None
+        self._tcopy_raw_patch: Optional[TerrainPatch] = None
+        self._tcopy_patch: Optional[TerrainPatch] = None
+        self._tcopy_paste_mode: bool = False
+        self._tcopy_rot_steps: int = 0
+        self._tcopy_flip_x: bool = False
+        self._tcopy_flip_y: bool = False
+        self._tcopy_layers: Dict[str, bool] = {
+            "height": True,
+            "cliff": True,
+            "tex": True,
+            "water": True,
+            "flags": True,
+            "wpm": True,
+            "units": False,
+            "doodads": False,
+        }
+
         self._last_stroke_grid: Optional[Tuple[float, float]] = None
         self._stroke_base_layers: Optional[bytearray] = None
         self._plateau_target_h: Optional[int] = None
@@ -234,6 +266,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         QShortcut(QKeySequence("Delete"), self).activated.connect(self.delete_selected)
         for num_i, tkey in enumerate(("tex", "cliff", "height", "water", "flags", "region", "place_unit", "place_doodad", "select_unit"), 1):
             QShortcut(QKeySequence(str(num_i)), self).activated.connect(lambda k=tkey: self._set_tool(k))
+        QShortcut(QKeySequence("0"), self).activated.connect(lambda: self._set_tool("terrain_copy"))
+        QShortcut(QKeySequence("R"), self).activated.connect(self._on_shortcut_rotate_terrain_patch)
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_shortcut_escape)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -519,6 +554,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 ("water", "💧\n水面", "浅水/深水/清除水面 (快捷键 4)"),
                 ("flags", "🛣\n坡道", "悬崖斜坡/荒芜/边界 (快捷键 5)"),
                 ("pathing", "🚧\n通行", "直接绘制魔兽原生 32×32 通行路径 (war3map.wpm)"),
+                ("terrain_copy", "🪄\n复贴", "地形魔棒/框选复制粘贴，支持旋转镜像 (快捷键 0)"),
             ],
             [
                 ("region", "📐\n区域", "矩形区域框选与编辑 (快捷键 6)"),
@@ -781,6 +817,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._doodad_drag_cur = None
         self._terrain_line_start = None
         self._terrain_line_cur = None
+        self._tcopy_drag_start = None
+        self._tcopy_drag_cur = None
+        if tool != "terrain_copy":
+            self._tcopy_paste_mode = False
+            self.gl_view.set_terrain_paste_preview(active=False)
+            self.gl_view.set_terrain_selection(verts=set(), drag_rect=None)
+        else:
+            self._sync_terrain_copy_overlay()
         self.gl_view.set_placement_overlay()
         for k, b in self._tool_btns.items():
             b.setChecked(k == tool)
@@ -1251,6 +1295,152 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             b_clr_p.setProperty("accent", "red")
             b_clr_p.clicked.connect(self._on_clear_all_custom_pathing)
             lay.addWidget(b_clr_p)
+
+        elif self._tool == "terrain_copy":
+            lbl = QLabel("🪄 地形魔棒 / 框选复制粘贴")
+            lbl.setObjectName("SectionTitle")
+            lay.addWidget(lbl)
+
+            hint_tc = QLabel(
+                "先框选或魔棒点选地形（Shift 加选 / Ctrl 减选），点「复制选区 (Ctrl+C)」后，直接在地图目标位置左键点击粘贴！"
+            )
+            hint_tc.setObjectName("Muted")
+            hint_tc.setWordWrap(True)
+            lay.addWidget(hint_tc)
+
+            # 1. 选区方式
+            mode_row = QHBoxLayout()
+            mode_row.setSpacing(6)
+            for mk, mlbl in (("rect", "⬜ 矩形框选"), ("wand", "🪄 魔棒选取")):
+                rb = QRadioButton(mlbl)
+                rb.setChecked(self._tcopy_select_mode == mk and not self._tcopy_paste_mode)
+                rb.clicked.connect(lambda _=False, v=mk: self._set_tcopy_select_mode(v))
+                mode_row.addWidget(rb)
+            lay.addLayout(mode_row)
+
+            # 2. 魔棒匹配规则 + 高度容差
+            wand_row = QHBoxLayout()
+            wand_row.setSpacing(4)
+            wand_row.addWidget(QLabel("魔棒规则:"))
+            cmb_wand = QComboBox()
+            for wk, wlbl in (
+                ("tex_and_layer", "贴图 + 悬崖层高 (推荐)"),
+                ("tex", "仅相同地表贴图"),
+                ("layer", "仅相同悬崖层高"),
+                ("height", "相近地形高度"),
+            ):
+                cmb_wand.addItem(wlbl, wk)
+            widx = cmb_wand.findData(self._tcopy_wand_mode)
+            if widx >= 0:
+                cmb_wand.setCurrentIndex(widx)
+            cmb_wand.currentIndexChanged.connect(
+                lambda _=0, c=cmb_wand: setattr(self, "_tcopy_wand_mode", str(c.currentData() or "tex_and_layer"))
+            )
+            wand_row.addWidget(cmb_wand, 1)
+            lay.addLayout(wand_row)
+
+            tol_row = QHBoxLayout()
+            tol_row.setSpacing(4)
+            tol_row.addWidget(QLabel("高度容差:"))
+            cmb_tol = QComboBox()
+            for tv in (32, 64, 128, 256, 512):
+                cmb_tol.addItem(f"±{tv} (约 {tv // 4} 高度)", tv)
+            tidx = cmb_tol.findData(self._tcopy_height_tol)
+            if tidx >= 0:
+                cmb_tol.setCurrentIndex(tidx)
+            cmb_tol.currentIndexChanged.connect(
+                lambda _=0, c=cmb_tol: setattr(self, "_tcopy_height_tol", int(c.currentData() or 128))
+            )
+            tol_row.addWidget(cmb_tol, 1)
+            lay.addLayout(tol_row)
+
+            # 3. 选区与剪贴板状态
+            sel_cnt = len(self._tcopy_selected_verts)
+            clip_txt = (
+                f"剪贴板: {self._tcopy_patch.width}×{self._tcopy_patch.height} ({self._tcopy_patch.vertex_count} 点)"
+                if self._tcopy_patch is not None
+                else "剪贴板: 空"
+            )
+            status_lbl = QLabel(f"当前已选: {sel_cnt} 格点  |  {clip_txt}")
+            status_lbl.setStyleSheet("color:#38BDF8; font-weight:700;" if sel_cnt or self._tcopy_patch else "")
+            status_lbl.setWordWrap(True)
+            lay.addWidget(status_lbl)
+
+            # 4. 核心操作按钮
+            act_row = QHBoxLayout()
+            act_row.setSpacing(4)
+            b_copy = QPushButton("📋 复制选区")
+            b_copy.setToolTip("复制当前地形选区并自动进入粘贴预览模式 (Ctrl+C)")
+            b_copy.setProperty("accent", "primary")
+            b_copy.setEnabled(sel_cnt > 0)
+            b_copy.clicked.connect(self._copy_terrain_selection)
+            b_paste = QPushButton("📌 粘贴中..." if self._tcopy_paste_mode else "📌 进入粘贴")
+            b_paste.setCheckable(True)
+            b_paste.setChecked(self._tcopy_paste_mode)
+            b_paste.setEnabled(self._tcopy_patch is not None)
+            b_paste.setToolTip("开启后左键点击地图目标位置即可粘贴，可连续粘贴 (Ctrl+V / Esc 退出)")
+            b_paste.clicked.connect(self._toggle_terrain_paste_mode)
+            b_clr = QPushButton("🧹 清空")
+            b_clr.setToolTip("清空当前选区并退出粘贴模式 (Esc)")
+            b_clr.clicked.connect(self._clear_terrain_selection)
+            act_row.addWidget(b_copy, 1)
+            act_row.addWidget(b_paste, 1)
+            act_row.addWidget(b_clr)
+            lay.addLayout(act_row)
+
+            # 5. 旋转与镜像变换（对称图神器）
+            xf_lbl = QLabel(
+                f"粘贴变换（旋转 {self._tcopy_rot_steps * 90}°"
+                f"{' · 水平镜像' if self._tcopy_flip_x else ''}"
+                f"{' · 垂直镜像' if self._tcopy_flip_y else ''}）："
+            )
+            xf_lbl.setObjectName("Muted")
+            lay.addWidget(xf_lbl)
+            xf_row = QHBoxLayout()
+            xf_row.setSpacing(4)
+            b_rot = QPushButton("↻ 旋转90°")
+            b_rot.setToolTip("顺时针旋转 90° (快捷键 R)")
+            b_rot.setEnabled(self._tcopy_raw_patch is not None)
+            b_rot.clicked.connect(self._rotate_terrain_patch_cw)
+            b_fx = QPushButton("⇄ 水平镜像")
+            b_fx.setEnabled(self._tcopy_raw_patch is not None)
+            b_fx.clicked.connect(self._flip_terrain_patch_x)
+            b_fy = QPushButton("⇅ 垂直镜像")
+            b_fy.setEnabled(self._tcopy_raw_patch is not None)
+            b_fy.clicked.connect(self._flip_terrain_patch_y)
+            b_rst = QPushButton("↺")
+            b_rst.setToolTip("重置旋转与镜像")
+            b_rst.setFixedWidth(28)
+            b_rst.setEnabled(self._tcopy_raw_patch is not None)
+            b_rst.clicked.connect(self._reset_terrain_patch_transform)
+            xf_row.addWidget(b_rot, 1)
+            xf_row.addWidget(b_fx, 1)
+            xf_row.addWidget(b_fy, 1)
+            xf_row.addWidget(b_rst)
+            lay.addLayout(xf_row)
+
+            # 6. 粘贴图层过滤
+            ly_lbl = QLabel("复制/粘贴包含内容：")
+            ly_lbl.setObjectName("Muted")
+            lay.addWidget(ly_lbl)
+            ly_grid = QGridLayout()
+            ly_grid.setSpacing(4)
+            layer_items = [
+                ("height", "高度起伏"),
+                ("cliff", "悬崖层高"),
+                ("tex", "地表贴图"),
+                ("water", "水面"),
+                ("flags", "坡道/荒芜/边界"),
+                ("wpm", "WPM 通行"),
+                ("units", "区域内单位"),
+                ("doodads", "区域内装饰物"),
+            ]
+            for idx_l, (lk, ltxt) in enumerate(layer_items):
+                cb = QCheckBox(ltxt)
+                cb.setChecked(bool(self._tcopy_layers.get(lk, True)))
+                cb.toggled.connect(lambda chk, key=lk: self._tcopy_layers.__setitem__(key, bool(chk)))
+                ly_grid.addWidget(cb, idx_l // 2, idx_l % 2)
+            lay.addLayout(ly_grid)
 
         elif self._tool == "region":
             rh = QHBoxLayout()
@@ -2251,6 +2441,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._sync_place_preview()
 
     def copy_selected(self) -> None:
+        if self._tool == "terrain_copy":
+            self._copy_terrain_selection()
+            return
         u_list = [copy.deepcopy(self._units[i]) for i in sorted(self._selected_unit_idxs) if 0 <= i < len(self._units)]
         d_list = [copy.deepcopy(self._doodads[i]) for i in sorted(self._selected_doodad_idxs) if 0 <= i < len(self._doodads)]
         if not u_list and not d_list:
@@ -2260,6 +2453,18 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def paste_selected(self) -> None:
         if self._w3e is None:
+            return
+        if self._tool == "terrain_copy":
+            if self._tcopy_patch is None:
+                self.on_log("WARN", "地形剪贴板为空，请先框选或魔棒点选地形后按 Ctrl+C 复制。")
+                return
+            if not self._tcopy_paste_mode:
+                self._tcopy_paste_mode = True
+                self._sync_terrain_copy_overlay()
+                self._rebuild_tool_options()
+                self.on_log("INFO", "已进入地形粘贴预览模式：在目标位置左键点击粘贴，按 R 旋转 90°，Esc 退出。")
+            elif self.gl_view._hover_grid is not None:
+                self._paste_terrain_at(*self.gl_view._hover_grid)
             return
         u_src, d_src = self._clipboard_scene
         if not u_src and not d_src:
@@ -2317,8 +2522,197 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._schedule_autosync()
         self.on_log("OK", f"已粘贴 {len(new_u_idxs)} 个单位、{len(new_d_idxs)} 个装饰物。")
 
+    # ── 地形魔棒 / 框选复制粘贴辅助逻辑 ─────────────────────────────────────
+    def _set_tcopy_select_mode(self, mode: str) -> None:
+        self._tcopy_select_mode = mode
+        self._tcopy_paste_mode = False
+        self._sync_terrain_copy_overlay()
+        self._rebuild_tool_options()
+
+    def _sync_terrain_copy_overlay(self) -> None:
+        drag_rect = (
+            (self._tcopy_drag_start, self._tcopy_drag_cur)
+            if (self._tcopy_drag_start is not None and self._tcopy_drag_cur is not None)
+            else None
+        )
+        self.gl_view.set_terrain_selection(verts=self._tcopy_selected_verts, drag_rect=drag_rect)
+        if self._tcopy_paste_mode and self._tcopy_patch is not None:
+            self.gl_view.set_terrain_paste_preview(
+                offsets=list(self._tcopy_patch.vertices.keys()),
+                size=(self._tcopy_patch.width, self._tcopy_patch.height),
+                active=True,
+            )
+        else:
+            self.gl_view.set_terrain_paste_preview(active=False)
+
+    def _rebuild_transformed_patch(self) -> None:
+        if self._tcopy_raw_patch is None:
+            self._tcopy_patch = None
+        else:
+            self._tcopy_patch = transform_terrain_patch(
+                self._tcopy_raw_patch,
+                rotate_cw_steps=self._tcopy_rot_steps,
+                flip_x=self._tcopy_flip_x,
+                flip_y=self._tcopy_flip_y,
+            )
+        self._sync_terrain_copy_overlay()
+        if self._tool == "terrain_copy":
+            self._rebuild_tool_options()
+
+    def _copy_terrain_selection(self) -> None:
+        if self._w3e is None or not self._tcopy_selected_verts:
+            self.on_log("WARN", "当前未选中任何地形格点，请先框选或魔棒点选地形。")
+            return
+        patch = copy_terrain_patch(
+            self._w3e,
+            self._tcopy_selected_verts,
+            units=self._units,
+            doodads=self._doodads,
+            include_units=bool(self._tcopy_layers.get("units", False)),
+            include_doodads=bool(self._tcopy_layers.get("doodads", False)),
+        )
+        if patch is None:
+            return
+        self._tcopy_raw_patch = patch
+        self._tcopy_rot_steps = 0
+        self._tcopy_flip_x = False
+        self._tcopy_flip_y = False
+        self._tcopy_patch = patch
+        self._tcopy_paste_mode = True
+        self._sync_terrain_copy_overlay()
+        self._rebuild_tool_options()
+        extra = []
+        if patch.units:
+            extra.append(f"{len(patch.units)} 个单位")
+        if patch.doodads:
+            extra.append(f"{len(patch.doodads)} 个装饰物")
+        extra_s = f"（含 {'、'.join(extra)}）" if extra else ""
+        self.on_log(
+            "OK",
+            f"已复制地形选区 {patch.width}×{patch.height}（{patch.vertex_count} 格点）{extra_s}；"
+            "已进入粘贴预览模式，左键点击地图目标位置即可粘贴（R 旋转 90°，Esc 退出）。",
+        )
+
+    def _toggle_terrain_paste_mode(self) -> None:
+        if self._tcopy_patch is None:
+            self._tcopy_paste_mode = False
+        else:
+            self._tcopy_paste_mode = not self._tcopy_paste_mode
+        self._sync_terrain_copy_overlay()
+        self._rebuild_tool_options()
+
+    def _clear_terrain_selection(self) -> None:
+        self._tcopy_selected_verts.clear()
+        self._tcopy_drag_start = None
+        self._tcopy_drag_cur = None
+        self._tcopy_paste_mode = False
+        self._sync_terrain_copy_overlay()
+        if self._tool == "terrain_copy":
+            self._rebuild_tool_options()
+
+    def _rotate_terrain_patch_cw(self) -> None:
+        if self._tcopy_raw_patch is None:
+            return
+        self._tcopy_rot_steps = (self._tcopy_rot_steps + 1) % 4
+        self._rebuild_transformed_patch()
+
+    def _flip_terrain_patch_x(self) -> None:
+        if self._tcopy_raw_patch is None:
+            return
+        self._tcopy_flip_x = not self._tcopy_flip_x
+        self._rebuild_transformed_patch()
+
+    def _flip_terrain_patch_y(self) -> None:
+        if self._tcopy_raw_patch is None:
+            return
+        self._tcopy_flip_y = not self._tcopy_flip_y
+        self._rebuild_transformed_patch()
+
+    def _reset_terrain_patch_transform(self) -> None:
+        if self._tcopy_raw_patch is None:
+            return
+        self._tcopy_rot_steps = 0
+        self._tcopy_flip_x = False
+        self._tcopy_flip_y = False
+        self._rebuild_transformed_patch()
+
+    def _on_shortcut_rotate_terrain_patch(self) -> None:
+        if self._tool == "terrain_copy" and self._tcopy_raw_patch is not None:
+            self._rotate_terrain_patch_cw()
+
+    def _on_shortcut_escape(self) -> None:
+        if self._tool == "terrain_copy":
+            if self._tcopy_paste_mode:
+                self._tcopy_paste_mode = False
+                self._sync_terrain_copy_overlay()
+                self._rebuild_tool_options()
+            elif self._tcopy_selected_verts:
+                self._clear_terrain_selection()
+
+    def _paste_terrain_at(self, gx: float, gy: float) -> None:
+        if self._w3e is None or self._tcopy_patch is None:
+            return
+        self._push_undo()
+        ly = self._tcopy_layers
+        mod_v, mod_u, mod_d = paste_terrain_patch(
+            self._w3e,
+            self._tcopy_patch,
+            gx,
+            gy,
+            paste_height=bool(ly.get("height", True)),
+            paste_cliff=bool(ly.get("cliff", True)),
+            paste_tex=bool(ly.get("tex", True)),
+            paste_water=bool(ly.get("water", True)),
+            paste_flags=bool(ly.get("flags", True)),
+            paste_wpm=bool(ly.get("wpm", True)),
+            units_dst=self._units,
+            doodads_dst=self._doodads,
+            paste_units=bool(ly.get("units", False)),
+            paste_doodads=bool(ly.get("doodads", False)),
+        )
+        if mod_v > 0 or mod_u > 0 or mod_d > 0:
+            self._set_dirty(True)
+            self.gl_view.mark_terrain_dirty()
+            if mod_u > 0 or mod_d > 0:
+                self._refresh_unit_tree()
+                self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+            self._schedule_autosync()
+            self.on_log("OK", f"已粘贴地形：{mod_v} 格点" + (f"、{mod_u} 单位" if mod_u else "") + (f"、{mod_d} 装饰物" if mod_d else "") + "。")
+
     def _on_left_down(self, gx: float, gy: float) -> None:
         if self._w3e is None:
+            return
+        if self._tool == "terrain_copy":
+            if self._tcopy_paste_mode and self._tcopy_patch is not None:
+                self._paste_terrain_at(gx, gy)
+                return
+            mods = QApplication.keyboardModifiers()
+            add_mode = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+            sub_mode = bool(mods & Qt.KeyboardModifier.ControlModifier)
+            if self._tcopy_select_mode == "wand":
+                picked = magic_wand_select_vertices(
+                    self._w3e,
+                    gx,
+                    gy,
+                    mode=self._tcopy_wand_mode,
+                    height_tolerance=self._tcopy_height_tol,
+                )
+                if add_mode:
+                    self._tcopy_selected_verts |= picked
+                elif sub_mode:
+                    self._tcopy_selected_verts -= picked
+                else:
+                    self._tcopy_selected_verts = picked
+                self._sync_terrain_copy_overlay()
+                self._rebuild_tool_options()
+                self.on_log("INFO", f"魔棒已选中 {len(self._tcopy_selected_verts)} 个地形格点（按 Ctrl+C 复制）。")
+                return
+            # 矩形框选起点
+            gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
+            gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
+            self._tcopy_drag_start = (gxc, gyc)
+            self._tcopy_drag_cur = (gxc, gyc)
+            self._sync_terrain_copy_overlay()
             return
         if self._tool == "pathing":
             self._push_undo()
@@ -2403,6 +2797,152 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             b_clr_p.setProperty("accent", "red")
             b_clr_p.clicked.connect(self._on_clear_all_custom_pathing)
             lay.addWidget(b_clr_p)
+
+        elif self._tool == "terrain_copy":
+            lbl = QLabel("🪄 地形魔棒 / 框选复制粘贴")
+            lbl.setObjectName("SectionTitle")
+            lay.addWidget(lbl)
+
+            hint_tc = QLabel(
+                "先框选或魔棒点选地形（Shift 加选 / Ctrl 减选），点「复制选区 (Ctrl+C)」后，直接在地图目标位置左键点击粘贴！"
+            )
+            hint_tc.setObjectName("Muted")
+            hint_tc.setWordWrap(True)
+            lay.addWidget(hint_tc)
+
+            # 1. 选区方式
+            mode_row = QHBoxLayout()
+            mode_row.setSpacing(6)
+            for mk, mlbl in (("rect", "⬜ 矩形框选"), ("wand", "🪄 魔棒选取")):
+                rb = QRadioButton(mlbl)
+                rb.setChecked(self._tcopy_select_mode == mk and not self._tcopy_paste_mode)
+                rb.clicked.connect(lambda _=False, v=mk: self._set_tcopy_select_mode(v))
+                mode_row.addWidget(rb)
+            lay.addLayout(mode_row)
+
+            # 2. 魔棒匹配规则 + 高度容差
+            wand_row = QHBoxLayout()
+            wand_row.setSpacing(4)
+            wand_row.addWidget(QLabel("魔棒规则:"))
+            cmb_wand = QComboBox()
+            for wk, wlbl in (
+                ("tex_and_layer", "贴图 + 悬崖层高 (推荐)"),
+                ("tex", "仅相同地表贴图"),
+                ("layer", "仅相同悬崖层高"),
+                ("height", "相近地形高度"),
+            ):
+                cmb_wand.addItem(wlbl, wk)
+            widx = cmb_wand.findData(self._tcopy_wand_mode)
+            if widx >= 0:
+                cmb_wand.setCurrentIndex(widx)
+            cmb_wand.currentIndexChanged.connect(
+                lambda _=0, c=cmb_wand: setattr(self, "_tcopy_wand_mode", str(c.currentData() or "tex_and_layer"))
+            )
+            wand_row.addWidget(cmb_wand, 1)
+            lay.addLayout(wand_row)
+
+            tol_row = QHBoxLayout()
+            tol_row.setSpacing(4)
+            tol_row.addWidget(QLabel("高度容差:"))
+            cmb_tol = QComboBox()
+            for tv in (32, 64, 128, 256, 512):
+                cmb_tol.addItem(f"±{tv} (约 {tv // 4} 高度)", tv)
+            tidx = cmb_tol.findData(self._tcopy_height_tol)
+            if tidx >= 0:
+                cmb_tol.setCurrentIndex(tidx)
+            cmb_tol.currentIndexChanged.connect(
+                lambda _=0, c=cmb_tol: setattr(self, "_tcopy_height_tol", int(c.currentData() or 128))
+            )
+            tol_row.addWidget(cmb_tol, 1)
+            lay.addLayout(tol_row)
+
+            # 3. 选区与剪贴板状态
+            sel_cnt = len(self._tcopy_selected_verts)
+            clip_txt = (
+                f"剪贴板: {self._tcopy_patch.width}×{self._tcopy_patch.height} ({self._tcopy_patch.vertex_count} 点)"
+                if self._tcopy_patch is not None
+                else "剪贴板: 空"
+            )
+            status_lbl = QLabel(f"当前已选: {sel_cnt} 格点  |  {clip_txt}")
+            status_lbl.setStyleSheet("color:#38BDF8; font-weight:700;" if sel_cnt or self._tcopy_patch else "")
+            status_lbl.setWordWrap(True)
+            lay.addWidget(status_lbl)
+
+            # 4. 核心操作按钮
+            act_row = QHBoxLayout()
+            act_row.setSpacing(4)
+            b_copy = QPushButton("📋 复制选区")
+            b_copy.setToolTip("复制当前地形选区并自动进入粘贴预览模式 (Ctrl+C)")
+            b_copy.setProperty("accent", "primary")
+            b_copy.setEnabled(sel_cnt > 0)
+            b_copy.clicked.connect(self._copy_terrain_selection)
+            b_paste = QPushButton("📌 粘贴中..." if self._tcopy_paste_mode else "📌 进入粘贴")
+            b_paste.setCheckable(True)
+            b_paste.setChecked(self._tcopy_paste_mode)
+            b_paste.setEnabled(self._tcopy_patch is not None)
+            b_paste.setToolTip("开启后左键点击地图目标位置即可粘贴，可连续粘贴 (Ctrl+V / Esc 退出)")
+            b_paste.clicked.connect(self._toggle_terrain_paste_mode)
+            b_clr = QPushButton("🧹 清空")
+            b_clr.setToolTip("清空当前选区并退出粘贴模式 (Esc)")
+            b_clr.clicked.connect(self._clear_terrain_selection)
+            act_row.addWidget(b_copy, 1)
+            act_row.addWidget(b_paste, 1)
+            act_row.addWidget(b_clr)
+            lay.addLayout(act_row)
+
+            # 5. 旋转与镜像变换（对称图神器）
+            xf_lbl = QLabel(
+                f"粘贴变换（旋转 {self._tcopy_rot_steps * 90}°"
+                f"{' · 水平镜像' if self._tcopy_flip_x else ''}"
+                f"{' · 垂直镜像' if self._tcopy_flip_y else ''}）："
+            )
+            xf_lbl.setObjectName("Muted")
+            lay.addWidget(xf_lbl)
+            xf_row = QHBoxLayout()
+            xf_row.setSpacing(4)
+            b_rot = QPushButton("↻ 旋转90°")
+            b_rot.setToolTip("顺时针旋转 90° (快捷键 R)")
+            b_rot.setEnabled(self._tcopy_raw_patch is not None)
+            b_rot.clicked.connect(self._rotate_terrain_patch_cw)
+            b_fx = QPushButton("⇄ 水平镜像")
+            b_fx.setEnabled(self._tcopy_raw_patch is not None)
+            b_fx.clicked.connect(self._flip_terrain_patch_x)
+            b_fy = QPushButton("⇅ 垂直镜像")
+            b_fy.setEnabled(self._tcopy_raw_patch is not None)
+            b_fy.clicked.connect(self._flip_terrain_patch_y)
+            b_rst = QPushButton("↺")
+            b_rst.setToolTip("重置旋转与镜像")
+            b_rst.setFixedWidth(28)
+            b_rst.setEnabled(self._tcopy_raw_patch is not None)
+            b_rst.clicked.connect(self._reset_terrain_patch_transform)
+            xf_row.addWidget(b_rot, 1)
+            xf_row.addWidget(b_fx, 1)
+            xf_row.addWidget(b_fy, 1)
+            xf_row.addWidget(b_rst)
+            lay.addLayout(xf_row)
+
+            # 6. 粘贴图层过滤
+            ly_lbl = QLabel("复制/粘贴包含内容：")
+            ly_lbl.setObjectName("Muted")
+            lay.addWidget(ly_lbl)
+            ly_grid = QGridLayout()
+            ly_grid.setSpacing(4)
+            layer_items = [
+                ("height", "高度起伏"),
+                ("cliff", "悬崖层高"),
+                ("tex", "地表贴图"),
+                ("water", "水面"),
+                ("flags", "坡道/荒芜/边界"),
+                ("wpm", "WPM 通行"),
+                ("units", "区域内单位"),
+                ("doodads", "区域内装饰物"),
+            ]
+            for idx_l, (lk, ltxt) in enumerate(layer_items):
+                cb = QCheckBox(ltxt)
+                cb.setChecked(bool(self._tcopy_layers.get(lk, True)))
+                cb.toggled.connect(lambda chk, key=lk: self._tcopy_layers.__setitem__(key, bool(chk)))
+                ly_grid.addWidget(cb, idx_l // 2, idx_l % 2)
+            lay.addLayout(ly_grid)
 
         elif self._tool == "region":
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
@@ -2496,6 +3036,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _on_left_drag(self, gx: float, gy: float) -> None:
         if self._w3e is None:
             return
+        if self._tool == "terrain_copy" and self._tcopy_drag_start is not None:
+            gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
+            gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
+            self._tcopy_drag_cur = (gxc, gyc)
+            self._sync_terrain_copy_overlay()
+            return
         if self._terrain_line_start is not None:
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
             gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
@@ -2569,6 +3115,20 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _on_left_up(self) -> None:
         need_sync = False
+        if self._tcopy_drag_start is not None and self._tcopy_drag_cur is not None and self._w3e is not None:
+            g0, g1 = self._tcopy_drag_start, self._tcopy_drag_cur
+            self._tcopy_drag_start = self._tcopy_drag_cur = None
+            picked = rect_select_vertices(self._w3e, g0[0], g0[1], g1[0], g1[1])
+            mods = QApplication.keyboardModifiers()
+            if bool(mods & Qt.KeyboardModifier.ShiftModifier):
+                self._tcopy_selected_verts |= picked
+            elif bool(mods & Qt.KeyboardModifier.ControlModifier):
+                self._tcopy_selected_verts -= picked
+            else:
+                self._tcopy_selected_verts = picked
+            self._sync_terrain_copy_overlay()
+            self._rebuild_tool_options()
+            self.on_log("INFO", f"已框选 {len(self._tcopy_selected_verts)} 个地形格点（按 Ctrl+C 复制）。")
         if self._terrain_line_start is not None and self._terrain_line_cur is not None and self._w3e is not None:
             g0, g1 = self._terrain_line_start, self._terrain_line_cur
             self._terrain_line_start = self._terrain_line_cur = None

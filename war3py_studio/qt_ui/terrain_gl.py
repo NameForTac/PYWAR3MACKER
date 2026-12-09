@@ -262,6 +262,13 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._drag_mode = ""  # "left" | "pan" | "orbit"
         self._last_mouse: Optional[QPointF] = None
 
+        # 地形魔棒/框选选区与粘贴预览状态
+        self._terrain_sel_verts: Set[Tuple[int, int]] = set()
+        self._terrain_sel_drag: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None
+        self._terrain_paste_offsets: List[Tuple[int, int]] = []
+        self._terrain_paste_size: Tuple[int, int] = (0, 0)
+        self._terrain_paste_active: bool = False
+
     # ── 外部状态同步 API ─────────────────────────────────────────────────────
     def set_scene(
         self,
@@ -283,6 +290,27 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self.mark_terrain_dirty()
+
+    def set_terrain_selection(
+        self,
+        verts: Optional[Set[Tuple[int, int]]] = None,
+        drag_rect: Optional[Tuple[Tuple[float, float], Tuple[float, float]]] = None,
+    ) -> None:
+        if verts is not None:
+            self._terrain_sel_verts = set(verts)
+        self._terrain_sel_drag = drag_rect
+        self.update()
+
+    def set_terrain_paste_preview(
+        self,
+        offsets: Optional[List[Tuple[int, int]]] = None,
+        size: Tuple[int, int] = (0, 0),
+        active: bool = False,
+    ) -> None:
+        self._terrain_paste_offsets = list(offsets) if offsets else []
+        self._terrain_paste_size = (int(size[0]), int(size[1]))
+        self._terrain_paste_active = bool(active)
+        self.update()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2148,8 +2176,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._draw_doodads_gl()
         self._draw_units_gl()
 
-        # 5. 3D 区域矩形框 + 贴地笔刷圈 + 实时 GPU 天气粒子
+        # 5. 3D 区域矩形框 + 地形魔棒选区/粘贴预览 + 贴地笔刷圈 + 实时 GPU 天气粒子
         self._draw_regions_gl()
+        self._draw_terrain_selection_gl()
         self._draw_brush_ring_gl()
         self._draw_weather_particles()
         GL.glPopAttrib()
@@ -2612,6 +2641,124 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 gx, gy = self._w3e.world_to_grid(wx, wy)
                 GL.glVertex3f(wx, wy, self.sample_ground_z(gx, gy) + 14.0)
             GL.glEnd()
+
+    def _draw_terrain_selection_gl(self) -> None:
+        if self._w3e is None:
+            return
+        if not self._terrain_sel_verts and self._terrain_sel_drag is None and not self._terrain_paste_active:
+            return
+
+        w3e = self._w3e
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glDisable(GL.GL_TEXTURE_2D)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDepthMask(GL.GL_FALSE)
+
+        def _draw_vert_mask(
+            verts: Set[Tuple[int, int]],
+            fill_rgba: Tuple[float, float, float, float],
+            edge_rgba: Tuple[float, float, float, float],
+            z_off: float,
+        ) -> None:
+            if not verts:
+                return
+            half = 62.0
+            # 半透明贴地格点高亮（超过 16000 点抽样填充防掉帧，轮廓仍精确绘制）
+            step = 1 if len(verts) <= 16000 else max(2, len(verts) // 16000)
+            GL.glColor4f(*fill_rgba)
+            GL.glBegin(GL.GL_QUADS)
+            for idx_v, (gx, gy) in enumerate(verts):
+                if step > 1 and (idx_v % step != 0):
+                    continue
+                if not w3e.in_bounds(gx, gy):
+                    continue
+                wx, wy = w3e.grid_to_world(gx, gy)
+                gz = self.sample_ground_z(gx, gy) + z_off
+                GL.glVertex3f(wx - half, wy - half, gz)
+                GL.glVertex3f(wx + half, wy - half, gz)
+                GL.glVertex3f(wx + half, wy + half, gz)
+                GL.glVertex3f(wx - half, wy + half, gz)
+            GL.glEnd()
+
+            # 仅绘制选区外轮廓边（魔棒边界效果）
+            GL.glLineWidth(2.2)
+            GL.glColor4f(*edge_rgba)
+            GL.glBegin(GL.GL_LINES)
+            for gx, gy in verts:
+                if not w3e.in_bounds(gx, gy):
+                    continue
+                wx, wy = w3e.grid_to_world(gx, gy)
+                gz = self.sample_ground_z(gx, gy) + z_off + 3.0
+                if (gx - 1, gy) not in verts:
+                    GL.glVertex3f(wx - half, wy - half, gz)
+                    GL.glVertex3f(wx - half, wy + half, gz)
+                if (gx + 1, gy) not in verts:
+                    GL.glVertex3f(wx + half, wy - half, gz)
+                    GL.glVertex3f(wx + half, wy + half, gz)
+                if (gx, gy - 1) not in verts:
+                    GL.glVertex3f(wx - half, wy - half, gz)
+                    GL.glVertex3f(wx + half, wy - half, gz)
+                if (gx, gy + 1) not in verts:
+                    GL.glVertex3f(wx - half, wy + half, gz)
+                    GL.glVertex3f(wx + half, wy + half, gz)
+            GL.glEnd()
+
+        # 1. 已选地形选区（青蓝色高亮 + 外轮廓）
+        if self._terrain_sel_verts:
+            _draw_vert_mask(
+                self._terrain_sel_verts,
+                (0.22, 0.74, 0.97, 0.30),
+                (0.38, 0.88, 1.0, 0.95),
+                10.0,
+            )
+
+        # 2. 框选拖拽中的实时矩形框
+        if self._terrain_sel_drag is not None:
+            (g0x, g0y), (g1x, g1y) = self._terrain_sel_drag
+            x0, x1 = min(g0x, g1x), max(g0x, g1x)
+            y0, y1 = min(g0y, g1y), max(g0y, g1y)
+            w0x, w0y = w3e.grid_to_world(x0, y0)
+            w1x, w1y = w3e.grid_to_world(x1, y1)
+            GL.glLineWidth(2.4)
+            GL.glColor4f(0.38, 0.88, 1.0, 1.0)
+            GL.glBegin(GL.GL_LINE_LOOP)
+            for wx, wy in ((w0x, w0y), (w1x, w0y), (w1x, w1y), (w0x, w1y)):
+                gx_c, gy_c = w3e.world_to_grid(wx, wy)
+                GL.glVertex3f(wx, wy, self.sample_ground_z(gx_c, gy_c) + 15.0)
+            GL.glEnd()
+
+        # 3. 粘贴模式实时悬停预览（翠绿色贴地虚影 + 中心准星）
+        if self._terrain_paste_active and self._terrain_paste_offsets and self._hover_grid is not None:
+            hgx, hgy = self._hover_grid
+            if 0.0 <= hgx <= w3e.grid_w - 1 and 0.0 <= hgy <= w3e.grid_h - 1:
+                pw, ph = self._terrain_paste_size
+                base_gx = int(round(hgx - (pw - 1) * 0.5))
+                base_gy = int(round(hgy - (ph - 1) * 0.5))
+                preview_set = {
+                    (base_gx + dx, base_gy + dy)
+                    for dx, dy in self._terrain_paste_offsets
+                    if w3e.in_bounds(base_gx + dx, base_gy + dy)
+                }
+                _draw_vert_mask(
+                    preview_set,
+                    (0.16, 0.85, 0.52, 0.36),
+                    (0.35, 1.0, 0.68, 0.98),
+                    13.0,
+                )
+                # 中心十字准星
+                cx_w, cy_w = w3e.grid_to_world(base_gx + (pw - 1) * 0.5, base_gy + (ph - 1) * 0.5)
+                cz = self.sample_ground_z(hgx, hgy) + 18.0
+                GL.glLineWidth(2.5)
+                GL.glColor4f(0.98, 0.92, 0.25, 0.98)
+                GL.glBegin(GL.GL_LINES)
+                GL.glVertex3f(cx_w - 96.0, cy_w, cz)
+                GL.glVertex3f(cx_w + 96.0, cy_w, cz)
+                GL.glVertex3f(cx_w, cy_w - 96.0, cz)
+                GL.glVertex3f(cx_w, cy_w + 96.0, cz)
+                GL.glEnd()
+
+        GL.glDepthMask(GL.GL_TRUE)
 
     def _draw_brush_ring_gl(self) -> None:
         if self._w3e is None:

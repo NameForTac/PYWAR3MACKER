@@ -614,5 +614,102 @@ class TestMapResize(unittest.TestCase):
                 resize_map_lni(lni, add_right=10, regenerate_minimap=False)
 
 
+class TestTerrainClipboard(unittest.TestCase):
+    def test_magic_wand_rect_copy_transform_and_paste(self) -> None:
+        from war3py_studio.terrain_editor.store import PlacedUnit, W3eMap
+        from war3py_studio.terrain_editor.terrain_clipboard import (
+            copy_terrain_patch,
+            magic_wand_select_vertices,
+            paste_terrain_patch,
+            rect_select_vertices,
+            transform_terrain_patch,
+        )
+
+        gw, gh = 17, 17
+        total = gw * gh
+        w3e = W3eMap(
+            version=11,
+            tileset=b"L",
+            custom_tileset=0,
+            ground_tiles=["Ldrt", "Lgrs", "Lrok"],
+            cliff_tiles=["CLdi"],
+            grid_w=gw,
+            grid_h=gh,
+            center_x=-1024.0,
+            center_y=-1024.0,
+            ground_heights=[0x2000] * total,
+            water_raws=[0x2000] * total,
+            flags_and_texs=[0] * total,
+            details=[0] * total,
+            cliff_and_layers=[0xF2] * total,
+        )
+
+        # 在 [2..4, 2..3] 刷出一块 3x2 的岩石高台（tex=2, layer=4, height=0x2300）
+        for gy in (2, 3):
+            for gx in (2, 3, 4):
+                i = w3e.idx(gx, gy)
+                w3e.set_tex(gx, gy, 2)
+                w3e.set_layer(gx, gy, 4)
+                w3e.ground_heights[i] = 0x2300
+        # 在 (3, 2) 放一个特征最高点 + WPM 阻挡 + 单位
+        w3e.ground_heights[w3e.idx(4, 3)] = 0x2555
+        w3e.set_wpm_override(8, 8, 0x0E)
+        ux, uy = w3e.grid_to_world(4.0, 3.0)
+        units = [PlacedUnit(type_id="hfoo", x=ux, y=uy, z=0.0, angle_deg=90.0, scale=1.0, player=0, creation_id=1)]
+
+        # 1. 魔棒选取（tex_and_layer）应精确选中这 6 个点
+        wand = magic_wand_select_vertices(w3e, 2, 2, mode="tex_and_layer")
+        self.assertEqual(len(wand), 6)
+        self.assertIn((4, 3), wand)
+        self.assertNotIn((1, 2), wand)
+
+        # 2. 矩形框选 + 复制（含单位）
+        rect = rect_select_vertices(w3e, 2, 2, 4, 3)
+        self.assertEqual(rect, wand)
+        patch = copy_terrain_patch(w3e, rect, units=units, include_units=True)
+        self.assertIsNotNone(patch)
+        assert patch is not None
+        self.assertEqual((patch.width, patch.height), (3, 2))
+        self.assertEqual(len(patch.units), 1)
+
+        # 3. 顺时针旋转 90° -> 尺寸变为 2x3，粘贴到中心 (11, 11)
+        rot_patch = transform_terrain_patch(patch, rotate_cw_steps=1)
+        self.assertEqual((rot_patch.width, rot_patch.height), (2, 3))
+        mod_v, mod_u, _ = paste_terrain_patch(
+            w3e,
+            rot_patch,
+            11.0,
+            11.0,
+            units_dst=units,
+            paste_units=True,
+        )
+        self.assertEqual(mod_v, 6)
+        self.assertEqual(mod_u, 1)
+        self.assertEqual(len(units), 2)
+        self.assertAlmostEqual(units[1].angle_deg, 0.0, places=3)  # 90° 顺时针转 90° -> 0°
+
+        # 旋转后原 (dx=2, dy=1) -> (nx=1, ny=0)，粘贴基点 base_gx=10, base_gy=10 -> (11, 10)
+        self.assertEqual(w3e.ground_heights[w3e.idx(11, 10)], 0x2555)
+        self.assertEqual(w3e.get_tex(11, 10), 2)
+        self.assertEqual(w3e.get_layer(11, 10), 4)
+
+        # 4. 仅粘贴地表纹理（不覆盖高度）
+        w3e.ground_heights[w3e.idx(14, 14)] = 0x1999
+        paste_terrain_patch(
+            w3e,
+            patch,
+            14.0,
+            14.0,
+            paste_height=False,
+            paste_cliff=False,
+            paste_tex=True,
+            paste_water=False,
+            paste_flags=False,
+            paste_wpm=False,
+        )
+        self.assertEqual(w3e.ground_heights[w3e.idx(14, 14)], 0x1999)
+        self.assertEqual(w3e.get_tex(14, 14), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
