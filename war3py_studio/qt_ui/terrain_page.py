@@ -10,7 +10,7 @@ import shutil
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -253,6 +253,23 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._autosync_timer.setSingleShot(True)
         self._autosync_timer.setInterval(600)
         self._autosync_timer.timeout.connect(self._do_autosync)
+
+        # 外部地形/地图文件修改监听（防改地图大小或外部工具写入后界面仍显示旧缓存）
+        self._disk_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._external_conflict: bool = False
+        self._fs_watcher = QFileSystemWatcher(self)
+        self._fs_watcher.fileChanged.connect(self._on_fs_event)
+        self._fs_watcher.directoryChanged.connect(self._on_fs_event)
+
+        self._ext_debounce_timer = QTimer(self)
+        self._ext_debounce_timer.setSingleShot(True)
+        self._ext_debounce_timer.setInterval(350)
+        self._ext_debounce_timer.timeout.connect(self._check_external_changes)
+
+        self._ext_poll_timer = QTimer(self)
+        self._ext_poll_timer.setInterval(1500)
+        self._ext_poll_timer.timeout.connect(self._poll_external_changes)
+        self._ext_poll_timer.start()
 
         self._build_ui()
 
@@ -538,6 +555,25 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             wl.addWidget(b_lni)
         self.warn_bar.hide()
         root.addWidget(self.warn_bar)
+
+        # ── 外部地形/地图文件修改冲突提示条 ──────────────────────────────────
+        self.ext_change_bar = QFrame()
+        self.ext_change_bar.setObjectName("Card")
+        self.ext_change_bar.setStyleSheet("QFrame#Card { border: 1px solid #F59E0B; }")
+        el = QHBoxLayout(self.ext_change_bar)
+        el.setContentsMargins(10, 6, 10, 6)
+        self.lbl_ext_change = QLabel("⚠ 检测到磁盘上的地形/地图文件已被外部修改（如地图尺寸变更），但当前有未同步的本地编辑。")
+        self.lbl_ext_change.setStyleSheet("color:#F59E0B; font-weight:700;")
+        el.addWidget(self.lbl_ext_change, 1)
+        b_ext_reload = QPushButton("🔄 重新加载磁盘版本")
+        b_ext_reload.setProperty("accent", "amber")
+        b_ext_reload.clicked.connect(self._on_accept_external_reload)
+        b_ext_ignore = QPushButton("忽略")
+        b_ext_ignore.clicked.connect(self._on_ignore_external_change)
+        el.addWidget(b_ext_reload)
+        el.addWidget(b_ext_ignore)
+        self.ext_change_bar.hide()
+        root.addWidget(self.ext_change_bar)
 
         # ── 2. Blender 主工作区：左侧 T-Panel | 中间全幅 3D 视口 | 右侧 Outliner+Properties 上下分栏 ──
         body = QHBoxLayout()
@@ -1867,9 +1903,115 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._ed_pdid.setText(did)
             self._sync_place_preview()
 
+    def _watched_terrain_files(self) -> List[Path]:
+        cfg = self.get_cfg()
+        files: List[Path] = []
+        if cfg.project_dir:
+            files.append(cfg.project_path / ".war3py_scene_folders.json")
+        if cfg.project_dir and cfg.map_name:
+            map_dir = cfg.map_lni_dir / "map"
+            for fname in (
+                "war3map.w3e",
+                "war3map.w3i",
+                "war3map.wpm",
+                "war3map.shd",
+                "war3mapUnits.doo",
+                "war3map.doo",
+                "war3map.w3r",
+            ):
+                files.append(map_dir / fname)
+        return files
+
+    def _compute_disk_snapshot(self) -> Dict[str, Tuple[int, int]]:
+        snap: Dict[str, Tuple[int, int]] = {}
+        for p in self._watched_terrain_files():
+            try:
+                if p.is_file():
+                    st = p.stat()
+                    snap[str(p)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+        return snap
+
+    def _sync_file_watcher(self) -> None:
+        old_files = self._fs_watcher.files()
+        if old_files:
+            self._fs_watcher.removePaths(old_files)
+        old_dirs = self._fs_watcher.directories()
+        if old_dirs:
+            self._fs_watcher.removePaths(old_dirs)
+
+        cfg = self.get_cfg()
+        watch_dirs: List[str] = []
+        watch_files: List[str] = []
+        if cfg.project_dir and cfg.project_path.is_dir():
+            watch_dirs.append(str(cfg.project_path))
+        if cfg.project_dir and cfg.map_name:
+            for d in (cfg.map_lni_dir, cfg.map_lni_dir / "map"):
+                if d.is_dir():
+                    watch_dirs.append(str(d))
+        for p in self._watched_terrain_files():
+            if p.is_file():
+                watch_files.append(str(p))
+
+        if watch_dirs:
+            self._fs_watcher.addPaths(watch_dirs)
+        if watch_files:
+            self._fs_watcher.addPaths(watch_files)
+
+    def _on_fs_event(self, _path: str) -> None:
+        self._ext_debounce_timer.start()
+
+    def _poll_external_changes(self) -> None:
+        if not self.isVisible():
+            return
+        self._check_external_changes()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._check_external_changes()
+
+    def _check_external_changes(self) -> bool:
+        """检测磁盘地形/地图文件（war3map.w3e / w3i / wpm / doo / w3r 等）是否被外部修改或改大小。"""
+        cfg = self.get_cfg()
+        if not (cfg.project_dir and cfg.map_name):
+            return False
+        current = self._compute_disk_snapshot()
+        if current == self._disk_snapshot:
+            return False
+
+        changed_paths = [
+            k for k in (set(current.keys()) | set(self._disk_snapshot.keys()))
+            if current.get(k) != self._disk_snapshot.get(k)
+        ]
+        self._sync_file_watcher()
+
+        if not self._dirty:
+            self.reload(force=True)
+            names = sorted({Path(p).name for p in changed_paths})
+            preview = ", ".join(names[:4]) + ("..." if len(names) > 4 else "")
+            self.on_log("INFO", f"检测到外部修改了地形/地图文件（{preview}），已自动重新加载。")
+            return True
+
+        self._external_conflict = True
+        self._disk_snapshot = current
+        self.ext_change_bar.show()
+        self._set_dirty(True)
+        self.on_log("WARN", "检测到磁盘地形/地图文件已被外部修改，但本地有未同步编辑，请选择重新加载或谨慎保存。")
+        return True
+
+    def _on_accept_external_reload(self) -> None:
+        self.reload(force=True)
+        self.on_log("OK", "已放弃本地未保存地形修改，并从磁盘重新加载最新地形。")
+
+    def _on_ignore_external_change(self) -> None:
+        self.ext_change_bar.hide()
+
     def reload(self, force: bool = False) -> None:
         if self._dirty and not force:
             return
+        self._external_conflict = False
+        self.ext_change_bar.hide()
         cfg = self.get_cfg()
         lni_dir = cfg.map_lni_dir
         w3e_path = lni_dir / "map" / "war3map.w3e"
@@ -1883,11 +2025,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.gl_view.set_doodads([], {})
             self._refresh_unit_tree()
             self._set_dirty(False)
+            self._disk_snapshot = self._compute_disk_snapshot()
+            self._sync_file_watcher()
             return
 
         self.warn_bar.hide()
         try:
             self._w3e = load_w3e(w3e_path)
+            wpm_path = lni_dir / "map" / "war3map.wpm"
+            if wpm_path.is_file():
+                self._w3e.load_wpm_overrides(wpm_path)
         except Exception as exc:
             self.on_log("ERROR", f"读取 war3map.w3e 失败: {exc}")
             self._w3e = None
@@ -1901,6 +2048,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._selected_unit_idx = None
         self._selected_doodad_idx = None
         self._selected_region_idx = None
+        self._tcopy_selected_verts.clear()
         self._undo_stack.clear()
         self._redo_stack.clear()
         self.refresh_unit_catalog()
@@ -1913,6 +2061,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         )
         self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
         self.gl_view.reset_camera()
+        self._disk_snapshot = self._compute_disk_snapshot()
+        self._sync_file_watcher()
 
     # ── 画笔绘制 + 插值 + 单位与区域交互 ─────────────────────────────────────
     def _apply_terrain_brush(self, gx_f: float, gy_f: float) -> bool:
@@ -3384,6 +3534,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 "hidden": sorted(self._hidden_folders),
             }
             fp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            st = fp.stat()
+            self._disk_snapshot[str(fp)] = (st.st_mtime_ns, st.st_size)
+            if str(fp) not in self._fs_watcher.files():
+                self._fs_watcher.addPath(str(fp))
         except Exception as exc:
             self.on_log("WARN", f"保存场景大纲分组失败 ({fp.name}): {exc}")
 
@@ -4217,12 +4371,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _set_dirty(self, dirty: bool, synced_text: str = "已同步") -> None:
         self._dirty = dirty
-        if dirty:
+        if dirty and self._external_conflict:
+            self.lbl_dirty.setText("⚠ 外部已改")
+            self.lbl_dirty.setStyleSheet("color:#EF4444; font-weight:700; font-size: 11px;")
+        elif dirty:
             self.lbl_dirty.setText("● 待同步")
-            self.lbl_dirty.setStyleSheet("color:#F59E0B; font-weight:700;")
+            self.lbl_dirty.setStyleSheet("color:#F59E0B; font-weight:700; font-size: 11px;")
         else:
             self.lbl_dirty.setText(synced_text)
-            self.lbl_dirty.setStyleSheet("color:#10B981; font-weight:700;")
+            self.lbl_dirty.setStyleSheet("color:#10B981; font-weight:700; font-size: 11px;")
 
     def _schedule_autosync(self) -> None:
         if self.chk_autosync.isChecked() and self._w3e is not None:
@@ -4245,6 +4402,31 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 QMessageBox.warning(self, "无法保存", "当前地图尚未加载地形文件，请先执行「解包地图 (JSON)」。")
             return False
         cfg = self.get_cfg()
+        disk_changed = self._compute_disk_snapshot() != self._disk_snapshot
+        if not self._dirty and disk_changed:
+            self.reload(force=True)
+            self.on_log("INFO", "检测到磁盘地形/地图文件已被外部更新且本地无未保存修改，已自动从磁盘刷新（未覆盖磁盘）。")
+            return False
+        if self._dirty and (disk_changed or self._external_conflict):
+            if silent:
+                self._external_conflict = True
+                self._disk_snapshot = self._compute_disk_snapshot()
+                self.ext_change_bar.show()
+                self._set_dirty(True)
+                self.on_log("WARN", "检测到磁盘地形已被外部修改，已暂停自动同步以防覆盖；请确认是否重新加载磁盘版本。")
+                return False
+            ans = QMessageBox.question(
+                self,
+                "检测到外部修改",
+                "磁盘上的地形/地图文件已被外部修改（如地图尺寸变更）。\n确定要用当前未保存的本地编辑覆盖磁盘吗？\n（选择「否」取消保存，可点击「🔄」加载磁盘最新版本）",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                if disk_changed:
+                    self._external_conflict = True
+                    self._disk_snapshot = self._compute_disk_snapshot()
+                    self.ext_change_bar.show()
+                    self._set_dirty(True)
+                return False
         lni_dir = cfg.map_lni_dir
         save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True)
         save_units_doo(lni_dir / "map" / "war3mapUnits.doo", self._units)
@@ -4270,6 +4452,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._doodad_name_map,
             )
 
+        self._external_conflict = False
+        self.ext_change_bar.hide()
+        self._disk_snapshot = self._compute_disk_snapshot()
+        self._sync_file_watcher()
         self._set_dirty(False, synced_text="✓ 已实时同步" if silent else "已同步")
         if not silent:
             u_cnt = sum(1 for u in self._units if u.type_id != "sloc")

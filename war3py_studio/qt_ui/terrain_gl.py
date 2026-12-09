@@ -291,6 +291,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_tex_ids.clear()
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
+        self._Z_grid = None
+        self._shadow_img_rgba = None
+        self._shadow_overlay_batch = None
+        self._minimap_pm = None
+        self._hover_grid = None
+        self._terrain_sel_verts.clear()
+        self._terrain_sel_drag = None
+        self._terrain_lasso_pts.clear()
+        self._terrain_lasso_active = False
+        self._terrain_paste_active = False
         self.mark_terrain_dirty()
 
     def set_terrain_selection(
@@ -326,6 +336,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_anim_timer()
+        self.update()
 
     def _has_animated_units(self) -> bool:
         if self._tool == "place_unit" and self._hover_grid is not None:

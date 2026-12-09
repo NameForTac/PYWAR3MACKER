@@ -923,5 +923,73 @@ class TestObjectPageExternalSync(unittest.TestCase):
             app.processEvents()
 
 
+class TestTerrainPageExternalResizeSync(unittest.TestCase):
+    def test_external_map_resize_auto_reloads_terrain_page(self) -> None:
+        import os
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.map_resize import resize_map_lni
+        from war3py_studio.qt_ui.terrain_page import QtTerrainEditorPage
+        from war3py_studio.terrain_editor.store import W3eMap, load_w3e, save_w3e
+        from war3py_studio.w3i_binary import create_blank_w3i, save_w3i
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(prefix="w3terr_resize_") as td:
+            proj = Path(td)
+            lni_dir = proj / "dist" / "maps" / "demo"
+            map_dir = lni_dir / "map"
+            map_dir.mkdir(parents=True)
+
+            gw, gh = 65, 65
+            total = gw * gh
+            w3e = W3eMap(
+                version=11,
+                tileset=b"L",
+                custom_tileset=1,
+                ground_tiles=["Ldrt", "Lgrs"],
+                cliff_tiles=["CLdi", "CDsq"],
+                grid_w=gw,
+                grid_h=gh,
+                center_x=-4096.0,
+                center_y=-4096.0,
+                ground_heights=[8192] * total,
+                water_raws=[0x2000] * total,
+                flags_and_texs=[0] * total,
+                details=[0] * total,
+                cliff_and_layers=[2] * total,
+            )
+            save_w3e(map_dir / "war3map.w3e", w3e, also_update_wpm=True)
+            save_w3i(map_dir / "war3map.w3i", create_blank_w3i("地形尺寸刷新测试", 64, 64))
+
+            cfg = StudioConfig(project_dir=str(proj), tools_dir=str(STUDIO_ROOT.parent), map_name="demo")
+            page = QtTerrainEditorPage(lambda: cfg, lambda _lvl, _msg: None)
+            page.reload(force=True)
+            self.assertIsNotNone(page._w3e)
+            self.assertEqual((page._w3e.grid_w, page._w3e.grid_h), (65, 65))
+
+            # 1. 外部将地图从 64x64 拓展为 96x96 -> 地形页自动检测并热重载到 97x97
+            resize_map_lni(lni_dir, add_left=0, add_right=32, add_bottom=0, add_top=32, regenerate_minimap=False)
+            w3e_p = map_dir / "war3map.w3e"
+            st = w3e_p.stat()
+            os.utime(w3e_p, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+            self.assertTrue(page._check_external_changes())
+            self.assertEqual((page._w3e.grid_w, page._w3e.grid_h), (97, 97))
+            self.assertIsNotNone(page.gl_view._Z_grid)
+            self.assertEqual(page.gl_view._Z_grid.shape, (97, 97))
+
+            # 2. 本地无修改时外部再次拓展到 128x128，若先按 save_all 也不得用旧 96x96 覆盖磁盘
+            resize_map_lni(lni_dir, add_left=32, add_right=0, add_bottom=32, add_top=0, regenerate_minimap=False)
+            st2 = w3e_p.stat()
+            os.utime(w3e_p, ns=(st2.st_atime_ns, st2.st_mtime_ns + 20_000_000))
+            self.assertFalse(page.save_all(silent=False))
+            self.assertEqual((page._w3e.grid_w, page._w3e.grid_h), (129, 129))
+            reloaded_disk = load_w3e(w3e_p)
+            self.assertEqual((reloaded_disk.grid_w, reloaded_disk.grid_h), (129, 129))
+
+            page._ext_poll_timer.stop()
+            page.close()
+            app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
