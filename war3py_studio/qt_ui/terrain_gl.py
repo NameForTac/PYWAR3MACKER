@@ -895,8 +895,25 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if span <= 0:
                 continue
 
-            ct = int(cliff_type_arr[gy, gx])
-            if ct >= len(w3e.cliff_tiles):
+            n_cliffs = len(w3e.cliff_tiles)
+            # 优先从抬高侧角点解析本悬崖格的真实悬崖类型（避免底边悬崖因左下角在低地 ct=15 而错误回退为 0 号悬崖）
+            corners_info = (
+                (l_bl, int(cliff_type_arr[gy, gx])),
+                (l_tl, int(cliff_type_arr[gy + 1, gx])),
+                (l_tr, int(cliff_type_arr[gy + 1, gx + 1])),
+                (l_br, int(cliff_type_arr[gy, gx + 1])),
+            )
+            ct = -1
+            for lv_c, ct_c in corners_info:
+                if lv_c == l_max and ct_c < n_cliffs:
+                    ct = ct_c
+                    break
+            if ct < 0:
+                for _lv_c, ct_c in corners_info:
+                    if ct_c < n_cliffs:
+                        ct = ct_c
+                        break
+            if ct < 0:
                 ct = 0
             cid = w3e.cliff_tiles[ct] if w3e.cliff_tiles else "CLdi"
             mdir = cliff_slk.get(cid, {}).get("model_dir", "Cliffs")
@@ -1145,18 +1162,43 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                             gt_idx = gi
                             break
                 cliff_ground_map[ci] = gt_idx
-            # 标记所有接触悬崖格的顶点（含四角）
+            # 标记所有接触悬崖格的顶点（含四角），并按悬崖格抬高侧真实悬崖类型传播到未设置(15)的山脚顶点
+            n_cliffs = len(w3e.cliff_tiles)
             cliff_touch = np.zeros((gh, gw), dtype=bool)
-            cliff_touch[:-1, :-1] |= cell_cliff
-            cliff_touch[:-1, 1:] |= cell_cliff
-            cliff_touch[1:, :-1] |= cell_cliff
-            cliff_touch[1:, 1:] |= cell_cliff
-            # 对接触悬崖的顶点覆写有效纹理为悬崖地表（未指定 cliff_type==15 时默认使用 0 号悬崖 CLdi）
+            inferred_ct = np.full((gh, gw), -1, dtype=np.int16)
+            ys_cc, xs_cc = np.nonzero(cell_cliff)
+            for cy_i, cx_i in zip(ys_cc.tolist(), xs_cc.tolist()):
+                l00, l01 = int(layer[cy_i, cx_i]), int(layer[cy_i + 1, cx_i])
+                l11, l10 = int(layer[cy_i + 1, cx_i + 1]), int(layer[cy_i, cx_i + 1])
+                lmx = max(l00, l01, l11, l10)
+                cinfo = (
+                    (cy_i, cx_i, l00, int(cliff_type_arr[cy_i, cx_i])),
+                    (cy_i + 1, cx_i, l01, int(cliff_type_arr[cy_i + 1, cx_i])),
+                    (cy_i + 1, cx_i + 1, l11, int(cliff_type_arr[cy_i + 1, cx_i + 1])),
+                    (cy_i, cx_i + 1, l10, int(cliff_type_arr[cy_i, cx_i + 1])),
+                )
+                cell_ct = -1
+                for _vy, _vx, lv_c, ct_c in cinfo:
+                    if lv_c == lmx and ct_c < n_cliffs:
+                        cell_ct = ct_c
+                        break
+                if cell_ct < 0:
+                    for _vy, _vx, _lv_c, ct_c in cinfo:
+                        if ct_c < n_cliffs:
+                            cell_ct = ct_c
+                            break
+                if cell_ct < 0:
+                    cell_ct = 0
+                for vy, vx, _lv_c, _ct_c in cinfo:
+                    cliff_touch[vy, vx] = True
+                    if inferred_ct[vy, vx] < 0:
+                        inferred_ct[vy, vx] = cell_ct
+
             ys_ct, xs_ct = np.nonzero(cliff_touch)
             for vy, vx in zip(ys_ct.tolist(), xs_ct.tolist()):
                 ct = int(cliff_type_arr[vy, vx])
-                if ct >= len(w3e.cliff_tiles):
-                    ct = 0
+                if ct >= n_cliffs:
+                    ct = int(inferred_ct[vy, vx]) if inferred_ct[vy, vx] >= 0 else 0
                 eff_tex[vy, vx] = cliff_ground_map.get(ct, 0)
 
         # 构建单元格四角数组 (H-1, W-1, 3)
