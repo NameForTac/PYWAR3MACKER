@@ -217,19 +217,19 @@ class _NewModuleDialog(QDialog):
         self.accept()
 
 
-def _strip_layer_prefix(layer: str, rel_path: str) -> str:
-    """剥离分层树的冗余前缀（如 src/gameplay/），让子目录结构更清爽。"""
-    prefixes = {
-        "trigger": ("src/trigger/", "trigger/"),
-        "gameplay": ("src/gameplay/", "gameplay/", "src/"),
-        "tables": ("tables/",),
-        "design": ("design/",),
-    }.get(layer, ())
-    low = rel_path.lower()
-    for pre in prefixes:
-        if low.startswith(pre.lower()):
-            return rel_path[len(pre) :]
-    return rel_path
+_MUTED_FRAMEWORK_DIRS = {
+    "core",
+    "combat",
+    "ui",
+    "utils",
+    "tools",
+    "war3",
+    "ac",
+    "jass",
+    "types",
+    "assets",
+    "docs",
+}
 
 
 class QtCodeStructurePage(QWidget):
@@ -297,14 +297,14 @@ class QtCodeStructurePage(QWidget):
         main_split = QSplitter(Qt.Orientation.Horizontal)
         main_split.setHandleWidth(5)
 
-        # 1. 左栏：子目录折叠式分层树
+        # 1. 左栏：VS Code 风格纯真实目录树（仅文件名 + 行数/状态）
         left_card = QFrame()
         left_card.setObjectName("Card")
         ll = QVBoxLayout(left_card)
         ll.setContentsMargins(8, 8, 8, 8)
         ll.setSpacing(6)
         tree_head = QHBoxLayout()
-        lbl_tree = QLabel("🗂 项目模块树")
+        lbl_tree = QLabel("📁 项目目录")
         lbl_tree.setObjectName("SectionTitle")
         tree_head.addWidget(lbl_tree, 1)
         b_col = QPushButton("折叠")
@@ -318,11 +318,11 @@ class QtCodeStructurePage(QWidget):
         ll.addLayout(tree_head)
 
         self.file_tree = QTreeWidget()
-        self.file_tree.setHeaderLabels(["模块 / 文件", "职责摘要 / 状态", "行"])
-        self.file_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        self.file_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.file_tree.setColumnWidth(0, 155)
-        self.file_tree.setColumnWidth(2, 42)
+        self.file_tree.setHeaderLabels(["文件 / 目录", "行"])
+        self.file_tree.header().setStretchLastSection(False)
+        self.file_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.file_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        self.file_tree.setColumnWidth(1, 52)
         self.file_tree.setIndentation(14)
         self.file_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.file_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -457,24 +457,29 @@ class QtCodeStructurePage(QWidget):
         rl.addLayout(ref_btn_row)
 
         main_split.addWidget(right_card)
-        main_split.setSizes([330, 500, 360])
+        main_split.setSizes([255, 565, 360])
         root.addWidget(main_split, 1)
 
     def file_tree_collapse_all(self) -> None:
         self.file_tree.collapseAll()
 
     def file_tree_expand_business(self) -> None:
+        def _walk(item: QTreeWidgetItem) -> None:
+            is_muted = bool(item.data(0, Qt.ItemDataRole.UserRole + 2))
+            if is_muted:
+                item.setExpanded(False)
+                return
+            if item.childCount() > 0:
+                item.setExpanded(True)
+                for i in range(item.childCount()):
+                    ch = item.child(i)
+                    if ch is not None and ch.childCount() > 0:
+                        _walk(ch)
+
         for i in range(self.file_tree.topLevelItemCount()):
             top = self.file_tree.topLevelItem(i)
-            if top is None:
-                continue
-            lkey = top.data(0, Qt.ItemDataRole.UserRole + 1)
-            if lkey != "framework":
-                top.setExpanded(True)
-                for j in range(top.childCount()):
-                    ch = top.child(j)
-                    if ch is not None and ch.childCount() > 0:
-                        ch.setExpanded(True)
+            if top is not None:
+                _walk(top)
 
     # ── 数据加载与刷新 ────────────────────────────────────────────────────────
     def reload(self, force: bool = False) -> None:
@@ -536,7 +541,7 @@ class QtCodeStructurePage(QWidget):
         if rep is None:
             return
         q = self.ed_search.text().strip().lower()
-        grouped: Dict[str, List[FileStructureInfo]] = {k: [] for k, _ in LAYER_ORDER}
+        matched: List[FileStructureInfo] = []
         for f in rep.files:
             if q:
                 hit = (
@@ -547,73 +552,100 @@ class QtCodeStructurePage(QWidget):
                 )
                 if not hit:
                     continue
-            grouped.setdefault(f.layer, []).append(f)
+            matched.append(f)
 
         prev_rel = self._current_file.rel_path if self._current_file else None
         restore_item: Optional[QTreeWidgetItem] = None
 
-        for layer_key, layer_label in LAYER_ORDER:
-            flist = grouped.get(layer_key, [])
-            if not flist:
-                continue
-            grp_item = QTreeWidgetItem([f"{layer_label} ({len(flist)})", "", ""])
-            grp_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            grp_item.setData(0, Qt.ItemDataRole.UserRole + 1, layer_key)
-            font_b = grp_item.font(0)
-            font_b.setBold(True)
-            grp_item.setFont(0, font_b)
-            self.file_tree.addTopLevelItem(grp_item)
+        # 直接按磁盘真实目录结构建树（零虚拟分组、文件夹在前、文件在后）
+        root_branch: Dict[str, object] = {"__files__": []}
+        for f in matched:
+            parts = Path(f.rel_path).parts
+            cur = root_branch
+            for folder_name in parts[:-1]:
+                nxt = cur.get(folder_name)
+                if not isinstance(nxt, dict):
+                    nxt = {"__files__": []}
+                    cur[folder_name] = nxt
+                cur = nxt
+            cur["__files__"].append((parts[-1] if parts else f.rel_path, f))  # type: ignore[union-attr]
 
-            # 在当前分组内部按子目录递归建树，避免长路径挤占
-            folder_nodes: Dict[Tuple[str, ...], QTreeWidgetItem] = {}
-            folder_counts: Dict[Tuple[str, ...], int] = {}
+        def _populate(
+            branch: Dict[str, object],
+            parent_item: Optional[QTreeWidgetItem],
+            dir_parts: Tuple[str, ...],
+        ) -> int:
+            nonlocal restore_item
+            total_files = 0
 
-            for f in flist:
-                short_rel = _strip_layer_prefix(layer_key, f.rel_path)
-                parts = Path(short_rel).parts
-                parent_node = grp_item
-                if len(parts) > 1:
-                    cur_key: Tuple[str, ...] = ()
-                    for folder_name in parts[:-1]:
-                        cur_key = cur_key + (folder_name,)
-                        folder_counts[cur_key] = folder_counts.get(cur_key, 0) + 1
-                        if cur_key not in folder_nodes:
-                            fn_item = QTreeWidgetItem([f"📁 {folder_name}", "", ""])
-                            fn_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                            parent_node.addChild(fn_item)
-                            folder_nodes[cur_key] = fn_item
-                        parent_node = folder_nodes[cur_key]
+            # 1) 子目录在前，按名称排序
+            sub_names = sorted((k for k in branch.keys() if k != "__files__"), key=lambda s: s.lower())
+            for folder_name in sub_names:
+                sub_branch = branch[folder_name]
+                assert isinstance(sub_branch, dict)
+                cur_parts = dir_parts + (folder_name,)
+                is_muted = folder_name.lower() in _MUTED_FRAMEWORK_DIRS
 
-                fname = parts[-1] if parts else f.rel_path
-                desc_col = f.summary
-                col_color: Optional[QColor] = None
+                fn_item = QTreeWidgetItem([f"📁 {folder_name}", ""])
+                fn_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                fn_item.setData(0, Qt.ItemDataRole.UserRole + 1, "/".join(cur_parts))
+                fn_item.setData(0, Qt.ItemDataRole.UserRole + 2, is_muted)
+                if is_muted:
+                    fn_item.setForeground(0, QColor("#94A3B8"))
+                if parent_item is None:
+                    self.file_tree.addTopLevelItem(fn_item)
+                else:
+                    parent_item.addChild(fn_item)
+
+                sub_cnt = _populate(sub_branch, fn_item, cur_parts)
+                fn_item.setText(0, f"📁 {folder_name}")
+                fn_item.setText(1, f"{sub_cnt}")
+                fn_item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                fn_item.setForeground(1, QColor("#64748B"))
+                fn_item.setToolTip(0, f"{'/'.join(cur_parts)}/  ({sub_cnt} 个文件)")
+                # 默认仅展开顶层 src/（搜索时全部展开），其余目录保持收起清爽
+                fn_item.setExpanded(bool(q) or (len(cur_parts) == 1 and folder_name.lower() == "src"))
+                total_files += sub_cnt
+
+            # 2) 文件在后，按文件名排序
+            file_entries: List[Tuple[str, FileStructureInfo]] = branch["__files__"]  # type: ignore[assignment]
+            file_entries.sort(key=lambda pair: pair[0].lower())
+            for fname, f in file_entries:
+                right_txt = str(f.line_count)
+                right_color = QColor("#64748B")
                 if f.syntax_error:
-                    desc_col = f"❌ {f.syntax_error}"
-                    col_color = QColor("#EF4444")
+                    right_txt = "❌"
+                    right_color = QColor("#EF4444")
                 elif f.missing_ref_count > 0:
                     miss_u = len({r.ref_id for r in f.refs if r.status == "missing"})
-                    desc_col = f"⚠ {miss_u} 悬空" + (f" · {f.summary}" if f.summary else "")
-                    col_color = QColor("#F59E0B")
+                    right_txt = f"⚠{miss_u}"
+                    right_color = QColor("#F59E0B")
 
-                child = QTreeWidgetItem([fname, desc_col, str(f.line_count)])
+                child = QTreeWidgetItem([fname, right_txt])
                 child.setData(0, Qt.ItemDataRole.UserRole, f.rel_path)
-                child.setToolTip(0, f"{f.rel_path}\n{f.summary}" if f.summary else f.rel_path)
-                if col_color is not None:
-                    child.setForeground(1, col_color)
-                elif f.summary:
-                    child.setForeground(1, QColor("#94A3B8"))
-                parent_node.addChild(child)
+                child.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                child.setForeground(1, right_color)
+                if f.layer == "framework":
+                    child.setForeground(0, QColor("#94A3B8"))
+                tip = f.rel_path
+                if f.summary:
+                    tip += f"\n{f.summary}"
+                if f.syntax_error:
+                    tip += f"\n❌ {f.syntax_error}"
+                child.setToolTip(0, tip)
+                child.setToolTip(1, tip)
+                if parent_item is None:
+                    self.file_tree.addTopLevelItem(child)
+                else:
+                    parent_item.addChild(child)
                 self._tree_item_by_rel[f.rel_path] = child
                 if prev_rel and f.rel_path == prev_rel:
                     restore_item = child
+                total_files += 1
 
-            # 给子目录补上文件计数，文件数 > 8 的子目录默认折叠（搜索时全展开）
-            for fkey, fnode in folder_nodes.items():
-                cnt = folder_counts.get(fkey, 0)
-                fnode.setText(0, f"📁 {fkey[-1]} ({cnt})")
-                fnode.setExpanded(bool(q) or (layer_key != "framework" and cnt <= 8))
+            return total_files
 
-            grp_item.setExpanded(bool(q) or layer_key != "framework")
+        _populate(root_branch, None, ())
 
         if restore_item is not None:
             self.file_tree.setCurrentItem(restore_item)
@@ -807,10 +839,14 @@ class QtCodeStructurePage(QWidget):
         act_new = menu.addAction("＋ 新建项目模块...")
         act_open = None
         act_reveal = None
+        act_reveal_dir = None
         rel = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        dir_rel = item.data(0, Qt.ItemDataRole.UserRole + 1) if item else None
         if rel and rel in self._file_map:
             act_open = menu.addAction("🚀 用外部编辑器打开")
             act_reveal = menu.addAction("📂 在资源管理器中显示")
+        elif dir_rel and self._report is not None:
+            act_reveal_dir = menu.addAction("📂 在资源管理器中打开文件夹")
 
         picked = menu.exec(self.file_tree.viewport().mapToGlobal(pos))
         if picked == act_new:
@@ -820,6 +856,10 @@ class QtCodeStructurePage(QWidget):
             self.on_log("OK" if ok else "WARN", msg)
         elif picked is not None and picked == act_reveal and rel in self._file_map:
             subprocess.Popen(["explorer", "/select,", str(self._file_map[rel].path)])
+        elif picked is not None and picked == act_reveal_dir and self._report is not None:
+            target_dir = self._report.project_dir / str(dir_rel)
+            if target_dir.is_dir():
+                subprocess.Popen(["explorer", str(target_dir)])
 
     def _on_symbol_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         ln = item.data(0, Qt.ItemDataRole.UserRole)

@@ -729,6 +729,9 @@ class TestCodeStructureManager(unittest.TestCase):
             proj = Path(td) / "demo_proj"
             (proj / "src" / "trigger" / "玩法").mkdir(parents=True)
             (proj / "src" / "gameplay").mkdir(parents=True)
+            (proj / "src" / "game_ui").mkdir(parents=True)
+            (proj / "src" / "data").mkdir(parents=True)
+            (proj / "src" / "tools").mkdir(parents=True)
             (proj / "tables").mkdir(parents=True)
             (proj / "design").mkdir(parents=True)
             (proj / "core").mkdir(parents=True)
@@ -741,7 +744,7 @@ class TestCodeStructureManager(unittest.TestCase):
 
             # 业务脚本：引用存在的自定义物编 h001、悬空自定义物编 A999、悬空区域 Region_007，以及非物编短词不应误报
             (proj / "src" / "gameplay" / "wave.py").write_text(
-                '"""波次刷怪管理器（注：h888 在注释中不应误报）。"""\n\n'
+                '"""gameplay/wave.py — 波次刷怪管理器（注：h888 在注释中不应误报）。"""\n\n'
                 "from src.gameplay.heroes import h16_knight\n\n"
                 "class WaveManager:\n"
                 '    """控制刷怪波次。"""\n\n'
@@ -758,6 +761,14 @@ class TestCodeStructureManager(unittest.TestCase):
             # 带语法错误的触发器脚本
             (proj / "src" / "trigger" / "玩法" / "broken.py").write_text("def oops(:\n    pass\n", encoding="utf-8")
             (proj / "core" / "unit.py").write_text('"""底层单位封装。"""\nclass Unit:\n    pass\n', encoding="utf-8")
+            (proj / "src" / "async_engine.py").write_text('"""异步引擎。"""\n', encoding="utf-8")
+            (proj / "src" / "tools" / "win32_input.py").write_text('"""tools/win32_input.py - 输入封装"""\n', encoding="utf-8")
+            (proj / "src" / "game_ui" / "hud.py").write_text('"""主界面 HUD。"""\n', encoding="utf-8")
+            (proj / "src" / "data" / "items.py").write_text('"""装备数据定义。"""\n', encoding="utf-8")
+            (proj / "tables" / "cfg.csv").write_text("id,name\n1,a\n", encoding="utf-8")
+            (proj / "README.md").write_text("# 根目录说明\n", encoding="utf-8")
+            (proj / "design" / "README.md").write_text("# 策划总览\n", encoding="utf-8")
+            (proj / ".war3py_object_favorites.json").write_text("{}\n", encoding="utf-8")
 
             # 脚手架新建模块
             created = create_module_from_template(proj, "hero", "h16_knight", "圣骑士英雄")
@@ -769,6 +780,16 @@ class TestCodeStructureManager(unittest.TestCase):
             by_rel = {f.rel_path: f for f in rep.files}
             self.assertEqual(by_rel["src/gameplay/wave.py"].layer, "gameplay")
             self.assertEqual(by_rel["core/unit.py"].layer, "framework")
+            self.assertEqual(by_rel["src/async_engine.py"].layer, "framework")
+            self.assertEqual(by_rel["src/tools/win32_input.py"].layer, "framework")
+            self.assertEqual(by_rel["src/game_ui/hud.py"].layer, "game_ui")
+            self.assertEqual(by_rel["src/data/items.py"].layer, "data")
+            self.assertEqual(by_rel["tables/cfg.csv"].layer, "data")
+            self.assertEqual(by_rel["README.md"].layer, "other")
+            self.assertEqual(by_rel["design/README.md"].layer, "design")
+            self.assertNotIn(".war3py_object_favorites.json", by_rel)
+            self.assertTrue(by_rel["src/gameplay/wave.py"].summary.startswith("波次刷怪管理器"))
+            self.assertEqual(by_rel["src/tools/win32_input.py"].summary, "输入封装")
             self.assertEqual(by_rel["src/gameplay/heroes/h16_knight.py"].layer, "gameplay")
 
             # AST 符号提取校验

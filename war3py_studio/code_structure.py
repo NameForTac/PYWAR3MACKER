@@ -18,9 +18,10 @@ from .terrain_editor.store import load_w3r
 LAYER_ORDER: Tuple[Tuple[str, str], ...] = (
     ("trigger", "🎯 触发入口"),
     ("gameplay", "⚔ 玩法系统"),
-    ("tables", "📊 数据配表"),
+    ("game_ui", "🖥 游戏界面"),
+    ("data", "📊 数据与配表"),
     ("design", "📝 策划文档"),
-    ("other", "📁 其他配置与脚本"),
+    ("other", "📁 项目文件"),
     ("framework", "⚙ 底层引擎框架"),
 )
 
@@ -37,7 +38,19 @@ _IGNORED_DIRS: Set[str] = {
     "outputs",
 }
 
-_FRAMEWORK_TOP_DIRS: Set[str] = {"core", "combat", "ui", "utils", "war3", "ac", "jass", "types", "assets", "docs"}
+_FRAMEWORK_TOP_DIRS: Set[str] = {
+    "core",
+    "combat",
+    "ui",
+    "utils",
+    "tools",
+    "war3",
+    "ac",
+    "jass",
+    "types",
+    "assets",
+    "docs",
+}
 _FRAMEWORK_ROOT_FILES: Set[str] = {
     "async_engine.py",
     "bootstrap.py",
@@ -180,19 +193,27 @@ def _classify_layer(rel_parts: Tuple[str, ...]) -> str:
     p1 = rel_parts[1].lower() if len(rel_parts) >= 2 else ""
 
     if p0 == "src":
+        if len(rel_parts) == 2 and p1 in _FRAMEWORK_ROOT_FILES:
+            return "framework"
         if p1 == "trigger":
             return "trigger"
         if p1 == "gameplay":
             return "gameplay"
+        if p1 == "game_ui":
+            return "game_ui"
+        if p1 in ("data", "tables"):
+            return "data"
         if p1 in _FRAMEWORK_TOP_DIRS:
             return "framework"
-        return "gameplay"
+        return "other"
     if p0 == "trigger":
         return "trigger"
     if p0 == "gameplay":
         return "gameplay"
-    if p0 == "tables":
-        return "tables"
+    if p0 == "game_ui":
+        return "game_ui"
+    if p0 in ("tables", "data"):
+        return "data"
     if p0 == "design":
         return "design"
     if p0 in _FRAMEWORK_TOP_DIRS:
@@ -201,9 +222,27 @@ def _classify_layer(rel_parts: Tuple[str, ...]) -> str:
         fname = rel_parts[0].lower()
         if fname in _FRAMEWORK_ROOT_FILES:
             return "framework"
-        if fname.endswith(".md"):
-            return "design"
     return "other"
+
+
+_SUMMARY_PATH_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"[A-Za-z0-9_.\u4e00-\u9fff-]+(?:/[A-Za-z0-9_.\u4e00-\u9fff-]+)+"  # 含斜杠路径，如 gameplay/boss_ai.py 或 trigger/玩法
+    r"|[A-Za-z0-9_.\u4e00-\u9fff-]+\.(?:py|md|csv|json|txt|toml)"     # 带扩展名文件名，如 boss_ai.py
+    r"|[A-Za-z_][A-Za-z0-9_]*"                                         # 裸英文模块名，如 gameplay
+    r")\s*(?:—+|–+|-+|[:：|·])\s*"
+)
+
+
+def _clean_summary_text(raw: str) -> str:
+    """剥离 docstring 开头重复的文件路径/模块名前缀，让窄列直接显示中文职责。"""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    cleaned = _SUMMARY_PATH_PREFIX_RE.sub("", s, count=1).strip()
+    if cleaned:
+        s = cleaned
+    return s[:90]
 
 
 def _first_doc_line(node: ast.AST) -> str:
@@ -214,7 +253,7 @@ def _first_doc_line(node: ast.AST) -> str:
     for ln in doc.splitlines():
         s = ln.strip()
         if s:
-            return s[:90]
+            return _clean_summary_text(s)
     return ""
 
 
@@ -495,7 +534,7 @@ def scan_project_structure(
         root_p = Path(root_s)
         for fn in sorted(filenames):
             fp = root_p / fn
-            if fn == _IGNORE_FILE_NAME:
+            if fn == _IGNORE_FILE_NAME or fn.startswith(".war3py_"):
                 continue
             ext = fp.suffix.lower()
             if ext not in _TRACKED_EXTS:
@@ -508,15 +547,31 @@ def scan_project_structure(
             layer = _classify_layer(rel.parts)
 
             if ext == ".py":
-                scan_refs = layer in ("trigger", "gameplay", "other")
+                scan_refs = layer in ("trigger", "gameplay", "game_ui", "data", "other")
                 finfo = _analyze_python_file(
                     fp, rel_str, layer, custom_objs, base_objs, known_regions, ignored_ids, scan_refs
                 )
             else:
                 try:
-                    raw_lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    raw_text = fp.read_text(encoding="utf-8", errors="ignore")
+                    raw_lines = raw_text.splitlines()
                     lcnt = len(raw_lines)
-                    first_non_empty = next((ln.strip().lstrip("#").strip()[:80] for ln in raw_lines if ln.strip()), "")
+                    if ext == ".json":
+                        try:
+                            jobj = json.loads(raw_text)
+                            if isinstance(jobj, dict):
+                                first_non_empty = f"JSON 配置 ({len(jobj)} 项)"
+                            elif isinstance(jobj, list):
+                                first_non_empty = f"JSON 列表 ({len(jobj)} 条)"
+                            else:
+                                first_non_empty = "JSON 配置"
+                        except Exception:
+                            first_non_empty = "JSON 配置"
+                    else:
+                        first_non_empty = next(
+                            (_clean_summary_text(ln.strip().lstrip("#").strip()) for ln in raw_lines if ln.strip()),
+                            "",
+                        )
                 except Exception:
                     lcnt = 0
                     first_non_empty = ""
