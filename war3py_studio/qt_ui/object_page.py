@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QPoint, QRegularExpression, Qt
+from PySide6.QtCore import QFileSystemWatcher, QPoint, QRegularExpression, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -487,11 +487,28 @@ class QtObjectEditorPage(QWidget):
         self._field_badges: Dict[str, QLabel] = {}
         self._collapsed_groups: set[str] = set()
         self._building_form = False
+        self._disk_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._external_conflict = False
+        self._ext_retry_count = 0
 
         self._int_validator = QRegularExpressionValidator(QRegularExpression(r"^-?\d*$"), self)
         self._float_validator = QRegularExpressionValidator(QRegularExpression(r"^-?\d*(\.\d{0,4})?$"), self)
         self._hotkey_validator = QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z0-9]?$"), self)
         self._fourcc_list_validator = QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z0-9,]*$"), self)
+
+        self._fs_watcher = QFileSystemWatcher(self)
+        self._fs_watcher.fileChanged.connect(self._on_fs_event)
+        self._fs_watcher.directoryChanged.connect(self._on_fs_event)
+
+        self._ext_debounce_timer = QTimer(self)
+        self._ext_debounce_timer.setSingleShot(True)
+        self._ext_debounce_timer.setInterval(300)
+        self._ext_debounce_timer.timeout.connect(self._check_external_changes)
+
+        self._ext_poll_timer = QTimer(self)
+        self._ext_poll_timer.setInterval(1500)
+        self._ext_poll_timer.timeout.connect(self._poll_external_changes)
+        self._ext_poll_timer.start()
 
         self._build_ui()
 
@@ -540,6 +557,11 @@ class QtObjectEditorPage(QWidget):
         bl.addWidget(btn_undo)
         bl.addWidget(btn_redo)
 
+        self.btn_reload = QPushButton("🔄 刷新")
+        self.btn_reload.setToolTip("从磁盘重新加载物编与文件夹配置")
+        self.btn_reload.clicked.connect(self._on_manual_reload)
+        bl.addWidget(self.btn_reload)
+
         self.btn_save = QPushButton("💾 保存 (Ctrl+S)")
         self.btn_save.setProperty("accent", "green")
         self.btn_save.clicked.connect(self.save_all)
@@ -565,6 +587,25 @@ class QtObjectEditorPage(QWidget):
             wl.addWidget(b_lni)
         self.warn_bar.hide()
         root.addWidget(self.warn_bar)
+
+        # ── 外部文件修改冲突提示条（本地有未保存修改且磁盘被外部改动时显示）──
+        self.ext_change_bar = QFrame()
+        self.ext_change_bar.setObjectName("Card")
+        self.ext_change_bar.setStyleSheet("QFrame#Card { border: 1px solid #F59E0B; }")
+        el = QHBoxLayout(self.ext_change_bar)
+        el.setContentsMargins(12, 8, 12, 8)
+        self.lbl_ext_change = QLabel("⚠ 检测到磁盘上的物编文件已被外部修改，但当前有未保存的本地编辑。")
+        self.lbl_ext_change.setStyleSheet("color:#F59E0B; font-weight:700;")
+        el.addWidget(self.lbl_ext_change, 1)
+        b_ext_reload = QPushButton("🔄 重新加载磁盘版本")
+        b_ext_reload.setProperty("accent", "amber")
+        b_ext_reload.clicked.connect(self._on_accept_external_reload)
+        b_ext_ignore = QPushButton("忽略")
+        b_ext_ignore.clicked.connect(self._on_ignore_external_change)
+        el.addWidget(b_ext_reload)
+        el.addWidget(b_ext_ignore)
+        self.ext_change_bar.hide()
+        root.addWidget(self.ext_change_bar)
 
         # ── 主体：详情视图 / 表格批量视图切换 ────────────────────────────────
         self.view_stack = QStackedWidget()
@@ -738,10 +779,148 @@ class QtObjectEditorPage(QWidget):
         btl.addWidget(self.batch_table, 1)
         self.view_stack.addWidget(batch_card)
 
-    # ── 数据加载与刷新 ───────────────────────────────────────────────────────
+    # ── 数据加载、外部文件监听与刷新 ─────────────────────────────────────────
+    def _watched_object_files(self) -> List[Path]:
+        cfg = self.get_cfg()
+        files: List[Path] = []
+        if cfg.project_dir:
+            files.append(cfg.project_path / ".war3py_object_folders.json")
+        if cfg.project_dir and cfg.map_name:
+            lni_dir = cfg.map_lni_dir
+            for cat_key, _lbl, ini_name, _pref, _def_parent in OBJECT_CATEGORIES:
+                files.append(lni_dir / "objects" / f"{cat_key}.json")
+                files.append(lni_dir / "table" / ini_name)
+        return files
+
+    def _compute_disk_snapshot(self) -> Dict[str, Tuple[int, int]]:
+        snap: Dict[str, Tuple[int, int]] = {}
+        for p in self._watched_object_files():
+            try:
+                if p.is_file():
+                    st = p.stat()
+                    snap[str(p)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+        return snap
+
+    def _sync_file_watcher(self) -> None:
+        old_files = self._fs_watcher.files()
+        if old_files:
+            self._fs_watcher.removePaths(old_files)
+        old_dirs = self._fs_watcher.directories()
+        if old_dirs:
+            self._fs_watcher.removePaths(old_dirs)
+
+        cfg = self.get_cfg()
+        watch_dirs: List[str] = []
+        watch_files: List[str] = []
+        if cfg.project_dir and cfg.project_path.is_dir():
+            watch_dirs.append(str(cfg.project_path))
+        if cfg.project_dir and cfg.map_name:
+            for d in (cfg.map_lni_dir, cfg.map_lni_dir / "objects", cfg.map_lni_dir / "table"):
+                if d.is_dir():
+                    watch_dirs.append(str(d))
+        for p in self._watched_object_files():
+            if p.is_file():
+                watch_files.append(str(p))
+
+        if watch_dirs:
+            self._fs_watcher.addPaths(watch_dirs)
+        if watch_files:
+            self._fs_watcher.addPaths(watch_files)
+
+    def _on_fs_event(self, _path: str) -> None:
+        self._ext_debounce_timer.start()
+
+    def _poll_external_changes(self) -> None:
+        if not self.isVisible():
+            return
+        self._check_external_changes()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._check_external_changes()
+
+    def _json_files_ready(self, changed_paths: List[str]) -> bool:
+        for ps in changed_paths:
+            p = Path(ps)
+            if p.suffix.lower() != ".json" or not p.is_file():
+                continue
+            try:
+                json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+        return True
+
+    def _check_external_changes(self) -> bool:
+        """检测磁盘物编文件（objects/*.json、table/*.ini、.war3py_object_folders.json）是否被外部修改。"""
+        cfg = self.get_cfg()
+        if not (cfg.project_dir and cfg.map_name):
+            return False
+        current = self._compute_disk_snapshot()
+        if current == self._disk_snapshot:
+            self._ext_retry_count = 0
+            return False
+
+        changed_paths = [
+            k for k in (set(current.keys()) | set(self._disk_snapshot.keys()))
+            if current.get(k) != self._disk_snapshot.get(k)
+        ]
+
+        # 若外部进程正写到一半导致 JSON 暂不可解析，短暂重试避免误读
+        if not self._json_files_ready(changed_paths):
+            if self._ext_retry_count < 5:
+                self._ext_retry_count += 1
+                self._ext_debounce_timer.start(400)
+                return False
+        self._ext_retry_count = 0
+
+        self._sync_file_watcher()
+
+        if not self._dirty_cats:
+            self.reload(force=True)
+            names = sorted({Path(p).name for p in changed_paths})
+            preview = ", ".join(names[:4]) + ("..." if len(names) > 4 else "")
+            self.on_log("INFO", f"检测到外部修改物编文件（{preview}），已自动重新加载。")
+            if self.on_saved:
+                self.on_saved()
+            return True
+
+        # 本地存在未保存修改：保护用户编辑，弹出冲突提示条
+        self._external_conflict = True
+        self._disk_snapshot = current
+        self.ext_change_bar.show()
+        self._update_dirty_label()
+        self.on_log("WARN", "检测到磁盘物编文件已被外部修改，但本地存在未保存修改，请选择重新加载或谨慎保存。")
+        return True
+
+    def _on_manual_reload(self) -> None:
+        if self._dirty_cats:
+            ans = QMessageBox.question(
+                self,
+                "确认重新加载",
+                "当前有未保存的本地物编修改，确定放弃本地修改并从磁盘重新加载吗？",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self.reload(force=True)
+        self.on_log("OK", "已从磁盘重新加载物编数据。")
+
+    def _on_accept_external_reload(self) -> None:
+        self.reload(force=True)
+        self.on_log("OK", "已放弃本地未保存修改，并从磁盘重新加载物编数据。")
+        if self.on_saved:
+            self.on_saved()
+
+    def _on_ignore_external_change(self) -> None:
+        self.ext_change_bar.hide()
+
     def reload(self, force: bool = False) -> None:
         if self._dirty_cats and not force:
             return
+        self._external_conflict = False
+        self._ext_retry_count = 0
+        self.ext_change_bar.hide()
         cfg = self.get_cfg()
         has_obj_dir = (cfg.map_lni_dir / "objects").is_dir() or (cfg.map_lni_dir / "table").is_dir()
         if not (cfg.project_dir and cfg.map_name and has_obj_dir):
@@ -749,6 +928,9 @@ class QtObjectEditorPage(QWidget):
             self._entries.clear()
             self._selected_id = None
             self.obj_tree.clear()
+            self._disk_snapshot = self._compute_disk_snapshot()
+            self._sync_file_watcher()
+            self._update_dirty_label()
             return
         self.warn_bar.hide()
         self._entries.clear()
@@ -759,6 +941,10 @@ class QtObjectEditorPage(QWidget):
         self._ensure_cat_loaded(self._cat_key)
         self._refresh_subcat_combo()
         self._refresh_list()
+        if self._batch_mode:
+            self._populate_batch_table()
+        self._disk_snapshot = self._compute_disk_snapshot()
+        self._sync_file_watcher()
         self._update_dirty_label()
 
     # ── 自定义文件夹持久化（独立存于项目 .war3py_object_folders.json，不污染 Lni）─
@@ -786,6 +972,10 @@ class QtObjectEditorPage(QWidget):
             return
         try:
             p.write_text(json.dumps(self._folder_store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            st = p.stat()
+            self._disk_snapshot[str(p)] = (st.st_mtime_ns, st.st_size)
+            if str(p) not in self._fs_watcher.files():
+                self._fs_watcher.addPath(str(p))
         except Exception as exc:
             self.on_log("WARN", f"保存物编文件夹配置失败 ({p.name}): {exc}")
 
@@ -1614,7 +1804,10 @@ class QtObjectEditorPage(QWidget):
         self._update_dirty_label()
 
     def _update_dirty_label(self) -> None:
-        if self._dirty_cats:
+        if self._dirty_cats and self._external_conflict:
+            self.lbl_dirty.setText("⚠ 磁盘已变更 · 有未保存修改")
+            self.lbl_dirty.setStyleSheet("color:#EF4444; font-weight:700;")
+        elif self._dirty_cats:
             self.lbl_dirty.setText("● 有未保存修改")
             self.lbl_dirty.setStyleSheet("color:#F59E0B; font-weight:700;")
         else:
@@ -1625,11 +1818,44 @@ class QtObjectEditorPage(QWidget):
         cfg = self.get_cfg()
         if not (cfg.project_dir and cfg.map_name):
             return False
-        saved_cats = list(self._dirty_cats) if self._dirty_cats else [self._cat_key]
+        disk_changed = self._compute_disk_snapshot() != self._disk_snapshot
+        if not self._dirty_cats:
+            if disk_changed:
+                self.reload(force=True)
+                self.on_log("INFO", "检测到磁盘物编已被外部更新且本地无未保存修改，已自动从磁盘刷新（未覆盖磁盘）。")
+                if self.on_saved:
+                    self.on_saved()
+                return False
+            cur_json = cfg.map_lni_dir / "objects" / f"{self._cat_key}.json"
+            if cur_json.is_file() or self._cat_key not in self._entries:
+                self._update_dirty_label()
+                self.on_log("INFO", "当前物编已与磁盘同步，无需重复保存。")
+                return True
+            saved_cats = [self._cat_key]
+        else:
+            if disk_changed or self._external_conflict:
+                ans = QMessageBox.question(
+                    self,
+                    "检测到外部修改",
+                    "磁盘上的物编文件已被外部修改。\n确定要用当前未保存的本地编辑覆盖磁盘吗？\n（选择「否」取消保存，可点击「刷新」加载磁盘最新版本）",
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    if disk_changed:
+                        self._external_conflict = True
+                        self._disk_snapshot = self._compute_disk_snapshot()
+                        self.ext_change_bar.show()
+                        self._update_dirty_label()
+                    return False
+            saved_cats = list(self._dirty_cats)
+
         for ck in saved_cats:
             if ck in self._entries:
                 save_map_objects(cfg.map_lni_dir, ck, self._entries[ck])
         self._dirty_cats.clear()
+        self._external_conflict = False
+        self.ext_change_bar.hide()
+        self._disk_snapshot = self._compute_disk_snapshot()
+        self._sync_file_watcher()
         self._update_dirty_label()
         self.on_log("OK", f"物编已保存为 JSON（分类: {', '.join(saved_cats)}）。")
         if self.on_saved:

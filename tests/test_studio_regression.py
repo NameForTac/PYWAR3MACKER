@@ -828,5 +828,100 @@ class TestCodeStructureManager(unittest.TestCase):
             self.assertNotIn("A999", {r.ref_id for r in rep2.refs})
 
 
+class TestObjectPageExternalSync(unittest.TestCase):
+    def test_external_reload_conflict_guard_and_no_stale_overwrite(self) -> None:
+        import json
+        import os
+        import time
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.object_editor.store import ObjectEntry, load_map_objects, save_map_objects
+        from war3py_studio.qt_ui.object_page import QtObjectEditorPage
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(prefix="w3obj_watch_") as td:
+            proj = Path(td)
+            lni_dir = proj / "dist" / "maps" / "demo"
+            (lni_dir / "objects").mkdir(parents=True)
+
+            save_map_objects(
+                lni_dir,
+                "unit",
+                [ObjectEntry(obj_id="h001", fields={"_parent": '"hfoo"', "Name": '"旧BOSS"'})],
+            )
+            cfg = StudioConfig(project_dir=str(proj), tools_dir=str(STUDIO_ROOT.parent), map_name="demo")
+            logs: list[str] = []
+            page = QtObjectEditorPage(lambda: cfg, lambda lvl, msg: logs.append(f"[{lvl}] {msg}"))
+            page.reload(force=True)
+            self.assertEqual([e.obj_id for e in page._entries["unit"]], ["h001"])
+
+            # 1. 本地无未保存修改时，外部写入 unit.json 与 .war3py_object_folders.json -> 自动热重载
+            new_units = [
+                ObjectEntry(obj_id="h001", fields={"_parent": '"hfoo"', "Name": '"旧BOSS"'}),
+                ObjectEntry(obj_id="H002", fields={"_parent": '"Hpal"', "Name": '"新英雄"'}),
+                ObjectEntry(obj_id="h003", fields={"_parent": '"hfoo"', "Name": '"进攻小怪"'}),
+            ]
+            save_map_objects(lni_dir, "unit", new_units)
+            folders_path = proj / ".war3py_object_folders.json"
+            folders_path.write_text(
+                json.dumps(
+                    {"demo": {"unit": {"folders": ["英雄", "进攻怪物"], "assign": {"H002": "英雄", "h003": "进攻怪物"}}}},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(page._check_external_changes())
+            self.assertEqual([e.obj_id for e in page._entries["unit"]], ["h001", "H002", "h003"])
+            folders, assign = page._cat_folder_data()
+            self.assertEqual(folders, ["英雄", "进攻怪物"])
+            self.assertEqual(assign.get("H002"), "英雄")
+            # 再次检测应无变更
+            self.assertFalse(page._check_external_changes())
+
+            # 2. 本地无未保存修改时，外部刚写入磁盘但尚未触发定时检测，此时按 Ctrl+S (save_all) 不得用旧缓存反向覆盖磁盘
+            save_map_objects(
+                lni_dir,
+                "unit",
+                new_units + [ObjectEntry(obj_id="h004", fields={"_parent": '"hfoo"', "Name": '"外部新增BOSS"'})],
+            )
+            # 强制推进 mtime 避免极快写入同时间戳
+            ujson = lni_dir / "objects" / "unit.json"
+            st = ujson.stat()
+            os.utime(ujson, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+            res = page.save_all()
+            self.assertFalse(res)
+            disk_ids = [e.obj_id for e in load_map_objects(lni_dir, "unit")]
+            self.assertIn("h004", disk_ids)
+            self.assertIn("h004", [e.obj_id for e in page._entries["unit"]])
+
+            # 3. 本地存在未保存修改时，外部修改磁盘 -> 不丢弃本地修改，显示冲突提示条
+            page._entries["unit"][0].fields["Name"] = '"本地未保存修改"'
+            page._mark_dirty()
+            save_map_objects(
+                lni_dir,
+                "unit",
+                new_units + [
+                    ObjectEntry(obj_id="h004", fields={"_parent": '"hfoo"', "Name": '"外部新增BOSS"'}),
+                    ObjectEntry(obj_id="h005", fields={"_parent": '"hfoo"', "Name": '"外部第五单位"'}),
+                ],
+            )
+            st2 = ujson.stat()
+            os.utime(ujson, ns=(st2.st_atime_ns, st2.st_mtime_ns + 20_000_000))
+            self.assertTrue(page._check_external_changes())
+            self.assertTrue(page._external_conflict)
+            self.assertFalse(page.ext_change_bar.isHidden())
+            self.assertEqual(page._entries["unit"][0].fields["Name"], '"本地未保存修改"')
+
+            # 4. 点击「重新加载磁盘版本」后，冲突清除并加载最新磁盘数据
+            page._on_accept_external_reload()
+            self.assertFalse(page._external_conflict)
+            self.assertTrue(page.ext_change_bar.isHidden())
+            self.assertIn("h005", [e.obj_id for e in page._entries["unit"]])
+
+            page._ext_poll_timer.stop()
+            page.close()
+            app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
