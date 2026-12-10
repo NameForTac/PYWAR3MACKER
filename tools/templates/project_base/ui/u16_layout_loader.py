@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ui.u14_imgui_bridge import imgui_overlay
 
-_LOADER_TEMPLATE_VERSION = 4
+_LOADER_TEMPLATE_VERSION = 8
 
 _ANCHOR_FACTORS: Dict[str, Tuple[float, float]] = {
     "top_left": (0.0, 0.0),
@@ -153,6 +153,30 @@ def _resolve_asset(raw_path: str) -> str:
     return p
 
 
+def _estimate_text_size(txt: str, font_size: float, max_w: float, wrap: bool) -> Tuple[float, float]:
+    fs = max(8.0, float(font_size or 17.0))
+    line_h = fs * 1.25
+    raw_lines = str(txt or "").rstrip("\r\n").split("\n") or [""]
+    avail_w = max(fs, float(max_w) - 4.0) if (wrap and max_w > 8.0) else 1e9
+    total_lines = 0
+    widest = 0.0
+    for ln in raw_lines:
+        cur_w = 0.0
+        for ch in ln:
+            cw_ch = fs * 0.96 if ord(ch) > 127 else (fs * 0.35 if ch == " " else fs * 0.54)
+            if wrap and cur_w > 0.0 and (cur_w + cw_ch) > avail_w:
+                widest = max(widest, cur_w)
+                total_lines += 1
+                cur_w = cw_ch
+            else:
+                cur_w += cw_ch
+        widest = max(widest, cur_w)
+        total_lines += 1
+    est_w = min(float(max_w), widest) if max_w > 0.0 else widest
+    est_h = max(1, total_lines) * line_h
+    return (round(est_w, 1), round(est_h, 1))
+
+
 def _compile_leaf(
     node: Dict[str, Any],
     data: Dict[str, Any],
@@ -178,14 +202,33 @@ def _compile_leaf(
         out["same_line"] = True
 
     if wtype == "text":
-        out["text"] = str(data[bind_key]) if (bind_key and bind_key in data) else _render_tpl(str(props.get("text", "")), data)
+        txt = str(data[bind_key]) if (bind_key and bind_key in data) else _render_tpl(str(props.get("text", "")), data)
+        align = str(props.get("align") or "left").lower()
+        if align not in ("left", "center", "right"):
+            align = "left"
+        valign = str(props.get("valign") or "top").lower()
+        if valign not in ("top", "center", "bottom"):
+            valign = "top"
+        wrap_on = bool(props.get("wrap", True))
+        fsize = float(props.get("font_size", 17) or 17)
+        out["text"] = txt
         out["color"] = str(props.get("color") or "#F2EAD9")
-        out["wrap"] = bool(props.get("wrap", True))
+        out["wrap"] = wrap_on
+        out["align"] = align
+        out["valign"] = valign
         out["w"] = w
+        out["h"] = h
         if props.get("font_size"):
-            fscale = round(max(0.5, min(3.0, float(props["font_size"]) / 17.0)), 2)
-            if abs(fscale - 1.0) > 0.04:
+            fscale = round(max(0.4, min(6.0, fsize / 17.0)), 2)
+            if abs(fscale - 1.0) > 0.01:
                 out["font_scale"] = fscale
+        if pos is not None and (align != "left" or valign != "top"):
+            est_tw, est_th = _estimate_text_size(txt, fsize, w, wrap_on)
+            dx = max(0.0, (w - est_tw) * 0.5) if align == "center" else (max(0.0, w - est_tw) if align == "right" else 0.0)
+            dy = max(0.0, (h - est_th) * 0.5) if valign == "center" else (max(0.0, h - est_th) if valign == "bottom" else 0.0)
+            out["pos"] = [round(float(pos[0]) + dx, 1), round(float(pos[1]) + dy, 1)]
+            if dx > 0.0 and wrap_on:
+                out["w"] = max(16.0, round(w - dx + 2.0, 1))
     elif wtype == "button":
         out["label"] = str(data[bind_key]) if (bind_key and bind_key in data) else _render_tpl(str(props.get("label", "按钮")), data)
         out["action"] = action or f"ui:{wid}"
@@ -335,6 +378,17 @@ def _compile_leaf(
         out["right"] = str(data[bind_key]) if (bind_key and bind_key in data) else _render_tpl(str(props.get("right", "")), data)
         out["right_color"] = str(props.get("right_color") or "#E6ECF5")
         out["w"] = w
+        out["h"] = h
+        lfs = float(props.get("left_font_size", 15) or 15)
+        rfs = float(props.get("right_font_size", 15) or 15)
+        lscale = round(max(0.4, min(6.0, lfs / 17.0)), 2)
+        rscale = round(max(0.4, min(6.0, rfs / 17.0)), 2)
+        out["left_font_size"] = int(round(lfs))
+        out["right_font_size"] = int(round(rfs))
+        out["left_font_scale"] = lscale
+        out["right_font_scale"] = rscale
+        if abs(lscale - rscale) <= 0.01 and abs(lscale - 1.0) > 0.01:
+            out["font_scale"] = lscale
     elif wtype == "header_banner":
         out["left"] = _render_tpl(str(props.get("left", "")), data)
         out["right"] = _render_tpl(str(props.get("right", "")), data)
@@ -510,21 +564,122 @@ def compile_layout_windows(
             return bool(merged[vk])
         return True
 
-    valid_containers = {str(n.get("id") or "") for n in widgets if n.get("type") in _CONTAINER_TYPES and n.get("id")}
-    kids_map: Dict[str, List[Dict[str, Any]]] = {cid: [] for cid in valid_containers}
+    by_id: Dict[str, Dict[str, Any]] = {
+        str(n.get("id") or ""): n for n in widgets if isinstance(n, dict) and n.get("id")
+    }
+    kids_map: Dict[str, List[Dict[str, Any]]] = {wid: [] for wid in by_id}
     top_nodes: List[Dict[str, Any]] = []
 
     for n in widgets:
+        nid = str(n.get("id") or "")
         pid = str(n.get("parent") or "")
-        if pid and pid in valid_containers and pid != str(n.get("id") or ""):
-            kids_map[pid].append(n)
-        else:
-            top_nodes.append(n)
+        if pid and pid in by_id and pid != nid:
+            # 简单防环
+            cur = pid
+            seen_c = {nid}
+            cyclic = False
+            while cur and cur in by_id:
+                if cur in seen_c:
+                    cyclic = True
+                    break
+                seen_c.add(cur)
+                cur = str(by_id[cur].get("parent") or "")
+            if not cyclic:
+                kids_map[pid].append(n)
+                continue
+        top_nodes.append(n)
 
-    def _compile_children(parent_node: Dict[str, Any], pw: float, ph: float) -> List[Dict[str, Any]]:
+    resolved_rects: Dict[str, Tuple[float, float, float, float]] = {}
+
+    def _get_abs_rect(wid: str, visiting: set) -> Tuple[float, float, float, float]:
+        if wid in resolved_rects:
+            return resolved_rects[wid]
+        nd = by_id[wid]
+        pid = str(nd.get("parent") or "")
+        if pid and pid in by_id and pid != wid and pid not in visiting:
+            visiting.add(wid)
+            px, py, pw_p, ph_p = _get_abs_rect(pid, visiting)
+            visiting.discard(wid)
+            cx, cy, cw_n, ch_n = _resolve_abs_rect(
+                float(nd.get("x", 0)), float(nd.get("y", 0)),
+                float(nd.get("w", 100)), float(nd.get("h", 28)),
+                str(nd.get("anchor") or "top_left"), pw_p, ph_p,
+            )
+            rect = (round(px + cx, 1), round(py + cy, 1), cw_n, ch_n)
+        else:
+            rect = _resolve_abs_rect(
+                float(nd.get("x", 0)), float(nd.get("y", 0)),
+                float(nd.get("w", 100)), float(nd.get("h", 28)),
+                str(nd.get("anchor") or "top_left"), cw, ch,
+            )
+        resolved_rects[wid] = rect
+        return rect
+
+    for _wid in by_id:
+        _get_abs_rect(_wid, set())
+
+    def _append_leaf(target_list: List[Dict[str, Any]], wdict: Dict[str, Any]) -> None:
+        if (
+            wdict.get("type") == "stat_row"
+            and isinstance(wdict.get("pos"), list)
+            and abs(float(wdict.get("left_font_scale", 1.0)) - float(wdict.get("right_font_scale", 1.0))) > 0.01
+        ):
+            px, py = float(wdict["pos"][0]), float(wdict["pos"][1])
+            sw = float(wdict.get("w", 240.0))
+            sh = float(wdict.get("h", 26.0))
+            lfs = float(wdict.get("left_font_size", 15.0))
+            rfs = float(wdict.get("right_font_size", 15.0))
+            ltxt = str(wdict.get("left", ""))
+            rtxt = str(wdict.get("right", ""))
+            _lw, lh = _estimate_text_size(ltxt, lfs, sw, False)
+            rw, rh = _estimate_text_size(rtxt, rfs, sw, False)
+            ldy = max(0.0, (sh - lh) * 0.5)
+            rdy = max(0.0, (sh - rh) * 0.5)
+            rdx = max(0.0, sw - rw)
+            left_w: Dict[str, Any] = {
+                "type": "text",
+                "id": f"{wdict.get('id', 'stat')}_left",
+                "text": ltxt,
+                "color": str(wdict.get("left_color") or "#FFCC44"),
+                "wrap": False,
+                "align": "left",
+                "valign": "center",
+                "pos": [round(px, 1), round(py + ldy, 1)],
+                "w": sw,
+                "h": sh,
+            }
+            if abs(float(wdict["left_font_scale"]) - 1.0) > 0.01:
+                left_w["font_scale"] = float(wdict["left_font_scale"])
+            right_w: Dict[str, Any] = {
+                "type": "text",
+                "id": f"{wdict.get('id', 'stat')}_right",
+                "text": rtxt,
+                "color": str(wdict.get("right_color") or "#E6ECF5"),
+                "wrap": False,
+                "align": "right",
+                "valign": "center",
+                "pos": [round(px + rdx, 1), round(py + rdy, 1)],
+                "w": sw,
+                "h": sh,
+            }
+            if abs(float(wdict["right_font_scale"]) - 1.0) > 0.01:
+                right_w["font_scale"] = float(wdict["right_font_scale"])
+            target_list.append(left_w)
+            target_list.append(right_w)
+            return
+        target_list.append(wdict)
+
+    def _compile_children(
+        parent_node: Dict[str, Any],
+        pw: float,
+        ph: float,
+        *,
+        offset: Tuple[float, float] = (0.0, 0.0),
+        force_mode: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         pid = str(parent_node.get("id") or "")
         props = parent_node.get("props") or {}
-        mode = str(props.get("layout_mode") or "free")
+        mode = force_mode or str(props.get("layout_mode") or "free")
         kids = [c for c in kids_map.get(pid, []) if _vis(c)]
         compiled: List[Dict[str, Any]] = []
         if mode == "flow":
@@ -544,18 +699,24 @@ def compile_layout_windows(
                     compiled.append(_compile_nested(c, cw_c, ch_c, same_line=same_line, pos=None))
                 else:
                     compiled.append(_compile_leaf(c, merged, same_line=same_line))
+                    if kids_map.get(str(c.get("id") or "")):
+                        compiled.extend(_compile_children(c, cw_c, ch_c, force_mode="flow"))
                 prev_y = cy
         else:
+            ox, oy = offset
             for c in kids:
                 cx, cy, cw_c, ch_c = _resolve_abs_rect(
                     float(c.get("x", 0)), float(c.get("y", 0)),
                     float(c.get("w", 100)), float(c.get("h", 28)),
                     str(c.get("anchor") or "top_left"), pw, ph,
                 )
+                acx, acy = round(ox + cx, 1), round(oy + cy, 1)
                 if c.get("type") in _CONTAINER_TYPES:
-                    compiled.append(_compile_nested(c, cw_c, ch_c, same_line=False, pos=(cx, cy)))
+                    compiled.append(_compile_nested(c, cw_c, ch_c, same_line=False, pos=(acx, acy)))
                 else:
-                    compiled.append(_compile_leaf(c, merged, pos=(cx, cy)))
+                    _append_leaf(compiled, _compile_leaf(c, merged, pos=(acx, acy)))
+                    if kids_map.get(str(c.get("id") or "")):
+                        compiled.extend(_compile_children(c, cw_c, ch_c, offset=(acx, acy), force_mode="free"))
         return compiled
 
     def _compile_nested(
@@ -594,23 +755,33 @@ def compile_layout_windows(
         return out
 
     windows: List[Tuple[str, Dict[str, Any]]] = []
-    leaf_run: List[Dict[str, Any]] = []
+    leaf_run: List[Tuple[Dict[str, Any], Tuple[float, float, float, float]]] = []
     run_idx = 0
+
+    def _collect_top_leaf_subtree(cur: Dict[str, Any]) -> None:
+        if not _vis(cur):
+            return
+        cid = str(cur.get("id") or "")
+        r = resolved_rects.get(cid) or _resolve_abs_rect(
+            float(cur.get("x", 0)), float(cur.get("y", 0)),
+            float(cur.get("w", 100)), float(cur.get("h", 28)),
+            str(cur.get("anchor") or "top_left"), cw, ch,
+        )
+        leaf_run.append((cur, r))
+        if cur.get("type") in _CONTAINER_TYPES:
+            return
+        for ch_n in kids_map.get(cid, []):
+            _collect_top_leaf_subtree(ch_n)
 
     def _flush_leaf_run() -> None:
         nonlocal leaf_run, run_idx
         if not leaf_run:
             return
         run_idx += 1
-        if len(leaf_run) == 1 and leaf_run[0].get("type") == "image":
-            node = leaf_run[0]
+        if len(leaf_run) == 1 and leaf_run[0][0].get("type") == "image":
+            node, (ax, ay, w, h) = leaf_run[0]
             amode = str(node.get("action_mode") or "none")
             if amode == "none" or not node.get("action"):
-                ax, ay, w, h = _resolve_abs_rect(
-                    float(node.get("x", 0)), float(node.get("y", 0)),
-                    float(node.get("w", 100)), float(node.get("h", 28)),
-                    str(node.get("anchor") or "top_left"), cw, ch,
-                )
                 props = node.get("props") or {}
                 bk = str(node.get("bind_key") or "").strip()
                 raw_img = str(merged[bk]) if (bk and bk in merged) else str(props.get("path", ""))
@@ -634,30 +805,27 @@ def compile_layout_windows(
                 leaf_run = []
                 return
 
-        rects = [
-            (n, _resolve_abs_rect(
-                float(n.get("x", 0)), float(n.get("y", 0)),
-                float(n.get("w", 100)), float(n.get("h", 28)),
-                str(n.get("anchor") or "top_left"), cw, ch,
-            ))
-            for n in leaf_run
-        ]
+        rects = leaf_run
         min_x = min(r[0] for _, r in rects)
         min_y = min(r[1] for _, r in rects)
         max_x = max(r[0] + r[2] for _, r in rects)
         max_y = max(r[1] + r[3] for _, r in rects)
         any_inter = any(
-            (str(n.get("type") or "") in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap", "checkbox", "slider", "input_text")
-             and str(n.get("action_mode") or "callback") != "none")
-            for n in leaf_run
+            (n.get("type") in _CONTAINER_TYPES)
+            or (str(n.get("type") or "") in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap", "checkbox", "slider", "input_text")
+                and str(n.get("action_mode") or "callback") != "none")
+            for n, _ in rects
         )
-        compiled_w = [
-            _compile_leaf(n, merged, pos=(r[0] - min_x, r[1] - min_y))
-            for n, r in rects
-        ]
-        wid = f"{prefix}__{leaf_run[0].get('id', 'w')}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
+        compiled_w: List[Dict[str, Any]] = []
+        for n, r in rects:
+            rel_pos = (r[0] - min_x, r[1] - min_y)
+            if n.get("type") in _CONTAINER_TYPES:
+                compiled_w.append(_compile_nested(n, r[2], r[3], same_line=False, pos=rel_pos))
+            else:
+                _append_leaf(compiled_w, _compile_leaf(n, merged, pos=rel_pos))
+        wid = f"{prefix}__{leaf_run[0][0].get('id', 'w')}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
         windows.append((wid, {
-            "title": str(leaf_run[0].get("name") or wid),
+            "title": str(leaf_run[0][0].get("name") or wid),
             "x": round(min_x, 1),
             "y": round(min_y, 1),
             "w": max(16.0, round(max_x - min_x + 2.0, 1)),
@@ -678,7 +846,7 @@ def compile_layout_windows(
         if not _vis(n):
             continue
         if n.get("type") not in _CONTAINER_TYPES:
-            leaf_run.append(n)
+            _collect_top_leaf_subtree(n)
             continue
         _flush_leaf_run()
 
@@ -1277,7 +1445,17 @@ def apply_live_preview(
 
     prefix = f"uil_live_{lid}"
     compiled = compile_layout_windows(doc, data, win_prefix=prefix)
-    prev_ids = _LIVE_PREVIEW_WINS.get(lid, set())
+    prev_ids = set(_LIVE_PREVIEW_WINS.get(lid, set()))
+    # 同步扫描 imgui_overlay._windows 中所有残留的 uil_live_* 窗口（防止切换布局、修改布局 ID 或热重载后留僵尸窗口）
+    existing_wins = getattr(imgui_overlay, "_windows", None)
+    if isinstance(existing_wins, dict):
+        for wkey in list(existing_wins.keys()):
+            if isinstance(wkey, str) and wkey.startswith("uil_live_"):
+                prev_ids.add(wkey)
+    for old_lid, old_set in list(_LIVE_PREVIEW_WINS.items()):
+        if old_lid != lid:
+            prev_ids.update(old_set)
+            _LIVE_PREVIEW_WINS.pop(old_lid, None)
     new_ids: Set[str] = set()
     for wid, spec in compiled:
         imgui_overlay.set_window(wid, spec)
@@ -1290,14 +1468,21 @@ def apply_live_preview(
 
 
 def remove_live_preview(layout_id: str = "") -> int:
-    """清除指定（或全部）15679 实时预览窗口。"""
+    """清除指定（或全部）15679 实时预览窗口（同步扫描 imgui_overlay._windows 杜绝残留）。"""
     removed = 0
+    to_remove: Set[str] = set()
     targets = [str(layout_id)] if layout_id else list(_LIVE_PREVIEW_WINS.keys())
     for lid in targets:
-        ids = _LIVE_PREVIEW_WINS.pop(lid, set())
-        for wid in ids:
-            imgui_overlay.remove_window(wid)
-            removed += 1
+        to_remove.update(_LIVE_PREVIEW_WINS.pop(lid, set()))
+    existing_wins = getattr(imgui_overlay, "_windows", None)
+    if isinstance(existing_wins, dict):
+        want_prefix = f"uil_live_{layout_id}__" if layout_id else "uil_live_"
+        for wkey in list(existing_wins.keys()):
+            if isinstance(wkey, str) and wkey.startswith(want_prefix):
+                to_remove.add(wkey)
+    for wid in to_remove:
+        imgui_overlay.remove_window(wid)
+        removed += 1
     if removed:
         imgui_overlay.flush()
     return removed

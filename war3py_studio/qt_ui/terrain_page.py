@@ -436,21 +436,38 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         mid_lay.addWidget(self.cmb_snap)
 
         self.cmb_pathing = QComboBox()
-        for pkey, plbl in (
-            ("off", "🚧 通行:关"),
-            ("basic", "🚧 标准通行"),
-            ("buildable", "🚧 7类可建"),
-            ("wpm_fine", "🚧 32微格WPM"),
-            ("walk_only", "🚶 地面行走"),
-            ("fly_only", "✈ 空中飞行"),
-            ("water_nav", "⛵ 水域两栖"),
-            ("slope_heat", "⛰ 坡度高地"),
-            ("blight_bound", "🟣 荒芜边界"),
-        ):
+        _pathing_entries = (
+            ("off", "⊘ 通行:关", "关闭通行与地形分析叠加层"),
+            (None, "── 常用通行 ──", ""),
+            ("basic", "🟩 综合通行", "红=不可通行 · 黄=不可建造 · 蓝=水域（日常作图推荐）"),
+            ("wpm_fine", "🔲 32微格通行", "显示魔兽真实 32×32 寻路微格 (WPM)，刷阻挡/通行时推荐"),
+            ("buildable", "🏗 可建造区", "7 类可建分析：细分可建 / 仅行走 / 禁建 / 水域等地表属性"),
+            (None, "── 专项检测 ──", ""),
+            ("walk_only", "🚶 地面行走", "仅高亮地面单位不可行走的阻挡区域"),
+            ("fly_only", "✈ 空中飞行", "仅高亮空中单位禁飞区与空气墙"),
+            ("water_nav", "⛵ 水域两栖", "检测浅水 / 深水 / 海岸与两栖通行状态"),
+            ("slope_heat", "⛰ 坡度高地", "地形坡度与悬崖高地热力图"),
+            ("blight_bound", "🟣 荒芜边界", "高亮亡灵荒芜地与地图边界区域"),
+        )
+        _pmodel = self.cmb_pathing.model()
+        for pkey, plbl, ptip in _pathing_entries:
             self.cmb_pathing.addItem(plbl, pkey)
-        self.cmb_pathing.setFixedWidth(118)
+            _pidx = self.cmb_pathing.count() - 1
+            if pkey is None:
+                if hasattr(_pmodel, "item"):
+                    _pitem = _pmodel.item(_pidx)
+                    if _pitem is not None:
+                        _pitem.setFlags(Qt.ItemFlag.NoItemFlags)
+                        _pitem.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            elif ptip:
+                self.cmb_pathing.setItemData(_pidx, ptip, Qt.ItemDataRole.ToolTipRole)
+        self.cmb_pathing.setMaxVisibleItems(len(_pathing_entries) + 1)
+        self.cmb_pathing.setFixedWidth(122)
+        self.cmb_pathing.view().setMinimumWidth(176)
         self.cmb_pathing.setToolTip(
-            "切换通行与地形专项分析视图 (快捷键 P 循环：标准通行 / 7类可建 / 32微格WPM / 地面行走 / 空中飞行 / 水域两栖 / 坡度高地 / 荒芜边界)"
+            "切换通行与地形分析视图 (快捷键 P 循环)\n"
+            "常用通行：综合通行 / 32微格通行 / 可建造区\n"
+            "专项检测：地面行走 / 空中飞行 / 水域两栖 / 坡度高地 / 荒芜边界"
         )
         self.cmb_pathing.currentIndexChanged.connect(self._on_pathing_mode_changed)
         mid_lay.addWidget(self.cmb_pathing)
@@ -970,12 +987,22 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.cmb_snap.setCurrentIndex(nxt)
 
     def _on_pathing_mode_changed(self) -> None:
-        self._show_pathing = str(self.cmb_pathing.currentData() or "off")
+        pkey = self.cmb_pathing.currentData()
+        if not pkey:
+            return
+        self._show_pathing = str(pkey)
         self._sync_gl_tool_state()
 
     def _toggle_pathing(self) -> None:
-        nxt = (self.cmb_pathing.currentIndex() + 1) % self.cmb_pathing.count()
-        self.cmb_pathing.setCurrentIndex(nxt)
+        cnt = self.cmb_pathing.count()
+        if cnt <= 0:
+            return
+        cur = self.cmb_pathing.currentIndex()
+        for step in range(1, cnt + 1):
+            nxt = (cur + step) % cnt
+            if self.cmb_pathing.itemData(nxt):
+                self.cmb_pathing.setCurrentIndex(nxt)
+                return
 
     def _zoom_step(self, delta: int) -> None:
         self.gl_view.cam.zoom_step(delta)

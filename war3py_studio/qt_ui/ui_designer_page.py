@@ -389,23 +389,50 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         self.update()
 
     def boundingRect(self) -> QRectF:
-        m = _HANDLE_SIZE
-        return QRectF(-m, -m, self._w + m * 2, self._h + m * 2)
+        # 留足低倍率反缩放手柄与大字号/不换行文本的溢出脏区，彻底消除画布刷新残留
+        m = max(16.0, _HANDLE_SIZE * 2.5)
+        extra_t = 0.0
+        extra_b = 0.0
+        extra_r = 0.0
+        if self.node.get("type") == "text":
+            props = self.node.get("props") or {}
+            fsize = max(8.0, min(120.0, float(props.get("font_size", 17) or 17)))
+            if fsize * 1.45 > self._h:
+                pad = (fsize * 1.6 - self._h) + 12.0
+                extra_t = pad
+                extra_b = pad
+            if not bool(props.get("wrap", True)):
+                txt_len = len(str(props.get("text") or ""))
+                extra_r = max(0.0, txt_len * fsize * 1.1 - self._w + 32.0)
+        elif self.node.get("type") == "stat_row":
+            props = self.node.get("props") or {}
+            max_fs = max(
+                float(props.get("left_font_size", 15) or 15),
+                float(props.get("right_font_size", 15) or 15),
+            )
+            if max_fs * 1.45 > self._h:
+                pad = (max_fs * 1.6 - self._h) + 12.0
+                extra_t = pad
+                extra_b = pad
+        return QRectF(-m, -m - extra_t, self._w + m * 2 + extra_r, self._h + m * 2 + extra_t + extra_b)
 
     def _handle_rects(self) -> Dict[str, QRectF]:
         w, h = self._w, self._h
-        hs = _HANDLE_SIZE
+        # 根据控件尺寸自适应缩放手柄大小，小控件自动隐藏易遮挡文字的边中点手柄
+        hs = min(_HANDLE_SIZE, max(4.5, min(w, h) * 0.28))
         half = hs / 2.0
-        pts = {
+        pts: Dict[str, Tuple[float, float]] = {
             "tl": (0.0, 0.0),
-            "t": (w / 2.0, 0.0),
             "tr": (w, 0.0),
-            "r": (w, h / 2.0),
             "br": (w, h),
-            "b": (w / 2.0, h),
             "bl": (0.0, h),
-            "l": (0.0, h / 2.0),
         }
+        if w >= 44.0 and h >= 22.0:
+            pts["t"] = (w / 2.0, 0.0)
+            pts["b"] = (w / 2.0, h)
+        if h >= 28.0:
+            pts["l"] = (0.0, h / 2.0)
+            pts["r"] = (w, h / 2.0)
         return {k: QRectF(px - half, py - half, hs, hs) for k, (px, py) in pts.items()}
 
     def _hit_handle(self, pos: QPointF) -> Optional[str]:
@@ -643,14 +670,40 @@ class UIWidgetGraphicsItem(QGraphicsObject):
 
         elif wtype == "text":
             col = _parse_qcolor(str(props.get("color") or "#F2EAD9"), "#F2EAD9")
-            fsize = max(8, int(props.get("font_size", 17) or 17))
-            painter.setFont(QFont("Microsoft YaHei UI", max(8, int(round(fsize * 0.72)))))
+            fsize = max(8, min(120, int(props.get("font_size", 17) or 17)))
+            tfont = QFont("Microsoft YaHei UI")
+            tfont.setPixelSize(fsize)
+            painter.setFont(tfont)
             painter.setPen(col)
-            flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
-            if bool(props.get("wrap", True)):
-                flags |= Qt.TextFlag.TextWordWrap
-            txt = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("text") or ""))
-            painter.drawText(rect.adjusted(2, 2, -2, -2), flags, txt)
+            h_map = {
+                "left": Qt.AlignmentFlag.AlignLeft,
+                "center": Qt.AlignmentFlag.AlignHCenter,
+                "right": Qt.AlignmentFlag.AlignRight,
+            }
+            valign_key = str(props.get("valign") or "top").lower()
+            h_flag = h_map.get(str(props.get("align") or "left").lower(), Qt.AlignmentFlag.AlignLeft)
+            wrap_on = bool(props.get("wrap", True))
+            txt_raw = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("text") or ""))
+            # 去掉末尾误按回车产生的尾随空行，避免垂直居中把可见文字顶到选框最上沿
+            txt_draw = txt_raw.rstrip("\r\n")
+            pad_x = 2.0 if self._w >= 24.0 else 0.0
+            pad_y = 2.0 if self._h >= (fsize + 6.0) else 0.0
+            draw_r = rect.adjusted(pad_x, pad_y, -pad_x, -pad_y)
+            measure_flags = int(h_flag | (Qt.TextFlag.TextWordWrap if wrap_on else 0))
+            tb = painter.boundingRect(QRectF(0.0, 0.0, max(4.0, draw_r.width()), 10000.0), measure_flags, txt_draw or " ")
+            if valign_key == "center":
+                ty = draw_r.top() + (draw_r.height() - tb.height()) / 2.0
+            elif valign_key == "bottom":
+                ty = draw_r.bottom() - tb.height()
+            else:
+                ty = draw_r.top()
+            target_r = QRectF(draw_r.left(), ty, draw_r.width(), max(draw_r.height(), tb.height() + 2.0))
+            draw_flags = h_flag | Qt.AlignmentFlag.AlignTop
+            if wrap_on:
+                draw_flags |= Qt.TextFlag.TextWordWrap
+            else:
+                draw_flags |= Qt.TextFlag.TextDontClip
+            painter.drawText(target_r, draw_flags, txt_draw)
 
         elif wtype == "button":
             if bool(props.get("disabled", False)):
@@ -913,12 +966,21 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
 
         elif wtype == "stat_row":
-            painter.setFont(QFont("Microsoft YaHei UI", 11))
+            lfs = max(6, min(120, int(props.get("left_font_size", 15) or 15)))
+            rfs = max(6, min(120, int(props.get("right_font_size", 15) or 15)))
+            lfont = QFont("Microsoft YaHei UI")
+            lfont.setPixelSize(lfs)
+            painter.setFont(lfont)
             painter.setPen(_parse_qcolor(str(props.get("left_color") or "#FFCC44"), "#FFCC44"))
-            painter.drawText(rect.adjusted(2, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._tpl(str(props.get("left") or "")))
+            ltxt = self._tpl(str(props.get("left") or "")).rstrip("\r\n")
+            painter.drawText(rect.adjusted(2, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextDontClip, ltxt)
+
+            rfont = QFont("Microsoft YaHei UI")
+            rfont.setPixelSize(rfs)
+            painter.setFont(rfont)
             painter.setPen(_parse_qcolor(str(props.get("right_color") or "#E6ECF5"), "#E6ECF5"))
-            rtxt = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("right") or ""))
-            painter.drawText(rect.adjusted(2, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, rtxt)
+            rtxt = (str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("right") or ""))).rstrip("\r\n")
+            painter.drawText(rect.adjusted(2, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight | Qt.TextFlag.TextDontClip, rtxt)
 
         elif wtype == "separator":
             col = _parse_qcolor(str(props.get("color") or "#9E824888"), "#9E8248")
@@ -1140,17 +1202,22 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             painter.setBrush(QBrush(QColor(34, 197, 94, 48)))
             painter.drawRect(rect.adjusted(-2, -2, 2, 2))
 
-        # 选中高亮边框 + 8 方向缩放手柄
+        # 选中高亮边框 + 缩放手柄（Figma 风格白底蓝框，按视图缩放反算避免放大后手柄遮挡小文字）
         if self.isSelected():
-            pen = QPen(QColor("#38BDF8"), 1.8, Qt.PenStyle.DashLine)
+            lod = max(0.35, float(painter.worldTransform().m11()))
+            inv_s = 1.0 / lod
+            pen = QPen(QColor("#38BDF8"), max(1.0, 1.5 * inv_s), Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(rect.adjusted(-1, -1, 1, 1))
+            painter.drawRect(rect.adjusted(-0.5 * inv_s, -0.5 * inv_s, 0.5 * inv_s, 0.5 * inv_s))
             if not self.node.get("locked", False):
-                painter.setPen(QPen(QColor("#0F172A"), 1.0))
-                painter.setBrush(QBrush(QColor("#38BDF8")))
+                vis_hs = max(3.0, min(6.5 * inv_s, min(self._w, self._h) * 0.30))
+                half_v = vis_hs / 2.0
+                painter.setPen(QPen(QColor("#0284C7"), max(0.9, 1.2 * inv_s)))
+                painter.setBrush(QBrush(QColor("#FFFFFF")))
                 for hr in self._handle_rects().values():
-                    painter.drawRect(hr)
+                    c = hr.center()
+                    painter.drawRect(QRectF(c.x() - half_v, c.y() - half_v, vis_hs, vis_hs))
 
         painter.restore()
 
@@ -1295,10 +1362,26 @@ class UIDesignerCanvasView(QGraphicsView):
             self._guide_badges = []
             self.viewport().update()
 
-    def set_zoom(self, z: float) -> None:
-        self._zoom = max(0.20, min(2.0, float(z)))
-        self.resetTransform()
-        self.scale(self._zoom, self._zoom)
+    def set_zoom(self, z: float, *, anchor_viewport_pos: Optional[QPointF] = None) -> None:
+        new_z = max(0.20, min(4.0, float(z)))
+        if abs(new_z - self._zoom) < 1e-6 and anchor_viewport_pos is not None:
+            return
+        if anchor_viewport_pos is not None:
+            # 精确锁定鼠标光标指向的场景坐标（不调用 resetTransform，彻底消除滚轮缩放 70px 漂移）
+            old_scene_pt = self.mapToScene(anchor_viewport_pos.toPoint())
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+            ratio = new_z / max(1e-6, self._zoom)
+            self._zoom = new_z
+            self.scale(ratio, ratio)
+            new_vp_pt = self.mapFromScene(old_scene_pt)
+            delta = new_vp_pt - anchor_viewport_pos.toPoint()
+            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() + delta.x()))
+            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() + delta.y()))
+        else:
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+            self._zoom = new_z
+            self.resetTransform()
+            self.scale(self._zoom, self._zoom)
         self.zoomChanged.emit(self._zoom)
 
     def fit_canvas(self) -> None:
@@ -1307,7 +1390,7 @@ class UIDesignerCanvasView(QGraphicsView):
         if vw < 120 or vh < 120:
             return
         z = min(vw / (CANVAS_W + 64.0), vh / (CANVAS_H + 64.0))
-        self.set_zoom(max(0.20, min(2.0, z)))
+        self.set_zoom(max(0.20, min(4.0, z)))
         self.centerOn(CANVAS_W / 2.0, CANVAS_H / 2.0)
 
     def set_grid_visible(self, on: bool) -> None:
@@ -1323,10 +1406,14 @@ class UIDesignerCanvasView(QGraphicsView):
         self.viewport().update()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
+        # 按住物理滚轮（中键）平移期间忽略误触的滚轮刻度，防止画布突然缩放并把平移基准拉回原位！
+        if self._panning:
+            event.accept()
+            return
         delta = event.angleDelta().y()
         if delta != 0:
             factor = 1.12 if delta > 0 else (1.0 / 1.12)
-            self.set_zoom(self._zoom * factor)
+            self.set_zoom(self._zoom * factor, anchor_viewport_pos=event.position())
             event.accept()
             return
         super().wheelEvent(event)
@@ -1350,6 +1437,7 @@ class UIDesignerCanvasView(QGraphicsView):
 
     def _end_pan(self) -> None:
         self._panning = False
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         if self._space_held:
             self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
         else:
@@ -1359,7 +1447,9 @@ class UIDesignerCanvasView(QGraphicsView):
         if event.button() == Qt.MouseButton.MiddleButton or (self._space_held and event.button() == Qt.MouseButton.LeftButton):
             self.setFocus()
             self._panning = True
-            self._pan_start = QPointF(event.position())
+            self.setDragMode(QGraphicsView.DragMode.NoDrag)
+            # 使用 globalPosition 作为拖拽基准，不受视口边界或子控件坐标系抖动影响
+            self._pan_start = QPointF(event.globalPosition())
             self._pan_start_hval = int(self.horizontalScrollBar().value())
             self._pan_start_vval = int(self.verticalScrollBar().value())
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -1378,7 +1468,7 @@ class UIDesignerCanvasView(QGraphicsView):
             if not still_pan:
                 self._end_pan()
             else:
-                d = event.position() - self._pan_start
+                d = event.globalPosition() - self._pan_start
                 self.horizontalScrollBar().setValue(int(round(self._pan_start_hval - d.x())))
                 self.verticalScrollBar().setValue(int(round(self._pan_start_vval - d.y())))
                 event.accept()
@@ -1942,6 +2032,7 @@ class QtUIDesignerPage(QWidget):
         self._items_by_id: Dict[str, UIWidgetGraphicsItem] = {}
         self._selected_id: str = ""
         self._selected_ids: List[str] = []
+        self._collapsed_ids: set[str] = set()
         self._rebuilding_ui: bool = False
         self._suppress_watcher: bool = False
         self._drag_undo_pushed: bool = False
@@ -2235,6 +2326,8 @@ class QtUIDesignerPage(QWidget):
         self.tree.setColumnWidth(1, 28)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self.tree.itemClicked.connect(self._on_tree_item_clicked)
+        self.tree.itemCollapsed.connect(self._on_tree_item_collapsed)
+        self.tree.itemExpanded.connect(self._on_tree_item_expanded)
         self.tree.hierarchyDropped.connect(self._on_tree_hierarchy_dropped)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
@@ -2478,6 +2571,9 @@ class QtUIDesignerPage(QWidget):
             if select_first or target is not None:
                 self.file_combo.setCurrentIndex(idx)
                 self._load_file(Path(self.file_combo.itemData(idx)))
+            # 刷新画布视口，彻底消除切图/删改/改字号后的残影
+            self.scene.update()
+            self.canvas_view.viewport().update()
         finally:
             self._rebuilding_ui = False
 
@@ -2516,8 +2612,10 @@ class QtUIDesignerPage(QWidget):
             self._undo_stack.clear()
             self._redo_stack.clear()
             self._selected_id = ""
+            self._selected_ids = []
             self._set_dirty(False)
             self.conflict_bar.setVisible(False)
+            self._load_tree_collapse_state()
             self._rebuild_scene_and_tree()
             self._rewatch_files()
             self._schedule_live_push()
@@ -3056,7 +3154,8 @@ class QtUIDesignerPage(QWidget):
 
                 _add_subtree(node, True)
 
-            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，带 👁 一键显隐列与拖拽父子关系）
+            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，严格保留折叠状态与纵向滚动位置）
+            tree_vscroll = self.tree.verticalScrollBar().value()
             self.tree.clear()
             seen_tree: set[str] = set()
 
@@ -3070,12 +3169,17 @@ class QtUIDesignerPage(QWidget):
                         ti.addChild(_build_tree_node(ch, cur_vis))
                 return ti
 
+            def _apply_expand_recursive(ti: QTreeWidgetItem) -> None:
+                wid_t = str(ti.data(0, Qt.ItemDataRole.UserRole) or "")
+                ti.setExpanded(wid_t not in self._collapsed_ids)
+                for idx_c in range(ti.childCount()):
+                    _apply_expand_recursive(ti.child(idx_c))
+
             for node in reversed(top_nodes):
                 if node["id"] not in seen_tree:
                     ti = _build_tree_node(node, True)
                     self.tree.addTopLevelItem(ti)
-                    ti.setExpanded(True)
-            self.tree.expandAll()
+                    _apply_expand_recursive(ti)
 
             # 恢复多选状态（若外部流程显式改写了 _selected_id 且不在旧 _selected_ids 中，则切换为单选新控件）
             if not self._selected_id:
@@ -3091,12 +3195,37 @@ class QtUIDesignerPage(QWidget):
                     if it_sel.isVisible():
                         it_sel.setSelected(True)
                 self._select_tree_items_by_ids(valid_sel)
+                # 恢复选区后，对未包含已选子孙的折叠节点重新保持折叠态
+                sel_ancestors: set[str] = set()
+                for swid in valid_sel:
+                    cur_n = self._find_node(swid)
+                    seen_a: set[str] = {swid}
+                    while cur_n is not None:
+                        p_a = str(cur_n.get("parent") or "")
+                        if not p_a or p_a in seen_a:
+                            break
+                        sel_ancestors.add(p_a)
+                        seen_a.add(p_a)
+                        cur_n = self._find_node(p_a)
+                def _rekeep_collapsed(ti: QTreeWidgetItem) -> None:
+                    wid_t = str(ti.data(0, Qt.ItemDataRole.UserRole) or "")
+                    if wid_t in self._collapsed_ids and wid_t not in sel_ancestors:
+                        ti.setExpanded(False)
+                    for idx_c in range(ti.childCount()):
+                        _rekeep_collapsed(ti.child(idx_c))
+                for top_i in range(self.tree.topLevelItemCount()):
+                    _rekeep_collapsed(self.tree.topLevelItem(top_i))
+
+            self.tree.verticalScrollBar().setValue(tree_vscroll)
 
             self._rebuild_inspector()
             self._rebuild_mock_data_tab()
             self._update_code_and_json_preview()
             if self._audit_enabled:
                 self.run_geometry_audit(show_summary=False)
+            # 刷新画布视口，彻底消除切图/删改/改字号后的残影
+            self.scene.update()
+            self.canvas_view.viewport().update()
         finally:
             self._rebuilding_ui = False
 
@@ -3212,7 +3341,96 @@ class QtUIDesignerPage(QWidget):
                 menu.addAction("🗑 删除 (Delete)", self.delete_selected)
                 menu.addSeparator()
         menu.addAction("👁 全部显示", self.show_all_widgets)
+        menu.addAction("📂 全部展开", self._expand_all_tree_items)
+        menu.addAction("📁 全部折叠", self._collapse_all_tree_items)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _get_tree_state_file(self) -> Path:
+        return self._get_user_prefab_dir().parent / "ui_tree_state.json"
+
+    def _tree_state_key(self) -> str:
+        if self._current_file is not None:
+            try:
+                return str(self._current_file.resolve())
+            except Exception:
+                return str(self._current_file)
+        return f"doc:{self._doc.get('id') or 'untitled'}"
+
+    def _load_tree_collapse_state(self) -> None:
+        self._collapsed_ids = set()
+        fp = self._get_tree_state_file()
+        if not fp.is_file():
+            return
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                saved = raw.get(self._tree_state_key())
+                if isinstance(saved, list):
+                    self._collapsed_ids = {str(x) for x in saved if x}
+        except Exception:
+            pass
+
+    def _save_tree_collapse_state(self) -> None:
+        fp = self._get_tree_state_file()
+        try:
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            data: Dict[str, Any] = {}
+            if fp.is_file():
+                try:
+                    loaded = json.loads(fp.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    data = {}
+            existing_ids = {str(w.get("id") or "") for w in self._doc.get("widgets", [])}
+            cleaned = sorted(wid for wid in self._collapsed_ids if (not existing_ids or wid in existing_ids))
+            key = self._tree_state_key()
+            if cleaned:
+                data[key] = cleaned
+            else:
+                data.pop(key, None)
+            fp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _on_tree_item_collapsed(self, item: QTreeWidgetItem) -> None:
+        if self._rebuilding_ui:
+            return
+        wid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+        if wid:
+            self._collapsed_ids.add(wid)
+            self._save_tree_collapse_state()
+
+    def _on_tree_item_expanded(self, item: QTreeWidgetItem) -> None:
+        if self._rebuilding_ui:
+            return
+        wid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+        if wid:
+            self._collapsed_ids.discard(wid)
+            self._save_tree_collapse_state()
+
+    def _expand_all_tree_items(self) -> None:
+        self._collapsed_ids.clear()
+        self._rebuilding_ui = True
+        try:
+            self.tree.expandAll()
+        finally:
+            self._rebuilding_ui = False
+        self._save_tree_collapse_state()
+
+    def _collapse_all_tree_items(self) -> None:
+        all_parents: set[str] = set()
+        for w in self._doc.get("widgets", []):
+            pid = str(w.get("parent") or "")
+            if pid:
+                all_parents.add(pid)
+        self._collapsed_ids = set(all_parents)
+        self._rebuilding_ui = True
+        try:
+            self.tree.collapseAll()
+        finally:
+            self._rebuilding_ui = False
+        self._save_tree_collapse_state()
 
     def _select_tree_item_by_id(self, wid: str) -> None:
         self._select_tree_items_by_ids([wid] if wid else [])
@@ -3745,6 +3963,9 @@ class QtUIDesignerPage(QWidget):
         try:
             self._select_tree_items_by_ids(ids)
             self._rebuild_inspector()
+            # 刷新画布视口，彻底消除切图/删改/改字号后的残影
+            self.scene.update()
+            self.canvas_view.viewport().update()
         finally:
             self._rebuilding_ui = False
 
@@ -3773,6 +3994,9 @@ class QtUIDesignerPage(QWidget):
                 if it is not None and it.isVisible():
                     it.setSelected(True)
             self._rebuild_inspector()
+            # 刷新画布视口，彻底消除切图/删改/改字号后的残影
+            self.scene.update()
+            self.canvas_view.viewport().update()
         finally:
             self._rebuilding_ui = False
 
@@ -4333,12 +4557,70 @@ class QtUIDesignerPage(QWidget):
             _add_color_prop("颜色:", "color", "#F2EAD9")
             sp_fs = QSpinBox()
             sp_fs.setMinimumWidth(0)
-            sp_fs.setRange(10, 48)
-            if is_multi:
-                sp_fs.setKeyboardTracking(False)
-            sp_fs.setValue(int(props.get("font_size", 17)))
-            sp_fs.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "font_size", int(v)))
-            pform.addRow("字号:", sp_fs)
+            sp_fs.setRange(6, 120)
+            sp_fs.setToolTip("文本像素字号（6~120 px），可直接输入、点上下箭头或点击下方常用字号")
+            fs_vals = [max(6, min(120, int(v or 17))) for v in _prop_vals("font_size", 17)]
+            sp_fs.setValue(fs_vals[0])
+
+            def _commit_fs(v: Optional[int] = None, box=sp_fs) -> None:
+                val = int(box.value() if v is None else v)
+                self._edit_nodes_prop(target_ids, "font_size", val)
+
+            sp_fs.valueChanged.connect(lambda v: _commit_fs(int(v)))
+            sp_fs.editingFinished.connect(lambda: _commit_fs(None))
+
+            fs_wrap = QVBoxLayout()
+            fs_wrap.setSpacing(3)
+            fs_wrap.addWidget(sp_fs)
+            fs_quick = QHBoxLayout()
+            fs_quick.setSpacing(2)
+            for qfs in (12, 14, 16, 18, 22, 28, 36):
+                fb = QPushButton(str(qfs))
+                fb.setMinimumWidth(0)
+                fb.setFixedHeight(20)
+                fb.setToolTip(f"一键设为 {qfs} px")
+                fb.setStyleSheet("QPushButton { padding: 0px 3px; font-size: 10px; }")
+                fb.clicked.connect(lambda _c=False, sz=qfs, box=sp_fs: (box.setValue(sz), _commit_fs(sz)))
+                fs_quick.addWidget(fb, 1)
+            fs_wrap.addLayout(fs_quick)
+            pform.addRow("字号(px):", fs_wrap)
+
+            # 水平对齐（左 / 中 / 右）
+            h_vals = [str(v or "left").lower() for v in _prop_vals("align", "left")]
+            h_mixed = _vals_mixed(h_vals)
+            h_cb = _fit_w(QComboBox())
+            if h_mixed:
+                h_cb.addItem("(混合 — 选择水平对齐)", "__MIXED__")
+            for ak, albl in (("left", "⬅ 左对齐"), ("center", "↔ 水平居中"), ("right", "➡ 右对齐")):
+                h_cb.addItem(albl, ak)
+            h_cb.setCurrentIndex(0 if h_mixed else max(0, h_cb.findData(h_vals[0])))
+
+            def _on_halign(_i: int, cb=h_cb) -> None:
+                val = cb.currentData()
+                if val and val != "__MIXED__":
+                    self._edit_nodes_prop(target_ids, "align", str(val))
+
+            h_cb.currentIndexChanged.connect(_on_halign)
+            pform.addRow("水平对齐:", h_cb)
+
+            # 垂直对齐（上 / 中 / 下）
+            v_vals = [str(v or "top").lower() for v in _prop_vals("valign", "top")]
+            v_mixed = _vals_mixed(v_vals)
+            v_cb = _fit_w(QComboBox())
+            if v_mixed:
+                v_cb.addItem("(混合 — 选择垂直对齐)", "__MIXED__")
+            for vk, vlbl in (("top", "⬆ 顶部对齐"), ("center", "↕ 垂直居中"), ("bottom", "⬇ 底部对齐")):
+                v_cb.addItem(vlbl, vk)
+            v_cb.setCurrentIndex(0 if v_mixed else max(0, v_cb.findData(v_vals[0])))
+
+            def _on_valign(_i: int, cb=v_cb) -> None:
+                val = cb.currentData()
+                if val and val != "__MIXED__":
+                    self._edit_nodes_prop(target_ids, "valign", str(val))
+
+            v_cb.currentIndexChanged.connect(_on_valign)
+            pform.addRow("垂直对齐:", v_cb)
+
             _add_bool_prop("自动换行", "wrap", True)
 
         elif same_type and wtype == "button":
@@ -4508,10 +4790,41 @@ class QtUIDesignerPage(QWidget):
             _add_color_prop("视口边框:", "border_color", "#D9A844")
 
         elif same_type and wtype == "stat_row":
+            def _add_font_size_prop(label: str, key: str, default_sz: int = 15) -> None:
+                sp = QSpinBox()
+                sp.setMinimumWidth(0)
+                sp.setRange(6, 120)
+                fvals = [max(6, min(120, int(v or default_sz))) for v in _prop_vals(key, default_sz)]
+                sp.setValue(fvals[0])
+
+                def _commit(v: Optional[int] = None, box=sp, k=key) -> None:
+                    val = int(box.value() if v is None else v)
+                    self._edit_nodes_prop(target_ids, k, val)
+
+                sp.valueChanged.connect(lambda v: _commit(int(v)))
+                sp.editingFinished.connect(lambda: _commit(None))
+                wrap_f = QVBoxLayout()
+                wrap_f.setSpacing(3)
+                wrap_f.addWidget(sp)
+                qrow = QHBoxLayout()
+                qrow.setSpacing(2)
+                for qfs in (12, 14, 16, 18, 22, 28):
+                    fb = QPushButton(str(qfs))
+                    fb.setMinimumWidth(0)
+                    fb.setFixedHeight(20)
+                    fb.setToolTip(f"一键设为 {qfs} px")
+                    fb.setStyleSheet("QPushButton { padding: 0px 3px; font-size: 10px; }")
+                    fb.clicked.connect(lambda _c=False, sz=qfs, box=sp: (box.setValue(sz), _commit(sz)))
+                    qrow.addWidget(fb, 1)
+                wrap_f.addLayout(qrow)
+                pform.addRow(label, wrap_f)
+
             _add_str_prop("左侧文字:", "left")
             _add_color_prop("左侧颜色:", "left_color", "#FFCC44")
+            _add_font_size_prop("左侧字号(px):", "left_font_size", 15)
             _add_str_prop("右侧文字:", "right")
             _add_color_prop("右侧颜色:", "right_color", "#E6ECF5")
+            _add_font_size_prop("右侧字号(px):", "right_font_size", 15)
 
         elif same_type and wtype == "separator":
             _add_color_prop("线条颜色:", "color", "#9E824888")
@@ -4921,7 +5234,11 @@ class QtUIDesignerPage(QWidget):
             props[prop_key] = copy.deepcopy(value)
             it = self._items_by_id.get(node["id"])
             if it is not None:
+                if prop_key in ("font_size", "left_font_size", "right_font_size", "text", "left", "right", "wrap", "align", "valign"):
+                    it.prepareGeometryChange()
                 it.update()
+        self.scene.update()
+        self.canvas_view.viewport().update()
         self._set_dirty(True)
         self._schedule_code_preview()
         self._schedule_live_push()
@@ -5559,8 +5876,8 @@ class QtUIDesignerPage(QWidget):
         self._live_client.push_layout(norm["id"], norm)
 
     def _clear_live_preview(self) -> None:
-        lid = str(self._doc.get("id") or "")
-        self._live_client.remove_preview(lid)
+        # 传空字符串清除魔兽局内所有 uil_live_* 实时预览层，避免切布局/改 ID 后残留旧窗口
+        self._live_client.remove_preview("")
 
     def _on_live_status(self, ok: bool, msg: str) -> None:
         if ok:

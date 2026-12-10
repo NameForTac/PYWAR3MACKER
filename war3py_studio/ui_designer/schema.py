@@ -555,6 +555,8 @@ def create_default_widget(
             "color": "#F2EAD9",
             "font_size": 17,
             "wrap": True,
+            "align": "left",
+            "valign": "top",
         }
     elif wtype == "button":
         node["action"] = f"ui:{widget_id}"
@@ -654,8 +656,10 @@ def create_default_widget(
         node["props"] = {
             "left": "当前波次",
             "left_color": "#FFCC44",
+            "left_font_size": 15,
             "right": "第 1 / 15 波",
             "right_color": "#E6ECF5",
+            "right_font_size": 15,
         }
     elif wtype == "separator":
         node["props"] = {
@@ -853,6 +857,31 @@ def _attach_slice_and_uv(dst: Dict[str, Any], src: Dict[str, Any]) -> None:
         dst["bg_slice_px"] = s_px
 
 
+def _estimate_text_size(txt: str, font_size: float, max_w: float, wrap: bool) -> Tuple[float, float]:
+    """估算 ImGui 文本实际占用像素宽高（区分中日韩全角与 ASCII 半角），供对齐折算使用。"""
+    fs = max(8.0, float(font_size or 17.0))
+    line_h = fs * 1.25
+    raw_lines = str(txt or "").rstrip("\r\n").split("\n") or [""]
+    avail_w = max(fs, float(max_w) - 4.0) if (wrap and max_w > 8.0) else 1e9
+    total_lines = 0
+    widest = 0.0
+    for ln in raw_lines:
+        cur_w = 0.0
+        for ch in ln:
+            cw_ch = fs * 0.96 if ord(ch) > 127 else (fs * 0.35 if ch == " " else fs * 0.54)
+            if wrap and cur_w > 0.0 and (cur_w + cw_ch) > avail_w:
+                widest = max(widest, cur_w)
+                total_lines += 1
+                cur_w = cw_ch
+            else:
+                cur_w += cw_ch
+        widest = max(widest, cur_w)
+        total_lines += 1
+    est_w = min(float(max_w), widest) if max_w > 0.0 else widest
+    est_h = max(1, total_lines) * line_h
+    return (round(est_w, 1), round(est_h, 1))
+
+
 def _compile_leaf_widget(
     node: Dict[str, Any],
     data: Dict[str, Any],
@@ -881,14 +910,33 @@ def _compile_leaf_widget(
 
     if wtype == "text":
         txt = str(data[bind_key]) if (bind_key and bind_key in data) else _render_template_str(str(props.get("text", "")), data)
+        align = str(props.get("align") or "left").lower()
+        if align not in ("left", "center", "right"):
+            align = "left"
+        valign = str(props.get("valign") or "top").lower()
+        if valign not in ("top", "center", "bottom"):
+            valign = "top"
+        wrap_on = bool(props.get("wrap", True))
+        fsize = float(props.get("font_size", 17) or 17)
         out["text"] = txt
         out["color"] = str(props.get("color") or "#F2EAD9")
-        out["wrap"] = bool(props.get("wrap", True))
+        out["wrap"] = wrap_on
+        out["align"] = align
+        out["valign"] = valign
         out["w"] = w
+        out["h"] = h
         if props.get("font_size"):
-            fscale = round(max(0.5, min(3.0, float(props["font_size"]) / 17.0)), 2)
-            if abs(fscale - 1.0) > 0.04:
+            fscale = round(max(0.4, min(6.0, fsize / 17.0)), 2)
+            if abs(fscale - 1.0) > 0.01:
                 out["font_scale"] = fscale
+        # 兼容当前 war3_imgui.dll：在自由定位模式下按文本度量自动折算对齐偏移，让居中/右对齐/垂直居中局内直出一致
+        if pos is not None and (align != "left" or valign != "top"):
+            est_tw, est_th = _estimate_text_size(txt, fsize, w, wrap_on)
+            dx = max(0.0, (w - est_tw) * 0.5) if align == "center" else (max(0.0, w - est_tw) if align == "right" else 0.0)
+            dy = max(0.0, (h - est_th) * 0.5) if valign == "center" else (max(0.0, h - est_th) if valign == "bottom" else 0.0)
+            out["pos"] = [round(float(pos[0]) + dx, 1), round(float(pos[1]) + dy, 1)]
+            if dx > 0.0 and wrap_on:
+                out["w"] = max(16.0, round(w - dx + 2.0, 1))
     elif wtype == "button":
         lbl = str(data[bind_key]) if (bind_key and bind_key in data) else _render_template_str(str(props.get("label", "按钮")), data)
         out["label"] = lbl
@@ -1043,6 +1091,17 @@ def _compile_leaf_widget(
         out["right"] = right_txt
         out["right_color"] = str(props.get("right_color") or "#E6ECF5")
         out["w"] = w
+        out["h"] = h
+        lfs = float(props.get("left_font_size", 15) or 15)
+        rfs = float(props.get("right_font_size", 15) or 15)
+        lscale = round(max(0.4, min(6.0, lfs / 17.0)), 2)
+        rscale = round(max(0.4, min(6.0, rfs / 17.0)), 2)
+        out["left_font_size"] = int(round(lfs))
+        out["right_font_size"] = int(round(rfs))
+        out["left_font_scale"] = lscale
+        out["right_font_scale"] = rscale
+        if abs(lscale - rscale) <= 0.01 and abs(lscale - 1.0) > 0.01:
+            out["font_scale"] = lscale
     elif wtype == "header_banner":
         out["left"] = _render_template_str(str(props.get("left", "")), data)
         out["right"] = _render_template_str(str(props.get("right", "")), data)
@@ -1236,6 +1295,58 @@ def compile_layout_to_imgui_windows(
         else:
             top_nodes.append(node)
 
+    def _append_leaf(target_list: List[Dict[str, Any]], wdict: Dict[str, Any]) -> None:
+        """若左右属性行在自由定位模式下设置了不同的左右字号，自动拆分为左右独立 font_scale 的文本项以兼容原生 war3_imgui.dll。"""
+        if (
+            wdict.get("type") == "stat_row"
+            and isinstance(wdict.get("pos"), list)
+            and abs(float(wdict.get("left_font_scale", 1.0)) - float(wdict.get("right_font_scale", 1.0))) > 0.01
+        ):
+            px, py = float(wdict["pos"][0]), float(wdict["pos"][1])
+            sw = float(wdict.get("w", 240.0))
+            sh = float(wdict.get("h", 26.0))
+            lfs = float(wdict.get("left_font_size", 15.0))
+            rfs = float(wdict.get("right_font_size", 15.0))
+            ltxt = str(wdict.get("left", ""))
+            rtxt = str(wdict.get("right", ""))
+            _lw, lh = _estimate_text_size(ltxt, lfs, sw, False)
+            rw, rh = _estimate_text_size(rtxt, rfs, sw, False)
+            ldy = max(0.0, (sh - lh) * 0.5)
+            rdy = max(0.0, (sh - rh) * 0.5)
+            rdx = max(0.0, sw - rw)
+            left_w: Dict[str, Any] = {
+                "type": "text",
+                "id": f"{wdict.get('id', 'stat')}_left",
+                "text": ltxt,
+                "color": str(wdict.get("left_color") or "#FFCC44"),
+                "wrap": False,
+                "align": "left",
+                "valign": "center",
+                "pos": [round(px, 1), round(py + ldy, 1)],
+                "w": sw,
+                "h": sh,
+            }
+            if abs(float(wdict["left_font_scale"]) - 1.0) > 0.01:
+                left_w["font_scale"] = float(wdict["left_font_scale"])
+            right_w: Dict[str, Any] = {
+                "type": "text",
+                "id": f"{wdict.get('id', 'stat')}_right",
+                "text": rtxt,
+                "color": str(wdict.get("right_color") or "#E6ECF5"),
+                "wrap": False,
+                "align": "right",
+                "valign": "center",
+                "pos": [round(px + rdx, 1), round(py + rdy, 1)],
+                "w": sw,
+                "h": sh,
+            }
+            if abs(float(wdict["right_font_scale"]) - 1.0) > 0.01:
+                right_w["font_scale"] = float(wdict["right_font_scale"])
+            target_list.append(left_w)
+            target_list.append(right_w)
+            return
+        target_list.append(wdict)
+
     def _compile_children(
         parent_node: Dict[str, Any],
         pw: float,
@@ -1278,7 +1389,7 @@ def compile_layout_to_imgui_windows(
                 if c["type"] in CONTAINER_TYPES:
                     compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=False, pos=(acx, acy)))
                 else:
-                    compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, pos=(acx, acy)))
+                    _append_leaf(compiled, _compile_leaf_widget(c, merged_data, project_root=project_root, pos=(acx, acy)))
                     if children_by_parent.get(c["id"]):
                         compiled.extend(_compile_children(c, cw_c, ch_c, offset=(acx, acy), force_mode="free"))
         return compiled
@@ -1385,7 +1496,7 @@ def compile_layout_to_imgui_windows(
             if n["type"] in CONTAINER_TYPES:
                 compiled_w.append(_compile_nested_container(n, r[2], r[3], same_line=False, pos=rel_pos))
             else:
-                compiled_w.append(_compile_leaf_widget(n, merged_data, project_root=project_root, pos=rel_pos))
+                _append_leaf(compiled_w, _compile_leaf_widget(n, merged_data, project_root=project_root, pos=rel_pos))
         wid = f"{prefix}__{leaf_run[0][0]['id']}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
         windows.append((wid, {
             "title": leaf_run[0][0].get("name") or wid,

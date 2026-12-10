@@ -144,7 +144,24 @@ class TestQtToolbarNoOverlap(unittest.TestCase):
         cfg = StudioConfig()
         page = PageCls(lambda: cfg, lambda _lvl, _msg: None)
         page.show()
-        self.assertEqual(page.cmb_pathing.count(), 9)
+        valid_modes = [
+            page.cmb_pathing.itemData(i)
+            for i in range(page.cmb_pathing.count())
+            if page.cmb_pathing.itemData(i)
+        ]
+        self.assertEqual(len(valid_modes), 9)
+        self.assertEqual(
+            set(valid_modes),
+            {"off", "basic", "wpm_fine", "buildable", "walk_only", "fly_only", "water_nav", "slope_heat", "blight_bound"},
+        )
+        # 快捷键 P 循环切换应跳过禁用分组标题，完整轮询全部 9 个模式并回到起点
+        visited = []
+        for _ in range(9):
+            page._toggle_pathing()
+            visited.append(page.cmb_pathing.currentData())
+        self.assertEqual(len(visited), 9)
+        self.assertEqual(set(visited), set(valid_modes))
+        self.assertEqual(page.cmb_pathing.currentData(), "off")
         for w in (860, 1024, 1280, 1600):
             page.resize(w, 720)
             app.processEvents()
@@ -1988,14 +2005,37 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             app.setStyleSheet(build_qss("blue", show_bg=True))
             app.processEvents()
 
-            # 3. 鼠标中键平移：fit_canvas 后依然有可滚范围，且小数步长 (-0.6px) 与大步长都平滑精确无卡滞
+            # 3. 滚轮光标锚定缩放（零漂移）+ 鼠标中键平移（小数步长精确 + 拖动中误触滚轮绝不弹回）
+            from PySide6.QtCore import QPoint
+            from PySide6.QtGui import QWheelEvent
+
             page.canvas_view.fit_canvas()
             app.processEvents()
             hbar = page.canvas_view.horizontalScrollBar()
             vbar = page.canvas_view.verticalScrollBar()
             self.assertGreater(hbar.maximum() - hbar.minimum(), 200)
             self.assertGreater(vbar.maximum() - vbar.minimum(), 200)
+
+            # 3a. 偏离中心的滚轮缩放必须紧锁光标下场景坐标（旧代码 resetTransform 会漂移 70px）
+            vp_pt = QPointF(120.0, 120.0)
+            before_sp = page.canvas_view.mapToScene(vp_pt.toPoint())
+            we_zoom = QWheelEvent(
+                vp_pt,
+                vp_pt,
+                QPoint(0, 0),
+                QPoint(0, 120),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            page.canvas_view.wheelEvent(we_zoom)
+            after_sp = page.canvas_view.mapToScene(vp_pt.toPoint())
+            self.assertLess(abs(after_sp.x() - before_sp.x()), 4.0)
+            self.assertLess(abs(after_sp.y() - before_sp.y()), 4.0)
+
             h0, v0 = hbar.value(), vbar.value()
+            z0 = page.canvas_view._zoom
 
             p_start = QPointF(300.0, 240.0)
             ev_down = QMouseEvent(
@@ -2008,6 +2048,21 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             )
             page.canvas_view.mousePressEvent(ev_down)
             self.assertTrue(page.canvas_view._panning)
+
+            # 3b. 按住中键平移期间误触物理滚轮刻度 -> 应被忽略，既不缩放也不破坏平移基准
+            we_accidental = QWheelEvent(
+                p_start,
+                p_start,
+                QPoint(0, 0),
+                QPoint(0, 120),
+                Qt.MouseButton.MiddleButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            page.canvas_view.wheelEvent(we_accidental)
+            self.assertAlmostEqual(page.canvas_view._zoom, z0, places=5)
+            self.assertEqual((hbar.value(), vbar.value()), (h0, v0))
 
             # 连续 20 次 -0.6px 微移（旧代码 int(val - (-0.6)) 会永远截断为 0 纹丝不动）
             cur = QPointF(p_start)
@@ -2187,6 +2242,209 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             abs_after_root = compute_all_abs_rects(page._doc["widgets"])
             self.assertEqual(abs_after_root["slot_a"][:2], (240.0, 190.0))
             self.assertEqual(abs_after_root["lbl_badge"][:2], (250.0, 200.0))
+
+            # 7. 文本对齐（水平左/中/右 + 垂直上/中/下）：检查器配置 + 局内编译偏移折算
+            t_doc = {
+                "id": "text_align_test",
+                "widgets": [
+                    create_default_widget("panel", "p_txt", x=100, y=100, w=400, h=200),
+                    create_default_widget("text", "t_center", x=20, y=40, w=300, h=80, parent_id="p_txt"),
+                ],
+            }
+            t_doc["widgets"][1]["props"].update({"text": "居中文本", "align": "center", "valign": "center"})
+            wins_t = compile_layout_to_imgui_windows(t_doc)
+            tw_spec = wins_t[0][1]["widgets"][0]
+            self.assertEqual(tw_spec["align"], "center")
+            self.assertEqual(tw_spec["valign"], "center")
+            # 居中后 pos 应相对 (20, 40) 向右下方偏移，兼容原生 war3_imgui.dll
+            self.assertGreater(tw_spec["pos"][0], 20.0)
+            self.assertGreater(tw_spec["pos"][1], 40.0)
+
+            # 右对齐 pos[0] 应大于居中 pos[0]
+            t_doc["widgets"][1]["props"]["align"] = "right"
+            t_doc["widgets"][1]["props"]["valign"] = "bottom"
+            tw_right = compile_layout_to_imgui_windows(t_doc)[0][1]["widgets"][0]
+            self.assertGreater(tw_right["pos"][0], tw_spec["pos"][0])
+            self.assertGreater(tw_right["pos"][1], tw_spec["pos"][1])
+
+            # 8. 文本字号（setPixelSize + 防 28px 默认框高裁切）：调整字号后画布渲染像素面积严格递增且 font_scale 同步更新
+            from PySide6.QtWidgets import QSpinBox
+
+            page._doc = {
+                "id": "font_size_test",
+                "widgets": [
+                    create_default_widget("panel", "p_fs", x=100, y=100, w=360, h=120),
+                    create_default_widget("text", "t_fs", x=16, y=16, w=280, h=28, parent_id="p_fs"),
+                ],
+            }
+            page._selected_id = "t_fs"
+            page._rebuild_scene_and_tree()
+            page.canvas_view.set_zoom(1.0)
+            page.canvas_view.centerOn(240, 160)
+            app.processEvents()
+            it_fs = page._items_by_id["t_fs"]
+            fs_spin = page.insp_host.findChildren(QSpinBox)[0]
+
+            def _bright_px_for_fs(val: int) -> int:
+                fs_spin.setValue(val)
+                app.processEvents()
+                vr = page.canvas_view.mapFromScene(it_fs.sceneBoundingRect().adjusted(0, 0, 0, 40)).boundingRect()
+                im = page.canvas_view.viewport().grab(vr).toImage()
+                return sum(
+                    1
+                    for yy in range(im.height())
+                    for xx in range(im.width())
+                    if im.pixelColor(xx, yy).red() > 180 and im.pixelColor(xx, yy).green() > 180
+                )
+
+            px_10 = _bright_px_for_fs(10)
+            px_24 = _bright_px_for_fs(24)
+            px_44 = _bright_px_for_fs(44)
+            self.assertLess(px_10, px_24, f"字号从 10 调到 24 后画布文字面积应明显增大: {px_10} vs {px_24}")
+            self.assertLess(px_24, px_44, f"字号从 24 调到 44 后画布文字面积应明显增大: {px_24} vs {px_44}")
+            self.assertAlmostEqual(
+                compile_layout_to_imgui_windows(page._doc)[0][1]["widgets"][0]["font_scale"],
+                round(44 / 17.0, 2),
+                places=2,
+            )
+
+            # 9. 带尾随回车的矮文本框（56x16, 13px, 水平/垂直居中）绝不能被空行顶到选框上沿
+            from PySide6.QtCore import QRectF
+
+            page._doc = {
+                "id": "trailing_nl_center_test",
+                "widgets": [
+                    create_default_widget("panel", "p_nl", x=100, y=100, w=200, h=100),
+                    create_default_widget("text", "t_nl", x=48, y=18, w=56, h=16, parent_id="p_nl"),
+                ],
+            }
+            page._doc["widgets"][1]["props"].update(
+                {"text": "199999\n", "font_size": 13, "align": "center", "valign": "center", "wrap": True}
+            )
+            page._selected_id = ""
+            page._rebuild_scene_and_tree()
+            page.canvas_view.set_zoom(2.0)
+            page.canvas_view.centerOn(176, 126)
+            app.processEvents()
+            it_nl = page._items_by_id["t_nl"]
+            vr_nl = page.canvas_view.mapFromScene(it_nl.sceneBoundingRect().adjusted(0, -12, 0, 12)).boundingRect()
+            box_vr = page.canvas_view.mapFromScene(
+                it_nl.mapToScene(QRectF(0.0, 0.0, 56.0, 16.0)).boundingRect()
+            ).boundingRect()
+            im_nl = page.canvas_view.viewport().grab(vr_nl).toImage()
+            ys_lit = [
+                yy
+                for yy in range(im_nl.height())
+                if any(im_nl.pixelColor(xx, yy).red() > 180 and im_nl.pixelColor(xx, yy).green() > 180 for xx in range(im_nl.width()))
+            ]
+            self.assertTrue(ys_lit, "应能渲染出 199999 文本像素")
+            text_mid_y = (min(ys_lit) + max(ys_lit)) / 2.0
+            box_mid_y = (box_vr.top() + box_vr.bottom()) / 2.0 - vr_nl.top()
+            self.assertLess(abs(text_mid_y - box_mid_y), 4.0, f"垂直居中偏离过大: text_mid={text_mid_y}, box_mid={box_mid_y}")
+
+            # 10. 多选两个字号不同的文本（13 vs 28），通过 editingFinished 或快捷字号按钮统一设为 13 必须两项全部生效
+            page._doc = {
+                "id": "multi_fs_test",
+                "widgets": [
+                    create_default_widget("text", "tm_1", x=100, y=100, w=120, h=28),
+                    create_default_widget("text", "tm_2", x=100, y=140, w=120, h=28),
+                ],
+            }
+            page._doc["widgets"][0]["props"]["font_size"] = 13
+            page._doc["widgets"][1]["props"]["font_size"] = 28
+            page._rebuild_scene_and_tree()
+            page.scene.clearSelection()
+            page._items_by_id["tm_1"].setSelected(True)
+            page._items_by_id["tm_2"].setSelected(True)
+            app.processEvents()
+            sp_mfs = page.insp_host.findChildren(QSpinBox)[0]
+            # 此时 sp_mfs.value() 等于首选中项的字号，直接触发 editingFinished 也必须把两项统一到该值
+            expected_fs = sp_mfs.value()
+            sp_mfs.editingFinished.emit()
+            self.assertEqual(page._find_node("tm_1")["props"]["font_size"], expected_fs)
+            self.assertEqual(page._find_node("tm_2")["props"]["font_size"], expected_fs)
+
+            # 11. 层级大纲折叠状态在重建刷新及重新加载文件后均应持久保持
+            import tempfile as _tf
+            from war3py_studio.ui_designer.schema import save_layout_file
+
+            with _tf.TemporaryDirectory() as td:
+                td_p = Path(td)
+                state_f = td_p / "ui_tree_state.json"
+                layout_f = td_p / "collapse_demo.ui.json"
+                page._get_tree_state_file = lambda: state_f  # type: ignore[method-assign]
+                save_layout_file(
+                    layout_f,
+                    {
+                        "id": "collapse_demo",
+                        "widgets": [
+                            create_default_widget("panel", "p_a", x=40, y=40, w=200, h=120),
+                            create_default_widget("icon_slot", "c_a1", x=10, y=10, w=48, h=48, parent_id="p_a"),
+                            create_default_widget("panel", "p_b", x=300, y=40, w=200, h=120),
+                            create_default_widget("icon_slot", "c_b1", x=10, y=10, w=48, h=48, parent_id="p_b"),
+                        ],
+                    },
+                )
+                page._load_file(layout_f)
+                app.processEvents()
+
+                def _find_ti(wid: str):
+                    for ii in range(page.tree.topLevelItemCount()):
+                        it_t = page.tree.topLevelItem(ii)
+                        if it_t.data(0, Qt.ItemDataRole.UserRole) == wid:
+                            return it_t
+                    return None
+
+                ti_a = _find_ti("p_a")
+                ti_b = _find_ti("p_b")
+                self.assertIsNotNone(ti_a)
+                self.assertTrue(ti_a.isExpanded())
+                # 折叠 p_a
+                ti_a.setExpanded(False)
+                app.processEvents()
+                self.assertIn("p_a", page._collapsed_ids)
+                self.assertTrue(state_f.is_file())
+                # 触发编辑重建（如修改 p_b 坐标）后，p_a 必须依然保持折叠态！
+                page._edit_node_field("p_b", "x", 320.0)
+                app.processEvents()
+                self.assertFalse(_find_ti("p_a").isExpanded())
+                self.assertTrue(_find_ti("p_b").isExpanded())
+                # 重新加载该布局文件（模拟切换布局/重启），p_a 依然自动恢复为折叠态！
+                page._collapsed_ids.clear()
+                page._load_file(layout_f)
+                app.processEvents()
+                self.assertFalse(_find_ti("p_a").isExpanded())
+                self.assertTrue(_find_ti("p_b").isExpanded())
+                # 一键全部折叠 / 全部展开
+                page._collapse_all_tree_items()
+                self.assertEqual(page._collapsed_ids, {"p_a", "p_b"})
+                self.assertFalse(_find_ti("p_b").isExpanded())
+                page._expand_all_tree_items()
+                self.assertEqual(page._collapsed_ids, set())
+                self.assertTrue(_find_ti("p_a").isExpanded())
+
+            # 12. 左右属性行（stat_row）支持左右独立调节字号，并在局内编译时按各自 font_scale 精准输出
+            page._doc = {
+                "id": "stat_row_fs_test",
+                "widgets": [
+                    create_default_widget("panel", "p_sr", x=100, y=100, w=320, h=120),
+                    create_default_widget("stat_row", "sr_1", x=16, y=20, w=260, h=32, parent_id="p_sr"),
+                ],
+            }
+            page._selected_id = "sr_1"
+            page._rebuild_scene_and_tree()
+            app.processEvents()
+            sr_spins = page.insp_host.findChildren(QSpinBox)
+            self.assertGreaterEqual(len(sr_spins), 2, "stat_row 应提供左右两个独立字号旋钮")
+            sr_spins[0].setValue(13)
+            sr_spins[1].setValue(24)
+            self.assertEqual(page._find_node("sr_1")["props"]["left_font_size"], 13)
+            self.assertEqual(page._find_node("sr_1")["props"]["right_font_size"], 24)
+            sr_compiled = compile_layout_to_imgui_windows(page._doc)[0][1]["widgets"]
+            self.assertEqual(len(sr_compiled), 2)
+            self.assertAlmostEqual(sr_compiled[0]["font_scale"], round(13 / 17.0, 2), places=2)
+            self.assertAlmostEqual(sr_compiled[1]["font_scale"], round(24 / 17.0, 2), places=2)
+            self.assertGreater(sr_compiled[1]["pos"][0], sr_compiled[0]["pos"][0])
         finally:
             page.close()
             app.setStyleSheet(old_qss)

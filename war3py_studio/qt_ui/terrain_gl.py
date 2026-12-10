@@ -212,6 +212,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._wpm_grid_cache: Optional[bytearray] = None
         self._wpm_vbo_cache: Optional[Tuple[str, np.ndarray, np.ndarray]] = None
         self._wpm_lines_cache: Optional[np.ndarray] = None
+        # 多级地形网格 NumPy 向量化顶点缓存（替代每帧数十万次 Python glVertex3f 调用，提速 100x+）
+        self._grid_512_verts: Optional[np.ndarray] = None
+        self._grid_128_verts: Optional[np.ndarray] = None
+        self._grid_64_cache: Optional[Tuple[int, int, np.ndarray]] = None
+        self._grid_32_cache: Optional[Tuple[int, int, np.ndarray]] = None
         self._gw = 0
         self._gh = 0
         self._Z_grid: Optional[np.ndarray] = None
@@ -294,6 +299,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = None
+        self._grid_512_verts = None
+        self._grid_128_verts = None
+        self._grid_64_cache = None
+        self._grid_32_cache = None
         self._xy_grid_cache = None
         self._w3i_bounds_cache = None
         self._shd_cache_loaded = False
@@ -1032,6 +1041,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         Z = (gh_arr - 8192.0) * 0.25 + (layer.astype(np.float32) - 2.0) * 128.0 + ramp_mid_lift
         self._Z_grid = Z
+        self._grid_512_verts = None
+        self._grid_128_verts = None
+        self._grid_64_cache = None
+        self._grid_32_cache = None
 
         xy_key = (gw, gh, float(w3e.center_x), float(w3e.center_y))
         xy_cache = getattr(self, "_xy_grid_cache", None)
@@ -1821,6 +1834,100 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._mdx_tex_cache[key] = mdl
         return mdl
 
+    def _build_grid_full_verts(self, *, step4_only: bool) -> np.ndarray:
+        """用 NumPy 向量化构建全图 512 大网格或 128 标准网格顶点数组 (N, 3) float32。"""
+        w3e = self._w3e
+        Z = self._Z_grid
+        if w3e is None or Z is None or self._gw < 2 or self._gh < 2:
+            return np.empty((0, 3), dtype=np.float32)
+        gw, gh = self._gw, self._gh
+        xs = w3e.center_x + np.arange(gw, dtype=np.float32) * 128.0
+        ys = w3e.center_y + np.arange(gh, dtype=np.float32) * 128.0
+        z_lift = np.float32(3.2 if step4_only else 2.6)
+        if step4_only:
+            row_idx = np.arange(0, gh, 4, dtype=np.int32)
+            col_idx = np.arange(0, gw, 4, dtype=np.int32)
+        else:
+            all_r = np.arange(gh, dtype=np.int32)
+            all_c = np.arange(gw, dtype=np.int32)
+            row_idx = all_r[(all_r % 4) != 0]
+            col_idx = all_c[(all_c % 4) != 0]
+        parts: List[np.ndarray] = []
+        if len(row_idx) > 0:
+            hv = np.empty((len(row_idx), gw - 1, 2, 3), dtype=np.float32)
+            hv[:, :, 0, 0] = xs[:-1][None, :]
+            hv[:, :, 1, 0] = xs[1:][None, :]
+            hv[:, :, 0, 1] = ys[row_idx][:, None]
+            hv[:, :, 1, 1] = ys[row_idx][:, None]
+            hv[:, :, 0, 2] = Z[row_idx, :-1] + z_lift
+            hv[:, :, 1, 2] = Z[row_idx, 1:] + z_lift
+            parts.append(hv.reshape(-1, 3))
+        if len(col_idx) > 0:
+            vv = np.empty((gh - 1, len(col_idx), 2, 3), dtype=np.float32)
+            vv[:, :, 0, 0] = xs[col_idx][None, :]
+            vv[:, :, 1, 0] = xs[col_idx][None, :]
+            vv[:, :, 0, 1] = ys[:-1][:, None]
+            vv[:, :, 1, 1] = ys[1:][:, None]
+            vv[:, :, 0, 2] = Z[:-1, col_idx] + z_lift
+            vv[:, :, 1, 2] = Z[1:, col_idx] + z_lift
+            parts.append(vv.reshape(-1, 3))
+        if not parts:
+            return np.empty((0, 3), dtype=np.float32)
+        return np.ascontiguousarray(np.concatenate(parts, axis=0), dtype=np.float32)
+
+    def _build_grid_sub_verts(
+        self,
+        cgx: int,
+        cgy: int,
+        radius: int,
+        fracs: Tuple[float, ...],
+        z_lift: float,
+    ) -> np.ndarray:
+        """用 NumPy 向量化构建视口中心局部 64 建筑半格或 32 寻路微格顶点数组 (N, 3) float32。"""
+        w3e = self._w3e
+        Z = self._Z_grid
+        if w3e is None or Z is None or self._gw < 2 or self._gh < 2:
+            return np.empty((0, 3), dtype=np.float32)
+        x0 = max(0, int(cgx) - radius)
+        x1 = min(self._gw - 2, int(cgx) + radius)
+        y0 = max(0, int(cgy) - radius)
+        y1 = min(self._gh - 2, int(cgy) + radius)
+        if x1 < x0 or y1 < y0:
+            return np.empty((0, 3), dtype=np.float32)
+        wx0 = w3e.center_x + np.arange(x0, x1 + 1, dtype=np.float32) * 128.0
+        wy0 = w3e.center_y + np.arange(y0, y1 + 1, dtype=np.float32) * 128.0
+        Z00 = Z[y0 : y1 + 1, x0 : x1 + 1]
+        Z01 = Z[y0 : y1 + 1, x0 + 1 : x1 + 2]
+        Z10 = Z[y0 + 1 : y1 + 2, x0 : x1 + 1]
+        Z11 = Z[y0 + 1 : y1 + 2, x0 + 1 : x1 + 2]
+        ny, nx = Z00.shape
+        zl = np.float32(z_lift)
+        parts: List[np.ndarray] = []
+        for q in fracs:
+            qf = np.float32(q)
+            iq = np.float32(1.0 - q)
+            # 水平细分线
+            hv = np.empty((ny, nx, 2, 3), dtype=np.float32)
+            hv[:, :, 0, 0] = wx0[None, :]
+            hv[:, :, 1, 0] = (wx0 + 128.0)[None, :]
+            wy_q = wy0 + qf * np.float32(128.0)
+            hv[:, :, 0, 1] = wy_q[:, None]
+            hv[:, :, 1, 1] = wy_q[:, None]
+            hv[:, :, 0, 2] = iq * Z00 + qf * Z10 + zl
+            hv[:, :, 1, 2] = iq * Z01 + qf * Z11 + zl
+            parts.append(hv.reshape(-1, 3))
+            # 垂直细分线
+            vv = np.empty((ny, nx, 2, 3), dtype=np.float32)
+            wx_q = wx0 + qf * np.float32(128.0)
+            vv[:, :, 0, 0] = wx_q[None, :]
+            vv[:, :, 1, 0] = wx_q[None, :]
+            vv[:, :, 0, 1] = wy0[:, None]
+            vv[:, :, 1, 1] = (wy0 + 128.0)[:, None]
+            vv[:, :, 0, 2] = iq * Z00 + qf * Z01 + zl
+            vv[:, :, 1, 2] = iq * Z10 + qf * Z11 + zl
+            parts.append(vv.reshape(-1, 3))
+        return np.ascontiguousarray(np.concatenate(parts, axis=0), dtype=np.float32)
+
     def paintGL(self) -> None:
         # QPainter 每帧绘制 HUD 会重置 OpenGL 状态（关闭 GL_DEPTH_TEST），必须在每帧开头重新启用 3D 深度、光照与雾效状态
         GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
@@ -1938,111 +2045,58 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
             GL.glDisable(GL.GL_TEXTURE_2D)
 
-        # 2. 多级细化 WE 地形网格（512 大网格 / 128 标准格 / 64 建筑格 / 32 WPM 微格）
+        # 2. 多级细化 WE 地形网格（NumPy 缓存 + glDrawArrays 批渲染，512/128/64/32 全开依然 60+ FPS）
         if self._grid_level > 0 and self._Z_grid is not None:
             GL.glDisable(GL.GL_LIGHTING)
             GL.glEnable(GL.GL_BLEND)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
             w3e = self._w3e
-            Z = self._Z_grid
             cgx, cgy = w3e.world_to_grid(self.cam.target_x, self.cam.target_y)
+            icgx, icgy = int(cgx), int(cgy)
 
             # 2a. 512 大网格（每 4 格，暖金色主线）
-            GL.glLineWidth(1.8)
-            GL.glColor4f(0.95, 0.85, 0.28, 0.68)
-            GL.glBegin(GL.GL_LINES)
-            for gy in range(0, self._gh, 4):
-                wy = w3e.center_y + gy * 128.0
-                for gx in range(0, self._gw - 1):
-                    wx0 = w3e.center_x + gx * 128.0
-                    GL.glVertex3f(wx0, wy, float(Z[gy, gx]) + 3.2)
-                    GL.glVertex3f(wx0 + 128.0, wy, float(Z[gy, gx + 1]) + 3.2)
-            for gx in range(0, self._gw, 4):
-                wx = w3e.center_x + gx * 128.0
-                for gy in range(0, self._gh - 1):
-                    wy0 = w3e.center_y + gy * 128.0
-                    GL.glVertex3f(wx, wy0, float(Z[gy, gx]) + 3.2)
-                    GL.glVertex3f(wx, wy0 + 128.0, float(Z[gy + 1, gx]) + 3.2)
-            GL.glEnd()
+            if self._grid_512_verts is None:
+                self._grid_512_verts = self._build_grid_full_verts(step4_only=True)
+            if len(self._grid_512_verts) > 0:
+                GL.glLineWidth(1.8)
+                GL.glColor4f(0.95, 0.85, 0.28, 0.68)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, self._grid_512_verts)
+                GL.glDrawArrays(GL.GL_LINES, 0, len(self._grid_512_verts))
 
             # 2b. 128 标准地形格（每 1 格）
             if self._grid_level <= 128:
-                GL.glLineWidth(1.05)
-                GL.glColor4f(0.84, 0.94, 0.90, 0.38)
-                GL.glBegin(GL.GL_LINES)
-                for gy in range(0, self._gh):
-                    if gy % 4 == 0:
-                        continue
-                    wy = w3e.center_y + gy * 128.0
-                    for gx in range(0, self._gw - 1):
-                        wx0 = w3e.center_x + gx * 128.0
-                        GL.glVertex3f(wx0, wy, float(Z[gy, gx]) + 2.6)
-                        GL.glVertex3f(wx0 + 128.0, wy, float(Z[gy, gx + 1]) + 2.6)
-                for gx in range(0, self._gw):
-                    if gx % 4 == 0:
-                        continue
-                    wx = w3e.center_x + gx * 128.0
-                    for gy in range(0, self._gh - 1):
-                        wy0 = w3e.center_y + gy * 128.0
-                        GL.glVertex3f(wx, wy0, float(Z[gy, gx]) + 2.6)
-                        GL.glVertex3f(wx, wy0 + 128.0, float(Z[gy + 1, gx]) + 2.6)
-                GL.glEnd()
+                if self._grid_128_verts is None:
+                    self._grid_128_verts = self._build_grid_full_verts(step4_only=False)
+                if len(self._grid_128_verts) > 0:
+                    GL.glLineWidth(1.05)
+                    GL.glColor4f(0.84, 0.94, 0.90, 0.38)
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, self._grid_128_verts)
+                    GL.glDrawArrays(GL.GL_LINES, 0, len(self._grid_128_verts))
 
-            # 2c. 64 建筑半格（视口中心 ±16 格内绘制，保证 60 FPS）
+            # 2c. 64 建筑半格（视口中心 ±16 格内绘制，相机跨格时按需 NumPy 重建）
             if self._grid_level <= 64:
-                x0 = max(0, int(cgx) - 16)
-                x1 = min(self._gw - 2, int(cgx) + 16)
-                y0 = max(0, int(cgy) - 16)
-                y1 = min(self._gh - 2, int(cgy) + 16)
-                GL.glLineWidth(0.85)
-                GL.glColor4f(0.38, 0.84, 0.98, 0.34)
-                GL.glBegin(GL.GL_LINES)
-                for gy in range(y0, y1 + 1):
-                    wy_m = w3e.center_y + (gy + 0.5) * 128.0
-                    for gx in range(x0, x1 + 1):
-                        wx0 = w3e.center_x + gx * 128.0
-                        zm0 = 0.5 * (float(Z[gy, gx]) + float(Z[gy + 1, gx])) + 2.2
-                        zm1 = 0.5 * (float(Z[gy, gx + 1]) + float(Z[gy + 1, gx + 1])) + 2.2
-                        GL.glVertex3f(wx0, wy_m, zm0)
-                        GL.glVertex3f(wx0 + 128.0, wy_m, zm1)
-                for gx in range(x0, x1 + 1):
-                    wx_m = w3e.center_x + (gx + 0.5) * 128.0
-                    for gy in range(y0, y1 + 1):
-                        wy0 = w3e.center_y + gy * 128.0
-                        zm0 = 0.5 * (float(Z[gy, gx]) + float(Z[gy, gx + 1])) + 2.2
-                        zm1 = 0.5 * (float(Z[gy + 1, gx]) + float(Z[gy + 1, gx + 1])) + 2.2
-                        GL.glVertex3f(wx_m, wy0, zm0)
-                        GL.glVertex3f(wx_m, wy0 + 128.0, zm1)
-                GL.glEnd()
+                if self._grid_64_cache is None or self._grid_64_cache[0] != icgx or self._grid_64_cache[1] != icgy:
+                    self._grid_64_cache = (icgx, icgy, self._build_grid_sub_verts(icgx, icgy, 16, (0.5,), 2.2))
+                g64 = self._grid_64_cache[2]
+                if len(g64) > 0:
+                    GL.glLineWidth(0.85)
+                    GL.glColor4f(0.38, 0.84, 0.98, 0.34)
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, g64)
+                    GL.glDrawArrays(GL.GL_LINES, 0, len(g64))
 
-            # 2d. 32 寻路微格（视口中心 ±9 格内绘制 1/4 格细分线）
+            # 2d. 32 寻路微格（视口中心 ±9 格内绘制 1/4 格细分线，相机跨格时按需 NumPy 重建）
             if self._grid_level <= 32:
-                x0 = max(0, int(cgx) - 9)
-                x1 = min(self._gw - 2, int(cgx) + 9)
-                y0 = max(0, int(cgy) - 9)
-                y1 = min(self._gh - 2, int(cgy) + 9)
-                GL.glLineWidth(0.75)
-                GL.glColor4f(0.96, 0.62, 0.90, 0.30)
-                GL.glBegin(GL.GL_LINES)
-                for gy in range(y0, y1 + 1):
-                    for q in (0.25, 0.75):
-                        wy_q = w3e.center_y + (gy + q) * 128.0
-                        for gx in range(x0, x1 + 1):
-                            wx0 = w3e.center_x + gx * 128.0
-                            zq0 = (1.0 - q) * float(Z[gy, gx]) + q * float(Z[gy + 1, gx]) + 2.0
-                            zq1 = (1.0 - q) * float(Z[gy, gx + 1]) + q * float(Z[gy + 1, gx + 1]) + 2.0
-                            GL.glVertex3f(wx0, wy_q, zq0)
-                            GL.glVertex3f(wx0 + 128.0, wy_q, zq1)
-                for gx in range(x0, x1 + 1):
-                    for q in (0.25, 0.75):
-                        wx_q = w3e.center_x + (gx + q) * 128.0
-                        for gy in range(y0, y1 + 1):
-                            wy0 = w3e.center_y + gy * 128.0
-                            zq0 = (1.0 - q) * float(Z[gy, gx]) + q * float(Z[gy, gx + 1]) + 2.0
-                            zq1 = (1.0 - q) * float(Z[gy + 1, gx]) + q * float(Z[gy + 1, gx + 1]) + 2.0
-                            GL.glVertex3f(wx_q, wy0, zq0)
-                            GL.glVertex3f(wx_q, wy0 + 128.0, zq1)
-                GL.glEnd()
+                if self._grid_32_cache is None or self._grid_32_cache[0] != icgx or self._grid_32_cache[1] != icgy:
+                    self._grid_32_cache = (icgx, icgy, self._build_grid_sub_verts(icgx, icgy, 9, (0.25, 0.75), 2.0))
+                g32 = self._grid_32_cache[2]
+                if len(g32) > 0:
+                    GL.glLineWidth(0.75)
+                    GL.glColor4f(0.96, 0.62, 0.90, 0.30)
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, g32)
+                    GL.glDrawArrays(GL.GL_LINES, 0, len(g32))
+
+            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
 
         # 2e. 32 精度 WPM 4×4 寻路微格全图叠加（NumPy 向量化缓存 + glDrawArrays 零截断 + PolygonOffset 防山坡穿模）
         if self._pathing_mode != "off" and self._Z_grid is not None:

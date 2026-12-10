@@ -362,6 +362,14 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{
         border-color: {t["accent"]};
     }}
+    QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+        background-color: {t["btn_sec"]};
+        border-left: 1px solid {t["border"]};
+        width: 16px;
+    }}
+    QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+        background-color: {t["accent"]};
+    }}
     QTreeWidget, QTableWidget, QListWidget {{
         background-color: {inp_bg};
         alternate-background-color: {row_alt};
@@ -562,6 +570,14 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
     QComboBox QListView::item:selected, QComboBox QListView::item:hover {{
         background-color: {t["accent"]};
         color: #FFFFFF;
+    }}
+    QComboBox QAbstractItemView::item:disabled, QComboBox QListView::item:disabled,
+    QComboBox QAbstractItemView::item:disabled:hover, QComboBox QListView::item:disabled:hover {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_muted"]};
+        padding: 3px 8px;
+        font-size: 11px;
+        font-weight: 600;
     }}
     QPushButton::menu-indicator {{
         subcontrol-position: right center;
