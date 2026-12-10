@@ -431,7 +431,7 @@ def compute_all_abs_rects(
     canvas_w: float = CANVAS_W,
     canvas_h: float = CANVAS_H,
 ) -> Dict[str, Tuple[float, float, float, float]]:
-    """递归计算所有控件（含多层嵌套 panel / clip_box）在画布上的绝对矩形 (x, y, w, h)。"""
+    """递归计算所有控件（支持任意类型控件多层父子嵌套）在画布上的绝对矩形 (x, y, w, h)。"""
     by_id: Dict[str, Dict[str, Any]] = {str(w.get("id") or ""): w for w in widgets if isinstance(w, dict) and w.get("id")}
     resolved: Dict[str, Tuple[float, float, float, float]] = {}
 
@@ -440,7 +440,7 @@ def compute_all_abs_rects(
             return resolved[wid]
         node = by_id[wid]
         pid = str(node.get("parent") or "")
-        if pid and pid in by_id and by_id[pid].get("type") in CONTAINER_TYPES and pid not in visiting:
+        if pid and pid in by_id and pid != wid and pid not in visiting:
             visiting.add(wid)
             px, py, pw, ph = _get(pid, visiting)
             visiting.discard(wid)
@@ -772,14 +772,14 @@ def normalize_layout_doc(raw: Dict[str, Any], *, default_id: str = "custom_ui") 
             base_node["props"].update(item["props"])
         out_widgets.append(base_node)
 
-    # 校验 parent 引用必须指向已存在的容器（panel / clip_box）且无环
-    valid_containers = {w["id"] for w in out_widgets if w["type"] in CONTAINER_TYPES}
+    # 校验 parent 引用必须指向已存在的控件且无环（支持任意类型控件自由组合父子级）
+    valid_ids = {w["id"] for w in out_widgets}
     parent_map = {w["id"]: w["parent"] for w in out_widgets}
     for w in out_widgets:
         pid = w["parent"]
         if not pid:
             continue
-        if pid not in valid_containers or pid == w["id"]:
+        if pid not in valid_ids or pid == w["id"]:
             w["parent"] = ""
             parent_map[w["id"]] = ""
             continue
@@ -1216,9 +1216,10 @@ def compile_layout_to_imgui_windows(
     prefix = win_prefix or f"uil_{norm['id']}"
 
     widgets = norm["widgets"]
-    valid_containers = {w["id"] for w in widgets if w["type"] in CONTAINER_TYPES}
-    children_by_parent: Dict[str, List[Dict[str, Any]]] = {cid: [] for cid in valid_containers}
+    valid_ids = {w["id"] for w in widgets}
+    children_by_parent: Dict[str, List[Dict[str, Any]]] = {wid: [] for wid in valid_ids}
     top_nodes: List[Dict[str, Any]] = []
+    all_rects = compute_all_abs_rects(widgets, cw, ch)
 
     def _is_visible(node: Dict[str, Any]) -> bool:
         if not node.get("visible", True):
@@ -1230,15 +1231,22 @@ def compile_layout_to_imgui_windows(
 
     for node in widgets:
         pid = str(node.get("parent") or "")
-        if pid and pid in valid_containers:
+        if pid and pid in valid_ids and pid != node["id"]:
             children_by_parent[pid].append(node)
         else:
             top_nodes.append(node)
 
-    def _compile_children(parent_node: Dict[str, Any], pw: float, ph: float) -> List[Dict[str, Any]]:
+    def _compile_children(
+        parent_node: Dict[str, Any],
+        pw: float,
+        ph: float,
+        *,
+        offset: Tuple[float, float] = (0.0, 0.0),
+        force_mode: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         pid = parent_node["id"]
         props = parent_node.get("props") or {}
-        mode = str(props.get("layout_mode") or "free")
+        mode = force_mode or str(props.get("layout_mode") or "free")
         kids = [c for c in children_by_parent.get(pid, []) if _is_visible(c)]
         compiled: List[Dict[str, Any]] = []
 
@@ -1257,16 +1265,22 @@ def compile_layout_to_imgui_windows(
                     compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=same_line, pos=None))
                 else:
                     compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, same_line=same_line))
+                    if children_by_parent.get(c["id"]):
+                        compiled.extend(_compile_children(c, cw_c, ch_c, force_mode="flow"))
                 prev_y = cy
         else:
+            ox, oy = offset
             for c in kids:
                 cx, cy, cw_c, ch_c = resolve_abs_rect(
                     c["x"], c["y"], c["w"], c["h"], c.get("anchor", "top_left"), pw, ph
                 )
+                acx, acy = round(ox + cx, 1), round(oy + cy, 1)
                 if c["type"] in CONTAINER_TYPES:
-                    compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=False, pos=(cx, cy)))
+                    compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=False, pos=(acx, acy)))
                 else:
-                    compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, pos=(cx, cy)))
+                    compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, pos=(acx, acy)))
+                    if children_by_parent.get(c["id"]):
+                        compiled.extend(_compile_children(c, cw_c, ch_c, offset=(acx, acy), force_mode="free"))
         return compiled
 
     def _compile_nested_container(
@@ -1305,20 +1319,32 @@ def compile_layout_to_imgui_windows(
         return out
 
     windows: List[Tuple[str, Dict[str, Any]]] = []
-    leaf_run: List[Dict[str, Any]] = []
+    leaf_run: List[Tuple[Dict[str, Any], Tuple[float, float, float, float]]] = []
     run_idx = 0
+
+    def _collect_top_leaf_subtree(cur: Dict[str, Any]) -> None:
+        if not _is_visible(cur):
+            return
+        r = all_rects.get(cur["id"]) or resolve_abs_rect(
+            cur["x"], cur["y"], cur["w"], cur["h"], cur.get("anchor", "top_left"), cw, ch
+        )
+        leaf_run.append((cur, r))
+        if cur["type"] in CONTAINER_TYPES:
+            # 嵌套 panel/clip_box 的子项由 _compile_nested_container 自行编译
+            return
+        for ch_node in children_by_parent.get(cur["id"], []):
+            _collect_top_leaf_subtree(ch_node)
 
     def _flush_leaf_run() -> None:
         nonlocal leaf_run, run_idx
         if not leaf_run:
             return
         run_idx += 1
-        # 单张无交互展示图仍可编译为轻量透明贴图窗口（带九宫格支持）
-        if len(leaf_run) == 1 and leaf_run[0]["type"] == "image":
-            node = leaf_run[0]
+        # 单张无交互展示图（且无子控件）编译为轻量透明贴图窗口（带九宫格支持）
+        if len(leaf_run) == 1 and leaf_run[0][0]["type"] == "image":
+            node, (ax, ay, w, h) = leaf_run[0]
             act_mode = str(node.get("action_mode") or "none")
             if act_mode == "none" or not node.get("action"):
-                ax, ay, w, h = resolve_abs_rect(node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), cw, ch)
                 props = node.get("props") or {}
                 bk = str(node.get("bind_key") or "").strip()
                 raw_img = str(merged_data[bk]) if (bk and bk in merged_data) else str(props.get("path", ""))
@@ -1342,26 +1368,27 @@ def compile_layout_to_imgui_windows(
                 leaf_run = []
                 return
 
-        rects = [
-            (n, resolve_abs_rect(n["x"], n["y"], n["w"], n["h"], n.get("anchor", "top_left"), cw, ch))
-            for n in leaf_run
-        ]
+        rects = leaf_run
         min_x = min(r[0] for _, r in rects)
         min_y = min(r[1] for _, r in rects)
         max_x = max(r[0] + r[2] for _, r in rects)
         max_y = max(r[1] + r[3] for _, r in rects)
         any_interactive = any(
-            (n["type"] in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap", "checkbox", "slider", "input_text")
-             and str(n.get("action_mode") or "callback") != "none")
-            for n in leaf_run
+            (n["type"] in CONTAINER_TYPES)
+            or (n["type"] in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap", "checkbox", "slider", "input_text")
+                and str(n.get("action_mode") or "callback") != "none")
+            for n, _ in rects
         )
-        compiled_w = [
-            _compile_leaf_widget(n, merged_data, project_root=project_root, pos=(r[0] - min_x, r[1] - min_y))
-            for n, r in rects
-        ]
-        wid = f"{prefix}__{leaf_run[0]['id']}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
+        compiled_w: List[Dict[str, Any]] = []
+        for n, r in rects:
+            rel_pos = (r[0] - min_x, r[1] - min_y)
+            if n["type"] in CONTAINER_TYPES:
+                compiled_w.append(_compile_nested_container(n, r[2], r[3], same_line=False, pos=rel_pos))
+            else:
+                compiled_w.append(_compile_leaf_widget(n, merged_data, project_root=project_root, pos=rel_pos))
+        wid = f"{prefix}__{leaf_run[0][0]['id']}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
         windows.append((wid, {
-            "title": leaf_run[0].get("name") or wid,
+            "title": leaf_run[0][0].get("name") or wid,
             "x": round(min_x, 1),
             "y": round(min_y, 1),
             "w": max(16.0, round(max_x - min_x + 2.0, 1)),
@@ -1382,7 +1409,7 @@ def compile_layout_to_imgui_windows(
         if not _is_visible(node):
             continue
         if node["type"] not in CONTAINER_TYPES:
-            leaf_run.append(node)
+            _collect_top_leaf_subtree(node)
             continue
         _flush_leaf_run()
 

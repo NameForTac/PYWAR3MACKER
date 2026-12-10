@@ -262,6 +262,14 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         border: 1px solid {glass_border};
         border-radius: 11px;
     }}
+    QFrame#SubCard {{
+        background-color: {row_alt};
+        border: 1px solid {t["border"]};
+        border-radius: 7px;
+    }}
+    QWidget#TransparentHost {{
+        background: transparent;
+    }}
     QFrame#Sidebar {{
         background-color: {side_bg};
         border-right: 1px solid {glass_border};
@@ -354,13 +362,6 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{
         border-color: {t["accent"]};
     }}
-    QComboBox QAbstractItemView {{
-        background-color: {t["bg_card_solid"]};
-        color: {t["fg_text"]};
-        border: 1px solid {t["border"]};
-        selection-background-color: {t["accent"]};
-        selection-color: #FFFFFF;
-    }}
     QTreeWidget, QTableWidget, QListWidget {{
         background-color: {inp_bg};
         alternate-background-color: {row_alt};
@@ -370,8 +371,24 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         gridline-color: {t["border"]};
         outline: none;
     }}
-    QAbstractScrollArea::viewport {{
+    QScrollArea::viewport, QTreeWidget::viewport, QTableWidget::viewport, QListWidget::viewport {{
         background: transparent;
+    }}
+    QComboBoxPrivateContainer {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_text"]};
+        border: 1px solid {t["border"]};
+    }}
+    QComboBox QAbstractItemView, QComboBox QListView {{
+        background-color: {t["bg_card_solid"]};
+        color: {t["fg_text"]};
+        border: 1px solid {t["border"]};
+        selection-background-color: {t["accent"]};
+        selection-color: #FFFFFF;
+        outline: none;
+    }}
+    QComboBox QAbstractItemView::viewport, QComboBox QListView::viewport {{
+        background-color: {t["bg_card_solid"]};
     }}
     QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
         background-color: {t["accent"]};
@@ -536,11 +553,13 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         background-color: {t["bg_hover"]};
         color: {t["fg_text"]};
     }}
-    QComboBox QAbstractItemView::item {{
+    QComboBox QAbstractItemView::item, QComboBox QListView::item {{
+        background-color: {t["bg_card_solid"]};
         color: {t["fg_text"]};
         padding: 4px 8px;
     }}
-    QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {{
+    QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover,
+    QComboBox QListView::item:selected, QComboBox QListView::item:hover {{
         background-color: {t["accent"]};
         color: #FFFFFF;
     }}

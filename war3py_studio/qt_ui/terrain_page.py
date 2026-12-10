@@ -1173,10 +1173,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             cur_mdir = cur_info.get("model_dir", "Cliffs") or "Cliffs"
 
             slk_box = QFrame()
-            slk_box.setStyleSheet(
-                "QFrame { background: rgba(30, 41, 59, 0.55); border: 1px solid rgba(148, 163, 184, 0.22); "
-                "border-radius: 7px; }"
-            )
+            slk_box.setObjectName("SubCard")
             sbl = QVBoxLayout(slk_box)
             sbl.setContentsMargins(7, 6, 7, 6)
             sbl.setSpacing(4)
@@ -1188,7 +1185,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             r_cid = QHBoxLayout()
             r_cid.setSpacing(4)
             l_cid = QLabel("悬崖类型:")
-            l_cid.setStyleSheet("font-size: 11px; color: #94A3B8; border: none; background: transparent;")
+            l_cid.setObjectName("Muted")
+            l_cid.setStyleSheet("font-size: 11px; border: none; background: transparent;")
             l_cid.setFixedWidth(56)
             self._cmb_cliff_target_id = QComboBox()
             self._cmb_cliff_target_id.setToolTip(
@@ -1223,7 +1221,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             r_gt = QHBoxLayout()
             r_gt.setSpacing(4)
             l_gt = QLabel("边缘贴图:")
-            l_gt.setStyleSheet("font-size: 11px; color: #94A3B8; border: none; background: transparent;")
+            l_gt.setObjectName("Muted")
+            l_gt.setStyleSheet("font-size: 11px; border: none; background: transparent;")
             l_gt.setFixedWidth(56)
             self._cmb_cliff_gt = QComboBox()
             self._cmb_cliff_gt.setToolTip(

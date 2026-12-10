@@ -1909,6 +1909,288 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
                     else:
                         _os.environ.pop(k, None)
 
+    def test_ui_designer_popup_contrast_panning_and_multiselect(self) -> None:
+        """回归验证：浅色主题下拉弹窗不黑底、画布鼠标中键平滑平移、以及框选多选批量改属性与父子同拖防重移。"""
+        import re as _re
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox, QLabel
+        from war3py_studio.qt_ui.theme import QT_THEMES, build_qss
+        from war3py_studio.qt_ui.ui_designer_page import QtUIDesignerPage
+        from war3py_studio.ui_designer.schema import create_default_widget
+
+        app = QApplication.instance() or QApplication([])
+
+        # 1. 静态 + QSS 规则检查：禁止容器未限定 setStyleSheet("background: transparent;")，且全局样式表显式给下拉弹窗不透明底色
+        qt_ui_dir = Path(__file__).resolve().parents[1] / "war3py_studio" / "qt_ui"
+        for pyf in qt_ui_dir.glob("*.py"):
+            src = pyf.read_text(encoding="utf-8")
+            self.assertIsNone(
+                _re.search(r'\.setStyleSheet\(\s*["\']background:\s*transparent;\s*["\']\s*\)', src),
+                f"{pyf.name} 存在未限定选择器的 background: transparent;，会级联污染子下拉框弹窗",
+            )
+        for tk in QT_THEMES:
+            qss = build_qss(tk, show_bg=True)
+            self.assertNotIn("QAbstractScrollArea::viewport", qss)
+            self.assertIn("QComboBoxPrivateContainer", qss)
+            self.assertIn("QComboBox QAbstractItemView::viewport", qss)
+            self.assertIn("QWidget#TransparentHost", qss)
+
+        # 2. 浅色主题下真实渲染 QComboBox 下拉列表，抽样像素必须为浅色而非黑底 (#000000)
+        old_qss = app.styleSheet()
+        app.setStyleSheet(build_qss("blue", show_bg=True))
+        page = QtUIDesignerPage()
+        try:
+            page.resize(1280, 760)
+            page._doc = {
+                "id": "multi_test",
+                "name": "多选与平移测试",
+                "widgets": [
+                    create_default_widget("panel", "p_bag", x=100, y=100, w=480, h=300),
+                    create_default_widget("panel", "p_skill", x=660, y=100, w=480, h=300),
+                    create_default_widget("icon_slot", "slot_1", x=20, y=50, w=48, h=48, parent_id="p_bag"),
+                    create_default_widget("icon_slot", "slot_2", x=80, y=50, w=48, h=48, parent_id="p_bag"),
+                    create_default_widget("icon_slot", "slot_3", x=140, y=50, w=48, h=48, parent_id="p_bag"),
+                    create_default_widget("text", "lbl_1", x=20, y=120, w=160, h=28, parent_id="p_bag"),
+                ],
+            }
+            page._selected_id = "slot_1"
+            page._rebuild_scene_and_tree()
+            page.show()
+            app.processEvents()
+
+            combos = page.insp_host.findChildren(QComboBox)
+            self.assertGreaterEqual(len(combos), 2)
+            cb0 = combos[0]
+            # 校验 3 套浅色主题与 2 套深色主题的下拉弹窗实渲染背景色（浅色纯亮、深色卡片底而非纯黑透明穿透）
+            for tk, tmeta in QT_THEMES.items():
+                app.setStyleSheet(build_qss(tk, show_bg=True))
+                app.processEvents()
+                cb0.showPopup()
+                app.processEvents()
+                view = cb0.view()
+                img = view.grab().toImage()
+                px = img.pixelColor(max(2, img.width() - 16), 8)
+                cb0.hidePopup()
+                rgb_sum = px.red() + px.green() + px.blue()
+                if tmeta["is_dark"] == "0":
+                    self.assertGreater(
+                        rgb_sum,
+                        650,
+                        f"浅色主题 {tk} 下拉框弹窗背景不应发黑，实际 RGB=({px.red()},{px.green()},{px.blue()})",
+                    )
+                else:
+                    self.assertGreater(
+                        rgb_sum,
+                        40,
+                        f"深色主题 {tk} 下拉框弹窗不应穿透成纯黑 #000000，实际 RGB=({px.red()},{px.green()},{px.blue()})",
+                    )
+            app.setStyleSheet(build_qss("blue", show_bg=True))
+            app.processEvents()
+
+            # 3. 鼠标中键平移：fit_canvas 后依然有可滚范围，且小数步长 (-0.6px) 与大步长都平滑精确无卡滞
+            page.canvas_view.fit_canvas()
+            app.processEvents()
+            hbar = page.canvas_view.horizontalScrollBar()
+            vbar = page.canvas_view.verticalScrollBar()
+            self.assertGreater(hbar.maximum() - hbar.minimum(), 200)
+            self.assertGreater(vbar.maximum() - vbar.minimum(), 200)
+            h0, v0 = hbar.value(), vbar.value()
+
+            p_start = QPointF(300.0, 240.0)
+            ev_down = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                p_start,
+                p_start,
+                Qt.MouseButton.MiddleButton,
+                Qt.MouseButton.MiddleButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mousePressEvent(ev_down)
+            self.assertTrue(page.canvas_view._panning)
+
+            # 连续 20 次 -0.6px 微移（旧代码 int(val - (-0.6)) 会永远截断为 0 纹丝不动）
+            cur = QPointF(p_start)
+            for _ in range(20):
+                cur = QPointF(cur.x() - 0.6, cur.y() - 0.6)
+                ev_mv = QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    cur,
+                    cur,
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.MiddleButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                page.canvas_view.mouseMoveEvent(ev_mv)
+            self.assertEqual(hbar.value(), h0 + 12)
+            self.assertEqual(vbar.value(), v0 + 12)
+
+            # 再向右下方拖动 100px
+            cur2 = QPointF(p_start.x() + 100.0, p_start.y() + 80.0)
+            ev_mv2 = QMouseEvent(
+                QEvent.Type.MouseMove,
+                cur2,
+                cur2,
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.MiddleButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mouseMoveEvent(ev_mv2)
+            self.assertEqual(hbar.value(), h0 - 100)
+            self.assertEqual(vbar.value(), v0 - 80)
+
+            ev_up = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                cur2,
+                cur2,
+                Qt.MouseButton.MiddleButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mouseReleaseEvent(ev_up)
+            self.assertFalse(page.canvas_view._panning)
+
+            # 4. 框选同类型多选：批量改宽、批量改色、批量改父容器、批量偏移，且多选状态在刷新后保持不丢失
+            page.scene.clearSelection()
+            for sid in ("slot_1", "slot_2", "slot_3"):
+                page._items_by_id[sid].setSelected(True)
+            app.processEvents()
+            self.assertEqual(set(page._selected_ids), {"slot_1", "slot_2", "slot_3"})
+            hdr_texts = [lb.text() for lb in page.insp_host.findChildren(QLabel)]
+            self.assertTrue(any("批量编辑 · 3 个图标槽位" in t for t in hdr_texts), f"未显示批量编辑标题: {hdr_texts[:4]}")
+
+            # 批量改宽度 -> 3 个槽位全部生效
+            spins = page.insp_host.findChildren(QDoubleSpinBox)
+            # 几何区前 4 个 spin 为 X, Y, 宽, 高
+            spins[2].setValue(64.0)
+            self.assertEqual({page._find_node(sid)["w"] for sid in ("slot_1", "slot_2", "slot_3")}, {64.0})
+
+            # 批量改边框色 -> 3 个槽位全部生效
+            page._edit_nodes_prop(["slot_1", "slot_2", "slot_3"], "border_color", "#38BDF8")
+            self.assertEqual({page._find_node(sid)["props"]["border_color"] for sid in ("slot_1", "slot_2", "slot_3")}, {"#38BDF8"})
+
+            # 批量切换父容器 -> 3 个槽位全部迁移到 p_skill，且多选仍完整保持 3 项！
+            page._reparent_nodes(["slot_1", "slot_2", "slot_3"], "p_skill")
+            self.assertEqual({page._find_node(sid)["parent"] for sid in ("slot_1", "slot_2", "slot_3")}, {"p_skill"})
+            self.assertEqual(set(page._get_selected_ids()), {"slot_1", "slot_2", "slot_3"})
+
+            # 批量整体偏移 -> 3 个槽位同时偏移且保持多选
+            old_xs = {sid: page._find_node(sid)["x"] for sid in ("slot_1", "slot_2", "slot_3")}
+            self.assertTrue(page._nudge_nodes(["slot_1", "slot_2", "slot_3"], 12.0, -4.0))
+            for sid in ("slot_1", "slot_2", "slot_3"):
+                self.assertAlmostEqual(page._find_node(sid)["x"], old_xs[sid] + 12.0, places=1)
+            self.assertEqual(set(page._get_selected_ids()), {"slot_1", "slot_2", "slot_3"})
+
+            # 5. 框选混合类型（面板 + 槽位 + 文本）：批量改显隐 + 同步父子拖动不产生 2 倍位移
+            page.scene.clearSelection()
+            for sid in ("p_skill", "slot_1", "lbl_1"):
+                page._items_by_id[sid].setSelected(True)
+            app.processEvents()
+            hdr_mixed = [lb.text() for lb in page.insp_host.findChildren(QLabel)]
+            self.assertTrue(any("批量编辑 · 3 个混合控件" in t for t in hdr_mixed), f"混合多选标题异常: {hdr_mixed[:4]}")
+
+            rel_before = (page._find_node("slot_1")["x"], page._find_node("slot_1")["y"])
+            # 模拟父子同时被框选后整体偏移 -> 子控件相对坐标不得重复累加
+            p_before = (page._find_node("p_skill")["x"], page._find_node("p_skill")["y"])
+            page._nudge_nodes(["p_skill", "slot_1"], 30.0, 20.0)
+            self.assertAlmostEqual(page._find_node("p_skill")["x"], p_before[0] + 30.0, places=1)
+            self.assertAlmostEqual(page._find_node("p_skill")["y"], p_before[1] + 20.0, places=1)
+            self.assertEqual((page._find_node("slot_1")["x"], page._find_node("slot_1")["y"]), rel_before)
+
+            # 模拟父子同选时的几何回调（拖动子项时因祖先也在选中集中，不应把相对坐标改歪）
+            page._on_item_geometry_changed("slot_1", 999.0, 999.0, page._find_node("slot_1")["w"], page._find_node("slot_1")["h"])
+            self.assertEqual((page._find_node("slot_1")["x"], page._find_node("slot_1")["y"]), rel_before)
+
+            # 6. 层级大纲拖拽管理任意控件父子级关系、Z 序调序、防环、保坐标、级联显隐与 ImGui 编译
+            from war3py_studio.ui_designer.schema import (
+                compile_layout_to_imgui_windows,
+                compute_all_abs_rects,
+                normalize_layout_doc,
+            )
+
+            page._doc = {
+                "id": "arb_parent_test",
+                "name": "任意父子级嵌套测试",
+                "widgets": [
+                    create_default_widget("image", "img_bg", x=200, y=150, w=320, h=180),
+                    create_default_widget("icon_slot", "slot_a", x=240, y=190, w=56, h=56),
+                    create_default_widget("text", "lbl_badge", x=250, y=200, w=80, h=24),
+                    create_default_widget("button", "btn_1", x=600, y=200, w=120, h=36),
+                    create_default_widget("button", "btn_2", x=600, y=260, w=120, h=36),
+                ],
+            }
+            page._selected_id = "slot_a"
+            page._rebuild_scene_and_tree()
+
+            # 属性面板「父容器」下拉应包含非 panel 控件（如 img_bg / btn_1），并排除自身 slot_a
+            p_combo = page.insp_host.findChildren(QComboBox)[0]
+            p_datas = {p_combo.itemData(i) for i in range(p_combo.count())}
+            self.assertIn("img_bg", p_datas)
+            self.assertIn("btn_1", p_datas)
+            self.assertNotIn("slot_a", p_datas)
+
+            # 拖拽 slot_a 到 img_bg 内部 -> 任意控件建立父子级且屏幕绝对坐标保持不变 (240, 190) -> 相对 (40, 40)
+            self.assertTrue(page._on_tree_hierarchy_dropped(["slot_a"], "img_bg", "on"))
+            self.assertEqual(page._find_node("slot_a")["parent"], "img_bg")
+            self.assertAlmostEqual(page._find_node("slot_a")["x"], 40.0, places=1)
+            self.assertAlmostEqual(page._find_node("slot_a")["y"], 40.0, places=1)
+
+            # 再拖拽 lbl_badge 到 slot_a 内部 -> 形成 3 层非容器链 img_bg -> slot_a -> lbl_badge
+            self.assertTrue(page._on_tree_hierarchy_dropped(["lbl_badge"], "slot_a", "on"))
+            self.assertEqual(page._find_node("lbl_badge")["parent"], "slot_a")
+            self.assertAlmostEqual(page._find_node("lbl_badge")["x"], 10.0, places=1)
+            self.assertAlmostEqual(page._find_node("lbl_badge")["y"], 10.0, places=1)
+
+            # 协议归一化与绝对坐标计算必须完整保留 3 层任意嵌套
+            norm_arb = normalize_layout_doc(page._doc)
+            norm_by_id = {w["id"]: w for w in norm_arb["widgets"]}
+            self.assertEqual(norm_by_id["slot_a"]["parent"], "img_bg")
+            self.assertEqual(norm_by_id["lbl_badge"]["parent"], "slot_a")
+            abs_arb = compute_all_abs_rects(norm_arb["widgets"])
+            self.assertEqual(abs_arb["lbl_badge"][:2], (250.0, 200.0))
+
+            # ImGui 编译应按父在前、子在后顺序输出且 pos 精准对齐
+            wins_arb = compile_layout_to_imgui_windows(page._doc)
+            flat_ids = [w["id"] for _, sp in wins_arb for w in sp.get("widgets", [])]
+            self.assertIn("img_bg", flat_ids)
+            self.assertIn("slot_a", flat_ids)
+            self.assertIn("lbl_badge", flat_ids)
+            self.assertLess(flat_ids.index("img_bg"), flat_ids.index("slot_a"))
+            self.assertLess(flat_ids.index("slot_a"), flat_ids.index("lbl_badge"))
+
+            # 级联显隐：隐藏顶层 img_bg，画布和编译结果中 slot_a / lbl_badge 均同步隐藏
+            page._edit_node_field("img_bg", "visible", False)
+            self.assertFalse(page._items_by_id["img_bg"].isVisible())
+            self.assertFalse(page._items_by_id["slot_a"].isVisible())
+            self.assertFalse(page._items_by_id["lbl_badge"].isVisible())
+            wins_hidden = compile_layout_to_imgui_windows(page._doc)
+            flat_hidden = [w["id"] for _, sp in wins_hidden for w in sp.get("widgets", [])]
+            self.assertNotIn("img_bg", flat_hidden)
+            self.assertNotIn("slot_a", flat_hidden)
+            self.assertNotIn("lbl_badge", flat_hidden)
+            page._edit_node_field("img_bg", "visible", True)
+
+            # 防环校验：试图把 img_bg 拖到其孙节点 lbl_badge 内部必须被拒绝
+            self.assertFalse(page._on_tree_hierarchy_dropped(["img_bg"], "lbl_badge", "on"))
+            self.assertEqual(page._find_node("img_bg")["parent"], "")
+
+            # 同级拖拽排序：拖 btn_1 到 btn_2 上方(above) -> btn_1 的 Z 序严格高于 btn_2；拖到下方(below) -> Z 序低于 btn_2
+            self.assertTrue(page._on_tree_hierarchy_dropped(["btn_1"], "btn_2", "above"))
+            self.assertGreater(page._items_by_id["btn_1"].zValue(), page._items_by_id["btn_2"].zValue())
+            self.assertTrue(page._on_tree_hierarchy_dropped(["btn_1"], "btn_2", "below"))
+            self.assertLess(page._items_by_id["btn_1"].zValue(), page._items_by_id["btn_2"].zValue())
+
+            # 拖到空白区(root)：将 slot_a（连带子节点 lbl_badge）升回顶层画布且屏幕坐标不变
+            self.assertTrue(page._on_tree_hierarchy_dropped(["slot_a"], "", "root"))
+            self.assertEqual(page._find_node("slot_a")["parent"], "")
+            self.assertEqual(page._find_node("lbl_badge")["parent"], "slot_a")
+            abs_after_root = compute_all_abs_rects(page._doc["widgets"])
+            self.assertEqual(abs_after_root["slot_a"][:2], (240.0, 190.0))
+            self.assertEqual(abs_after_root["lbl_badge"][:2], (250.0, 200.0))
+        finally:
+            page.close()
+            app.setStyleSheet(old_qss)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

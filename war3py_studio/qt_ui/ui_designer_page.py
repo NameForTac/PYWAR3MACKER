@@ -47,6 +47,7 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QColorDialog,
@@ -520,7 +521,7 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             self._last_pos = QPointF(pt)
             if abs(dx) > 0.01 or abs(dy) > 0.01:
                 self._drag_moved = True
-                if self.node.get("type") in CONTAINER_TYPES and self._on_panel_delta is not None:
+                if self._on_panel_delta is not None:
                     self._on_panel_delta(self.widget_id, dx, dy)
                 self.geometryChanged.emit(self.widget_id, pt.x(), pt.y(), self._w, self._h)
         return super().itemChange(change, value)
@@ -1257,6 +1258,8 @@ class UIDesignerCanvasView(QGraphicsView):
         self._panning: bool = False
         self._space_held: bool = False
         self._pan_start = QPointF()
+        self._pan_start_hval: int = 0
+        self._pan_start_vval: int = 0
         self._guide_v: List[Tuple[float, float, float]] = []  # (x, y1, y2)
         self._guide_h: List[Tuple[float, float, float]] = []  # (y, x1, x2)
         self._guide_badges: List[Tuple[float, float, str]] = []  # (x, y, text)
@@ -1331,7 +1334,7 @@ class UIDesignerCanvasView(QGraphicsView):
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_held = True
-            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -1340,16 +1343,26 @@ class UIDesignerCanvasView(QGraphicsView):
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self._space_held = False
             if not self._panning:
-                self.setCursor(Qt.CursorShape.ArrowCursor)
+                self.viewport().unsetCursor()
             event.accept()
             return
         super().keyReleaseEvent(event)
 
+    def _end_pan(self) -> None:
+        self._panning = False
+        if self._space_held:
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+        else:
+            self.viewport().unsetCursor()
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.MiddleButton or (self._space_held and event.button() == Qt.MouseButton.LeftButton):
+            self.setFocus()
             self._panning = True
-            self._pan_start = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._pan_start = QPointF(event.position())
+            self._pan_start_hval = int(self.horizontalScrollBar().value())
+            self._pan_start_vval = int(self.verticalScrollBar().value())
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -1358,21 +1371,32 @@ class UIDesignerCanvasView(QGraphicsView):
         sp = self.mapToScene(event.position().toPoint())
         self.cursorMovedScene.emit(sp.x(), sp.y())
         if self._panning:
-            d = event.position() - self._pan_start
-            self._pan_start = event.position()
-            self.horizontalScrollBar().setValue(int(self.horizontalScrollBar().value() - d.x()))
-            self.verticalScrollBar().setValue(int(self.verticalScrollBar().value() - d.y()))
-            event.accept()
-            return
+            btns = event.buttons()
+            still_pan = bool(btns & Qt.MouseButton.MiddleButton) or (
+                self._space_held and bool(btns & Qt.MouseButton.LeftButton)
+            )
+            if not still_pan:
+                self._end_pan()
+            else:
+                d = event.position() - self._pan_start
+                self.horizontalScrollBar().setValue(int(round(self._pan_start_hval - d.x())))
+                self.verticalScrollBar().setValue(int(round(self._pan_start_vval - d.y())))
+                event.accept()
+                return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if self._panning and event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton):
-            self._panning = False
-            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space_held else Qt.CursorShape.ArrowCursor)
+            self._end_pan()
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._space_held = False
+        if self._panning:
+            self._end_pan()
+        super().focusOutEvent(event)
 
     def contextMenuEvent(self, event) -> None:
         sp = self.mapToScene(event.pos())
@@ -1830,6 +1854,65 @@ class _NewLayoutDialog(QDialog):
         return lid, name, tpl
 
 
+# ── 支持拖拽管理父子级与 Z 序的层级大纲树 ────────────────────────────────────
+
+class _HierarchyTreeWidget(QTreeWidget):
+    """层级大纲树：支持单选/多选拖拽到任意控件内部建立父子级、拖到上/下方调序或拖到空白区升至顶层。"""
+
+    hierarchyDropped = Signal(list, str, str)  # (dragged_ids, target_id, mode: "on"|"above"|"below"|"root")
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+
+    def _collect_topmost_selected_ids(self) -> List[str]:
+        sel_items = set(self.selectedItems())
+        if not sel_items:
+            return []
+        ordered: List[str] = []
+
+        def _walk(item: QTreeWidgetItem) -> None:
+            if item in sel_items:
+                wid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+                if wid:
+                    ordered.append(wid)
+                return  # 父级已被选中，子级随整棵子树一并移动
+            for i in range(item.childCount()):
+                _walk(item.child(i))
+
+        for i in range(self.topLevelItemCount()):
+            _walk(self.topLevelItem(i))
+        return ordered
+
+    def dropEvent(self, event) -> None:
+        dragged_ids = self._collect_topmost_selected_ids()
+        if not dragged_ids:
+            event.ignore()
+            return
+        pt = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        target_item = self.itemAt(pt)
+        pos_ind = self.dropIndicatorPosition()
+        if target_item is None or pos_ind == QAbstractItemView.DropIndicatorPosition.OnViewport:
+            target_id = ""
+            mode = "root"
+        else:
+            target_id = str(target_item.data(0, Qt.ItemDataRole.UserRole) or "")
+            if pos_ind == QAbstractItemView.DropIndicatorPosition.OnItem:
+                mode = "on"
+            elif pos_ind == QAbstractItemView.DropIndicatorPosition.AboveItem:
+                mode = "above"
+            else:
+                mode = "below"
+        # 不让 Qt 直接篡改视图节点，交由文档模型统一完成防环、保坐标与重建
+        event.ignore()
+        self.hierarchyDropped.emit(dragged_ids, target_id, mode)
+
+
 # ── 主页面：QtUIDesignerPage ───────────────────────────────────────────────
 
 class QtUIDesignerPage(QWidget):
@@ -1855,8 +1938,10 @@ class QtUIDesignerPage(QWidget):
         self._undo_stack: List[Dict[str, Any]] = []
         self._redo_stack: List[Dict[str, Any]] = []
         self._clipboard_node: Optional[Dict[str, Any]] = None
+        self._clipboard_nodes: List[Dict[str, Any]] = []
         self._items_by_id: Dict[str, UIWidgetGraphicsItem] = {}
         self._selected_id: str = ""
+        self._selected_ids: List[str] = []
         self._rebuilding_ui: bool = False
         self._suppress_watcher: bool = False
         self._drag_undo_pushed: bool = False
@@ -1908,9 +1993,10 @@ class QtUIDesignerPage(QWidget):
 
         # 外部变更冲突横幅（默认隐藏，暗/浅双主题高对比度）
         self.conflict_bar = QFrame()
+        self.conflict_bar.setObjectName("ConflictBar")
         self.conflict_bar.setVisible(False)
         self.conflict_bar.setStyleSheet(
-            "QFrame { background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.75); border-radius: 8px; }"
+            "QFrame#ConflictBar { background: rgba(245, 158, 11, 0.22); border: 1px solid rgba(245, 158, 11, 0.75); border-radius: 8px; }"
         )
         c_lay = QHBoxLayout(self.conflict_bar)
         c_lay.setContentsMargins(10, 4, 10, 4)
@@ -2082,7 +2168,7 @@ class QtUIDesignerPage(QWidget):
         basic_scroll.setFrameShape(QFrame.Shape.NoFrame)
         basic_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         basic_tab = QWidget()
-        basic_tab.setStyleSheet("background: transparent;")
+        basic_tab.setObjectName("TransparentHost")
         tb_grid = QGridLayout(basic_tab)
         tb_grid.setContentsMargins(4, 5, 4, 5)
         tb_grid.setSpacing(4)
@@ -2102,7 +2188,7 @@ class QtUIDesignerPage(QWidget):
         prefab_scroll.setFrameShape(QFrame.Shape.NoFrame)
         prefab_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         self.prefab_host = QWidget()
-        self.prefab_host.setStyleSheet("background: transparent;")
+        self.prefab_host.setObjectName("TransparentHost")
         self.prefab_vbox = QVBoxLayout(self.prefab_host)
         self.prefab_vbox.setContentsMargins(4, 4, 4, 4)
         self.prefab_vbox.setSpacing(6)
@@ -2113,7 +2199,7 @@ class QtUIDesignerPage(QWidget):
         left_lay.addWidget(self.toolbox_tabs)
 
         tree_hdr = QHBoxLayout()
-        tlbl = QLabel("📑 层级大纲（上=前）")
+        tlbl = QLabel("📑 层级大纲（上=前 · 可拖拽父子）")
         tlbl.setStyleSheet("font-weight: 700; border: none; background: transparent;")
         tree_hdr.addWidget(tlbl)
         tree_hdr.addStretch(1)
@@ -2143,12 +2229,13 @@ class QtUIDesignerPage(QWidget):
             tree_ops.addWidget(tb, 1)
         left_lay.addLayout(tree_ops)
 
-        self.tree = QTreeWidget()
+        self.tree = _HierarchyTreeWidget()
         self.tree.setHeaderLabels(["控件", "显", "类型"])
         self.tree.setColumnWidth(0, 122)
         self.tree.setColumnWidth(1, 28)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self.tree.itemClicked.connect(self._on_tree_item_clicked)
+        self.tree.hierarchyDropped.connect(self._on_tree_hierarchy_dropped)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         left_lay.addWidget(self.tree, 1)
@@ -2203,9 +2290,11 @@ class QtUIDesignerPage(QWidget):
         c_vlay.addLayout(align_bar)
 
         self.scene = QGraphicsScene(self)
-        self.scene.setSceneRect(-120, -120, CANVAS_W + 240, CANVAS_H + 240)
+        # 留出充裕的画布四周工作区，确保最小 20% 缩放或适配画布下鼠标中键/空格拖拽平移都有充裕自由空间
+        self.scene.setSceneRect(-2800, -2200, CANVAS_W + 5600, CANVAS_H + 4400)
         self.scene.selectionChanged.connect(self._on_scene_selection_changed)
         self.canvas_view = UIDesignerCanvasView(self.scene, self)
+        self.canvas_view.centerOn(CANVAS_W / 2.0, CANVAS_H / 2.0)
         self.canvas_view.zoomChanged.connect(self._on_canvas_zoom_changed)
         self.canvas_view.imageDropped.connect(self._on_canvas_image_dropped)
         self.canvas_view.contextMenuRequested.connect(self._on_canvas_context_menu)
@@ -2252,7 +2341,7 @@ class QtUIDesignerPage(QWidget):
         insp_scroll.setFrameShape(QFrame.Shape.NoFrame)
         insp_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         self.insp_host = QWidget()
-        self.insp_host.setStyleSheet("background: transparent;")
+        self.insp_host.setObjectName("TransparentHost")
         self.insp_layout = QVBoxLayout(self.insp_host)
         self.insp_layout.setContentsMargins(8, 8, 10, 10)
         self.insp_layout.setSpacing(6)
@@ -2262,7 +2351,7 @@ class QtUIDesignerPage(QWidget):
 
         # Tab 2: 模拟数据（实时驱动动态变量与显隐条件）
         mock_tab = QWidget()
-        mock_tab.setStyleSheet("background: transparent;")
+        mock_tab.setObjectName("TransparentHost")
         mock_outer = QVBoxLayout(mock_tab)
         mock_outer.setContentsMargins(8, 8, 8, 8)
         mock_outer.setSpacing(6)
@@ -2292,7 +2381,7 @@ class QtUIDesignerPage(QWidget):
         mock_scroll.setFrameShape(QFrame.Shape.NoFrame)
         mock_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         self.mock_host = QWidget()
-        self.mock_host.setStyleSheet("background: transparent;")
+        self.mock_host.setObjectName("TransparentHost")
         self.mock_layout = QVBoxLayout(self.mock_host)
         self.mock_layout.setContentsMargins(2, 2, 2, 2)
         self.mock_layout.setSpacing(6)
@@ -2303,7 +2392,7 @@ class QtUIDesignerPage(QWidget):
 
         # Tab 3: 源码与数据
         code_tab = QWidget()
-        code_tab.setStyleSheet("background: transparent;")
+        code_tab.setObjectName("TransparentHost")
         code_lay = QVBoxLayout(code_tab)
         code_lay.setContentsMargins(8, 8, 8, 8)
         code_lay.setSpacing(6)
@@ -2582,21 +2671,40 @@ class QtUIDesignerPage(QWidget):
         self._schedule_live_push()
 
     def copy_selected(self) -> None:
-        node = self._find_node(self._selected_id)
-        if node is not None:
-            self._clipboard_node = copy.deepcopy(node)
+        sel_ids = self._get_selected_ids()
+        nodes = [copy.deepcopy(n) for n in (self._find_node(wid) for wid in sel_ids) if n is not None]
+        if nodes:
+            self._clipboard_nodes = nodes
+            self._clipboard_node = copy.deepcopy(nodes[0])
 
     def paste_selected(self) -> None:
-        if self._clipboard_node is None:
+        src_nodes = self._clipboard_nodes if self._clipboard_nodes else ([self._clipboard_node] if self._clipboard_node is not None else [])
+        if not src_nodes:
             return
         self._push_undo()
-        dup = copy.deepcopy(self._clipboard_node)
-        dup["id"] = self._gen_unique_id(dup["type"])
-        dup["name"] = f"{dup.get('name', dup['id'])} 副本"
-        dup["x"] = float(dup.get("x", 0)) + 24.0
-        dup["y"] = float(dup.get("y", 0)) + 24.0
-        self._doc["widgets"].append(dup)
-        self._selected_id = dup["id"]
+        id_map: Dict[str, str] = {}
+        pasted: List[Dict[str, Any]] = []
+        for orig in src_nodes:
+            dup = copy.deepcopy(orig)
+            new_id = self._gen_unique_id(dup["type"])
+            # 防止同批生成重名
+            while new_id in id_map.values():
+                new_id = f"{new_id}_c"
+            id_map[str(orig.get("id") or "")] = new_id
+            dup["id"] = new_id
+            dup["name"] = f"{dup.get('name', new_id)} 副本"
+            pasted.append(dup)
+        for dup in pasted:
+            old_p = str(dup.get("parent") or "")
+            if old_p in id_map:
+                dup["parent"] = id_map[old_p]
+            else:
+                dup["x"] = round(float(dup.get("x", 0)) + 24.0, 1)
+                dup["y"] = round(float(dup.get("y", 0)) + 24.0, 1)
+            self._doc["widgets"].append(dup)
+        new_ids = [d["id"] for d in pasted]
+        self._selected_ids = new_ids
+        self._selected_id = new_ids[0] if new_ids else ""
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
         self._schedule_live_push()
@@ -2625,18 +2733,11 @@ class QtUIDesignerPage(QWidget):
             self.delete_selected()
             event.accept()
             return
-        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) and self._selected_id:
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) and self._get_selected_ids():
             step = 8.0 if (mods & Qt.KeyboardModifier.ShiftModifier) else 1.0
             dx = -step if key == Qt.Key.Key_Left else (step if key == Qt.Key.Key_Right else 0.0)
             dy = -step if key == Qt.Key.Key_Up else (step if key == Qt.Key.Key_Down else 0.0)
-            node = self._find_node(self._selected_id)
-            if node is not None and not node.get("locked"):
-                self._push_undo()
-                node["x"] = round(float(node["x"]) + dx, 1)
-                node["y"] = round(float(node["y"]) + dy, 1)
-                self._set_dirty(True)
-                self._rebuild_scene_and_tree()
-                self._schedule_live_push()
+            if self._nudge_nodes(self._get_selected_ids(), dx, dy):
                 event.accept()
                 return
         super().keyPressEvent(event)
@@ -2658,8 +2759,7 @@ class QtUIDesignerPage(QWidget):
 
     def _compute_panel_rects(self) -> Dict[str, Tuple[float, float, float, float]]:
         widgets = self._doc.get("widgets", [])
-        all_rects = compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
-        return {w["id"]: all_rects[w["id"]] for w in widgets if w.get("type") in CONTAINER_TYPES and w.get("id") in all_rects}
+        return compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
 
     def _compute_abs_rect(self, node: Dict[str, Any], panel_rects: Dict[str, Tuple[float, float, float, float]]) -> Tuple[float, float, float, float]:
         pid = str(node.get("parent") or "")
@@ -2718,49 +2818,46 @@ class QtUIDesignerPage(QWidget):
         node = self._find_node(self._selected_id)
         if node is None:
             return
-        valid_containers = {w["id"] for w in widgets if w.get("type") in CONTAINER_TYPES}
+        valid_ids = {w["id"] for w in widgets}
         pid = str(node.get("parent") or "")
-        is_child = bool(pid and pid in valid_containers)
+        is_child = bool(pid and pid in valid_ids and pid != node["id"])
 
-        if is_child:
-            sib_indices = [i for i, w in enumerate(widgets) if str(w.get("parent") or "") == pid]
-            sib_nodes = [widgets[i] for i in sib_indices]
-            pos = next((k for k, w in enumerate(sib_nodes) if w["id"] == self._selected_id), -1)
-            if pos < 0:
-                return
-            npos = max(0, min(len(sib_nodes) - 1, pos + delta))
-            if npos == pos:
-                return
-            self._push_undo()
-            sib_nodes.insert(npos, sib_nodes.pop(pos))
-            for slot_i, new_w in zip(sib_indices, sib_nodes):
-                widgets[slot_i] = new_w
-        else:
-            top_nodes = [w for w in widgets if not (w.get("parent") and str(w["parent"]) in valid_containers)]
-            kids_by_p: Dict[str, List[Dict[str, Any]]] = {}
-            for w in widgets:
-                wp = str(w.get("parent") or "")
-                if wp and wp in valid_containers:
-                    kids_by_p.setdefault(wp, []).append(w)
-            pos = next((k for k, w in enumerate(top_nodes) if w["id"] == self._selected_id), -1)
-            if pos < 0:
-                return
-            npos = max(0, min(len(top_nodes) - 1, pos + delta))
-            if npos == pos:
-                return
-            self._push_undo()
-            top_nodes.insert(npos, top_nodes.pop(pos))
-            rebuilt: List[Dict[str, Any]] = []
+        kids_by_p: Dict[str, List[Dict[str, Any]]] = {}
+        top_nodes: List[Dict[str, Any]] = []
+        for w in widgets:
+            wp = str(w.get("parent") or "")
+            if wp and wp in valid_ids and wp != w["id"]:
+                kids_by_p.setdefault(wp, []).append(w)
+            else:
+                top_nodes.append(w)
 
-            def _emit_sub(n: Dict[str, Any]) -> None:
-                rebuilt.append(n)
-                if n.get("type") in CONTAINER_TYPES:
-                    for ch in kids_by_p.get(n["id"], []):
-                        _emit_sub(ch)
+        target_list = kids_by_p.get(pid, []) if is_child else top_nodes
+        pos = next((k for k, w in enumerate(target_list) if w["id"] == self._selected_id), -1)
+        if pos < 0:
+            return
+        npos = max(0, min(len(target_list) - 1, pos + delta))
+        if npos == pos:
+            return
+        self._push_undo()
+        target_list.insert(npos, target_list.pop(pos))
+        rebuilt: List[Dict[str, Any]] = []
+        visited: set[str] = set()
 
-            for tn in top_nodes:
-                _emit_sub(tn)
-            self._doc["widgets"] = rebuilt
+        def _emit_sub(n: Dict[str, Any]) -> None:
+            nid = n["id"]
+            if nid in visited:
+                return
+            visited.add(nid)
+            rebuilt.append(n)
+            for ch in kids_by_p.get(nid, []):
+                _emit_sub(ch)
+
+        for tn in top_nodes:
+            _emit_sub(tn)
+        for w in widgets:
+            if w["id"] not in visited:
+                _emit_sub(w)
+        self._doc["widgets"] = rebuilt
 
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
@@ -2768,9 +2865,31 @@ class QtUIDesignerPage(QWidget):
 
     def _get_selected_ids(self) -> List[str]:
         ids = [it.widget_id for it in self.scene.selectedItems() if isinstance(it, UIWidgetGraphicsItem)]
-        if not ids and self._selected_id:
-            ids = [self._selected_id]
-        return ids
+        if ids:
+            return ids
+        if self._selected_ids:
+            valid = [wid for wid in self._selected_ids if self._find_node(wid) is not None]
+            if valid:
+                return valid
+        if self._selected_id and self._find_node(self._selected_id) is not None:
+            return [self._selected_id]
+        return []
+
+    def _has_selected_ancestor(self, wid: str, sel_set: Optional[set[str]] = None) -> bool:
+        s = sel_set if sel_set is not None else set(self._get_selected_ids())
+        if not s:
+            return False
+        seen: set[str] = {wid}
+        cur = self._find_node(wid)
+        while cur is not None:
+            pid = str(cur.get("parent") or "")
+            if not pid or pid in seen:
+                return False
+            if pid in s:
+                return True
+            seen.add(pid)
+            cur = self._find_node(pid)
+        return False
 
     def _align_selected(self, mode: str) -> None:
         ids = self._get_selected_ids()
@@ -2857,19 +2976,19 @@ class QtUIDesignerPage(QWidget):
             self._items_by_id.clear()
             widgets = self._doc.get("widgets", [])
             all_rects = compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
-            valid_containers = {w["id"] for w in widgets if w.get("type") in CONTAINER_TYPES}
+            valid_ids = {w["id"] for w in widgets}
 
             # 0. 先绘制多布局参考叠层（只读半透明，垫底 Z < 0 或置顶 Z > 500000）
             self._load_ref_docs()
             for r_idx, rdoc in enumerate(self._ref_docs_cache):
                 r_widgets = rdoc.get("widgets", [])
                 r_rects = compute_all_abs_rects(r_widgets, CANVAS_W, CANVAS_H)
-                r_valid = {w["id"] for w in r_widgets if w.get("type") in CONTAINER_TYPES}
+                r_valid = {w["id"] for w in r_widgets}
                 r_kids: Dict[str, List[Dict[str, Any]]] = {}
                 r_tops: List[Dict[str, Any]] = []
                 for rw in r_widgets:
                     rp = str(rw.get("parent") or "")
-                    if rp and rp in r_valid:
+                    if rp and rp in r_valid and rp != rw["id"]:
                         r_kids.setdefault(rp, []).append(rw)
                     else:
                         r_tops.append(rw)
@@ -2877,10 +2996,14 @@ class QtUIDesignerPage(QWidget):
                 r_step = [0]
                 r_pdata = rdoc.get("preview_data") or {}
                 r_lbl = str(rdoc.get("name") or rdoc.get("id") or "")
+                r_seen: set[str] = set()
 
                 def _add_ref_subtree(rn: Dict[str, Any], parent_vis: bool = True) -> None:
-                    r_step[0] += 1
                     rid = rn["id"]
+                    if rid in r_seen:
+                        return
+                    r_seen.add(rid)
+                    r_step[0] += 1
                     cur_vis = bool(parent_vis and rn.get("visible", True))
                     if rid in r_rects:
                         ritem = UIWidgetGraphicsItem(
@@ -2896,66 +3019,78 @@ class QtUIDesignerPage(QWidget):
                         )
                         ritem.setZValue(r_base + r_step[0])
                         self.scene.addItem(ritem)
-                    if rn.get("type") in CONTAINER_TYPES:
-                        for rc in r_kids.get(rid, []):
-                            _add_ref_subtree(rc, cur_vis)
+                    for rc in r_kids.get(rid, []):
+                        _add_ref_subtree(rc, cur_vis)
 
                 for rt in r_tops:
                     _add_ref_subtree(rt, True)
 
-            # 1. 拆分为顶层条目和各级容器子控件列表（支持任意深度 panel / clip_box 嵌套）
+            # 1. 拆分为顶层条目和各级子控件列表（支持任意类型控件无限深度父子嵌套）
             top_nodes: List[Dict[str, Any]] = []
             kids_by_parent: Dict[str, List[Dict[str, Any]]] = {}
             for node in widgets:
                 pid = str(node.get("parent") or "")
-                if pid and pid in valid_containers:
+                if pid and pid in valid_ids and pid != node["id"]:
                     kids_by_parent.setdefault(pid, []).append(node)
                 else:
                     top_nodes.append(node)
 
-            # 严格树形分组 DFS Z 序（父容器隐藏时，递归级联隐藏其全部子控件！）
+            # 严格树形分组 DFS Z 序（任意父控件隐藏时，递归级联隐藏其全部后代子控件！）
+            seen_z: set[str] = set()
             for layer_idx, node in enumerate(top_nodes):
                 base_z = (layer_idx + 1) * 1000.0
                 z_step = [0]
 
                 def _add_subtree(cur: Dict[str, Any], parent_vis: bool = True) -> None:
                     cid = cur["id"]
+                    if cid in seen_z:
+                        return
+                    seen_z.add(cid)
                     cur_vis = bool(parent_vis and cur.get("visible", True))
                     it = self._create_graphics_item(cur, all_rects[cid], base_z + z_step[0], effective_visible=cur_vis)
                     z_step[0] += 1
                     self.scene.addItem(it)
                     self._items_by_id[cid] = it
-                    if cur.get("type") in CONTAINER_TYPES:
-                        for ch in kids_by_parent.get(cid, []):
-                            _add_subtree(ch, cur_vis)
+                    for ch in kids_by_parent.get(cid, []):
+                        _add_subtree(ch, cur_vis)
 
                 _add_subtree(node, True)
 
-            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，带 👁 一键显隐列与父级隐藏态联动显示）
+            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，带 👁 一键显隐列与拖拽父子关系）
             self.tree.clear()
+            seen_tree: set[str] = set()
 
             def _build_tree_node(cur: Dict[str, Any], parent_vis: bool = True) -> QTreeWidgetItem:
+                cid = cur["id"]
+                seen_tree.add(cid)
                 cur_vis = bool(parent_vis and cur.get("visible", True))
                 ti = self._make_tree_item(cur, parent_visible=parent_vis)
-                if cur.get("type") in CONTAINER_TYPES:
-                    for ch in reversed(kids_by_parent.get(cur["id"], [])):
+                for ch in reversed(kids_by_parent.get(cid, [])):
+                    if ch["id"] not in seen_tree:
                         ti.addChild(_build_tree_node(ch, cur_vis))
                 return ti
 
             for node in reversed(top_nodes):
-                ti = _build_tree_node(node, True)
-                self.tree.addTopLevelItem(ti)
-                ti.setExpanded(True)
-                self.tree.expandAll()
+                if node["id"] not in seen_tree:
+                    ti = _build_tree_node(node, True)
+                    self.tree.addTopLevelItem(ti)
+                    ti.setExpanded(True)
+            self.tree.expandAll()
 
-            # 恢复选中状态（即使当前选中控件处于隐藏状态，也保持层级大纲选中以便在右侧再次勾选显示！）
-            if self._selected_id and self._selected_id in self._items_by_id:
-                it_sel = self._items_by_id[self._selected_id]
-                if it_sel.isVisible():
-                    it_sel.setSelected(True)
-                self._select_tree_item_by_id(self._selected_id)
-            else:
-                self._selected_id = ""
+            # 恢复多选状态（若外部流程显式改写了 _selected_id 且不在旧 _selected_ids 中，则切换为单选新控件）
+            if not self._selected_id:
+                self._selected_ids = []
+            elif self._selected_id not in self._selected_ids:
+                self._selected_ids = [self._selected_id]
+            valid_sel = [wid for wid in self._selected_ids if wid in self._items_by_id]
+            self._selected_ids = valid_sel
+            self._selected_id = valid_sel[0] if valid_sel else ""
+            if valid_sel:
+                for wid in valid_sel:
+                    it_sel = self._items_by_id[wid]
+                    if it_sel.isVisible():
+                        it_sel.setSelected(True)
+                self._select_tree_items_by_ids(valid_sel)
 
             self._rebuild_inspector()
             self._rebuild_mock_data_tab()
@@ -2999,6 +3134,7 @@ class QtUIDesignerPage(QWidget):
         eye_txt = "👁" if eff_vis else ("🚫" if not own_vis else "◌")
         ti = QTreeWidgetItem([f"{vis_mark}{lock_mark}{meta['icon']} {node.get('name') or node['id']}", eye_txt, meta["label"]])
         ti.setData(0, Qt.ItemDataRole.UserRole, node["id"])
+        ti.setFlags(ti.flags() | Qt.ItemFlag.ItemIsDragEnabled | Qt.ItemFlag.ItemIsDropEnabled)
         ti.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
         ti.setToolTip(1, "点击切换此控件显示/隐藏" if parent_visible else "父容器已隐藏；点击可切换本控件自身可见标记")
         if not eff_vis:
@@ -3064,6 +3200,8 @@ class QtUIDesignerPage(QWidget):
                 menu.addAction("🙈 隐藏控件 (Ctrl+H)" if own_vis else "👁 显示控件 (Ctrl+H)", lambda: self.toggle_widget_visibility(wid))
                 locked = bool(node.get("locked", False))
                 menu.addAction("🔓 解锁" if locked else "🔒 锁定", lambda: self._edit_node_field(wid, "locked", not locked))
+                if node.get("parent"):
+                    menu.addAction("🔼 移出到顶层画布", lambda: self._reparent_nodes(self._get_selected_ids() or [wid], ""))
                 menu.addSeparator()
                 menu.addAction("⬆ 置于顶层", lambda: self._move_selected_order(999))
                 menu.addAction("↑ 上移一层", lambda: self._move_selected_order(1))
@@ -3077,24 +3215,158 @@ class QtUIDesignerPage(QWidget):
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _select_tree_item_by_id(self, wid: str) -> None:
-        def _walk(item: QTreeWidgetItem) -> bool:
-            if item.data(0, Qt.ItemDataRole.UserRole) == wid:
-                self.tree.setCurrentItem(item)
-                return True
+        self._select_tree_items_by_ids([wid] if wid else [])
+
+    def _select_tree_items_by_ids(self, wids: List[str]) -> None:
+        wid_set = {str(w) for w in wids if w}
+        self.tree.clearSelection()
+        if not wid_set:
+            self.tree.setCurrentItem(None)
+            return
+        first_item: Optional[QTreeWidgetItem] = None
+
+        def _walk(item: QTreeWidgetItem) -> None:
+            nonlocal first_item
+            if str(item.data(0, Qt.ItemDataRole.UserRole) or "") in wid_set:
+                item.setSelected(True)
+                if first_item is None:
+                    first_item = item
             for i in range(item.childCount()):
-                if _walk(item.child(i)):
-                    return True
-            return False
+                _walk(item.child(i))
 
         for i in range(self.tree.topLevelItemCount()):
-            if _walk(self.tree.topLevelItem(i)):
+            _walk(self.tree.topLevelItem(i))
+        if first_item is not None:
+            self.tree.setCurrentItem(first_item)
+            for wid_item in self.tree.selectedItems():
+                wid_item.setSelected(True)
+            # setCurrentItem 会把其余项取消选中，重新勾选全部目标项
+            def _reselect(item: QTreeWidgetItem) -> None:
+                if str(item.data(0, Qt.ItemDataRole.UserRole) or "") in wid_set:
+                    item.setSelected(True)
+                for i in range(item.childCount()):
+                    _reselect(item.child(i))
+            for i in range(self.tree.topLevelItemCount()):
+                _reselect(self.tree.topLevelItem(i))
+
+    def _on_tree_hierarchy_dropped(self, dragged_ids: List[str], target_id: str, mode: str) -> bool:
+        """响应层级大纲拖拽：支持任意控件间建立父子关系、同级/跨级拖拽重排 Z 序，以及拖出到顶层画布（保屏幕绝对坐标不跳动）。"""
+        widgets = self._doc.get("widgets", [])
+        by_id = {w["id"]: w for w in widgets}
+        drag_list = [wid for wid in dragged_ids if wid in by_id]
+        if not drag_list:
+            return False
+
+        if mode == "root" or not target_id or target_id not in by_id:
+            mode = "root"
+            target_id = ""
+            new_parent_id = ""
+        elif mode == "on":
+            new_parent_id = target_id
+        else:
+            # "above" / "below" 成为 target 的同级兄弟
+            new_parent_id = str(by_id[target_id].get("parent") or "")
+
+        # 过滤掉会导致自引用或父子循环的拖拽项（以及目标自身）
+        valid_drag: List[str] = []
+        for wid in drag_list:
+            if wid == target_id and mode in ("on", "above", "below"):
+                continue
+            if new_parent_id and (new_parent_id == wid or new_parent_id in self._descendant_ids(wid)):
+                continue
+            valid_drag.append(wid)
+        if not valid_drag:
+            return False
+
+        drag_set = set(valid_drag)
+        # 1. 快照拖拽前每个控件的画布绝对坐标，保证跨父级移动后视觉位置丝毫不偏移
+        old_abs_rects = compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
+
+        self._push_undo()
+
+        # 2. 更新父级指针
+        reparented: List[str] = []
+        for wid in valid_drag:
+            if str(by_id[wid].get("parent") or "") != new_parent_id:
+                by_id[wid]["parent"] = new_parent_id
+                reparented.append(wid)
+
+        # 3. 重建树形分组列表，按大纲「上=前」规则精准插入到目标位置
+        valid_ids = set(by_id.keys())
+        kids_by_p: Dict[str, List[Dict[str, Any]]] = {}
+        top_nodes: List[Dict[str, Any]] = []
+        for w in widgets:
+            if w["id"] in drag_set:
+                continue
+            wp = str(w.get("parent") or "")
+            if wp and wp in valid_ids and wp != w["id"]:
+                kids_by_p.setdefault(wp, []).append(w)
+            else:
+                top_nodes.append(w)
+
+        # 大纲视觉顺序是从上到下，对应 widgets 列表是从后到前，因此保持多选拖拽项在大纲中的相对顺序需 reversed
+        drag_nodes_z = [by_id[wid] for wid in reversed(valid_drag)]
+        dest_list = kids_by_p.setdefault(new_parent_id, []) if new_parent_id else top_nodes
+
+        if mode in ("on", "root"):
+            dest_list.extend(drag_nodes_z)
+        else:
+            t_idx = next((i for i, w in enumerate(dest_list) if w["id"] == target_id), -1)
+            if t_idx < 0:
+                dest_list.extend(drag_nodes_z)
+            elif mode == "above":
+                # 树中位于 target 上方 = Z 序高于 target = 列表中排在 target 之后
+                dest_list[t_idx + 1 : t_idx + 1] = drag_nodes_z
+            else:
+                # 树中位于 target 下方 = Z 序低于 target = 列表中排在 target 之前
+                dest_list[t_idx:t_idx] = drag_nodes_z
+
+        rebuilt: List[Dict[str, Any]] = []
+        visited: set[str] = set()
+
+        def _emit(n: Dict[str, Any]) -> None:
+            nid = n["id"]
+            if nid in visited:
                 return
+            visited.add(nid)
+            rebuilt.append(n)
+            for ch in kids_by_p.get(nid, []):
+                _emit(ch)
+
+        for tn in top_nodes:
+            _emit(tn)
+        for w in widgets:
+            if w["id"] not in visited:
+                _emit(w)
+        self._doc["widgets"] = rebuilt
+
+        # 4. 为变更了父级的被拖拽根节点换算新父级下的相对坐标（其子孙的相对坐标天然保持不变）
+        if reparented:
+            new_rects = compute_all_abs_rects(self._doc["widgets"], CANVAS_W, CANVAS_H)
+            for wid in reparented:
+                ax, ay, rw, rh = old_abs_rects[wid]
+                self._apply_abs_rect_to_node(by_id[wid], ax, ay, rw, rh, new_rects)
+
+        self._selected_ids = list(valid_drag)
+        self._selected_id = valid_drag[0]
+        self._set_dirty(True)
+        self._rebuild_scene_and_tree()
+        self._schedule_live_push()
+
+        if mode == "on" and target_id in by_id:
+            tname = by_id[target_id].get("name") or target_id
+            self.status_hint_lbl.setText(f"已将 {len(valid_drag)} 个控件设为 [{tname}] 的子级")
+        elif mode == "root":
+            self.status_hint_lbl.setText(f"已将 {len(valid_drag)} 个控件移至顶层画布")
+        else:
+            self.status_hint_lbl.setText(f"已调整 {len(valid_drag)} 个控件的层级顺序")
+        return True
 
     def _on_panel_moved_delta(self, panel_id: str, dx: float, dy: float) -> None:
-        """拖动容器（panel / clip_box）时，递归视觉平移其所有后代子控件。"""
+        """拖动任意带子级的父控件时，递归视觉平移未同时被选中的后代子控件（避免框选父子同拖时 2 倍位移）。"""
         for cid in self._descendant_ids(panel_id):
             it = self._items_by_id.get(cid)
-            if it is not None:
+            if it is not None and not it.isSelected():
                 it._suppress_pos_cb = True
                 it.setPos(it.pos().x() + dx, it.pos().y() + dy)
                 it._last_pos = QPointF(it.pos())
@@ -3106,15 +3378,23 @@ class QtUIDesignerPage(QWidget):
         node = self._find_node(wid)
         if node is None:
             return
+        # 框选父控件 + 子控件一起拖动时，若子控件尺寸未变且祖先也在选中集中，由父控件统一带动整棵子树，避免相对坐标漂移
+        if (
+            abs(w - float(node.get("w", 0.0))) < 0.01
+            and abs(h - float(node.get("h", 0.0))) < 0.01
+            and self._has_selected_ancestor(wid)
+        ):
+            return
         if not self._drag_undo_pushed:
             self._push_undo()
             self._drag_undo_pushed = True
         panel_rects = self._compute_panel_rects()
         self._apply_abs_rect_to_node(node, abs_x, abs_y, w, h, panel_rects)
-        # 若缩放/移动了容器，实时同步其所有后代控件的视觉坐标
-        if node.get("type") in CONTAINER_TYPES:
+        # 若缩放/移动了带子级的父控件，实时同步其所有后代控件的视觉坐标
+        desc_ids = self._descendant_ids(wid)
+        if desc_ids:
             new_all_rects = compute_all_abs_rects(self._doc.get("widgets", []), CANVAS_W, CANVAS_H)
-            for cid in self._descendant_ids(wid):
+            for cid in desc_ids:
                 child = self._find_node(cid)
                 cit = self._items_by_id.get(cid)
                 if child is not None and cit is not None and cid in new_all_rects:
@@ -3141,7 +3421,15 @@ class QtUIDesignerPage(QWidget):
         self.ruler_v.set_cursor_scene_val(sy)
 
     def _smart_snap_position(self, wid: str, nx: float, ny: float, w: float, h: float) -> Tuple[float, float]:
-        """Figma 级智能磁吸（拖拽期间缓存候选对齐线，200+ 控件依然 <0.1ms/帧）。"""
+        """Figma 级智能磁吸（多选群体拖拽时仅网格对齐，避免各自吸附破坏相对间距）。"""
+        sel_items = [it for it in self.scene.selectedItems() if isinstance(it, UIWidgetGraphicsItem)]
+        if len(sel_items) > 1:
+            self.canvas_view.clear_smart_guides()
+            step = self._grid_snap_step
+            if step > 1:
+                nx = round(nx / step) * step
+                ny = round(ny / step) * step
+            return (nx, ny)
         thresh = 6.0
         if self._drag_snap_cache is not None and self._drag_snap_cache[0] == wid:
             _, xs, ys = self._drag_snap_cache
@@ -3159,7 +3447,7 @@ class QtUIDesignerPage(QWidget):
                 for gy in (py, py + ph / 2.0, py + ph):
                     ys.append((gy, px, px + pw))
 
-            cur_desc = self._descendant_ids(wid) if (cur_node and cur_node.get("type") in CONTAINER_TYPES) else set()
+            cur_desc = self._descendant_ids(wid) if cur_node else set()
             for other in self._doc.get("widgets", []):
                 oid = other.get("id")
                 o_item = self._items_by_id.get(str(oid or ""))
@@ -3277,7 +3565,7 @@ class QtUIDesignerPage(QWidget):
             new_nodes.append(dup)
             new_sel_ids.append(nid)
 
-        # 若克隆了容器（panel / clip_box），递归把该容器下未被单独选中的全部后代整组克隆
+        # 若克隆了带子级的父控件，递归把其下未被单独选中的全部后代整组克隆
         def _clone_descendants(old_pid: str, new_pid: str) -> None:
             for c in list(widgets):
                 if c.get("parent") == old_pid and c["id"] not in selected_set:
@@ -3286,22 +3574,16 @@ class QtUIDesignerPage(QWidget):
                     cdup["id"] = new_cid
                     cdup["parent"] = new_pid
                     new_nodes.append(cdup)
-                    if c.get("type") in CONTAINER_TYPES:
-                        _clone_descendants(c["id"], new_cid)
+                    _clone_descendants(c["id"], new_cid)
 
         for old_pid, new_pid in list(id_remap.items()):
-            src_p = self._find_node(old_pid)
-            if src_p is None or src_p.get("type") not in CONTAINER_TYPES:
-                continue
             _clone_descendants(old_pid, new_pid)
 
         widgets.extend(new_nodes)
+        self._selected_ids = list(new_sel_ids)
         self._selected_id = new_sel_ids[0] if new_sel_ids else ""
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
-        for sid in new_sel_ids:
-            if sid in self._items_by_id:
-                self._items_by_id[sid].setSelected(True)
         self._schedule_live_push()
 
     def distribute_selected(self, axis: str) -> None:
@@ -3456,13 +3738,12 @@ class QtUIDesignerPage(QWidget):
         if self._rebuilding_ui:
             return
         items = [it for it in self.scene.selectedItems() if isinstance(it, UIWidgetGraphicsItem)]
-        self._selected_id = items[0].widget_id if items else ""
+        ids = [it.widget_id for it in items]
+        self._selected_ids = ids
+        self._selected_id = ids[0] if ids else ""
         self._rebuilding_ui = True
         try:
-            if self._selected_id:
-                self._select_tree_item_by_id(self._selected_id)
-            else:
-                self.tree.clearSelection()
+            self._select_tree_items_by_ids(ids)
             self._rebuild_inspector()
         finally:
             self._rebuilding_ui = False
@@ -3470,14 +3751,27 @@ class QtUIDesignerPage(QWidget):
     def _on_tree_selection_changed(self) -> None:
         if self._rebuilding_ui:
             return
-        cur = self.tree.currentItem()
-        wid = str(cur.data(0, Qt.ItemDataRole.UserRole) or "") if cur is not None else ""
-        self._selected_id = wid
+        ids: List[str] = []
+        seen: set[str] = set()
+        for ti in self.tree.selectedItems():
+            wid = str(ti.data(0, Qt.ItemDataRole.UserRole) or "")
+            if wid and wid not in seen:
+                seen.add(wid)
+                ids.append(wid)
+        if not ids:
+            cur = self.tree.currentItem()
+            wid = str(cur.data(0, Qt.ItemDataRole.UserRole) or "") if cur is not None else ""
+            if wid:
+                ids = [wid]
+        self._selected_ids = ids
+        self._selected_id = ids[0] if ids else ""
         self._rebuilding_ui = True
         try:
             self.scene.clearSelection()
-            if wid in self._items_by_id:
-                self._items_by_id[wid].setSelected(True)
+            for wid in ids:
+                it = self._items_by_id.get(wid)
+                if it is not None and it.isVisible():
+                    it.setSelected(True)
             self._rebuild_inspector()
         finally:
             self._rebuilding_ui = False
@@ -3497,8 +3791,9 @@ class QtUIDesignerPage(QWidget):
 
     def _rebuild_inspector(self) -> None:
         self._clear_layout(self.insp_layout)
-        node = self._find_node(self._selected_id)
-        if node is None:
+        sel_ids = self._get_selected_ids()
+        sel_nodes = [n for n in (self._find_node(wid) for wid in sel_ids) if n is not None]
+        if not sel_nodes:
             # 未选中控件时显示文档级属性
             hdr = QLabel("📋 画布文档属性")
             hdr.setStyleSheet("font-weight: 700;")
@@ -3518,7 +3813,7 @@ class QtUIDesignerPage(QWidget):
             form.addRow("名称:", name_e)
             form.addRow("说明:", desc_e)
             self.insp_layout.addLayout(form)
-            tip = QLabel("点击画布中的控件或左侧大纲即可编辑其坐标、锚点、颜色、贴图与事件绑定。")
+            tip = QLabel("点击画布中的控件或左侧大纲即可编辑其坐标、锚点、颜色、贴图与事件绑定；框选多个控件可批量修改属性。")
             tip.setObjectName("Muted")
             tip.setWordWrap(True)
             tip.setStyleSheet("font-size: 12px;")
@@ -3526,11 +3821,39 @@ class QtUIDesignerPage(QWidget):
             self.insp_layout.addStretch(1)
             return
 
+        is_multi = len(sel_nodes) > 1
+        target_ids = [n["id"] for n in sel_nodes]
+        node = sel_nodes[0]
+        types_set = {n["type"] for n in sel_nodes}
+        same_type = len(types_set) == 1
         wtype = node["type"]
         meta = WIDGET_TYPE_META.get(wtype, {"icon": "•", "label": wtype})
-        hdr = QLabel(f"{meta['icon']} {meta['label']}  [{node['id']}]")
-        hdr.setStyleSheet("font-weight: 700; font-size: 13px;")
-        self.insp_layout.addWidget(hdr)
+
+        if is_multi:
+            if same_type:
+                hdr = QLabel(f"📦 批量编辑 · {len(sel_nodes)} 个{meta['label']}")
+            else:
+                hdr = QLabel(f"📦 批量编辑 · {len(sel_nodes)} 个混合控件")
+            hdr.setStyleSheet("font-weight: 700; font-size: 13px;")
+            self.insp_layout.addWidget(hdr)
+            if not same_type:
+                type_counts: Dict[str, int] = {}
+                for sn in sel_nodes:
+                    st = sn["type"]
+                    type_counts[st] = type_counts.get(st, 0) + 1
+                summary = "、".join(
+                    f"{WIDGET_TYPE_META.get(k, {'label': k})['label']}×{cnt}"
+                    for k, cnt in type_counts.items()
+                )
+                sub_lbl = QLabel(f"已选：{summary}")
+                sub_lbl.setObjectName("Muted")
+                sub_lbl.setWordWrap(True)
+                sub_lbl.setStyleSheet("font-size: 11px;")
+                self.insp_layout.addWidget(sub_lbl)
+        else:
+            hdr = QLabel(f"{meta['icon']} {meta['label']}  [{node['id']}]")
+            hdr.setStyleSheet("font-weight: 700; font-size: 13px;")
+            self.insp_layout.addWidget(hdr)
 
         def _mk_form() -> QFormLayout:
             f = QFormLayout()
@@ -3544,34 +3867,91 @@ class QtUIDesignerPage(QWidget):
             w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             return w
 
+        def _vals_mixed(vals: List[Any]) -> bool:
+            if len(vals) <= 1:
+                return False
+            first = json.dumps(vals[0], sort_keys=True, ensure_ascii=False) if isinstance(vals[0], (list, dict)) else vals[0]
+            for v in vals[1:]:
+                cur = json.dumps(v, sort_keys=True, ensure_ascii=False) if isinstance(v, (list, dict)) else v
+                if cur != first:
+                    return True
+            return False
+
+        def _prop_vals(key: str, default: Any = "") -> List[Any]:
+            return [(n.get("props") or {}).get(key, default) for n in sel_nodes]
+
         form = _mk_form()
 
-        # 基础属性
-        name_e = _fit_w(QLineEdit(str(node.get("name") or "")))
-        name_e.editingFinished.connect(lambda: self._edit_node_field(node["id"], "name", name_e.text()))
-        form.addRow("名称:", name_e)
+        # 基础属性（单选可改名称；多选支持批量改父容器、显隐、锁定、锚点、几何与整体偏移）
+        if not is_multi:
+            name_e = _fit_w(QLineEdit(str(node.get("name") or "")))
+            name_e.editingFinished.connect(lambda: self._edit_nodes_field(target_ids, "name", name_e.text()))
+            form.addRow("名称:", name_e)
 
-        # 支持所有控件（含嵌套 panel / clip_box）选择父容器（自动排除自身与后代防环）
+        # 父级控件（任意控件均可作为父级，自动排除所有已选控件及其后代防环）
         parent_cb = _fit_w(QComboBox())
+        cur_pids = [str(n.get("parent") or "") for n in sel_nodes]
+        pid_mixed = _vals_mixed(cur_pids)
+        if pid_mixed:
+            parent_cb.addItem("(混合 — 选择以统一归属)", "__MIXED__")
         parent_cb.addItem("(顶层画布)", "")
-        forbidden_p = {node["id"]} | (self._descendant_ids(node["id"]) if wtype in CONTAINER_TYPES else set())
+        forbidden_p: set[str] = set(target_ids)
+        for sn in sel_nodes:
+            forbidden_p |= self._descendant_ids(sn["id"])
         for w in self._doc.get("widgets", []):
-            if w["type"] in CONTAINER_TYPES and w["id"] not in forbidden_p:
-                tag_c = "面板" if w["type"] == "panel" else "裁切框"
-                parent_cb.addItem(f"{tag_c}: {w.get('name') or w['id']}", w["id"])
-        cur_pid = str(node.get("parent") or "")
-        pidx = parent_cb.findData(cur_pid)
-        parent_cb.setCurrentIndex(max(0, pidx))
-        parent_cb.currentIndexChanged.connect(lambda _i: self._reparent_node(node["id"], str(parent_cb.currentData() or "")))
+            if w["id"] not in forbidden_p:
+                wmeta = WIDGET_TYPE_META.get(w.get("type", ""), {"icon": "•", "label": str(w.get("type") or "")})
+                parent_cb.addItem(f"{wmeta['icon']} {wmeta['label']}: {w.get('name') or w['id']}", w["id"])
+        if pid_mixed:
+            parent_cb.setCurrentIndex(0)
+        else:
+            parent_cb.setCurrentIndex(max(0, parent_cb.findData(cur_pids[0])))
+
+        def _on_parent_changed(_i: int) -> None:
+            val = parent_cb.currentData()
+            if val == "__MIXED__":
+                return
+            self._reparent_nodes(target_ids, str(val or ""))
+
+        parent_cb.currentIndexChanged.connect(_on_parent_changed)
         form.addRow("父容器:", parent_cb)
 
         vis_row = QHBoxLayout()
+        vis_vals = [bool(n.get("visible", True)) for n in sel_nodes]
         chk_vis = QCheckBox("可见")
-        chk_vis.setChecked(bool(node.get("visible", True)))
-        chk_vis.toggled.connect(lambda on: self._edit_node_field(node["id"], "visible", on))
+        if _vals_mixed(vis_vals):
+            chk_vis.setTristate(True)
+            chk_vis.setCheckState(Qt.CheckState.PartiallyChecked)
+        else:
+            chk_vis.setChecked(vis_vals[0])
+
+        def _on_vis_clicked(_checked: bool) -> None:
+            if chk_vis.isTristate():
+                chk_vis.setTristate(False)
+                chk_vis.setChecked(True)
+                self._edit_nodes_field(target_ids, "visible", True)
+            else:
+                self._edit_nodes_field(target_ids, "visible", chk_vis.isChecked())
+
+        chk_vis.clicked.connect(_on_vis_clicked)
+
+        lock_vals = [bool(n.get("locked", False)) for n in sel_nodes]
         chk_lock = QCheckBox("锁定")
-        chk_lock.setChecked(bool(node.get("locked", False)))
-        chk_lock.toggled.connect(lambda on: self._edit_node_field(node["id"], "locked", on))
+        if _vals_mixed(lock_vals):
+            chk_lock.setTristate(True)
+            chk_lock.setCheckState(Qt.CheckState.PartiallyChecked)
+        else:
+            chk_lock.setChecked(lock_vals[0])
+
+        def _on_lock_clicked(_checked: bool) -> None:
+            if chk_lock.isTristate():
+                chk_lock.setTristate(False)
+                chk_lock.setChecked(True)
+                self._edit_nodes_field(target_ids, "locked", True)
+            else:
+                self._edit_nodes_field(target_ids, "locked", chk_lock.isChecked())
+
+        chk_lock.clicked.connect(_on_lock_clicked)
         vis_row.addWidget(chk_vis)
         vis_row.addWidget(chk_lock)
         vis_row.addStretch(1)
@@ -3579,30 +3959,80 @@ class QtUIDesignerPage(QWidget):
 
         # 9 锚点与坐标
         anchor_cb = _fit_w(QComboBox())
+        cur_anchors = [str(n.get("anchor") or "top_left") for n in sel_nodes]
+        anchor_mixed = _vals_mixed(cur_anchors)
+        if anchor_mixed:
+            anchor_cb.addItem("(混合 — 选择统一锚点)", "__MIXED__")
         for a in ANCHOR_PRESETS:
             anchor_cb.addItem(ANCHOR_LABELS[a], a)
-        anchor_cb.setCurrentIndex(max(0, anchor_cb.findData(node.get("anchor", "top_left"))))
-        anchor_cb.currentIndexChanged.connect(lambda _i: self._change_node_anchor(node["id"], str(anchor_cb.currentData() or "top_left")))
+        if anchor_mixed:
+            anchor_cb.setCurrentIndex(0)
+        else:
+            anchor_cb.setCurrentIndex(max(0, anchor_cb.findData(cur_anchors[0])))
+
+        def _on_anchor_changed(_i: int) -> None:
+            val = anchor_cb.currentData()
+            if val == "__MIXED__" or not val:
+                return
+            self._change_nodes_anchor(target_ids, str(val))
+
+        anchor_cb.currentIndexChanged.connect(_on_anchor_changed)
         form.addRow("锚点:", anchor_cb)
 
         xy_grid = QGridLayout()
         xy_grid.setSpacing(3)
         for col_i, (fld, lbl) in enumerate((("x", "X"), ("y", "Y"), ("w", "宽"), ("h", "高"))):
+            fvals = [round(float(n.get(fld, 0.0)), 1) for n in sel_nodes]
             sp = QDoubleSpinBox()
             sp.setMinimumWidth(0)
             sp.setDecimals(0)
             sp.setRange(-2000.0 if fld in ("x", "y") else 8.0, 4000.0)
             sp.setSingleStep(4.0)
+            if is_multi:
+                sp.setKeyboardTracking(False)
+                if _vals_mixed(fvals):
+                    sp.setToolTip(f"当前已选控件的「{lbl}」不一致；修改并回车/点微调后将统一应用到全部已选控件")
             sp.setValue(float(node.get(fld, 0.0)))
-            sp.valueChanged.connect(lambda val, f=fld: self._edit_node_field(node["id"], f, round(val, 1), rebuild_inspector=False))
+            sp.valueChanged.connect(lambda val, f=fld: self._edit_nodes_field(target_ids, f, round(val, 1), rebuild_inspector=False))
             xy_grid.addWidget(QLabel(lbl), col_i // 2, (col_i % 2) * 2)
             xy_grid.addWidget(sp, col_i // 2, (col_i % 2) * 2 + 1)
         form.addRow("几何:", xy_grid)
 
+        if is_multi:
+            nudge_row = QHBoxLayout()
+            nudge_row.setSpacing(4)
+            sp_dx = QDoubleSpinBox()
+            sp_dx.setMinimumWidth(0)
+            sp_dx.setDecimals(0)
+            sp_dx.setRange(-2000.0, 2000.0)
+            sp_dx.setSingleStep(4.0)
+            sp_dx.setPrefix("ΔX ")
+            sp_dy = QDoubleSpinBox()
+            sp_dy.setMinimumWidth(0)
+            sp_dy.setDecimals(0)
+            sp_dy.setRange(-2000.0, 2000.0)
+            sp_dy.setSingleStep(4.0)
+            sp_dy.setPrefix("ΔY ")
+            btn_nudge = QPushButton("应用")
+            btn_nudge.setFixedWidth(44)
+            btn_nudge.setToolTip("按偏移量整体平移所有已选控件")
+
+            def _do_batch_nudge() -> None:
+                dx_v = round(float(sp_dx.value()), 1)
+                dy_v = round(float(sp_dy.value()), 1)
+                if abs(dx_v) > 1e-6 or abs(dy_v) > 1e-6:
+                    self._nudge_nodes(target_ids, dx_v, dy_v)
+
+            btn_nudge.clicked.connect(_do_batch_nudge)
+            nudge_row.addWidget(sp_dx, 1)
+            nudge_row.addWidget(sp_dy, 1)
+            nudge_row.addWidget(btn_nudge)
+            form.addRow("整体偏移:", nudge_row)
+
         self.insp_layout.addLayout(form)
 
-        # 控件专属属性（即时生效 + 快捷色块 + 零裁切）
-        p_hdr = QLabel("🎨 样式与内容（打字即时预览）")
+        # 控件专属属性（单选即时预览 / 多选同类型全量批量编辑 / 多选混合类型公共样式批量编辑）
+        p_hdr = QLabel("🎨 批量样式与内容" if is_multi else "🎨 样式与内容（打字即时预览）")
         p_hdr.setStyleSheet("font-weight: 700; padding-top: 4px;")
         self.insp_layout.addWidget(p_hdr)
 
@@ -3610,15 +4040,41 @@ class QtUIDesignerPage(QWidget):
         props = node.get("props") or {}
 
         def _add_str_prop(label: str, key: str, *, multiline: bool = False) -> None:
+            vals = [str(v) for v in _prop_vals(key, "")]
+            mixed = _vals_mixed(vals)
+            init_val = "" if mixed else vals[0]
             if multiline:
-                te = QPlainTextEdit(str(props.get(key, "")))
+                te = QPlainTextEdit(init_val)
                 te.setMinimumWidth(0)
                 te.setFixedHeight(60)
-                te.textChanged.connect(lambda: self._edit_node_prop(node["id"], key, te.toPlainText(), record_undo=False))
-                pform.addRow(label, te)
+                if mixed:
+                    te.setPlaceholderText("(多个不同值 — 输入后点下方应用)")
+                if is_multi:
+                    wrap = QVBoxLayout()
+                    wrap.setSpacing(3)
+                    wrap.addWidget(te)
+                    b_ap = QPushButton("应用到全部已选")
+                    b_ap.setStyleSheet("QPushButton { padding: 2px 6px; font-size: 11px; }")
+                    b_ap.clicked.connect(lambda: self._edit_nodes_prop(target_ids, key, te.toPlainText()))
+                    wrap.addWidget(b_ap)
+                    pform.addRow(label, wrap)
+                else:
+                    te.textChanged.connect(lambda: self._edit_nodes_prop(target_ids, key, te.toPlainText(), record_undo=False))
+                    pform.addRow(label, te)
             else:
-                le = _fit_w(QLineEdit(str(props.get(key, ""))))
-                le.textChanged.connect(lambda txt: self._edit_node_prop(node["id"], key, txt, record_undo=False))
+                le = _fit_w(QLineEdit(init_val))
+                if mixed:
+                    le.setPlaceholderText("(多个不同值 — 输入回车统一修改)")
+                if is_multi:
+                    def _commit_str(e=le, k=key, was_mixed=mixed) -> None:
+                        if was_mixed and not e.isModified():
+                            return
+                        self._edit_nodes_prop(target_ids, k, e.text())
+                        e.setModified(False)
+
+                    le.editingFinished.connect(_commit_str)
+                else:
+                    le.textChanged.connect(lambda txt, k=key: self._edit_nodes_prop(target_ids, k, txt, record_undo=False))
                 pform.addRow(label, le)
 
         _QUICK_SWATCHES = ("#FFE066", "#F2EAD9", "#FF5555", "#28AA55", "#38BDF8", "#C084FC", "#FF9922", "#111318")
@@ -3628,26 +4084,41 @@ class QtUIDesignerPage(QWidget):
             wrap.setSpacing(3)
             row = QHBoxLayout()
             row.setSpacing(4)
-            val = str(props.get(key) or default_hex)
-            le = _fit_w(QLineEdit(val))
+            cvals = [str(v or default_hex) for v in _prop_vals(key, default_hex)]
+            mixed = _vals_mixed(cvals)
+            val = cvals[0]
+            le = _fit_w(QLineEdit("" if mixed else val))
+            if mixed:
+                le.setPlaceholderText(f"(混合，如 {val})")
             btn = QPushButton()
             btn.setFixedSize(24, 22)
-            btn.setToolTip("打开完整调色板")
+            btn.setToolTip("打开完整调色板（批量统一改色）" if is_multi else "打开完整调色板")
             btn.setStyleSheet(f"background: {_parse_qcolor(val, default_hex).name()}; border: 1px solid #64748B; border-radius: 4px;")
 
-            def _apply_hex(hx: str) -> None:
-                btn.setStyleSheet(f"background: {_parse_qcolor(hx, default_hex).name()}; border: 1px solid #64748B; border-radius: 4px;")
-                self._edit_node_prop(node["id"], key, hx)
+            def _apply_hex(hx: str, k=key, b=btn, dhex=default_hex) -> None:
+                if not hx:
+                    return
+                b.setStyleSheet(f"background: {_parse_qcolor(hx, dhex).name()}; border: 1px solid #64748B; border-radius: 4px;")
+                self._edit_nodes_prop(target_ids, k, hx)
 
-            def _pick() -> None:
-                c = QColorDialog.getColor(_parse_qcolor(le.text(), default_hex), self, f"选择{label}")
+            def _pick(e=le, dhex=default_hex, lbl_s=label) -> None:
+                c = QColorDialog.getColor(_parse_qcolor(e.text() or val, dhex), self, f"选择{lbl_s}")
                 if c.isValid():
                     hx = c.name().upper()
-                    le.setText(hx)
+                    e.setText(hx)
+                    e.setModified(False)
                     _apply_hex(hx)
 
+            def _commit_hex(e=le, was_mixed=mixed) -> None:
+                if was_mixed and not e.isModified():
+                    return
+                txt = e.text().strip()
+                if txt:
+                    _apply_hex(txt)
+                    e.setModified(False)
+
             btn.clicked.connect(_pick)
-            le.editingFinished.connect(lambda: _apply_hex(le.text().strip()))
+            le.editingFinished.connect(_commit_hex)
             row.addWidget(le, 1)
             row.addWidget(btn)
             wrap.addLayout(row)
@@ -3658,9 +4129,9 @@ class QtUIDesignerPage(QWidget):
             for sw in _QUICK_SWATCHES:
                 sb = QPushButton()
                 sb.setFixedSize(16, 14)
-                sb.setToolTip(f"一键套用 {sw}")
+                sb.setToolTip(f"一键套用 {sw}" + ("（全部已选）" if is_multi else ""))
                 sb.setStyleSheet(f"QPushButton {{ background: {sw}; border: 1px solid #64748B; border-radius: 3px; }}")
-                sb.clicked.connect(lambda _c=False, hx=sw: (le.setText(hx), _apply_hex(hx)))
+                sb.clicked.connect(lambda _c=False, hx=sw, e=le: (e.setText(hx), e.setModified(False), _apply_hex(hx)))
                 sw_row.addWidget(sb)
             sw_row.addStretch(1)
             wrap.addLayout(sw_row)
@@ -3669,46 +4140,61 @@ class QtUIDesignerPage(QWidget):
         def _add_image_prop(label: str, key: str) -> None:
             row = QHBoxLayout()
             row.setSpacing(4)
-            le = _fit_w(QLineEdit(str(props.get(key, ""))))
-            le.setPlaceholderText("assets/... 或 MPQ 路径")
+            ivals = [str(v or "") for v in _prop_vals(key, "")]
+            mixed = _vals_mixed(ivals)
+            le = _fit_w(QLineEdit("" if mixed else ivals[0]))
+            le.setPlaceholderText("(多个不同贴图 — 选图/输入统一替换)" if mixed else "assets/... 或 MPQ 路径")
             btn = QPushButton("选图")
             btn.setFixedWidth(44)
 
-            def _browse() -> None:
+            def _browse(e=le, k=key) -> None:
                 proj_root = Path(self._cfg.project_path) if (self._cfg and self._cfg.project_path) else None
-                dlg = _ImagePickerDialog(self._tex_cache, proj_root, le.text().strip(), self)
+                dlg = _ImagePickerDialog(self._tex_cache, proj_root, e.text().strip() or ivals[0], self)
                 if dlg.exec() != QDialog.DialogCode.Accepted:
                     return
                 chosen = dlg.selected_path()
                 if not chosen:
                     return
-                le.setText(chosen)
-                self._edit_node_prop(node["id"], key, chosen)
+                e.setText(chosen)
+                e.setModified(False)
+                self._edit_nodes_prop(target_ids, k, chosen)
+
+            def _commit_img(e=le, k=key, was_mixed=mixed) -> None:
+                if was_mixed and not e.isModified():
+                    return
+                self._edit_nodes_prop(target_ids, k, e.text().strip())
+                e.setModified(False)
 
             btn.clicked.connect(_browse)
-            le.editingFinished.connect(lambda: self._edit_node_prop(node["id"], key, le.text().strip()))
+            le.editingFinished.connect(_commit_img)
             row.addWidget(le, 1)
             row.addWidget(btn)
             pform.addRow(label, row)
 
         def _add_slice_prop(label: str = "九宫格(px):", px_key: str = "bg_slice_px", rel_key: str = "bg_slice") -> None:
-            cur_px = props.get(px_key)
-            cur_rel = props.get(rel_key)
-            if isinstance(cur_px, (list, tuple)) and len(cur_px) >= 4 and any(float(x or 0) > 0 for x in cur_px[:4]):
-                init_txt = ", ".join(str(int(float(x))) for x in cur_px[:4])
-            elif isinstance(cur_rel, (list, tuple)) and len(cur_rel) >= 4 and any(float(x or 0) > 0 for x in cur_rel[:4]):
-                init_txt = ", ".join(f"{float(x):.2f}" for x in cur_rel[:4])
-            else:
-                init_txt = ""
-            le = _fit_w(QLineEdit(init_txt))
-            le.setPlaceholderText("左,上,右,下（如 16,16,16,16 或 0.15）")
+            def _fmt_slice(pr: Dict[str, Any]) -> str:
+                cpx = pr.get(px_key)
+                crel = pr.get(rel_key)
+                if isinstance(cpx, (list, tuple)) and len(cpx) >= 4 and any(float(x or 0) > 0 for x in cpx[:4]):
+                    return ", ".join(str(int(float(x))) for x in cpx[:4])
+                if isinstance(crel, (list, tuple)) and len(crel) >= 4 and any(float(x or 0) > 0 for x in crel[:4]):
+                    return ", ".join(f"{float(x):.2f}" for x in crel[:4])
+                return ""
+
+            svals = [_fmt_slice(n.get("props") or {}) for n in sel_nodes]
+            mixed = _vals_mixed(svals)
+            le = _fit_w(QLineEdit("" if mixed else svals[0]))
+            le.setPlaceholderText("(混合 — 输入回车统一设置)" if mixed else "左,上,右,下（如 16,16,16,16 或 0.15）")
             le.setToolTip("填 >1 数值按源图像素(bg_slice_px)九宫格切边，填 0~0.5 按比例(bg_slice)切边，留空关闭")
 
-            def _commit_slice() -> None:
-                raw = le.text().strip().replace("，", ",")
+            def _commit_slice(e=le, was_mixed=mixed) -> None:
+                if was_mixed and not e.isModified():
+                    return
+                raw = e.text().strip().replace("，", ",")
+                e.setModified(False)
                 if not raw:
-                    self._edit_node_prop(node["id"], px_key, [0, 0, 0, 0])
-                    self._edit_node_prop(node["id"], rel_key, [])
+                    self._edit_nodes_prop(target_ids, px_key, [0, 0, 0, 0], record_undo=True)
+                    self._edit_nodes_prop(target_ids, rel_key, [], record_undo=False)
                     return
                 parts = [p.strip() for p in raw.split(",") if p.strip()]
                 try:
@@ -3723,52 +4209,76 @@ class QtUIDesignerPage(QWidget):
                     return
                 nums = nums[:4]
                 if max(nums) <= 0.5:
-                    self._edit_node_prop(node["id"], rel_key, [round(v, 4) for v in nums])
-                    self._edit_node_prop(node["id"], px_key, [0, 0, 0, 0])
+                    self._edit_nodes_prop(target_ids, rel_key, [round(v, 4) for v in nums], record_undo=True)
+                    self._edit_nodes_prop(target_ids, px_key, [0, 0, 0, 0], record_undo=False)
                 else:
-                    self._edit_node_prop(node["id"], px_key, [int(round(v)) for v in nums])
-                    self._edit_node_prop(node["id"], rel_key, [])
+                    self._edit_nodes_prop(target_ids, px_key, [int(round(v)) for v in nums], record_undo=True)
+                    self._edit_nodes_prop(target_ids, rel_key, [], record_undo=False)
 
             le.editingFinished.connect(_commit_slice)
             pform.addRow(label, le)
 
-        if wtype in ("icon_slot", "model3d", "image", "button"):
+        def _add_bool_prop(label: str, key: str, default_val: bool = False) -> None:
+            bvals = [bool(v) for v in _prop_vals(key, default_val)]
+            cb = QCheckBox(label)
+            if _vals_mixed(bvals):
+                cb.setTristate(True)
+                cb.setCheckState(Qt.CheckState.PartiallyChecked)
+            else:
+                cb.setChecked(bvals[0])
+
+            def _on_clicked(_c: bool, box=cb, k=key) -> None:
+                if box.isTristate():
+                    box.setTristate(False)
+                    box.setChecked(True)
+                    self._edit_nodes_prop(target_ids, k, True)
+                else:
+                    self._edit_nodes_prop(target_ids, k, box.isChecked())
+
+            cb.clicked.connect(_on_clicked)
+            pform.addRow("", cb)
+
+        if not is_multi and wtype in ("icon_slot", "model3d", "image", "button"):
             btn_from_obj = QPushButton("🧩 从本项目物编一键填充（名称 / 图标 / 模型 / 说明）")
             btn_from_obj.setStyleSheet("QPushButton { background: rgba(99, 102, 241, 0.24); border: 1px solid rgba(129, 140, 248, 0.65); font-weight: 600; padding: 5px 6px; border-radius: 6px; }")
             btn_from_obj.clicked.connect(lambda: self._on_fill_from_object_editor(node["id"]))
             self.insp_layout.addWidget(btn_from_obj)
 
-        if wtype == "panel":
+        if same_type and wtype == "panel":
             _add_str_prop("标题:", "title")
             mode_cb = _fit_w(QComboBox())
             mode_cb.addItem("自由定位（单窗口绝对坐标）", "free")
             mode_cb.addItem("流式自动排布", "flow")
             mode_cb.setCurrentIndex(0 if props.get("layout_mode", "free") == "free" else 1)
-            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "layout_mode", str(mode_cb.currentData())))
+            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_nodes_prop(target_ids, "layout_mode", str(mode_cb.currentData())))
             pform.addRow("排版:", mode_cb)
 
             anim_cb = _fit_w(QComboBox())
             for ak, albl in (("", "无动效"), ("pop", "弹入"), ("slide_up", "上滑"), ("fade", "淡入")):
                 anim_cb.addItem(albl, ak)
             anim_cb.setCurrentIndex(max(0, anim_cb.findData(str(props.get("anim") or ""))))
-            anim_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "anim", str(anim_cb.currentData() or "")))
+            anim_cb.currentIndexChanged.connect(lambda _i: self._edit_nodes_prop(target_ids, "anim", str(anim_cb.currentData() or "")))
             pform.addRow("进场动效:", anim_cb)
 
             sp_alpha = QDoubleSpinBox()
             sp_alpha.setMinimumWidth(0)
             sp_alpha.setRange(0.0, 1.0)
             sp_alpha.setSingleStep(0.05)
+            if is_multi:
+                sp_alpha.setKeyboardTracking(False)
             sp_alpha.setValue(float(props.get("bg_alpha", 0.90)))
-            sp_alpha.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "bg_alpha", round(v, 2)))
+            sp_alpha.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "bg_alpha", round(v, 2)))
             pform.addRow("透明度:", sp_alpha)
 
             sp_pulse = QDoubleSpinBox()
             sp_pulse.setMinimumWidth(0)
             sp_pulse.setRange(0.0, 6.0)
             sp_pulse.setSingleStep(0.2)
+            if is_multi:
+                sp_pulse.setKeyboardTracking(False)
             sp_pulse.setValue(float(props.get("pulse_speed", 0.0) or 0.0))
             sp_pulse.setToolTip("> 0 时开启边框脉冲呼吸动效（如首领/低血量预警 2.2）")
-            sp_pulse.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "pulse_speed", round(v, 2)))
+            sp_pulse.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "pulse_speed", round(v, 2)))
             pform.addRow("脉冲频率:", sp_pulse)
 
             _add_color_prop("背景色:", "bg_color", "#111318")
@@ -3783,25 +4293,24 @@ class QtUIDesignerPage(QWidget):
                 ("no_inputs", "鼠标穿透（不挡点击）"),
                 ("modal_dim", "模态全屏压暗"),
             ):
-                cb = QCheckBox(flag_lbl)
-                cb.setChecked(bool(props.get(flag_k, False)))
-                cb.toggled.connect(lambda on, fk=flag_k: self._edit_node_prop(node["id"], fk, on))
-                pform.addRow("", cb)
+                _add_bool_prop(flag_lbl, flag_k, False)
 
-        elif wtype == "clip_box":
+        elif same_type and wtype == "clip_box":
             mode_cb = _fit_w(QComboBox())
             mode_cb.addItem("自由定位（绝对坐标）", "free")
             mode_cb.addItem("流式自动排布", "flow")
             mode_cb.setCurrentIndex(0 if props.get("layout_mode", "free") == "free" else 1)
-            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "layout_mode", str(mode_cb.currentData())))
+            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_nodes_prop(target_ids, "layout_mode", str(mode_cb.currentData())))
             pform.addRow("排版:", mode_cb)
 
             sp_alpha = QDoubleSpinBox()
             sp_alpha.setMinimumWidth(0)
             sp_alpha.setRange(0.0, 1.0)
             sp_alpha.setSingleStep(0.05)
+            if is_multi:
+                sp_alpha.setKeyboardTracking(False)
             sp_alpha.setValue(float(props.get("bg_alpha", 0.72)))
-            sp_alpha.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "bg_alpha", round(v, 2)))
+            sp_alpha.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "bg_alpha", round(v, 2)))
             pform.addRow("透明度:", sp_alpha)
 
             _add_color_prop("背景色:", "bg_color", "#0E1117")
@@ -3809,12 +4318,9 @@ class QtUIDesignerPage(QWidget):
             _add_image_prop("背景图:", "bg_texture")
             _add_slice_prop("九宫格(px):")
             for flag_k, flag_lbl in (("scroll", "启用纵向滚动条"), ("border", "显示容器边框")):
-                cb = QCheckBox(flag_lbl)
-                cb.setChecked(bool(props.get(flag_k, True)))
-                cb.toggled.connect(lambda on, fk=flag_k: self._edit_node_prop(node["id"], fk, on))
-                pform.addRow("", cb)
+                _add_bool_prop(flag_lbl, flag_k, True)
 
-        elif wtype == "header_banner":
+        elif same_type and wtype == "header_banner":
             _add_str_prop("左侧标题:", "left")
             _add_str_prop("右侧副标:", "right")
             _add_color_prop("主题条色:", "accent", "#D9A844")
@@ -3822,21 +4328,20 @@ class QtUIDesignerPage(QWidget):
             _add_slice_prop("九宫格(px):")
             _add_image_prop("左侧图标:", "icon")
 
-        elif wtype == "text":
+        elif same_type and wtype == "text":
             _add_str_prop("内容:", "text", multiline=True)
             _add_color_prop("颜色:", "color", "#F2EAD9")
             sp_fs = QSpinBox()
             sp_fs.setMinimumWidth(0)
             sp_fs.setRange(10, 48)
+            if is_multi:
+                sp_fs.setKeyboardTracking(False)
             sp_fs.setValue(int(props.get("font_size", 17)))
-            sp_fs.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "font_size", int(v)))
+            sp_fs.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "font_size", int(v)))
             pform.addRow("字号:", sp_fs)
-            cb_wrap = QCheckBox("自动换行")
-            cb_wrap.setChecked(bool(props.get("wrap", True)))
-            cb_wrap.toggled.connect(lambda on: self._edit_node_prop(node["id"], "wrap", on))
-            pform.addRow("", cb_wrap)
+            _add_bool_prop("自动换行", "wrap", True)
 
-        elif wtype == "button":
+        elif same_type and wtype == "button":
             _add_str_prop("按钮文字:", "label")
             _add_color_prop("按钮底色:", "color", "#38527A")
             _add_color_prop("文字颜色:", "text_color", "#FFF6E0")
@@ -3844,25 +4349,16 @@ class QtUIDesignerPage(QWidget):
             _add_image_prop("皮肤贴图:", "bg_texture")
             _add_slice_prop("九宫格(px):")
             _add_image_prop("按钮图标:", "icon")
-            cb_dis = QCheckBox("禁用状态")
-            cb_dis.setChecked(bool(props.get("disabled", False)))
-            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
-            pform.addRow("", cb_dis)
+            _add_bool_prop("禁用状态", "disabled", False)
 
-        elif wtype == "checkbox":
+        elif same_type and wtype == "checkbox":
             _add_str_prop("选项文字:", "label")
-            cb_chk = QCheckBox("默认勾选")
-            cb_chk.setChecked(bool(props.get("checked", True)))
-            cb_chk.toggled.connect(lambda on: self._edit_node_prop(node["id"], "checked", on))
-            pform.addRow("", cb_chk)
+            _add_bool_prop("默认勾选", "checked", True)
             _add_color_prop("勾选色:", "color", "#D9A844")
             _add_color_prop("文字颜色:", "text_color", "#F2EAD9")
-            cb_dis = QCheckBox("禁用状态")
-            cb_dis.setChecked(bool(props.get("disabled", False)))
-            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
-            pform.addRow("", cb_dis)
+            _add_bool_prop("禁用状态", "disabled", False)
 
-        elif wtype == "slider":
+        elif same_type and wtype == "slider":
             _add_str_prop("滑块标签:", "label")
             for fk, flbl, rng in (("value", "当前值:", (-99999.0, 99999.0)), ("min", "最小值:", (-99999.0, 99999.0)), ("max", "最大值:", (-99999.0, 99999.0))):
                 sp = QDoubleSpinBox()
@@ -3870,41 +4366,41 @@ class QtUIDesignerPage(QWidget):
                 sp.setDecimals(2)
                 sp.setRange(rng[0], rng[1])
                 sp.setSingleStep(0.1)
+                if is_multi:
+                    sp.setKeyboardTracking(False)
                 sp.setValue(float(props.get(fk, 0.5 if fk == "value" else (0.0 if fk == "min" else 1.0))))
-                sp.valueChanged.connect(lambda v, k=fk: self._edit_node_prop(node["id"], k, round(v, 3)))
+                sp.valueChanged.connect(lambda v, k=fk: self._edit_nodes_prop(target_ids, k, round(v, 3)))
                 pform.addRow(flbl, sp)
             _add_str_prop("显示格式:", "format")
             _add_color_prop("滑块颜色:", "color", "#D9A844")
             _add_color_prop("文字颜色:", "text_color", "#F2EAD9")
-            cb_dis = QCheckBox("禁用状态")
-            cb_dis.setChecked(bool(props.get("disabled", False)))
-            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
-            pform.addRow("", cb_dis)
+            _add_bool_prop("禁用状态", "disabled", False)
 
-        elif wtype == "input_text":
+        elif same_type and wtype == "input_text":
             _add_str_prop("右侧标签:", "label")
             _add_str_prop("初始文本:", "value")
             _add_str_prop("占位提示:", "hint")
             sp_ml = QSpinBox()
             sp_ml.setMinimumWidth(0)
             sp_ml.setRange(8, 2048)
+            if is_multi:
+                sp_ml.setKeyboardTracking(False)
             sp_ml.setValue(int(props.get("max_len", 128) or 128))
-            sp_ml.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "max_len", int(v)))
+            sp_ml.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "max_len", int(v)))
             pform.addRow("最大字数:", sp_ml)
             _add_color_prop("底色:", "bg_color", "#141821")
             _add_color_prop("边框色:", "border_color", "#64748B")
             _add_color_prop("文字色:", "text_color", "#F2EAD9")
-            cb_dis = QCheckBox("禁用状态")
-            cb_dis.setChecked(bool(props.get("disabled", False)))
-            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
-            pform.addRow("", cb_dis)
+            _add_bool_prop("禁用状态", "disabled", False)
 
-        elif wtype == "progress":
+        elif same_type and wtype == "progress":
             sp_val = QDoubleSpinBox()
             sp_val.setRange(0.0, 1.0)
             sp_val.setSingleStep(0.05)
+            if is_multi:
+                sp_val.setKeyboardTracking(False)
             sp_val.setValue(float(props.get("value", 0.75)))
-            sp_val.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "value", round(v, 3)))
+            sp_val.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "value", round(v, 3)))
             pform.addRow("预览进度:", sp_val)
             _add_str_prop("覆盖文字:", "overlay")
             _add_color_prop("填充颜色:", "color", "#28AA55")
@@ -3914,7 +4410,7 @@ class QtUIDesignerPage(QWidget):
             _add_image_prop("填充贴图:", "fill_texture")
             _add_slice_prop("九宫格(px):")
 
-        elif wtype == "icon_slot":
+        elif same_type and wtype == "icon_slot":
             _add_image_prop("图标路径:", "path")
             _add_image_prop("底槽贴图:", "bg_texture")
             _add_image_prop("外框贴图:", "frame_texture")
@@ -3923,23 +4419,22 @@ class QtUIDesignerPage(QWidget):
             _add_color_prop("外发光边:", "glow_border", "#00000000")
             _add_str_prop("左上热键:", "hotkey")
             _add_str_prop("右下角标:", "corner_text")
-            cb_cm = QCheckBox("圆形头像裁切")
-            cb_cm.setChecked(bool(props.get("circle_mask", False)))
-            cb_cm.toggled.connect(lambda on: self._edit_node_prop(node["id"], "circle_mask", on))
-            pform.addRow("", cb_cm)
+            _add_bool_prop("圆形头像裁切", "circle_mask", False)
 
-        elif wtype == "image":
+        elif same_type and wtype == "image":
             _add_image_prop("图片路径:", "path")
             _add_slice_prop("九宫格(px):")
             sp_a = QDoubleSpinBox()
             sp_a.setRange(0.0, 1.0)
             sp_a.setSingleStep(0.05)
+            if is_multi:
+                sp_a.setKeyboardTracking(False)
             sp_a.setValue(float(props.get("alpha", 1.0)))
-            sp_a.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "alpha", round(v, 2)))
+            sp_a.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "alpha", round(v, 2)))
             pform.addRow("透明度:", sp_a)
             _add_color_prop("可选边框:", "border_color", "#00000000")
 
-        elif wtype == "model3d":
+        elif same_type and wtype == "model3d":
             preset_cb = QComboBox()
             preset_cb.addItem("-- 一键套用经典英雄模型 --", None)
             for lbl, mpath, ppath, ficon in COMMON_MODEL3D_PRESETS:
@@ -3951,10 +4446,11 @@ class QtUIDesignerPage(QWidget):
                     return
                 mpath, ppath, ficon = val
                 self._push_undo()
-                pr = node.setdefault("props", {})
-                pr["path"] = mpath
-                pr["portrait_path"] = ppath
-                pr["fallback_icon"] = ficon
+                for sn in sel_nodes:
+                    pr = sn.setdefault("props", {})
+                    pr["path"] = mpath
+                    pr["portrait_path"] = ppath
+                    pr["fallback_icon"] = ficon
                 self._set_dirty(True)
                 self._rebuild_scene_and_tree()
                 self._schedule_live_push()
@@ -3965,8 +4461,10 @@ class QtUIDesignerPage(QWidget):
             # MDX 模型路径（支持文件浏览）
             for lbl_m, key_m in (("主模型:", "path"), ("头像模型:", "portrait_path")):
                 mrow = QHBoxLayout()
-                mle = _fit_w(QLineEdit(str(props.get(key_m, ""))))
-                mle.setPlaceholderText("模型路径（如 units\\...\\Hero.mdx）")
+                mvals = [str(v or "") for v in _prop_vals(key_m, "")]
+                mmixed = _vals_mixed(mvals)
+                mle = _fit_w(QLineEdit("" if mmixed else mvals[0]))
+                mle.setPlaceholderText("(多个不同模型)" if mmixed else "模型路径（如 units\\...\\Hero.mdx）")
                 mbtn = QPushButton("选模型")
                 mbtn.setFixedWidth(52)
 
@@ -3983,10 +4481,17 @@ class QtUIDesignerPage(QWidget):
                         except Exception:
                             pass
                     le.setText(chosen)
-                    self._edit_node_prop(node["id"], k, chosen)
+                    le.setModified(False)
+                    self._edit_nodes_prop(target_ids, k, chosen)
+
+                def _commit_mdx(le=mle, k=key_m, was_mixed=mmixed) -> None:
+                    if was_mixed and not le.isModified():
+                        return
+                    self._edit_nodes_prop(target_ids, k, le.text().strip())
+                    le.setModified(False)
 
                 mbtn.clicked.connect(_browse_mdx)
-                mle.editingFinished.connect(lambda le=mle, k=key_m: self._edit_node_prop(node["id"], k, le.text().strip()))
+                mle.editingFinished.connect(_commit_mdx)
                 mrow.addWidget(mle, 1)
                 mrow.addWidget(mbtn)
                 pform.addRow(lbl_m, mrow)
@@ -3998,161 +4503,233 @@ class QtUIDesignerPage(QWidget):
             for ti, tlbl in enumerate(team_names):
                 tc_cb.addItem(tlbl, ti)
             tc_cb.setCurrentIndex(max(0, min(11, int(props.get("team_color", 0) or 0))))
-            tc_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "team_color", int(tc_cb.currentData() or 0)))
+            tc_cb.currentIndexChanged.connect(lambda _i: self._edit_nodes_prop(target_ids, "team_color", int(tc_cb.currentData() or 0)))
             pform.addRow("队伍染色:", tc_cb)
             _add_color_prop("视口边框:", "border_color", "#D9A844")
 
-        elif wtype == "stat_row":
+        elif same_type and wtype == "stat_row":
             _add_str_prop("左侧文字:", "left")
             _add_color_prop("左侧颜色:", "left_color", "#FFCC44")
             _add_str_prop("右侧文字:", "right")
             _add_color_prop("右侧颜色:", "right_color", "#E6ECF5")
 
-        elif wtype == "separator":
+        elif same_type and wtype == "separator":
             _add_color_prop("线条颜色:", "color", "#9E824888")
 
-        elif wtype == "sparkline":
+        elif same_type and wtype == "sparkline":
             _add_str_prop("覆盖标题:", "overlay")
             _add_color_prop("曲线颜色:", "color", "#66EE99")
 
-        elif wtype == "button_row":
+        elif same_type and wtype == "button_row":
             _add_image_prop("统一底图:", "bg_texture")
             _add_slice_prop("九宫格(px):")
-            btns = props.get("buttons") or []
-            lines_txt = "\n".join(
-                f"{b.get('label', '')} | {b.get('action', '')} | {b.get('color', '#38527A')}"
-                for b in btns if isinstance(b, dict)
-            )
-            te = QPlainTextEdit(lines_txt)
-            te.setMinimumWidth(0)
-            te.setFixedHeight(86)
-            te.setPlaceholderText("每行一个按钮：文字 | 事件名 | #颜色")
+            if not is_multi:
+                btns = props.get("buttons") or []
+                lines_txt = "\n".join(
+                    f"{b.get('label', '')} | {b.get('action', '')} | {b.get('color', '#38527A')}"
+                    for b in btns if isinstance(b, dict)
+                )
+                te = QPlainTextEdit(lines_txt)
+                te.setMinimumWidth(0)
+                te.setFixedHeight(86)
+                te.setPlaceholderText("每行一个按钮：文字 | 事件名 | #颜色")
 
-            def _apply_brow() -> None:
-                parsed = []
-                for idx, ln in enumerate(te.toPlainText().splitlines()):
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    parts = [p.strip() for p in ln.split("|")]
-                    lbl = parts[0] if len(parts) > 0 and parts[0] else f"按钮{idx + 1}"
-                    act = parts[1] if len(parts) > 1 and parts[1] else f"{node['id']}:b{idx}"
-                    col = parts[2] if len(parts) > 2 and parts[2] else "#38527A"
-                    parsed.append({"id": f"{node['id']}_b{idx}", "label": lbl, "action": act, "color": col})
-                self._edit_node_prop(node["id"], "buttons", parsed, record_undo=False)
+                def _apply_brow() -> None:
+                    parsed = []
+                    for idx, ln in enumerate(te.toPlainText().splitlines()):
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        parts = [p.strip() for p in ln.split("|")]
+                        lbl = parts[0] if len(parts) > 0 and parts[0] else f"按钮{idx + 1}"
+                        act = parts[1] if len(parts) > 1 and parts[1] else f"{node['id']}:b{idx}"
+                        col = parts[2] if len(parts) > 2 and parts[2] else "#38527A"
+                        parsed.append({"id": f"{node['id']}_b{idx}", "label": lbl, "action": act, "color": col})
+                    self._edit_nodes_prop(target_ids, "buttons", parsed, record_undo=False)
 
-            te.textChanged.connect(_apply_brow)
-            pform.addRow("按钮列表:", te)
+                te.textChanged.connect(_apply_brow)
+                pform.addRow("按钮列表:", te)
 
-        elif wtype == "tabs":
+        elif same_type and wtype == "tabs":
             _add_image_prop("常态底图:", "bg_texture")
             _add_image_prop("激活底图:", "active_bg_texture")
             _add_slice_prop("九宫格(px):")
             sp_act = QSpinBox()
             sp_act.setMinimumWidth(0)
             sp_act.setRange(0, 20)
+            if is_multi:
+                sp_act.setKeyboardTracking(False)
             sp_act.setValue(int(props.get("active_index", 0) or 0))
-            sp_act.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "active_index", int(v)))
+            sp_act.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "active_index", int(v)))
             pform.addRow("激活索引:", sp_act)
 
-            items = props.get("items") or []
-            t_txt = "\n".join(
-                f"{it.get('label', '')} | {it.get('action', '')} | {int(it.get('w', 110))}"
-                for it in items if isinstance(it, dict)
-            )
-            te = QPlainTextEdit(t_txt)
-            te.setMinimumWidth(0)
-            te.setFixedHeight(80)
-            te.setPlaceholderText("每行一个页签：标题 | 事件名 | 宽度")
+            if not is_multi:
+                items = props.get("items") or []
+                t_txt = "\n".join(
+                    f"{it.get('label', '')} | {it.get('action', '')} | {int(it.get('w', 110))}"
+                    for it in items if isinstance(it, dict)
+                )
+                te = QPlainTextEdit(t_txt)
+                te.setMinimumWidth(0)
+                te.setFixedHeight(80)
+                te.setPlaceholderText("每行一个页签：标题 | 事件名 | 宽度")
 
-            def _apply_tabs() -> None:
-                parsed = []
-                for idx, ln in enumerate(te.toPlainText().splitlines()):
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    parts = [p.strip() for p in ln.split("|")]
-                    lbl = parts[0] if parts else f"页签{idx + 1}"
-                    act = parts[1] if len(parts) > 1 and parts[1] else f"{node['id']}:tab:{idx}"
-                    try:
-                        tw = float(parts[2]) if len(parts) > 2 and parts[2] else 110.0
-                    except ValueError:
-                        tw = 110.0
-                    parsed.append({"id": f"{node['id']}_t{idx}", "label": lbl, "action": act, "w": tw})
-                self._edit_node_prop(node["id"], "items", parsed, record_undo=False)
+                def _apply_tabs() -> None:
+                    parsed = []
+                    for idx, ln in enumerate(te.toPlainText().splitlines()):
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        parts = [p.strip() for p in ln.split("|")]
+                        lbl = parts[0] if parts else f"页签{idx + 1}"
+                        act = parts[1] if len(parts) > 1 and parts[1] else f"{node['id']}:tab:{idx}"
+                        try:
+                            tw = float(parts[2]) if len(parts) > 2 and parts[2] else 110.0
+                        except ValueError:
+                            tw = 110.0
+                        parsed.append({"id": f"{node['id']}_t{idx}", "label": lbl, "action": act, "w": tw})
+                    self._edit_nodes_prop(target_ids, "items", parsed, record_undo=False)
 
-            te.textChanged.connect(_apply_tabs)
-            pform.addRow("页签列表:", te)
+                te.textChanged.connect(_apply_tabs)
+                pform.addRow("页签列表:", te)
 
-        elif wtype == "grid":
+        elif same_type and wtype == "grid":
             _add_image_prop("卡底贴图:", "card_bg_texture")
             _add_slice_prop("卡底九宫格:", "card_bg_slice_px", "card_bg_slice")
             _add_image_prop("按钮贴图:", "btn_bg_texture")
             sp_cols = QSpinBox()
             sp_cols.setMinimumWidth(0)
             sp_cols.setRange(1, 8)
+            if is_multi:
+                sp_cols.setKeyboardTracking(False)
             sp_cols.setValue(int(props.get("cols", 3) or 3))
-            sp_cols.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "cols", int(v)))
+            sp_cols.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "cols", int(v)))
             pform.addRow("列数:", sp_cols)
 
             sp_ch = QSpinBox()
             sp_ch.setMinimumWidth(0)
             sp_ch.setRange(48, 360)
+            if is_multi:
+                sp_ch.setKeyboardTracking(False)
             sp_ch.setValue(int(props.get("card_h", 116) or 116))
-            sp_ch.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "card_h", int(v)))
+            sp_ch.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "card_h", int(v)))
             pform.addRow("卡片高度:", sp_ch)
 
-            cards = props.get("cards") or []
-            c_txt = "\n".join(
-                f"{c.get('title', '')} | {c.get('desc', '')} | {c.get('btn_label', '选择')} | {c.get('action', '')}"
-                for c in cards if isinstance(c, dict)
-            )
-            te = QPlainTextEdit(c_txt)
-            te.setMinimumWidth(0)
-            te.setFixedHeight(90)
-            te.setPlaceholderText("每行一卡：标题 | 说明 | 按钮字 | 事件名")
+            if not is_multi:
+                cards = props.get("cards") or []
+                c_txt = "\n".join(
+                    f"{c.get('title', '')} | {c.get('desc', '')} | {c.get('btn_label', '选择')} | {c.get('action', '')}"
+                    for c in cards if isinstance(c, dict)
+                )
+                te = QPlainTextEdit(c_txt)
+                te.setMinimumWidth(0)
+                te.setFixedHeight(90)
+                te.setPlaceholderText("每行一卡：标题 | 说明 | 按钮字 | 事件名")
 
-            def _apply_grid() -> None:
-                parsed = []
-                for idx, ln in enumerate(te.toPlainText().splitlines()):
-                    ln = ln.strip()
-                    if not ln:
-                        continue
-                    parts = [p.strip() for p in ln.split("|")]
-                    parsed.append({
-                        "id": f"{node['id']}_c{idx}",
-                        "title": parts[0] if len(parts) > 0 else f"条目 {idx + 1}",
-                        "subtitle": "",
-                        "desc": parts[1] if len(parts) > 1 else "",
-                        "btn_label": parts[2] if len(parts) > 2 and parts[2] else "选择",
-                        "action": parts[3] if len(parts) > 3 and parts[3] else f"{node['id']}:pick:{idx}",
-                        "accent_color": "#D9A844",
-                    })
-                self._edit_node_prop(node["id"], "cards", parsed, record_undo=False)
+                def _apply_grid() -> None:
+                    parsed = []
+                    for idx, ln in enumerate(te.toPlainText().splitlines()):
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        parts = [p.strip() for p in ln.split("|")]
+                        parsed.append({
+                            "id": f"{node['id']}_c{idx}",
+                            "title": parts[0] if len(parts) > 0 else f"条目 {idx + 1}",
+                            "subtitle": "",
+                            "desc": parts[1] if len(parts) > 1 else "",
+                            "btn_label": parts[2] if len(parts) > 2 and parts[2] else "选择",
+                            "action": parts[3] if len(parts) > 3 and parts[3] else f"{node['id']}:pick:{idx}",
+                            "accent_color": "#D9A844",
+                        })
+                    self._edit_nodes_prop(target_ids, "cards", parsed, record_undo=False)
 
-            te.textChanged.connect(_apply_grid)
-            pform.addRow("示例卡片:", te)
+                te.textChanged.connect(_apply_grid)
+                pform.addRow("示例卡片:", te)
 
-        elif wtype == "minimap":
+        elif same_type and wtype == "minimap":
             _add_image_prop("底图路径:", "path")
             _add_color_prop("边框颜色:", "border_color", "#D9A844")
+
+        elif not same_type:
+            # 混合类型多选：自动取各选中类型的公共样式属性交集进行批量修改
+            common_keys: Optional[set[str]] = None
+            for wt in types_set:
+                try:
+                    dkeys = set((create_default_widget(wt, "_tmp").get("props") or {}).keys())
+                except Exception:
+                    dkeys = set()
+                common_keys = dkeys if common_keys is None else (common_keys & dkeys)
+            common_keys = common_keys or set()
+            shown_any = False
+            if "bg_texture" in common_keys:
+                _add_image_prop("公共底图:", "bg_texture")
+                shown_any = True
+            if "bg_slice_px" in common_keys or "bg_slice" in common_keys:
+                _add_slice_prop("九宫格(px):")
+                shown_any = True
+            if "bg_color" in common_keys:
+                _add_color_prop("背景色:", "bg_color", "#111318")
+                shown_any = True
+            if "border_color" in common_keys:
+                _add_color_prop("边框颜色:", "border_color", "#D9A844")
+                shown_any = True
+            if "glow_border" in common_keys:
+                _add_color_prop("外发光边:", "glow_border", "#00000000")
+                shown_any = True
+            if "color" in common_keys:
+                _add_color_prop("主色:", "color", "#D9A844")
+                shown_any = True
+            if "text_color" in common_keys:
+                _add_color_prop("文字颜色:", "text_color", "#F2EAD9")
+                shown_any = True
+            if "bg_alpha" in common_keys:
+                sp_a = QDoubleSpinBox()
+                sp_a.setRange(0.0, 1.0)
+                sp_a.setSingleStep(0.05)
+                sp_a.setKeyboardTracking(False)
+                sp_a.setValue(float(props.get("bg_alpha", 0.9)))
+                sp_a.valueChanged.connect(lambda v: self._edit_nodes_prop(target_ids, "bg_alpha", round(v, 2)))
+                pform.addRow("透明度:", sp_a)
+                shown_any = True
+            if "disabled" in common_keys:
+                _add_bool_prop("禁用状态", "disabled", False)
+                shown_any = True
+            if not shown_any:
+                mtip = QLabel("当前选中了不同类型控件且无公共外观字段；可修改上方基础属性（父容器/显隐/锁定/锚点/宽高/整体偏移）或下方绑定字段；框选同类型控件可批量修改全部专属样式。")
+                mtip.setObjectName("Muted")
+                mtip.setWordWrap(True)
+                mtip.setStyleSheet("font-size: 11px;")
+                pform.addRow(mtip)
 
         self.insp_layout.addLayout(pform)
 
         # 精简直观的事件与数据绑定（纯展示控件隐藏无关点击事件区）
-        b_hdr = QLabel("🔗 事件与动态数据")
+        b_hdr = QLabel("🔗 批量事件与动态数据" if is_multi else "🔗 事件与动态数据")
         b_hdr.setStyleSheet("font-weight: 700; padding-top: 4px;")
         self.insp_layout.addWidget(b_hdr)
 
         bform = _mk_form()
+        _clickable_types = ("button", "icon_slot", "model3d", "image", "checkbox", "slider", "input_text")
 
-        if wtype in ("button", "icon_slot", "model3d", "image", "checkbox", "slider", "input_text"):
-            cur_amode = str(node.get("action_mode") or ("callback" if node.get("action") else "none"))
+        if all(n["type"] in _clickable_types for n in sel_nodes):
+            amodes = [str(n.get("action_mode") or ("callback" if n.get("action") else "none")) for n in sel_nodes]
+            amode_mixed = _vals_mixed(amodes)
+            cur_amode = amodes[0]
             mode_cb = _fit_w(QComboBox())
+            if amode_mixed:
+                mode_cb.addItem("(混合 — 选择统一点击行为)", "__MIXED__")
             for mk, mlbl in ACTION_MODES.items():
                 mode_cb.addItem(mlbl, mk)
-            mode_cb.setCurrentIndex(max(0, mode_cb.findData(cur_amode)))
-            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_node_field(node["id"], "action_mode", str(mode_cb.currentData() or "none"), rebuild_inspector=True))
+            mode_cb.setCurrentIndex(0 if amode_mixed else max(0, mode_cb.findData(cur_amode)))
+
+            def _on_amode_changed(_i: int) -> None:
+                val = mode_cb.currentData()
+                if val == "__MIXED__" or not val:
+                    return
+                self._edit_nodes_field(target_ids, "action_mode", str(val), rebuild_inspector=True)
+
+            mode_cb.currentIndexChanged.connect(_on_amode_changed)
             bform.addRow("点击:", mode_cb)
 
             # 通用内置动作 + 带 15s 缓存的项目事件扫描（切换控件零磁盘 I/O）
@@ -4171,9 +4748,10 @@ class QtUIDesignerPage(QWidget):
                     return
                 pmode, pact = val
                 self._push_undo()
-                node["action_mode"] = pmode
-                if pact:
-                    node["action"] = pact
+                for sn in sel_nodes:
+                    sn["action_mode"] = pmode
+                    if pact:
+                        sn["action"] = pact
                 self._set_dirty(True)
                 self._rebuild_scene_and_tree()
                 self._schedule_live_push()
@@ -4181,7 +4759,7 @@ class QtUIDesignerPage(QWidget):
             act_preset_cb.currentIndexChanged.connect(_apply_act_preset)
             bform.addRow("快选:", act_preset_cb)
 
-            if cur_amode == "toggle_panel":
+            if not amode_mixed and cur_amode == "toggle_panel":
                 tgt_cb = _fit_w(QComboBox())
                 for w in self._doc.get("widgets", []):
                     if w["type"] == "panel":
@@ -4189,59 +4767,102 @@ class QtUIDesignerPage(QWidget):
                 tidx = tgt_cb.findData(str(node.get("action") or ""))
                 if tidx >= 0:
                     tgt_cb.setCurrentIndex(tidx)
-                tgt_cb.currentIndexChanged.connect(lambda _i: self._edit_node_field(node["id"], "action", str(tgt_cb.currentData() or ""), rebuild_inspector=False))
+                tgt_cb.currentIndexChanged.connect(lambda _i: self._edit_nodes_field(target_ids, "action", str(tgt_cb.currentData() or ""), rebuild_inspector=False))
                 bform.addRow("面板:", tgt_cb)
-            elif cur_amode not in ("none", "close_self"):
-                act_e = _fit_w(QLineEdit(str(node.get("action") or "")))
-                act_e.setPlaceholderText("自定义事件名，如 ui:confirm")
-                act_e.editingFinished.connect(lambda: self._edit_node_field(node["id"], "action", act_e.text().strip(), rebuild_inspector=False))
+            elif not amode_mixed and cur_amode not in ("none", "close_self"):
+                act_vals = [str(n.get("action") or "") for n in sel_nodes]
+                act_mixed = _vals_mixed(act_vals)
+                act_e = _fit_w(QLineEdit("" if act_mixed else act_vals[0]))
+                act_e.setPlaceholderText("(多个不同事件)" if act_mixed else "自定义事件名，如 ui:confirm")
+
+                def _commit_act(e=act_e, was_mixed=act_mixed) -> None:
+                    if was_mixed and not e.isModified():
+                        return
+                    self._edit_nodes_field(target_ids, "action", e.text().strip(), rebuild_inspector=False)
+                    e.setModified(False)
+
+                act_e.editingFinished.connect(_commit_act)
                 bform.addRow("事件:", act_e)
 
-            if cur_amode == "sync":
-                pay_e = _fit_w(QLineEdit(str(node.get("action_payload") or "")))
-                pay_e.setPlaceholderText('可选 JSON 参数，如 {"id": 1}')
-                pay_e.editingFinished.connect(lambda: self._edit_node_field(node["id"], "action_payload", pay_e.text().strip(), rebuild_inspector=False))
+            if not amode_mixed and cur_amode == "sync":
+                pay_vals = [str(n.get("action_payload") or "") for n in sel_nodes]
+                pay_mixed = _vals_mixed(pay_vals)
+                pay_e = _fit_w(QLineEdit("" if pay_mixed else pay_vals[0]))
+                pay_e.setPlaceholderText("(多个不同参数)" if pay_mixed else '可选 JSON 参数，如 {"id": 1}')
+
+                def _commit_pay(e=pay_e, was_mixed=pay_mixed) -> None:
+                    if was_mixed and not e.isModified():
+                        return
+                    self._edit_nodes_field(target_ids, "action_payload", e.text().strip(), rebuild_inspector=False)
+                    e.setModified(False)
+
+                pay_e.editingFinished.connect(_commit_pay)
                 bform.addRow("参数:", pay_e)
 
         # 数据键（可下拉选择常用通用键，也可自由输入）
+        bind_vals = [str(n.get("bind_key") or "") for n in sel_nodes]
+        bind_mixed = _vals_mixed(bind_vals)
         bind_cb = _fit_w(QComboBox())
         bind_cb.setEditable(True)
         bind_cb.addItem("", "")
         for dk, dlbl in COMMON_DATA_KEYS:
             bind_cb.addItem(f"{dk} — {dlbl}", dk)
-        bind_cb.setCurrentText(str(node.get("bind_key") or ""))
+        bind_cb.setCurrentText("" if bind_mixed else bind_vals[0])
+        if bind_mixed and bind_cb.lineEdit() is not None:
+            bind_cb.lineEdit().setPlaceholderText("(多个不同数据键)")
 
-        def _commit_bind() -> None:
+        def _commit_bind(from_pick: bool = False) -> None:
+            if not from_pick and bind_mixed and bind_cb.lineEdit() is not None and not bind_cb.lineEdit().isModified():
+                return
             raw = bind_cb.currentText().split("—", 1)[0].strip()
-            self._edit_node_field(node["id"], "bind_key", raw, rebuild_inspector=False)
+            self._edit_nodes_field(target_ids, "bind_key", raw, rebuild_inspector=False)
+            if bind_cb.lineEdit() is not None:
+                bind_cb.lineEdit().setModified(False)
             self._rebuild_mock_data_tab()
 
-        bind_cb.activated.connect(lambda _i: _commit_bind())
+        bind_cb.activated.connect(lambda _i: _commit_bind(True))
         if bind_cb.lineEdit() is not None:
-            bind_cb.lineEdit().editingFinished.connect(_commit_bind)
+            bind_cb.lineEdit().editingFinished.connect(lambda: _commit_bind(False))
         bform.addRow("数据:", bind_cb)
 
         # 显隐键（可下拉选择常用布尔键，也可自由输入）
+        vis_kvals = [str(n.get("visible_key") or "") for n in sel_nodes]
+        vis_kmixed = _vals_mixed(vis_kvals)
         vis_cb = _fit_w(QComboBox())
         vis_cb.setEditable(True)
         vis_cb.addItem("", "")
         for vk, vlbl in COMMON_VISIBLE_KEYS:
             vis_cb.addItem(f"{vk}  —  {vlbl}", vk)
-        vis_cb.setCurrentText(str(node.get("visible_key") or ""))
+        vis_cb.setCurrentText("" if vis_kmixed else vis_kvals[0])
+        if vis_kmixed and vis_cb.lineEdit() is not None:
+            vis_cb.lineEdit().setPlaceholderText("(多个不同显隐键)")
 
-        def _commit_vis() -> None:
+        def _commit_vis(from_pick: bool = False) -> None:
+            if not from_pick and vis_kmixed and vis_cb.lineEdit() is not None and not vis_cb.lineEdit().isModified():
+                return
             raw = vis_cb.currentText().split("—", 1)[0].strip()
-            self._edit_node_field(node["id"], "visible_key", raw, rebuild_inspector=False)
+            self._edit_nodes_field(target_ids, "visible_key", raw, rebuild_inspector=False)
+            if vis_cb.lineEdit() is not None:
+                vis_cb.lineEdit().setModified(False)
             self._rebuild_mock_data_tab()
 
-        vis_cb.activated.connect(lambda _i: _commit_vis())
+        vis_cb.activated.connect(lambda _i: _commit_vis(True))
         if vis_cb.lineEdit() is not None:
-            vis_cb.lineEdit().editingFinished.connect(_commit_vis)
+            vis_cb.lineEdit().editingFinished.connect(lambda: _commit_vis(False))
         bform.addRow("显隐键:", vis_cb)
 
-        tip_e = QLineEdit(str(node.get("tooltip") or ""))
-        tip_e.setPlaceholderText("鼠标悬停提示文字（支持 {{变量}}）")
-        tip_e.editingFinished.connect(lambda: self._edit_node_field(node["id"], "tooltip", tip_e.text(), rebuild_inspector=False))
+        tip_vals = [str(n.get("tooltip") or "") for n in sel_nodes]
+        tip_mixed = _vals_mixed(tip_vals)
+        tip_e = QLineEdit("" if tip_mixed else tip_vals[0])
+        tip_e.setPlaceholderText("(多个不同提示)" if tip_mixed else "鼠标悬停提示文字（支持 {{变量}}）")
+
+        def _commit_tip(e=tip_e, was_mixed=tip_mixed) -> None:
+            if was_mixed and not e.isModified():
+                return
+            self._edit_nodes_field(target_ids, "tooltip", e.text(), rebuild_inspector=False)
+            e.setModified(False)
+
+        tip_e.editingFinished.connect(_commit_tip)
         bform.addRow("悬停提示:", tip_e)
         self.insp_layout.addLayout(bform)
         self.insp_layout.addStretch(1)
@@ -4256,72 +4877,121 @@ class QtUIDesignerPage(QWidget):
         self._schedule_live_push()
 
     def _edit_node_field(self, wid: str, key: str, value: Any, *, rebuild_inspector: bool = True) -> None:
-        node = self._find_node(wid)
-        if node is None or node.get(key) == value:
+        self._edit_nodes_field([wid], key, value, rebuild_inspector=rebuild_inspector)
+
+    def _edit_nodes_field(self, wids: List[str], key: str, value: Any, *, rebuild_inspector: bool = True) -> None:
+        nodes = [n for n in (self._find_node(wid) for wid in wids) if n is not None]
+        if key in ("x", "y", "w", "h"):
+            nodes = [n for n in nodes if not n.get("locked")]
+        changed = [n for n in nodes if n.get(key) != value]
+        if not changed:
             return
         self._push_undo()
-        node[key] = value
+        has_parent_with_kids = False
+        for node in changed:
+            node[key] = value
+            if self._descendant_ids(node["id"]):
+                has_parent_with_kids = True
         self._set_dirty(True)
-        if rebuild_inspector:
+        if rebuild_inspector or has_parent_with_kids:
             self._rebuild_scene_and_tree()
         else:
             panel_rects = self._compute_panel_rects()
-            if node["type"] in CONTAINER_TYPES:
-                # 容器坐标或尺寸变了，同步容器及其所有后代控件
-                self._rebuild_scene_and_tree()
-            else:
-                it = self._items_by_id.get(wid)
+            for node in changed:
+                it = self._items_by_id.get(node["id"])
                 if it is not None:
                     it.sync_from_node(node, self._compute_abs_rect(node, panel_rects))
-                if self._audit_enabled:
-                    self.run_geometry_audit(show_summary=False)
-                self._update_code_and_json_preview()
+            if self._audit_enabled:
+                self.run_geometry_audit(show_summary=False)
+            self._update_code_and_json_preview()
         self._schedule_live_push()
 
     def _edit_node_prop(self, wid: str, prop_key: str, value: Any, *, record_undo: bool = True) -> None:
-        node = self._find_node(wid)
-        if node is None:
-            return
-        props = node.setdefault("props", {})
-        if props.get(prop_key) == value:
+        self._edit_nodes_prop([wid], prop_key, value, record_undo=record_undo)
+
+    def _edit_nodes_prop(self, wids: List[str], prop_key: str, value: Any, *, record_undo: bool = True) -> None:
+        nodes = [n for n in (self._find_node(wid) for wid in wids) if n is not None]
+        changed = [n for n in nodes if (n.get("props") or {}).get(prop_key) != value]
+        if not changed:
             return
         if record_undo:
             self._push_undo()
-        props[prop_key] = value
+        for node in changed:
+            props = node.setdefault("props", {})
+            props[prop_key] = copy.deepcopy(value)
+            it = self._items_by_id.get(node["id"])
+            if it is not None:
+                it.update()
         self._set_dirty(True)
-        it = self._items_by_id.get(wid)
-        if it is not None:
-            it.update()
         self._schedule_code_preview()
         self._schedule_live_push()
 
     def _change_node_anchor(self, wid: str, new_anchor: str) -> None:
-        node = self._find_node(wid)
-        if node is None or node.get("anchor") == new_anchor:
+        self._change_nodes_anchor([wid], new_anchor)
+
+    def _change_nodes_anchor(self, wids: List[str], new_anchor: str) -> None:
+        nodes = [n for n in (self._find_node(wid) for wid in wids) if n is not None and n.get("anchor") != new_anchor]
+        if not nodes:
             return
         self._push_undo()
         panel_rects = self._compute_panel_rects()
-        ax, ay, w, h = self._compute_abs_rect(node, panel_rects)
-        node["anchor"] = new_anchor
-        self._apply_abs_rect_to_node(node, ax, ay, w, h, panel_rects)
+        for node in nodes:
+            ax, ay, w, h = self._compute_abs_rect(node, panel_rects)
+            node["anchor"] = new_anchor
+            self._apply_abs_rect_to_node(node, ax, ay, w, h, panel_rects)
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
         self._schedule_live_push()
 
     def _reparent_node(self, wid: str, new_parent_id: str) -> None:
-        node = self._find_node(wid)
-        if node is None or node.get("parent") == new_parent_id:
-            return
-        if new_parent_id == wid or (node.get("type") in CONTAINER_TYPES and new_parent_id in self._descendant_ids(wid)):
+        self._reparent_nodes([wid], new_parent_id)
+
+    def _reparent_nodes(self, wids: List[str], new_parent_id: str) -> None:
+        valid_nodes: List[Dict[str, Any]] = []
+        for wid in wids:
+            node = self._find_node(wid)
+            if node is None or str(node.get("parent") or "") == new_parent_id:
+                continue
+            if new_parent_id == wid or new_parent_id in self._descendant_ids(wid):
+                continue
+            valid_nodes.append(node)
+        if not valid_nodes:
             return
         self._push_undo()
-        panel_rects = self._compute_panel_rects()
-        ax, ay, w, h = self._compute_abs_rect(node, panel_rects)
-        node["parent"] = new_parent_id
-        self._apply_abs_rect_to_node(node, ax, ay, w, h, panel_rects)
+        old_panel_rects = self._compute_panel_rects()
+        saved_abs = {n["id"]: self._compute_abs_rect(n, old_panel_rects) for n in valid_nodes}
+        for node in valid_nodes:
+            node["parent"] = new_parent_id
+        new_panel_rects = self._compute_panel_rects()
+        for node in valid_nodes:
+            ax, ay, w, h = saved_abs[node["id"]]
+            self._apply_abs_rect_to_node(node, ax, ay, w, h, new_panel_rects)
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
         self._schedule_live_push()
+
+    def _nudge_nodes(self, wids: List[str], dx: float, dy: float) -> bool:
+        if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+            return False
+        sel_set = set(wids)
+        targets = []
+        for wid in wids:
+            node = self._find_node(wid)
+            if node is None or node.get("locked"):
+                continue
+            if self._has_selected_ancestor(wid, sel_set):
+                continue
+            targets.append(node)
+        if not targets:
+            return False
+        self._push_undo()
+        for node in targets:
+            node["x"] = round(float(node.get("x", 0.0)) + dx, 1)
+            node["y"] = round(float(node.get("y", 0.0)) + dy, 1)
+        self._set_dirty(True)
+        self._rebuild_scene_and_tree()
+        self._schedule_live_push()
+        return True
 
     # ── P2-8 多布局叠层参考 & P2-9 碰撞/越界红框审计 ───────────────────────
 
