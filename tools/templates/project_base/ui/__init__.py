@@ -62,11 +62,14 @@ from ui.u14_mdx_camera import MdxCameraInfo, ResolvedPortrait, parse_mdx_camera,
 from ui.u16_layout_loader import (
     ImGuiLayoutView,
     UILayoutSuite,
+    apply_layout_override,
     apply_live_preview,
+    bind_window_layout,
     compile_layout_windows,
     load_all_ui_layouts,
     load_ui_layout,
     remove_live_preview,
+    unbind_window_layout,
 )
 from tools.keyboard_events import set_ui_hooks as _set_kb_ui_hooks
 
@@ -100,6 +103,9 @@ __all__ = [
     "UILayoutSuite",
     "load_all_ui_layouts",
     "load_ui_layout",
+    "bind_window_layout",
+    "unbind_window_layout",
+    "apply_layout_override",
     "apply_live_preview",
     "remove_live_preview",
     "compile_layout_windows",

@@ -1,6 +1,6 @@
-﻿{
-    "exe_sha256":  "b48442367e4794782ee5a4ccf6d11ac79e4914f7a575974dc540f1d5488c0998",
+{
+    "version":  "1.5.020",
     "app":  "PY作图小助手",
-    "version":  "1.5.019",
-    "changelog":  "PY作图小助手 v1.5.019：新增专业级可视化 UI 设计器（15种 ImGui 原生控件含 3D 模型/按钮组/页签/网格/小地图/无边框图片 + 7套内置游戏预制件 + 我的预制体跨项目复用 + Figma 级智能磁吸对齐辅助线/像素标尺/右键打组/等距分布 + 严格树形分组 Z 序彻底防穿层 + 整套 UI 导入导出 .w3ui.zip 与 load_all_ui_layouts 自动磁盘热重载 + 物编一键带出图标与3D模型 + 可视化贴图选择器与画布拖图自动归档 + 15679 双向局内实时联调 + 暗黑/浅色全皮肤适配与纯中文化）。"
+    "exe_sha256":  "58484b627bee3110d82fbb90f9bf4e71c21f7c087c1a969d54d69c21a57a9042",
+    "changelog":  "PY作图小助手 v1.5.020：UI设计器全面升级（P0 九宫格 9-Slice 渲染与 bg_slice/bg_slice_px 协议 + 子控件真实皮肤贴图与双层槽框 + 嵌套 panel/clip_box 与 checkbox/slider/input_text 表单控件；P1 free 布局单窗口 pos:[x,y] 绝对定位编译 + 15679 ui_pull_live_scene 抓局内场景 + 原地联调绑定去 uil_live_* 重影 + assets/ 与 src/assets/ 双目录兼容 + studio_bridge 兼容 ObjectManager.all_of(Unit)；P2 多布局叠层参考 + 一键碰撞/越界红框审计；发布链路补齐 scripts.dll/src_assets.zip 的 .ui.json 读取、WAR3PY_ASSETS_DIR 前缀剥离、发布前 UI 资产预检与通用 src/assets/ 复制）。"
 }

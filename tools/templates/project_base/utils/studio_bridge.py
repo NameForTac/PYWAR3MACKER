@@ -425,19 +425,41 @@ def _handle_ui_pull_game_data() -> None:
     """15679 双向联调：抓取当前运行中魔兽的本地玩家金木与主力英雄实时数据回传至设计器。"""
     snapshot: Dict[str, Any] = {}
     try:
-        from core.m01_platform import cj
         from core.m10_player import Player
 
         p = Player.local() if hasattr(Player, "local") else Player(0)
+        pid = int(getattr(p, "id", 0))
         snapshot["gold"] = int(getattr(p, "gold", 0))
         snapshot["lumber"] = int(getattr(p, "lumber", 0))
-        # 查找本地玩家第一个存活英雄（或选中单位）
+        # 查找本地玩家第一个存活英雄（同时兼容 ObjectManager.all_of(Unit) 与 get_all_units()）
         from core.m04_object_manager import ObjectManager
 
+        units: List[Any] = []
+        if hasattr(ObjectManager, "all_of"):
+            unit_cls: Any = None
+            try:
+                from core.m12_unit import Unit as unit_cls  # type: ignore[no-redef]
+            except Exception:
+                try:
+                    from core import Unit as unit_cls  # type: ignore[no-redef]
+                except Exception:
+                    unit_cls = None
+            if unit_cls is not None:
+                units = list(ObjectManager.all_of(unit_cls))
+        if not units and hasattr(ObjectManager, "get_all_units"):
+            units = list(ObjectManager.get_all_units())
+
+        def _owner_id(u: Any) -> int:
+            oid = getattr(u, "owner_id", None)
+            if oid is not None:
+                return int(oid)
+            ow = getattr(u, "owner", None)
+            return int(getattr(ow, "id", -1)) if ow is not None else -1
+
         heroes = [
-            u for u in ObjectManager.get_all_units()
-            if getattr(u, "owner_id", -1) == getattr(p, "id", 0) and getattr(u, "is_hero", False) and not getattr(u, "is_destroyed", False)
-        ] if hasattr(ObjectManager, "get_all_units") else []
+            u for u in units
+            if _owner_id(u) == pid and getattr(u, "is_hero", False) and not getattr(u, "is_destroyed", False)
+        ]
         if heroes:
             h = heroes[0]
             hp = max(0.0, float(getattr(h, "life", 0.0)))
@@ -456,6 +478,20 @@ def _handle_ui_pull_game_data() -> None:
     except Exception:
         pass
     _broadcast({"type": "ui_game_data", "data": snapshot})
+
+
+def _handle_ui_pull_live_scene() -> None:
+    """15679 双向联调：抓取当前魔兽 imgui_overlay._windows 全部实时窗口回传至设计器。"""
+    try:
+        from ui.u14_imgui_bridge import imgui_overlay
+
+        raw_wins = getattr(imgui_overlay, "_windows", {})
+        if not isinstance(raw_wins, dict):
+            raw_wins = {}
+        safe_wins = json.loads(json.dumps(raw_wins, ensure_ascii=False, default=str))
+        _broadcast({"type": "ui_live_scene", "windows": safe_wins, "count": len(safe_wins)})
+    except Exception:
+        _broadcast({"type": "error", "text": f"抓取局内 ImGui 场景失败:\n{traceback.format_exc()}"})
 
 
 def poll(max_per_tick: int = 8) -> None:
@@ -482,5 +518,7 @@ def poll(max_per_tick: int = 8) -> None:
             _handle_ui_live_remove(msg)
         elif mtype == "ui_pull_game_data":
             _handle_ui_pull_game_data()
+        elif mtype == "ui_pull_live_scene":
+            _handle_ui_pull_live_scene()
         else:
             _broadcast({"type": "error", "text": f"未知调试指令类型: {mtype}"})

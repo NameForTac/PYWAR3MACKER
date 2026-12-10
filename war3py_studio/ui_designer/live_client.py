@@ -92,6 +92,11 @@ class UILiveBridgeClient:
         self.start()
         self._send_q.put_nowait({"type": "ui_pull_game_data"})
 
+    def pull_live_scene(self) -> None:
+        """向运行中的魔兽请求抓取当前 imgui_overlay._windows 全部实时界面。"""
+        self.start()
+        self._send_q.put_nowait({"type": "ui_pull_live_scene"})
+
     def ping(self) -> None:
         self.start()
         self._send_q.put_nowait({"type": "ping"})
@@ -133,23 +138,26 @@ class UILiveBridgeClient:
 
     def _drain_acks(self, sock: socket.socket) -> None:
         try:
-            raw = sock.recv(8192)
-            if not raw:
-                self._close_sock()
-                self._set_status(False, "魔兽连接已断开")
-                return
-            self._recv_buf += raw.decode("utf-8", errors="ignore")
-            while "\n" in self._recv_buf:
-                line, self._recv_buf = self._recv_buf.split("\n", 1)
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-                if isinstance(obj, dict) and self._on_ack is not None:
-                    self._on_ack(obj)
+            for _ in range(16):
+                raw = sock.recv(65536)
+                if not raw:
+                    self._close_sock()
+                    self._set_status(False, "魔兽连接已断开")
+                    return
+                self._recv_buf += raw.decode("utf-8", errors="ignore")
+                while "\n" in self._recv_buf:
+                    line, self._recv_buf = self._recv_buf.split("\n", 1)
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        continue
+                    if isinstance(obj, dict) and self._on_ack is not None:
+                        self._on_ack(obj)
+                if len(raw) < 65536 and not self._recv_buf:
+                    break
         except socket.timeout:
             return
         except OSError:

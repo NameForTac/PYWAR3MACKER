@@ -64,13 +64,19 @@ WIDGET_TYPE_META: Dict[str, Dict[str, Any]] = {
         "label": "面板容器",
         "icon": "▭",
         "default_size": (420, 260),
-        "desc": "暗黑金边或贴图背景窗口，可容纳子控件",
+        "desc": "暗黑金边或九宫格贴图背景窗口，支持嵌套子容器与任意子控件",
+    },
+    "clip_box": {
+        "label": "裁切滚动框",
+        "icon": "⬚",
+        "default_size": (380, 220),
+        "desc": "带滚动条与边界裁切的子容器，可嵌套于面板或顶层画布",
     },
     "header_banner": {
         "label": "标题横幅",
         "icon": "▬",
         "default_size": (380, 34),
-        "desc": "带左/右标题与主题色条的横幅",
+        "desc": "带左/右标题、图标、横幅贴图与主题色条的横幅",
     },
     "text": {
         "label": "文本标签",
@@ -82,25 +88,43 @@ WIDGET_TYPE_META: Dict[str, Dict[str, Any]] = {
         "label": "按钮",
         "icon": "▣",
         "default_size": (140, 38),
-        "desc": "可点击按钮，触发 action 事件与悬停提示",
+        "desc": "可点击按钮，支持九宫格皮肤贴图、图标与悬停提示",
+    },
+    "checkbox": {
+        "label": "复选框",
+        "icon": "☑",
+        "default_size": (180, 28),
+        "desc": "原生开关复选框，勾选/取消触发 action:1 / action:0",
+    },
+    "slider": {
+        "label": "数值滑块",
+        "icon": "━",
+        "default_size": (260, 28),
+        "desc": "原生拖动数值滑块，支持最小/最大值与格式化显示",
+    },
+    "input_text": {
+        "label": "文本输入框",
+        "icon": "⌨",
+        "default_size": (240, 32),
+        "desc": "原生单行输入框，支持占位提示与最大长度限制",
     },
     "progress": {
         "label": "进度/血条",
         "icon": "▰",
         "default_size": (340, 24),
-        "desc": "血条/蓝条/经验条，支持残影色与覆盖文字",
+        "desc": "血条/蓝条/经验条，支持底框/填充贴图、残影色与覆盖文字",
     },
     "icon_slot": {
         "label": "图标槽位",
         "icon": "◈",
         "default_size": (64, 64),
-        "desc": "BLP/PNG 图标按钮，支持品质边框与角标",
+        "desc": "BLP/PNG 图标按钮，支持底槽+外框双层贴图、品质边框与角标",
     },
     "image": {
         "label": "图片贴图",
         "icon": "🖼",
         "default_size": (240, 160),
-        "desc": "无边框纯展示图片/立绘/装饰框，支持透明度与鼠标穿透",
+        "desc": "无边框纯展示图片/立绘/九宫格装饰框，支持透明度与鼠标穿透",
     },
     "model3d": {
         "label": "3D 模型",
@@ -130,19 +154,19 @@ WIDGET_TYPE_META: Dict[str, Dict[str, Any]] = {
         "label": "等宽按钮组",
         "icon": "⊞",
         "default_size": (420, 36),
-        "desc": "原生多按钮等宽横排（商店/快捷操作条）",
+        "desc": "原生多按钮等宽横排，支持统一或单按钮皮肤贴图与图标",
     },
     "tabs": {
         "label": "分页签栏",
         "icon": "🗂",
         "default_size": (460, 32),
-        "desc": "多分类页签切换条（全部/装备/材料/专属）",
+        "desc": "多分类页签切换条，支持常驻/激活双态贴图与图标",
     },
     "grid": {
         "label": "多列卡片网格",
         "icon": "▦",
         "default_size": (560, 260),
-        "desc": "多列英雄/商品/天赋卡片网格，支持动态数据绑定",
+        "desc": "多列英雄/商品/天赋卡片网格，支持卡底/横幅/图标/按钮贴图",
     },
     "minimap": {
         "label": "小地图视口",
@@ -151,6 +175,8 @@ WIDGET_TYPE_META: Dict[str, Dict[str, Any]] = {
         "desc": "魔兽雷达小地图视口，支持左键定位与右键信号",
     },
 }
+
+CONTAINER_TYPES: Tuple[str, ...] = ("panel", "clip_box")
 
 _TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
 
@@ -314,6 +340,130 @@ def abs_to_anchored(
     return (round(x, 1), round(y, 1))
 
 
+def parse_slice_insets(
+    bg_slice: Any,
+    bg_slice_px: Any,
+    src_w: float,
+    src_h: float,
+) -> Tuple[float, float, float, float]:
+    """解析 bg_slice_px（源图像素）或 bg_slice（0~0.5 归一化比例，或 >1 时兼容像素），返回 (left, top, right, bottom) 源图像素切边。"""
+    if src_w <= 0 or src_h <= 0:
+        return (0.0, 0.0, 0.0, 0.0)
+
+    def _to_4(val: Any) -> Optional[Tuple[float, float, float, float]]:
+        if val is None or val == "" or val is False:
+            return None
+        if isinstance(val, (int, float)):
+            v = max(0.0, float(val))
+            return (v, v, v, v) if v > 0 else None
+        if isinstance(val, str):
+            parts = [p.strip() for p in val.replace("，", ",").split(",") if p.strip()]
+            try:
+                nums = [max(0.0, float(p)) for p in parts]
+            except ValueError:
+                return None
+            val = nums
+        if isinstance(val, (list, tuple)):
+            try:
+                nums = [max(0.0, float(x)) for x in val]
+            except (TypeError, ValueError):
+                return None
+            if len(nums) == 1 and nums[0] > 0:
+                return (nums[0], nums[0], nums[0], nums[0])
+            if len(nums) == 2 and any(x > 0 for x in nums):
+                return (nums[0], nums[1], nums[0], nums[1])
+            if len(nums) >= 4 and any(x > 0 for x in nums[:4]):
+                return (nums[0], nums[1], nums[2], nums[3])
+        return None
+
+    px = _to_4(bg_slice_px)
+    if px is not None:
+        sl, st, sr, sb = px
+    else:
+        rel = _to_4(bg_slice)
+        if rel is None:
+            return (0.0, 0.0, 0.0, 0.0)
+        if max(rel) <= 0.5:
+            sl, st, sr, sb = rel[0] * src_w, rel[1] * src_h, rel[2] * src_w, rel[3] * src_h
+        else:
+            sl, st, sr, sb = rel
+
+    # 防止切边之和超过源图尺寸导致倒置
+    if sl + sr > src_w - 1.0 and (sl + sr) > 0:
+        k = (src_w - 1.0) / (sl + sr)
+        sl *= k
+        sr *= k
+    if st + sb > src_h - 1.0 and (st + sb) > 0:
+        k = (src_h - 1.0) / (st + sb)
+        st *= k
+        sb *= k
+    return (max(0.0, sl), max(0.0, st), max(0.0, sr), max(0.0, sb))
+
+
+def _norm_slice_field(val: Any) -> List[float]:
+    if val is None or val == "" or val is False:
+        return []
+    if isinstance(val, (int, float)):
+        v = max(0.0, float(val))
+        return [v, v, v, v] if v > 0 else []
+    if isinstance(val, str):
+        parts = [p.strip() for p in val.replace("，", ",").split(",") if p.strip()]
+        try:
+            val = [max(0.0, float(p)) for p in parts]
+        except ValueError:
+            return []
+    if isinstance(val, (list, tuple)):
+        try:
+            nums = [max(0.0, float(x)) for x in val]
+        except (TypeError, ValueError):
+            return []
+        if len(nums) == 1 and nums[0] > 0:
+            return [nums[0], nums[0], nums[0], nums[0]]
+        if len(nums) == 2 and any(x > 0 for x in nums):
+            return [nums[0], nums[1], nums[0], nums[1]]
+        if len(nums) >= 4 and any(x > 0 for x in nums[:4]):
+            return [nums[0], nums[1], nums[2], nums[3]]
+    return []
+
+
+def compute_all_abs_rects(
+    widgets: List[Dict[str, Any]],
+    canvas_w: float = CANVAS_W,
+    canvas_h: float = CANVAS_H,
+) -> Dict[str, Tuple[float, float, float, float]]:
+    """递归计算所有控件（含多层嵌套 panel / clip_box）在画布上的绝对矩形 (x, y, w, h)。"""
+    by_id: Dict[str, Dict[str, Any]] = {str(w.get("id") or ""): w for w in widgets if isinstance(w, dict) and w.get("id")}
+    resolved: Dict[str, Tuple[float, float, float, float]] = {}
+
+    def _get(wid: str, visiting: set[str]) -> Tuple[float, float, float, float]:
+        if wid in resolved:
+            return resolved[wid]
+        node = by_id[wid]
+        pid = str(node.get("parent") or "")
+        if pid and pid in by_id and by_id[pid].get("type") in CONTAINER_TYPES and pid not in visiting:
+            visiting.add(wid)
+            px, py, pw, ph = _get(pid, visiting)
+            visiting.discard(wid)
+            cx, cy, cw_n, ch_n = resolve_abs_rect(
+                float(node.get("x", 0.0)), float(node.get("y", 0.0)),
+                float(node.get("w", 100.0)), float(node.get("h", 28.0)),
+                str(node.get("anchor") or "top_left"), pw, ph,
+            )
+            rect = (round(px + cx, 1), round(py + cy, 1), cw_n, ch_n)
+        else:
+            rect = resolve_abs_rect(
+                float(node.get("x", 0.0)), float(node.get("y", 0.0)),
+                float(node.get("w", 100.0)), float(node.get("h", 28.0)),
+                str(node.get("anchor") or "top_left"), canvas_w, canvas_h,
+            )
+        resolved[wid] = rect
+        return rect
+
+    for wid in by_id:
+        _get(wid, set())
+    return resolved
+
+
 def create_default_widget(
     wtype: str,
     widget_id: str,
@@ -342,7 +492,7 @@ def create_default_widget(
         "locked": False,
         "bind_key": "",
         "visible_key": "",
-        "action_mode": "callback" if wtype in ("button", "icon_slot", "model3d") else "none",
+        "action_mode": "callback" if wtype in ("button", "icon_slot", "model3d", "checkbox", "slider", "input_text") else "none",
         "action": "",
         "action_payload": "",
         "tooltip": "",
@@ -364,7 +514,25 @@ def create_default_widget(
             "border_size": 1.0,
             "padding": [10, 8],
             "bg_texture": "",
+            "bg_uv": [],
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
             "anim": "",
+            "layout_mode": "free",
+        }
+    elif wtype == "clip_box":
+        node["props"] = {
+            "scroll": True,
+            "border": True,
+            "bg_alpha": 0.72,
+            "bg_color": "#0E1117",
+            "border_color": "#64748B",
+            "border_size": 1.0,
+            "padding": [6, 6],
+            "bg_texture": "",
+            "bg_uv": [],
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
             "layout_mode": "free",
         }
     elif wtype == "header_banner":
@@ -372,6 +540,14 @@ def create_default_widget(
             "left": "面板标题",
             "right": "副标题 / 状态",
             "accent": "#D9A844",
+            "bg_left": "#2B2112EE",
+            "bg_right": "#151520DD",
+            "bg_texture": "",
+            "banner": "",
+            "icon": "",
+            "bg_uv": [],
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
         }
     elif wtype == "text":
         node["props"] = {
@@ -386,6 +562,46 @@ def create_default_widget(
             "label": "点击按钮",
             "color": "#38527A",
             "text_color": "#FFF6E0",
+            "border_color": "",
+            "bg_texture": "",
+            "icon": "",
+            "bg_uv": [],
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
+            "disabled": False,
+        }
+    elif wtype == "checkbox":
+        node["action"] = f"ui:{widget_id}"
+        node["props"] = {
+            "label": "启用选项",
+            "checked": True,
+            "color": "#D9A844",
+            "text_color": "#F2EAD9",
+            "disabled": False,
+        }
+    elif wtype == "slider":
+        node["action"] = f"ui:{widget_id}"
+        node["props"] = {
+            "label": "数值滑块",
+            "value": 0.5,
+            "min": 0.0,
+            "max": 1.0,
+            "format": "%.2f",
+            "color": "#D9A844",
+            "text_color": "#F2EAD9",
+            "disabled": False,
+        }
+    elif wtype == "input_text":
+        node["action"] = f"ui:{widget_id}"
+        node["props"] = {
+            "label": "",
+            "value": "",
+            "hint": "请输入内容...",
+            "max_len": 128,
+            "bg_color": "#141821",
+            "border_color": "#64748B",
+            "text_color": "#F2EAD9",
+            "disabled": False,
         }
     elif wtype == "progress":
         node["props"] = {
@@ -393,13 +609,26 @@ def create_default_widget(
             "overlay": "750 / 1000 (75%)",
             "color": "#28AA55",
             "trail_color": "#FFFFFFCC",
+            "border_color": "",
+            "bg_texture": "",
+            "fill_texture": "",
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
         }
     elif wtype == "icon_slot":
         node["action"] = f"ui:{widget_id}"
         node["props"] = {
             "path": "ReplaceableTextures\\CommandButtons\\BTNSelectHeroOn.blp",
+            "bg_texture": "",
+            "frame_texture": "",
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
             "border_color": "#D9A844",
+            "glow_border": "",
             "corner_text": "",
+            "hotkey": "",
+            "charges": "",
+            "circle_mask": False,
         }
     elif wtype == "image":
         node["action_mode"] = "none"
@@ -408,6 +637,9 @@ def create_default_widget(
             "path": "ReplaceableTextures\\CommandButtons\\BTNSelectHeroOn.blp",
             "alpha": 1.0,
             "border_color": "",
+            "bg_uv": [],
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
         }
     elif wtype == "model3d":
         node["action"] = f"ui:{widget_id}"
@@ -438,6 +670,9 @@ def create_default_widget(
     elif wtype == "button_row":
         node["action_mode"] = "callback"
         node["props"] = {
+            "bg_texture": "",
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
             "buttons": [
                 {"id": f"{widget_id}_b1", "label": "确认", "action": f"{widget_id}:b1", "color": "#287A3E", "tooltip": ""},
                 {"id": f"{widget_id}_b2", "label": "升级", "action": f"{widget_id}:b2", "color": "#38527A", "tooltip": ""},
@@ -448,6 +683,10 @@ def create_default_widget(
         node["action_mode"] = "callback"
         node["props"] = {
             "active_index": 0,
+            "bg_texture": "",
+            "active_bg_texture": "",
+            "bg_slice": [],
+            "bg_slice_px": [0, 0, 0, 0],
             "items": [
                 {"id": f"{widget_id}_t0", "label": "全部", "action": f"{widget_id}:tab:0", "w": 110},
                 {"id": f"{widget_id}_t1", "label": "装备", "action": f"{widget_id}:tab:1", "w": 110},
@@ -459,6 +698,10 @@ def create_default_widget(
         node["props"] = {
             "cols": 3,
             "card_h": 116,
+            "card_bg_texture": "",
+            "card_bg_slice": [],
+            "card_bg_slice_px": [0, 0, 0, 0],
+            "btn_bg_texture": "",
             "cards": [
                 {"id": f"{widget_id}_c1", "title": "条目 1", "subtitle": "稀有 · Lv.1", "desc": "示例说明文本", "btn_label": "选择", "action": f"{widget_id}:pick:1", "accent_color": "#D9A844"},
                 {"id": f"{widget_id}_c2", "title": "条目 2", "subtitle": "史诗 · Lv.2", "desc": "示例说明文本", "btn_label": "选择", "action": f"{widget_id}:pick:2", "accent_color": "#BB55FF"},
@@ -529,11 +772,27 @@ def normalize_layout_doc(raw: Dict[str, Any], *, default_id: str = "custom_ui") 
             base_node["props"].update(item["props"])
         out_widgets.append(base_node)
 
-    # 校验 parent 引用必须指向已存在的 panel
-    valid_panels = {w["id"] for w in out_widgets if w["type"] == "panel"}
+    # 校验 parent 引用必须指向已存在的容器（panel / clip_box）且无环
+    valid_containers = {w["id"] for w in out_widgets if w["type"] in CONTAINER_TYPES}
+    parent_map = {w["id"]: w["parent"] for w in out_widgets}
     for w in out_widgets:
-        if w["parent"] and (w["parent"] not in valid_panels or w["parent"] == w["id"]):
+        pid = w["parent"]
+        if not pid:
+            continue
+        if pid not in valid_containers or pid == w["id"]:
             w["parent"] = ""
+            parent_map[w["id"]] = ""
+            continue
+        # 环检测
+        cur = pid
+        seen_chain = {w["id"]}
+        while cur:
+            if cur in seen_chain:
+                w["parent"] = ""
+                parent_map[w["id"]] = ""
+                break
+            seen_chain.add(cur)
+            cur = parent_map.get(cur, "")
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -564,21 +823,34 @@ def _resolve_asset_path(raw_path: str, project_root: Optional[Path]) -> str:
     p = str(raw_path or "").strip()
     if not p or project_root is None:
         return p
-    low = p.lower()
-    if low.startswith("replaceabletextures\\") or low.startswith("replaceabletextures/") or low.startswith("ui\\") or low.startswith("textures\\"):
-        # 先检查项目 assets/ 下是否有同名覆盖文件
-        cand = project_root / "assets" / p.replace("\\", "/")
-        if cand.is_file():
-            return str(cand)
+    norm_p = p.replace("\\", "/")
+    low = norm_p.lower()
+    if low.startswith(("replaceabletextures/", "ui/", "textures/")):
+        for base in (project_root / "assets", project_root / "src" / "assets"):
+            cand = base / norm_p
+            if cand.is_file():
+                return str(cand)
         return p
     cand_abs = Path(p)
     if cand_abs.is_absolute():
         return str(cand_abs)
-    for base in (project_root, project_root / "assets"):
-        cand = base / p.replace("\\", "/")
+    for base in (project_root, project_root / "assets", project_root / "src", project_root / "src" / "assets"):
+        cand = base / norm_p
         if cand.is_file():
             return str(cand)
     return p
+
+
+def _attach_slice_and_uv(dst: Dict[str, Any], src: Dict[str, Any]) -> None:
+    uv = src.get("bg_uv")
+    if isinstance(uv, (list, tuple)) and len(uv) == 4:
+        dst["bg_uv"] = [float(v) for v in uv]
+    s_rel = _norm_slice_field(src.get("bg_slice"))
+    if s_rel:
+        dst["bg_slice"] = s_rel
+    s_px = _norm_slice_field(src.get("bg_slice_px"))
+    if s_px:
+        dst["bg_slice_px"] = s_px
 
 
 def _compile_leaf_widget(
@@ -587,6 +859,7 @@ def _compile_leaf_widget(
     *,
     project_root: Optional[Path] = None,
     same_line: bool = False,
+    pos: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, Any]:
     """将单个非容器控件节点编译为 war3_imgui.dll 支持的 widget 字典。"""
     wtype = node["type"]
@@ -601,7 +874,9 @@ def _compile_leaf_widget(
     h = float(node.get("h", 28))
 
     out: Dict[str, Any] = {"type": wtype, "id": wid}
-    if same_line:
+    if pos is not None:
+        out["pos"] = [round(float(pos[0]), 1), round(float(pos[1]), 1)]
+    elif same_line:
         out["same_line"] = True
 
     if wtype == "text":
@@ -609,6 +884,11 @@ def _compile_leaf_widget(
         out["text"] = txt
         out["color"] = str(props.get("color") or "#F2EAD9")
         out["wrap"] = bool(props.get("wrap", True))
+        out["w"] = w
+        if props.get("font_size"):
+            fscale = round(max(0.5, min(3.0, float(props["font_size"]) / 17.0)), 2)
+            if abs(fscale - 1.0) > 0.04:
+                out["font_scale"] = fscale
     elif wtype == "button":
         lbl = str(data[bind_key]) if (bind_key and bind_key in data) else _render_template_str(str(props.get("label", "按钮")), data)
         out["label"] = lbl
@@ -617,6 +897,65 @@ def _compile_leaf_widget(
         out["h"] = h
         if props.get("color"):
             out["color"] = str(props["color"])
+        if props.get("text_color"):
+            out["text_color"] = str(props["text_color"])
+        if props.get("border_color"):
+            out["border_color"] = str(props["border_color"])
+        if props.get("bg_texture"):
+            out["bg_texture"] = _resolve_asset_path(str(props["bg_texture"]), project_root)
+            _attach_slice_and_uv(out, props)
+        if props.get("icon"):
+            out["icon"] = _resolve_asset_path(str(props["icon"]), project_root)
+        if props.get("disabled"):
+            out["disabled"] = True
+        if tooltip:
+            out["tooltip"] = tooltip
+    elif wtype == "checkbox":
+        chk_val = bool(data[bind_key]) if (bind_key and bind_key in data) else bool(props.get("checked", True))
+        out["label"] = _render_template_str(str(props.get("label", "启用选项")), data)
+        out["checked"] = chk_val
+        out["action"] = action or f"ui:{wid}"
+        if props.get("color"):
+            out["color"] = str(props["color"])
+        if props.get("text_color"):
+            out["text_color"] = str(props["text_color"])
+        if props.get("disabled"):
+            out["disabled"] = True
+        if tooltip:
+            out["tooltip"] = tooltip
+    elif wtype == "slider":
+        s_min = float(props.get("min", 0.0) or 0.0)
+        s_max = float(props.get("max", 1.0) if props.get("max") is not None else 1.0)
+        if s_max <= s_min:
+            s_max = s_min + 1.0
+        raw_v = data[bind_key] if (bind_key and bind_key in data) else props.get("value", s_min)
+        try:
+            s_val = float(raw_v)
+        except (TypeError, ValueError):
+            s_val = s_min
+        out["label"] = _render_template_str(str(props.get("label", "")), data)
+        out["value"] = max(s_min, min(s_max, s_val))
+        out["min"] = s_min
+        out["max"] = s_max
+        out["format"] = str(props.get("format") or "%.2f")
+        out["w"] = w
+        out["action"] = action or f"ui:{wid}"
+        if props.get("color"):
+            out["color"] = str(props["color"])
+        if props.get("disabled"):
+            out["disabled"] = True
+        if tooltip:
+            out["tooltip"] = tooltip
+    elif wtype == "input_text":
+        val_txt = str(data[bind_key]) if (bind_key and bind_key in data) else _render_template_str(str(props.get("value", "")), data)
+        out["label"] = _render_template_str(str(props.get("label", "")), data)
+        out["value"] = val_txt
+        out["hint"] = _render_template_str(str(props.get("hint", "")), data)
+        out["max_len"] = max(8, int(props.get("max_len", 128) or 128))
+        out["w"] = w
+        out["action"] = action or f"ui:{wid}"
+        if props.get("disabled"):
+            out["disabled"] = True
         if tooltip:
             out["tooltip"] = tooltip
     elif wtype == "progress":
@@ -632,6 +971,14 @@ def _compile_leaf_widget(
         out["color"] = str(props.get("color") or "#28AA55")
         if props.get("trail_color"):
             out["trail_color"] = str(props["trail_color"])
+        if props.get("border_color"):
+            out["border_color"] = str(props["border_color"])
+        if props.get("bg_texture"):
+            out["bg_texture"] = _resolve_asset_path(str(props["bg_texture"]), project_root)
+            _attach_slice_and_uv(out, props)
+        if props.get("fill_texture"):
+            out["fill_texture"] = _resolve_asset_path(str(props["fill_texture"]), project_root)
+        out["w"] = w
         out["h"] = h
     elif wtype == "icon_slot":
         raw_icon = str(data[bind_key]) if (bind_key and bind_key in data) else str(props.get("path", ""))
@@ -640,19 +987,35 @@ def _compile_leaf_widget(
         out["h"] = h
         if action:
             out["action"] = action
+        if props.get("bg_texture"):
+            out["bg_texture"] = _resolve_asset_path(str(props["bg_texture"]), project_root)
+            _attach_slice_and_uv(out, props)
+        if props.get("frame_texture"):
+            out["frame_texture"] = _resolve_asset_path(str(props["frame_texture"]), project_root)
         if props.get("border_color"):
             out["border_color"] = str(props["border_color"])
+        if props.get("glow_border"):
+            out["glow_border"] = str(props["glow_border"])
         if props.get("corner_text"):
             out["corner_text"] = _render_template_str(str(props["corner_text"]), data)
+        if props.get("hotkey"):
+            out["hotkey"] = _render_template_str(str(props["hotkey"]), data)
+        if props.get("charges"):
+            out["charges"] = _render_template_str(str(props["charges"]), data)
+        if props.get("circle_mask"):
+            out["circle_mask"] = True
         if tooltip:
             out["tooltip"] = tooltip
     elif wtype == "image":
         raw_img = str(data[bind_key]) if (bind_key and bind_key in data) else str(props.get("path", ""))
-        out["type"] = "icon_slot"
+        out["type"] = "image"
         out["path"] = _resolve_asset_path(raw_img, project_root)
         out["w"] = w
         out["h"] = h
-        out["border_color"] = str(props.get("border_color") or "#00000000")
+        out["alpha"] = max(0.0, min(1.0, float(props.get("alpha", 1.0))))
+        if props.get("border_color") and str(props["border_color"]).strip().upper() != "#00000000":
+            out["border_color"] = str(props["border_color"])
+        _attach_slice_and_uv(out, props)
         if action and str(node.get("action_mode") or "none") != "none":
             out["action"] = action
         if tooltip:
@@ -679,14 +1042,27 @@ def _compile_leaf_widget(
         right_txt = str(data[bind_key]) if (bind_key and bind_key in data) else _render_template_str(str(props.get("right", "")), data)
         out["right"] = right_txt
         out["right_color"] = str(props.get("right_color") or "#E6ECF5")
+        out["w"] = w
     elif wtype == "header_banner":
         out["left"] = _render_template_str(str(props.get("left", "")), data)
         out["right"] = _render_template_str(str(props.get("right", "")), data)
         out["accent"] = str(props.get("accent") or "#D9A844")
+        if props.get("bg_left"):
+            out["bg_left"] = str(props["bg_left"])
+        if props.get("bg_right"):
+            out["bg_right"] = str(props["bg_right"])
+        banner_tex = str(props.get("bg_texture") or props.get("banner") or "").strip()
+        if banner_tex:
+            out["bg_texture"] = _resolve_asset_path(banner_tex, project_root)
+            _attach_slice_and_uv(out, props)
+        if props.get("icon"):
+            out["icon"] = _resolve_asset_path(str(props["icon"]), project_root)
+        out["w"] = w
         out["h"] = h
     elif wtype == "separator":
         if props.get("color"):
             out["color"] = str(props["color"])
+        out["w"] = w
     elif wtype == "sparkline":
         vals = props.get("values") or [0.0, 0.0]
         if bind_key and isinstance(data.get(bind_key), (list, tuple)):
@@ -694,49 +1070,75 @@ def _compile_leaf_widget(
         out["values"] = [float(v) for v in vals] if vals else [0.0, 0.0]
         out["color"] = str(props.get("color") or "#66EE99")
         out["overlay"] = _render_template_str(str(props.get("overlay", "")), data)
+        out["w"] = w
         out["h"] = h
     elif wtype == "button_row":
         raw_btns = data[bind_key] if (bind_key and isinstance(data.get(bind_key), list)) else (props.get("buttons") or [])
+        default_bg = str(props.get("bg_texture") or "").strip()
         compiled_btns = []
         for idx, b in enumerate(raw_btns):
             if not isinstance(b, dict):
                 continue
-            cb = {
+            cb: Dict[str, Any] = {
                 "id": str(b.get("id") or f"{wid}_b{idx}"),
                 "label": _render_template_str(str(b.get("label") or f"按钮{idx + 1}"), data),
                 "action": _render_template_str(str(b.get("action") or f"{wid}:b{idx}"), data),
             }
             if b.get("color"):
                 cb["color"] = str(b["color"])
+            if b.get("text_color"):
+                cb["text_color"] = str(b["text_color"])
+            b_tex = str(b.get("bg_texture") or default_bg).strip()
+            if b_tex:
+                cb["bg_texture"] = _resolve_asset_path(b_tex, project_root)
+                _attach_slice_and_uv(cb, b if b.get("bg_texture") else props)
+            if b.get("icon"):
+                cb["icon"] = _resolve_asset_path(str(b["icon"]), project_root)
             if b.get("tooltip"):
                 cb["tooltip"] = _render_template_str(str(b["tooltip"]), data)
             compiled_btns.append(cb)
+        out["w"] = w
         out["h"] = h
         out["buttons"] = compiled_btns
     elif wtype == "tabs":
         raw_items = props.get("items") or []
         active_idx = int(data[bind_key]) if (bind_key and bind_key in data and isinstance(data[bind_key], int)) else int(props.get("active_index", 0) or 0)
+        def_bg = str(props.get("bg_texture") or "").strip()
+        def_act_bg = str(props.get("active_bg_texture") or "").strip()
         compiled_tabs = []
         for idx, it in enumerate(raw_items):
             if not isinstance(it, dict):
                 continue
-            compiled_tabs.append({
+            is_act = idx == active_idx
+            ct: Dict[str, Any] = {
                 "id": str(it.get("id") or f"{wid}_t{idx}"),
                 "label": _render_template_str(str(it.get("label") or f"页签{idx + 1}"), data),
-                "active": idx == active_idx,
+                "active": is_act,
                 "action": _render_template_str(str(it.get("action") or f"{wid}:tab:{idx}"), data),
                 "w": float(it.get("w", 110) or 110),
-            })
+            }
+            t_tex = str((it.get("active_bg_texture") or def_act_bg) if is_act else (it.get("bg_texture") or def_bg)).strip()
+            if not t_tex:
+                t_tex = str(it.get("bg_texture") or def_bg).strip()
+            if t_tex:
+                ct["bg_texture"] = _resolve_asset_path(t_tex, project_root)
+                _attach_slice_and_uv(ct, it if (it.get("bg_texture") or it.get("active_bg_texture")) else props)
+            if it.get("icon"):
+                ct["icon"] = _resolve_asset_path(str(it["icon"]), project_root)
+            compiled_tabs.append(ct)
+        out["w"] = w
         out["h"] = h
         out["items"] = compiled_tabs
     elif wtype == "grid":
         raw_cards = data[bind_key] if (bind_key and isinstance(data.get(bind_key), list)) else (props.get("cards") or [])
         card_h = float(props.get("card_h", 116) or 116)
+        def_cbg = str(props.get("card_bg_texture") or "").strip()
+        def_bbg = str(props.get("btn_bg_texture") or "").strip()
         compiled_cards = []
         for idx, c in enumerate(raw_cards):
             if not isinstance(c, dict):
                 continue
-            cc = {
+            cc: Dict[str, Any] = {
                 "id": str(c.get("id") or f"{wid}_c{idx}"),
                 "title": _render_template_str(str(c.get("title") or ""), data),
                 "subtitle": _render_template_str(str(c.get("subtitle") or ""), data),
@@ -746,11 +1148,30 @@ def _compile_leaf_widget(
                 "accent_color": str(c.get("accent_color") or "#D9A844"),
                 "h": float(c.get("h", card_h) or card_h),
             }
+            c_tex = str(c.get("bg_texture") or def_cbg).strip()
+            if c_tex:
+                cc["bg_texture"] = _resolve_asset_path(c_tex, project_root)
+                _attach_slice_and_uv(
+                    cc,
+                    c if c.get("bg_texture") else {"bg_slice": props.get("card_bg_slice"), "bg_slice_px": props.get("card_bg_slice_px")},
+                )
+            if c.get("banner"):
+                cc["banner"] = _resolve_asset_path(str(c["banner"]), project_root)
+            if c.get("icon"):
+                cc["icon"] = _resolve_asset_path(str(c["icon"]), project_root)
+            cb_tex = str(c.get("btn_bg_texture") or def_bbg).strip()
+            if cb_tex:
+                cc["btn_bg_texture"] = _resolve_asset_path(cb_tex, project_root)
+            for opt_ck in ("title_color", "sub_color", "btn_color", "border_color"):
+                if c.get(opt_ck):
+                    cc[opt_ck] = str(c[opt_ck])
             if c.get("selected"):
                 cc["selected"] = True
             if c.get("tooltip"):
                 cc["tooltip"] = _render_template_str(str(c["tooltip"]), data)
             compiled_cards.append(cc)
+        out["w"] = w
+        out["h"] = h
         out["cols"] = max(1, int(props.get("cols", 3) or 3))
         out["cards"] = compiled_cards
     elif wtype == "minimap":
@@ -775,10 +1196,12 @@ def compile_layout_to_imgui_windows(
     """
     将 .ui.json 文档编译为一组 (win_id, win_spec)，直接喂给 imgui_overlay.set_window()。
 
-    - panel (layout_mode="flow"): 1 个 ImGui 窗口 + 按坐标排序的流式子控件。
-    - panel (layout_mode="free"): 1 个背景面板窗口 + 每个子控件 1 个零边距透明定位微窗口，
-      实现 1920×1080 像素级所见即所得。
-    - 顶层自由控件: 1 个零边距透明定位微窗口。
+    - 顶层 panel / clip_box（layout_mode="free"）：编译为**单个 ImGui 窗口**，所有子控件以内联
+      绝对坐标 `pos: [x, y]` 精准定位（嵌套 panel / clip_box 递归编译为 `clip_box` 子容器），
+      彻底避免拆成 60~80 个微窗口的性能与 Z-Order 开销。
+    - 顶层 panel / clip_box（layout_mode="flow"）：编译为单个 ImGui 流式窗口，同行自动 same_line。
+    - 顶层自由控件（无父容器）：相邻顶层控件自动合入单个透明覆盖窗口（单张无框展示图则直接作为
+      bg_texture 窗口），确保顶层 Z 序严格一致。
     """
     norm = normalize_layout_doc(doc)
     merged_data: Dict[str, Any] = {}
@@ -793,10 +1216,9 @@ def compile_layout_to_imgui_windows(
     prefix = win_prefix or f"uil_{norm['id']}"
 
     widgets = norm["widgets"]
-    panel_rects: Dict[str, Tuple[float, float, float, float]] = {}
-    panel_nodes: Dict[str, Dict[str, Any]] = {}
-    children_by_panel: Dict[str, List[Dict[str, Any]]] = {}
-    top_leaves: List[Dict[str, Any]] = []
+    valid_containers = {w["id"] for w in widgets if w["type"] in CONTAINER_TYPES}
+    children_by_parent: Dict[str, List[Dict[str, Any]]] = {cid: [] for cid in valid_containers}
+    top_nodes: List[Dict[str, Any]] = []
 
     def _is_visible(node: Dict[str, Any]) -> bool:
         if not node.get("visible", True):
@@ -807,102 +1229,169 @@ def compile_layout_to_imgui_windows(
         return True
 
     for node in widgets:
-        if node["type"] == "panel":
-            panel_nodes[node["id"]] = node
-            children_by_panel.setdefault(node["id"], [])
-            panel_rects[node["id"]] = resolve_abs_rect(
-                node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), cw, ch
-            )
-
-    for node in widgets:
-        if node["type"] == "panel":
-            continue
         pid = str(node.get("parent") or "")
-        if pid and pid in panel_nodes:
-            children_by_panel[pid].append(node)
+        if pid and pid in valid_containers:
+            children_by_parent[pid].append(node)
         else:
-            top_leaves.append(node)
+            top_nodes.append(node)
 
-    windows: List[Tuple[str, Dict[str, Any]]] = []
+    def _compile_children(parent_node: Dict[str, Any], pw: float, ph: float) -> List[Dict[str, Any]]:
+        pid = parent_node["id"]
+        props = parent_node.get("props") or {}
+        mode = str(props.get("layout_mode") or "free")
+        kids = [c for c in children_by_parent.get(pid, []) if _is_visible(c)]
+        compiled: List[Dict[str, Any]] = []
 
-    def _make_free_micro_window(
-        win_id: str,
+        if mode == "flow":
+            positioned = []
+            for c in kids:
+                cx, cy, cw_c, ch_c = resolve_abs_rect(
+                    c["x"], c["y"], c["w"], c["h"], c.get("anchor", "top_left"), pw, ph
+                )
+                positioned.append((cy, cx, cw_c, ch_c, c))
+            positioned.sort(key=lambda t: (round(t[0] / 8.0), t[1]))
+            prev_y: Optional[float] = None
+            for cy, _cx, cw_c, ch_c, c in positioned:
+                same_line = prev_y is not None and abs(cy - prev_y) <= 10.0
+                if c["type"] in CONTAINER_TYPES:
+                    compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=same_line, pos=None))
+                else:
+                    compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, same_line=same_line))
+                prev_y = cy
+        else:
+            for c in kids:
+                cx, cy, cw_c, ch_c = resolve_abs_rect(
+                    c["x"], c["y"], c["w"], c["h"], c.get("anchor", "top_left"), pw, ph
+                )
+                if c["type"] in CONTAINER_TYPES:
+                    compiled.append(_compile_nested_container(c, cw_c, ch_c, same_line=False, pos=(cx, cy)))
+                else:
+                    compiled.append(_compile_leaf_widget(c, merged_data, project_root=project_root, pos=(cx, cy)))
+        return compiled
+
+    def _compile_nested_container(
         node: Dict[str, Any],
-        abs_x: float,
-        abs_y: float,
         w: float,
         h: float,
         *,
-        force_no_inputs: bool = False,
-    ) -> Tuple[str, Dict[str, Any]]:
-        wtype = node["type"]
-        # 非交互控件默认 no_inputs=True，避免遮挡下方点击或 3D 地面
-        act_mode = str(node.get("action_mode") or "callback")
-        interactive = wtype in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap") and (act_mode != "none") and bool(
-            node.get("action") or act_mode == "close_self" or wtype in ("button", "button_row", "tabs", "grid", "minimap")
+        same_line: bool,
+        pos: Optional[Tuple[float, float]],
+    ) -> Dict[str, Any]:
+        props = node.get("props") or {}
+        is_clip = node["type"] == "clip_box"
+        out: Dict[str, Any] = {
+            "type": "clip_box",
+            "id": node["id"],
+            "w": round(w, 1),
+            "h": round(h, 1),
+            "scroll": bool(props.get("scroll", True)) if is_clip else (not bool(props.get("no_scrollbar", True))),
+            "border": bool(props.get("border", True)) if is_clip else (float(props.get("border_size", 1.0)) > 0),
+            "layout_mode": str(props.get("layout_mode") or "free"),
+            "children": _compile_children(node, w, h),
+        }
+        if pos is not None:
+            out["pos"] = [round(float(pos[0]), 1), round(float(pos[1]), 1)]
+        elif same_line:
+            out["same_line"] = True
+        if props.get("bg_color"):
+            out["bg_color"] = str(props["bg_color"])
+        if "bg_alpha" in props:
+            out["bg_alpha"] = float(props.get("bg_alpha", 0.72))
+        if props.get("border_color"):
+            out["border_color"] = str(props["border_color"])
+        if props.get("bg_texture"):
+            out["bg_texture"] = _resolve_asset_path(str(props["bg_texture"]), project_root)
+            _attach_slice_and_uv(out, props)
+        return out
+
+    windows: List[Tuple[str, Dict[str, Any]]] = []
+    leaf_run: List[Dict[str, Any]] = []
+    run_idx = 0
+
+    def _flush_leaf_run() -> None:
+        nonlocal leaf_run, run_idx
+        if not leaf_run:
+            return
+        run_idx += 1
+        # 单张无交互展示图仍可编译为轻量透明贴图窗口（带九宫格支持）
+        if len(leaf_run) == 1 and leaf_run[0]["type"] == "image":
+            node = leaf_run[0]
+            act_mode = str(node.get("action_mode") or "none")
+            if act_mode == "none" or not node.get("action"):
+                ax, ay, w, h = resolve_abs_rect(node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), cw, ch)
+                props = node.get("props") or {}
+                bk = str(node.get("bind_key") or "").strip()
+                raw_img = str(merged_data[bk]) if (bk and bk in merged_data) else str(props.get("path", ""))
+                bcol = str(props.get("border_color") or "").strip()
+                has_border = bool(bcol and bcol.upper() != "#00000000")
+                spec_img: Dict[str, Any] = {
+                    "title": node.get("name") or node["id"],
+                    "x": ax, "y": ay, "w": max(8.0, w), "h": max(8.0, h),
+                    "no_titlebar": True, "no_scrollbar": True, "no_inputs": True,
+                    "border_size": 1.0 if has_border else 0.0,
+                    "padding": [0, 0],
+                    "bg_alpha": max(0.0, min(1.0, float(props.get("alpha", 1.0)))),
+                    "bg_texture": _resolve_asset_path(raw_img, project_root),
+                    "visible": True,
+                    "widgets": [],
+                }
+                _attach_slice_and_uv(spec_img, props)
+                if has_border:
+                    spec_img["border_color"] = bcol
+                windows.append((f"{prefix}__{node['id']}", spec_img))
+                leaf_run = []
+                return
+
+        rects = [
+            (n, resolve_abs_rect(n["x"], n["y"], n["w"], n["h"], n.get("anchor", "top_left"), cw, ch))
+            for n in leaf_run
+        ]
+        min_x = min(r[0] for _, r in rects)
+        min_y = min(r[1] for _, r in rects)
+        max_x = max(r[0] + r[2] for _, r in rects)
+        max_y = max(r[1] + r[3] for _, r in rects)
+        any_interactive = any(
+            (n["type"] in ("button", "icon_slot", "model3d", "image", "button_row", "tabs", "grid", "minimap", "checkbox", "slider", "input_text")
+             and str(n.get("action_mode") or "callback") != "none")
+            for n in leaf_run
         )
-        no_inputs = True if force_no_inputs else (not interactive)
-        if wtype == "image" and not interactive:
-            props = node.get("props") or {}
-            bind_key = str(node.get("bind_key") or "").strip()
-            raw_img = str(merged_data[bind_key]) if (bind_key and bind_key in merged_data) else str(props.get("path", ""))
-            bcol = str(props.get("border_color") or "").strip()
-            has_border = bool(bcol and bcol.upper() != "#00000000")
-            spec = {
-                "title": node.get("name") or node["id"],
-                "x": round(abs_x, 1),
-                "y": round(abs_y, 1),
-                "w": max(8.0, round(w, 1)),
-                "h": max(8.0, round(h, 1)),
-                "no_titlebar": True,
-                "no_scrollbar": True,
-                "no_inputs": True,
-                "border_size": 1.0 if has_border else 0.0,
-                "padding": [0, 0],
-                "bg_alpha": max(0.0, min(1.0, float(props.get("alpha", 1.0)))),
-                "bg_texture": _resolve_asset_path(raw_img, project_root),
-                "visible": True,
-                "widgets": [],
-            }
-            if has_border:
-                spec["border_color"] = bcol
-            return (win_id, spec)
-        compiled = _compile_leaf_widget(node, merged_data, project_root=project_root)
-        # 微窗口略微留出 2px 避免 ImGui 裁切
-        spec: Dict[str, Any] = {
-            "title": node.get("name") or node["id"],
-            "x": round(abs_x, 1),
-            "y": round(abs_y, 1),
-            "w": max(16.0, round(w + 4.0, 1)),
-            "h": max(16.0, round(h + 4.0, 1)),
+        compiled_w = [
+            _compile_leaf_widget(n, merged_data, project_root=project_root, pos=(r[0] - min_x, r[1] - min_y))
+            for n, r in rects
+        ]
+        wid = f"{prefix}__{leaf_run[0]['id']}" if len(leaf_run) == 1 else f"{prefix}__layer_{run_idx}"
+        windows.append((wid, {
+            "title": leaf_run[0].get("name") or wid,
+            "x": round(min_x, 1),
+            "y": round(min_y, 1),
+            "w": max(16.0, round(max_x - min_x + 2.0, 1)),
+            "h": max(16.0, round(max_y - min_y + 2.0, 1)),
             "no_titlebar": True,
             "no_scrollbar": True,
-            "no_inputs": no_inputs,
+            "no_inputs": not any_interactive,
             "border_size": 0.0,
-            "padding": [2, 2],
+            "padding": [0, 0],
             "bg_alpha": 0.0,
+            "layout_mode": "free",
             "visible": True,
-            "widgets": [compiled],
-        }
-        return (win_id, spec)
+            "widgets": compiled_w,
+        }))
+        leaf_run = []
 
-    # 按“顶层条目顺序（面板与顶层自由控件混排）”严格分组输出，确保上层面板完整遮盖下层面板及其所有子控件
-    for node in widgets:
-        if node.get("parent") and str(node["parent"]) in panel_nodes:
-            continue
+    for node in top_nodes:
         if not _is_visible(node):
             continue
-
-        if node["type"] != "panel":
-            ax, ay, w, h = resolve_abs_rect(
-                node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), cw, ch
-            )
-            windows.append(_make_free_micro_window(f"{prefix}__{node['id']}", node, ax, ay, w, h))
+        if node["type"] not in CONTAINER_TYPES:
+            leaf_run.append(node)
             continue
+        _flush_leaf_run()
 
         pid = node["id"]
-        px, py, pw, ph = panel_rects[pid]
+        px, py, pw, ph = resolve_abs_rect(
+            node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), cw, ch
+        )
         props = node.get("props") or {}
+        is_clip = node["type"] == "clip_box"
         layout_mode = str(props.get("layout_mode") or "free")
         no_inputs = bool(props.get("no_inputs", False))
 
@@ -912,16 +1401,19 @@ def compile_layout_to_imgui_windows(
             "y": py,
             "w": pw,
             "h": ph,
-            "no_titlebar": bool(props.get("no_titlebar", True)),
-            "no_scrollbar": bool(props.get("no_scrollbar", True)),
+            "no_titlebar": True if is_clip else bool(props.get("no_titlebar", True)),
+            "no_scrollbar": (not bool(props.get("scroll", True))) if is_clip else bool(props.get("no_scrollbar", True)),
             "no_inputs": no_inputs,
-            "modal_dim": bool(props.get("modal_dim", False)),
-            "bg_alpha": float(props.get("bg_alpha", 0.90)),
-            "border_size": float(props.get("border_size", 1.0)),
-            "padding": list(props.get("padding") or [10, 8]),
+            "modal_dim": False if is_clip else bool(props.get("modal_dim", False)),
+            "bg_alpha": float(props.get("bg_alpha", 0.72 if is_clip else 0.90)),
+            "border_size": (1.0 if props.get("border", True) else 0.0) if is_clip else float(props.get("border_size", 1.0)),
+            "padding": [0, 0] if layout_mode == "free" else list(props.get("padding") or [10, 8]),
+            "layout_mode": layout_mode,
             "visible": True,
-            "widgets": [],
+            "widgets": _compile_children(node, pw, ph),
         }
+        if props.get("bg_color"):
+            win_spec["bg_color"] = str(props["bg_color"])
         if props.get("border_color"):
             win_spec["border_color"] = str(props["border_color"])
         if props.get("accent_color"):
@@ -934,42 +1426,11 @@ def compile_layout_to_imgui_windows(
             win_spec["pulse_speed"] = float(props["pulse_speed"])
         if props.get("bg_texture"):
             win_spec["bg_texture"] = _resolve_asset_path(str(props["bg_texture"]), project_root)
+            _attach_slice_and_uv(win_spec, props)
 
-        kids = [c for c in children_by_panel.get(pid, []) if _is_visible(c)]
-        if layout_mode == "flow":
-            positioned = []
-            for c in kids:
-                cx, cy, cw_c, ch_c = resolve_abs_rect(
-                    c["x"], c["y"], c["w"], c["h"], c.get("anchor", "top_left"), pw, ph
-                )
-                positioned.append((cy, cx, c))
-            positioned.sort(key=lambda t: (round(t[0] / 8.0), t[1]))
-            prev_y: Optional[float] = None
-            for cy, _cx, c in positioned:
-                same_line = prev_y is not None and abs(cy - prev_y) <= 10.0
-                win_spec["widgets"].append(
-                    _compile_leaf_widget(c, merged_data, project_root=project_root, same_line=same_line)
-                )
-                prev_y = cy
-            windows.append((f"{prefix}__{pid}", win_spec))
-        else:
-            windows.append((f"{prefix}__{pid}", win_spec))
-            for c in kids:
-                cx, cy, cw_c, ch_c = resolve_abs_rect(
-                    c["x"], c["y"], c["w"], c["h"], c.get("anchor", "top_left"), pw, ph
-                )
-                windows.append(
-                    _make_free_micro_window(
-                        f"{prefix}__{pid}__{c['id']}",
-                        c,
-                        px + cx,
-                        py + cy,
-                        cw_c,
-                        ch_c,
-                        force_no_inputs=no_inputs,
-                    )
-                )
+        windows.append((f"{prefix}__{pid}", win_spec))
 
+    _flush_leaf_run()
     return windows
 
 
@@ -1540,19 +2001,46 @@ def generate_python_view_code(doc: Dict[str, Any], *, already_normalized: bool =
     return "\n".join(lines) + "\n"
 
 
+_ASSET_PROP_KEYS = (
+    "path",
+    "bg_texture",
+    "frame_texture",
+    "fill_texture",
+    "banner",
+    "icon",
+    "active_bg_texture",
+    "card_bg_texture",
+    "btn_bg_texture",
+    "portrait_path",
+    "fallback_icon",
+)
+
+
 def collect_layout_asset_paths(doc: Dict[str, Any]) -> List[str]:
-    """扫描单个 .ui.json 中引用的所有项目本地素材相对路径（assets/...）。"""
+    """扫描单个 .ui.json 中引用的所有项目本地素材相对路径（同时兼容 assets/... 与 src/assets/...）。"""
     found: List[str] = []
     seen: set[str] = set()
+
+    def _check(val: Any) -> None:
+        raw = str(val or "").strip().replace("\\", "/")
+        low = raw.lower()
+        if (low.startswith("assets/") or low.startswith("src/assets/")) and raw not in seen:
+            seen.add(raw)
+            found.append(raw)
+
     for w in doc.get("widgets", []):
         if not isinstance(w, dict):
             continue
         props = w.get("props") or {}
-        for k in ("path", "bg_texture", "portrait_path", "fallback_icon"):
-            raw = str(props.get(k) or "").strip().replace("\\", "/")
-            if raw.lower().startswith("assets/") and raw not in seen:
-                seen.add(raw)
-                found.append(raw)
+        for k in _ASSET_PROP_KEYS:
+            _check(props.get(k))
+        for list_k in ("buttons", "items", "cards"):
+            sub_list = props.get(list_k)
+            if isinstance(sub_list, list):
+                for item in sub_list:
+                    if isinstance(item, dict):
+                        for sk in _ASSET_PROP_KEYS:
+                            _check(item.get(sk))
     return found
 
 
@@ -1715,7 +2203,7 @@ def import_ui_bundle_zip(
             if rel.startswith("src/ui_layouts/") and rel.endswith(".ui.json"):
                 allowed = True
                 layout_count += 1
-            elif rel.startswith("assets/"):
+            elif rel.startswith("assets/") or rel.startswith("src/assets/"):
                 allowed = True
                 asset_count += 1
             elif import_views and rel.startswith("src/gameplay/ui/") and rel.endswith(".py"):
@@ -1731,6 +2219,346 @@ def import_ui_bundle_zip(
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(zf.read(info.filename))
     return {"layout_count": layout_count, "asset_count": asset_count, "view_count": view_count}
+
+
+def _to_project_rel_asset(raw: Any, project_root: Optional[Path]) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if project_root is not None:
+        try:
+            p = Path(s)
+            if p.is_absolute():
+                rel = p.resolve().relative_to(Path(project_root).resolve())
+                return str(rel).replace("\\", "/")
+        except Exception:
+            pass
+    return s
+
+
+def convert_imgui_windows_to_layout_doc(
+    windows: Any,
+    *,
+    layout_id: str = "live_captured",
+    name: str = "局内抓取界面",
+    project_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    将魔兽局内 `imgui_overlay._windows`（dict 或 list[win_spec]）直接反转为可编辑的 `.ui.json` 文档。
+    自动还原：
+    - 顶层窗口 → panel 容器（保留位置、尺寸、透明度、边框、bg_texture / bg_uv / bg_slice / bg_slice_px 等）
+    - 窗口内带 `pos: [x, y]` 的控件 → 按绝对局部坐标精准落位
+    - 流式窗口内无 `pos` 的控件 → 自动模拟 ImGui 流式排版（含 same_line）估算 (x, y, w, h)
+    - 嵌套 `clip_box` → 递归展开为嵌套 `clip_box` 容器与其子控件
+    """
+    win_list: List[Tuple[str, Dict[str, Any]]] = []
+    if isinstance(windows, dict):
+        for wid, spec in windows.items():
+            if isinstance(spec, dict):
+                win_list.append((str(wid), spec))
+    elif isinstance(windows, list):
+        for idx, spec in enumerate(windows):
+            if isinstance(spec, dict):
+                win_list.append((str(spec.get("id") or f"win_{idx + 1}"), spec))
+
+    used_ids: set[str] = set()
+    out_widgets: List[Dict[str, Any]] = []
+
+    def _safe_id(raw_id: Any, fallback: str) -> str:
+        cleaned = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(raw_id or "").strip()) or fallback
+        return _unique_id(cleaned, used_ids)
+
+    def _convert_children(
+        raw_list: List[Any],
+        parent_id: str,
+        parent_w: float,
+        parent_h: float,
+        padding: Tuple[float, float],
+    ) -> None:
+        pad_x, pad_y = padding
+        inner_w = max(40.0, parent_w - pad_x * 2.0)
+        cur_x = pad_x
+        cur_y = pad_y
+        prev_y = pad_y
+        row_h = 0.0
+        spacing_x, spacing_y = 8.0, 6.0
+
+        for idx, raw_w in enumerate(raw_list):
+            if not isinstance(raw_w, dict):
+                continue
+            wt = str(raw_w.get("type") or "text")
+            if wt not in WIDGET_TYPE_META:
+                wt = "text"
+            wid = _safe_id(raw_w.get("id"), f"{parent_id}_{wt}_{idx + 1}")
+            dw, dh = WIDGET_TYPE_META[wt]["default_size"]
+
+            # 估算子控件宽高
+            if "w" in raw_w and float(raw_w.get("w") or 0) > 0:
+                w_val = float(raw_w["w"])
+            elif wt in ("header_banner", "stat_row", "progress", "separator", "sparkline", "button_row", "tabs", "grid", "text", "clip_box"):
+                w_val = inner_w
+            else:
+                w_val = float(dw)
+
+            if "h" in raw_w and float(raw_w.get("h") or 0) > 0:
+                h_val = float(raw_w["h"])
+            elif wt == "grid":
+                cols = max(1, int(raw_w.get("cols", 3) or 3))
+                cards = raw_w.get("cards") if isinstance(raw_w.get("cards"), list) else []
+                rows = max(1, (len(cards) + cols - 1) // cols)
+                ch0 = float((cards[0].get("h", 116) if cards and isinstance(cards[0], dict) else 116) or 116)
+                h_val = rows * (ch0 + 8.0)
+            else:
+                h_val = float(dh)
+
+            pos = raw_w.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+                wx, wy = float(pos[0]), float(pos[1])
+            else:
+                if raw_w.get("same_line"):
+                    wx = cur_x
+                    wy = prev_y
+                    cur_x = wx + w_val + spacing_x
+                    row_h = max(row_h, h_val)
+                    cur_y = max(cur_y, prev_y + row_h + spacing_y)
+                else:
+                    wx = pad_x
+                    wy = cur_y
+                    prev_y = wy
+                    row_h = h_val
+                    cur_x = wx + w_val + spacing_x
+                    cur_y = wy + h_val + spacing_y
+
+            node = create_default_widget(wt, wid, x=round(wx, 1), y=round(wy, 1), w=round(w_val, 1), h=round(h_val, 1), parent_id=parent_id)
+            node["name"] = str(raw_w.get("title") or raw_w.get("label") or raw_w.get("left") or f"{WIDGET_TYPE_META[wt]['label']} ({wid})")
+            if raw_w.get("action"):
+                node["action"] = str(raw_w["action"])
+                node["action_mode"] = "callback"
+            if raw_w.get("tooltip"):
+                node["tooltip"] = str(raw_w["tooltip"])
+
+            props = node["props"]
+            for k in (
+                "text", "label", "color", "text_color", "border_color", "accent_color", "accent",
+                "glow_border", "left", "right", "left_color", "right_color", "bg_left", "bg_right",
+                "overlay", "trail_color", "corner_text", "hotkey", "charges", "hint", "format",
+                "bg_color", "wrap", "disabled", "checked", "circle_mask", "scroll", "border",
+                "value", "min", "max", "max_len", "alpha", "bg_alpha", "team_color", "cols",
+                "values", "bg_uv", "bg_slice", "bg_slice_px", "layout_mode",
+            ):
+                if k in raw_w:
+                    props[k] = copy.deepcopy(raw_w[k])
+
+            for pk in ("path", "bg_texture", "frame_texture", "fill_texture", "banner", "icon", "portrait_path", "fallback_icon"):
+                if raw_w.get(pk):
+                    props[pk] = _to_project_rel_asset(raw_w[pk], project_root)
+
+            if wt == "button_row" and isinstance(raw_w.get("buttons"), list):
+                new_btns = []
+                for bi, b in enumerate(raw_w["buttons"]):
+                    if isinstance(b, dict):
+                        nb = copy.deepcopy(b)
+                        for bk in ("bg_texture", "icon"):
+                            if nb.get(bk):
+                                nb[bk] = _to_project_rel_asset(nb[bk], project_root)
+                        new_btns.append(nb)
+                props["buttons"] = new_btns
+            elif wt == "tabs" and isinstance(raw_w.get("items"), list):
+                new_tabs = []
+                act_idx = 0
+                for ti, it in enumerate(raw_w["items"]):
+                    if isinstance(it, dict):
+                        nt = copy.deepcopy(it)
+                        if nt.get("active"):
+                            act_idx = ti
+                        for tk in ("bg_texture", "active_bg_texture", "icon"):
+                            if nt.get(tk):
+                                nt[tk] = _to_project_rel_asset(nt[tk], project_root)
+                        new_tabs.append(nt)
+                props["items"] = new_tabs
+                props["active_index"] = act_idx
+            elif wt == "grid" and isinstance(raw_w.get("cards"), list):
+                new_cards = []
+                for ci, c in enumerate(raw_w["cards"]):
+                    if isinstance(c, dict):
+                        nc = copy.deepcopy(c)
+                        for ck in ("bg_texture", "banner", "icon", "btn_bg_texture"):
+                            if nc.get(ck):
+                                nc[ck] = _to_project_rel_asset(nc[ck], project_root)
+                        new_cards.append(nc)
+                props["cards"] = new_cards
+                if new_cards and new_cards[0].get("h"):
+                    props["card_h"] = float(new_cards[0]["h"])
+
+            out_widgets.append(node)
+            if wt == "clip_box" and isinstance(raw_w.get("children"), list):
+                _convert_children(raw_w["children"], wid, w_val, h_val, (6.0, 6.0))
+
+    for wid_raw, spec in win_list:
+        pid = _safe_id(wid_raw, "win_panel")
+        px = float(spec.get("x", 0.0) or 0.0)
+        py = float(spec.get("y", 0.0) or 0.0)
+        pw = max(16.0, float(spec.get("w", 320.0) or 320.0))
+        ph = max(16.0, float(spec.get("h", 180.0) or 180.0))
+        p_node = create_default_widget("panel", pid, x=round(px, 1), y=round(py, 1), w=round(pw, 1), h=round(ph, 1))
+        p_node["name"] = str(spec.get("title") or wid_raw)
+        p_node["visible"] = bool(spec.get("visible", True))
+        pp = p_node["props"]
+        for k in (
+            "title", "no_titlebar", "no_scrollbar", "no_inputs", "modal_dim",
+            "bg_alpha", "bg_color", "border_color", "accent_color", "glow_border",
+            "pulse_speed", "border_size", "padding", "anim", "bg_uv", "bg_slice", "bg_slice_px",
+        ):
+            if k in spec:
+                pp[k] = copy.deepcopy(spec[k])
+        if spec.get("bg_texture"):
+            pp["bg_texture"] = _to_project_rel_asset(spec["bg_texture"], project_root)
+        raw_kids = spec.get("widgets") if isinstance(spec.get("widgets"), list) else []
+        has_pos = any(isinstance(w, dict) and isinstance(w.get("pos"), (list, tuple)) for w in raw_kids)
+        pp["layout_mode"] = str(spec.get("layout_mode") or ("free" if has_pos or not raw_kids else "flow"))
+        pad = spec.get("padding")
+        pad_xy = (float(pad[0]), float(pad[1])) if (isinstance(pad, (list, tuple)) and len(pad) >= 2) else (10.0, 8.0)
+        if not bool(spec.get("no_titlebar", True)):
+            pad_xy = (pad_xy[0], pad_xy[1] + 26.0)
+        out_widgets.append(p_node)
+        _convert_children(raw_kids, pid, pw, ph, pad_xy)
+
+    return normalize_layout_doc({
+        "id": layout_id,
+        "name": name,
+        "description": f"从魔兽 15679 实时抓回（共 {len(win_list)} 个窗口）",
+        "widgets": out_widgets,
+    }, default_id=layout_id)
+
+
+def audit_layout_geometry(
+    doc: Dict[str, Any],
+    *,
+    ref_docs: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    一键审计布局几何健康度，检测：
+    1. out_of_bounds：可见控件超出 1920×1080 画布边界；
+    2. parent_overflow：子控件超出父面板 / 裁切框边界（可滚动 clip_box 允许纵向向下延伸，仅报横向越界）；
+    3. overlap：同级可见控件矩形发生碰撞重叠（面积 > 4px²）；
+    4. ref_overlap：与启用的参考叠层布局（如主 HUD / Boss 条）发生遮挡重叠。
+    """
+    norm = normalize_layout_doc(doc)
+    cw = float(norm["canvas"].get("width", CANVAS_W))
+    ch = float(norm["canvas"].get("height", CANVAS_H))
+    widgets = norm["widgets"]
+    rects = compute_all_abs_rects(widgets, cw, ch)
+    by_id = {w["id"]: w for w in widgets}
+
+    # 判断某个控件（含其祖先）是否实际可见
+    def _effective_visible(wid: str) -> bool:
+        cur = wid
+        seen: set[str] = set()
+        while cur and cur in by_id and cur not in seen:
+            seen.add(cur)
+            if not by_id[cur].get("visible", True):
+                return False
+            cur = str(by_id[cur].get("parent") or "")
+        return True
+
+    vis_widgets = [w for w in widgets if _effective_visible(w["id"])]
+    issues: List[Dict[str, Any]] = []
+
+    def _intersect(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> Optional[Tuple[float, float, float, float]]:
+        ix1 = max(a[0], b[0])
+        iy1 = max(a[1], b[1])
+        ix2 = min(a[0] + a[2], b[0] + b[2])
+        iy2 = min(a[1] + a[3], b[1] + b[3])
+        iw = ix2 - ix1
+        ih = iy2 - iy1
+        if iw > 1.5 and ih > 1.5 and (iw * ih) > 4.0:
+            return (round(ix1, 1), round(iy1, 1), round(iw, 1), round(ih, 1))
+        return None
+
+    # 1. 画布越界 & 2. 父容器越界
+    for w in vis_widgets:
+        wid = w["id"]
+        x, y, rw, rh = rects[wid]
+        if x < -0.5 or y < -0.5 or (x + rw) > cw + 0.5 or (y + rh) > ch + 0.5:
+            issues.append({
+                "kind": "out_of_bounds",
+                "widget_id": wid,
+                "other_id": "",
+                "rect": [x, y, rw, rh],
+                "message": f"[{w.get('name') or wid}] 超出画布 ({int(cw)}×{int(ch)})",
+            })
+        pid = str(w.get("parent") or "")
+        if pid and pid in rects and pid in by_id:
+            px, py, pw, ph = rects[pid]
+            pnode = by_id[pid]
+            allow_bottom = (pnode.get("type") == "clip_box" and bool((pnode.get("props") or {}).get("scroll", True)))
+            overflow = (x < px - 0.5) or (y < py - 0.5) or (x + rw > px + pw + 0.5) or ((not allow_bottom) and (y + rh > py + ph + 0.5))
+            if overflow:
+                issues.append({
+                    "kind": "parent_overflow",
+                    "widget_id": wid,
+                    "other_id": pid,
+                    "rect": [x, y, rw, rh],
+                    "message": f"[{w.get('name') or wid}] 超出父容器 [{pnode.get('name') or pid}]",
+                })
+
+    # 3. 同级兄弟控件碰撞重叠
+    by_parent: Dict[str, List[Dict[str, Any]]] = {}
+    for w in vis_widgets:
+        by_parent.setdefault(str(w.get("parent") or ""), []).append(w)
+
+    for _pid, siblings in by_parent.items():
+        n = len(siblings)
+        for i in range(n):
+            wa = siblings[i]
+            # 跳过纯装饰背景图（无点击事件的 image），避免把贴图背景误判为遮挡碰撞
+            if wa["type"] == "image" and str(wa.get("action_mode") or "none") == "none":
+                continue
+            ra = rects[wa["id"]]
+            for j in range(i + 1, n):
+                wb = siblings[j]
+                if wb["type"] == "image" and str(wb.get("action_mode") or "none") == "none":
+                    continue
+                # 模态全屏弹窗允许叠加在底板上方，但同为普通面板/同级控件时检测重叠
+                if wa["type"] == "panel" and wb["type"] == "panel":
+                    if (wa.get("props") or {}).get("modal_dim") or (wb.get("props") or {}).get("modal_dim"):
+                        continue
+                rb = rects[wb["id"]]
+                inter = _intersect(ra, rb)
+                if inter is not None:
+                    issues.append({
+                        "kind": "overlap",
+                        "widget_id": wa["id"],
+                        "other_id": wb["id"],
+                        "rect": list(inter),
+                        "message": f"[{wa.get('name') or wa['id']}] 与 [{wb.get('name') or wb['id']}] 重叠",
+                    })
+
+    # 4. 跨布局参考叠层遮挡审计
+    if ref_docs:
+        top_active = [w for w in vis_widgets if not str(w.get("parent") or "")]
+        for rdoc in ref_docs:
+            rnorm = normalize_layout_doc(rdoc)
+            rlid = rnorm["id"]
+            rname = rnorm.get("name") or rlid
+            r_widgets = [rw for rw in rnorm["widgets"] if rw.get("visible", True)]
+            r_rects = compute_all_abs_rects(r_widgets, cw, ch)
+            r_tops = [rw for rw in r_widgets if not str(rw.get("parent") or "")]
+            for aw in top_active:
+                ar = rects[aw["id"]]
+                for rw in r_tops:
+                    rr = r_rects[rw["id"]]
+                    inter = _intersect(ar, rr)
+                    if inter is not None:
+                        issues.append({
+                            "kind": "ref_overlap",
+                            "widget_id": aw["id"],
+                            "other_id": f"{rlid}:{rw['id']}",
+                            "rect": list(inter),
+                            "message": f"[{aw.get('name') or aw['id']}] 遮挡参考层 [{rname}/{rw.get('name') or rw['id']}]",
+                        })
+
+    return issues
 
 
 def load_layout_file(path: Path) -> Dict[str, Any]:

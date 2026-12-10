@@ -716,7 +716,11 @@ def smart_run_map(
         if not need_update_bridge:
             try:
                 old_bridge = dst_bridge.read_text(encoding="utf-8", errors="ignore")
-                if "加入端 (-join) 自动跳过调试桥监听" not in old_bridge or "ui_pull_game_data" not in old_bridge:
+                if (
+                    "加入端 (-join) 自动跳过调试桥监听" not in old_bridge
+                    or "ui_pull_game_data" not in old_bridge
+                    or "ui_pull_live_scene" not in old_bridge
+                ):
                     need_update_bridge = True
             except Exception:
                 pass
@@ -725,7 +729,7 @@ def smart_run_map(
             shutil.copy2(tpl_bridge, dst_bridge)
             on_log("OK", f"已同步支持 UI 实时联调的调试桥: {dst_bridge}")
 
-    # 补齐通用 .ui.json 运行时加载器 src/ui/u16_layout_loader.py（供局内加载与 15679 实时联调）
+    # 补齐通用 .ui.json 运行时加载器 src/ui/u16_layout_loader.py（带单调版本号守卫，绝不回滚项目已升级的高版本文件）
     dst_ui_loader = mod_root / "ui" / "u16_layout_loader.py"
     tpl_ui_loader_candidates = [
         cfg.tools_path / "templates" / "project_base" / "ui" / "u16_layout_loader.py",
@@ -737,14 +741,24 @@ def smart_run_map(
         if not need_loader:
             try:
                 old_loader = dst_ui_loader.read_text(encoding="utf-8", errors="ignore")
-                if '"model3d"' not in old_loader or "button_row" not in old_loader or "load_all_ui_layouts" not in old_loader:
+                tpl_loader_txt = tpl_ui_loader.read_text(encoding="utf-8", errors="ignore")
+                dst_ver = _read_template_version(old_loader, "_LOADER_TEMPLATE_VERSION")
+                tpl_ver = _read_template_version(tpl_loader_txt, "_LOADER_TEMPLATE_VERSION")
+                if dst_ver < tpl_ver:
+                    need_loader = True
+                elif dst_ver == tpl_ver and tpl_ver == 0 and (
+                    '"model3d"' not in old_loader
+                    or "button_row" not in old_loader
+                    or "load_all_ui_layouts" not in old_loader
+                    or "WAR3PY_UI_LAYOUTS_DIR" not in old_loader
+                ):
                     need_loader = True
             except Exception:
                 pass
         if need_loader:
             dst_ui_loader.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tpl_ui_loader, dst_ui_loader)
-            on_log("OK", f"已同步支持 3D 模型与多模式事件的 ImGui 布局加载器: {dst_ui_loader}")
+            on_log("OK", f"已同步支持发布版资源读取与原地联调的 ImGui 布局加载器: {dst_ui_loader}")
 
     # 若启用了 debugpy 调试，自动创建/同步多开防冲突版 debug.py，并在 .venv 缺少 debugpy 时补齐
     if cfg.enable_debug:
@@ -1187,6 +1201,15 @@ def _stage_release_scripts(
             shutil.copy2(fp, dst)
         count += 1
 
+    # 自动补齐 ui_layouts/__init__.py，确保发布版 scripts.dll 内支持 importlib.resources.files("ui_layouts")
+    staged_ui_layouts = staging_dir / "ui_layouts"
+    if staged_ui_layouts.is_dir() and not (staged_ui_layouts / "__init__.py").is_file():
+        (staged_ui_layouts / "__init__.py").write_text(
+            "# Auto-generated package marker for importlib.resources in release scripts.dll\n",
+            encoding="utf-8",
+        )
+        count += 1
+
     if obf_plugin is not None:
         obf_plugin.on_post_stage(staging_dir)
 
@@ -1492,6 +1515,7 @@ import traceback
 import types
 
 os.environ["PYDEVD_USE_CYTHON"] = "NO"
+os.environ["WAR3PY_RELEASE"] = "1"
 
 from jass import common as cj
 from jass import japi
@@ -1579,7 +1603,7 @@ def _mount_internal_dlls() -> None:
             if not os.path.isfile(ndst):
                 utils.extract_file(ndll, ndst)
 
-    # 释放地图内置的 UI 皮肤与光标资源包 (src_assets.zip -> runtime_root/assets)
+    # 释放地图内置的 UI 皮肤、光标与 .ui.json 布局资源包 (src_assets.zip -> runtime_root/assets)
     if _HAS_SRC_ASSETS:
         assets_dir = os.path.join(runtime_root, "assets")
         os.makedirs(assets_dir, exist_ok=True)
@@ -1590,6 +1614,9 @@ def _mount_internal_dlls() -> None:
 
             with _zf.ZipFile(azip, "r") as zf:
                 zf.extractall(assets_dir)
+        ui_layouts_extracted = os.path.join(assets_dir, "__ui_layouts__")
+        if os.path.isdir(ui_layouts_extracted):
+            os.environ["WAR3PY_UI_LAYOUTS_DIR"] = ui_layouts_extracted
 
 
 try:
@@ -1672,6 +1699,127 @@ def launch_w3x_with_kkwe(
     cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
     launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
     return True
+
+
+def _read_template_version(source_text: str, var_name: str = "_LOADER_TEMPLATE_VERSION") -> int:
+    """从模板源码中读取单调递增版本号（如 _LOADER_TEMPLATE_VERSION = 3），无标记返回 0。"""
+    import re as _re
+
+    m = _re.search(rf"^\s*{_re.escape(var_name)}\s*=\s*(\d+)\b", source_text, flags=_re.MULTILINE)
+    return int(m.group(1)) if m else 0
+
+
+def preflight_check_ui_assets(
+    project_root: Path,
+    src_root: Path,
+    on_log: LogCallback = _default_log,
+) -> Dict[str, Any]:
+    """发布前 UI 资产预检：
+    1. 校验所有 .ui.json 引用的本地贴图/素材是否真实存在，避免发布后缺图；
+    2. 扫描 src/assets/ 下未被任何 .py / .ui.json / .json 引用的疑似孤儿贴图并提示。
+    """
+    from .ui_designer.schema import _ASSET_PROP_KEYS
+
+    proj = Path(project_root)
+    src = Path(src_root)
+    layouts_dir = src / "ui_layouts"
+    src_assets_dir = src / "assets"
+
+    missing: List[Tuple[str, str]] = []
+    layout_count = 0
+    mpq_prefixes = ("replaceabletextures/", "ui/", "textures/", "units/", "abilities/", "doodads/", "buildings/")
+
+    def _collect_all_refs_in_doc(doc: Dict[str, Any]) -> List[str]:
+        refs: List[str] = []
+        seen: set[str] = set()
+
+        def _add(val: Any) -> None:
+            s = str(val or "").strip().replace("\\", "/").lstrip("./")
+            if not s or "{{" in s or s in seen:
+                return
+            low = s.lower()
+            if low.startswith(mpq_prefixes) or low == "war3mapmap.blp":
+                return
+            seen.add(s)
+            refs.append(s)
+
+        for w in doc.get("widgets", []) if isinstance(doc, dict) else []:
+            if not isinstance(w, dict):
+                continue
+            pr = w.get("props") or {}
+            for k in _ASSET_PROP_KEYS:
+                _add(pr.get(k))
+            for lk in ("buttons", "items", "cards"):
+                sub = pr.get(lk)
+                if isinstance(sub, list):
+                    for it in sub:
+                        if isinstance(it, dict):
+                            for sk in _ASSET_PROP_KEYS:
+                                _add(it.get(sk))
+        return refs
+
+    def _asset_exists(raw: str) -> bool:
+        p_abs = Path(raw)
+        if p_abs.is_absolute():
+            return p_abs.is_file()
+        low = raw.lower()
+        stripped = raw[11:] if low.startswith("src/assets/") else (raw[7:] if low.startswith("assets/") else raw)
+        for cand in (
+            proj / raw,
+            src / raw,
+            src_assets_dir / stripped,
+            proj / "assets" / stripped,
+        ):
+            if cand.is_file():
+                return True
+        return False
+
+    if layouts_dir.is_dir():
+        for lf in sorted(layouts_dir.glob("*.ui.json")):
+            layout_count += 1
+            try:
+                doc = json.loads(lf.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            for ref in _collect_all_refs_in_doc(doc):
+                if not _asset_exists(ref):
+                    missing.append((lf.name, ref))
+
+    # 扫描 src/assets/ 下的疑似孤儿贴图（未被任何 .py / .ui.json / 索引 .json 引用）
+    orphans: List[str] = []
+    asset_exts = {".png", ".blp", ".jpg", ".jpeg", ".tga", ".ttf", ".ttc", ".otf"}
+    if src_assets_dir.is_dir():
+        text_chunks: List[str] = []
+        for fp in src.rglob("*"):
+            if not fp.is_file() or "__pycache__" in fp.parts:
+                continue
+            if fp.suffix.lower() in {".py", ".json"}:
+                try:
+                    text_chunks.append(fp.read_text(encoding="utf-8", errors="ignore").replace("\\", "/").lower())
+                except Exception:
+                    continue
+        haystack = "\n".join(text_chunks)
+        for af in sorted(src_assets_dir.rglob("*")):
+            if not af.is_file() or af.suffix.lower() not in asset_exts:
+                continue
+            rel_sub = str(af.relative_to(src_assets_dir)).replace("\\", "/").lower()
+            fname = af.name.lower()
+            if rel_sub not in haystack and fname not in haystack:
+                orphans.append(f"src/assets/{rel_sub}")
+
+    if missing:
+        preview_m = "; ".join(f"{lf} -> {rp}" for lf, rp in missing[:8])
+        more_m = f" 等共 {len(missing)} 处" if len(missing) > 8 else ""
+        on_log("WARN", f"[UI 资产预检] 发现 .ui.json 缺失贴图/素材 ({len(missing)} 处): {preview_m}{more_m}")
+    elif layout_count > 0:
+        on_log("OK", f"[UI 资产预检] 已校验 {layout_count} 套 .ui.json，全部引用贴图均存在。")
+
+    if orphans:
+        preview_o = ", ".join(orphans[:10])
+        more_o = f" ...（共 {len(orphans)} 个）" if len(orphans) > 10 else ""
+        on_log("WARN", f"[UI 资产预检] 发现 src/assets/ 下疑似孤儿贴图 ({len(orphans)} 个，可按需清理瘦身): {preview_o}{more_o}")
+
+    return {"layout_count": layout_count, "missing_assets": missing, "orphan_assets": orphans}
 
 
 def _sanitize_filename(name: str) -> str:
@@ -1799,22 +1947,42 @@ def build_release(
                 native_dll_names.append(ndll.name)
                 on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
 
-    # 自动打包 src/assets/（如 ImGui UI 皮肤图集 ui_skin/ 与自定义光标 cursors/）为 src_assets.zip 打入地图
+    # 发布前 UI 资产预检（校验 .ui.json 缺图 + 提示 src/assets/ 下疑似未被任何 .py/.ui.json 引用的孤儿贴图）
+    preflight_check_ui_assets(cfg.project_path, src_root, on_log=on_log)
+
+    # 自动打包 src/assets/（全部子目录，如 ui_skin/ui_skin_v2/ui_icons/cursors）及 src/ui_layouts/*.ui.json 为 src_assets.zip
     has_src_assets = False
     src_assets_dir = src_root / "assets"
-    if src_assets_dir.is_dir():
-        asset_files = [
+    ui_layouts_dir = src_root / "ui_layouts"
+    asset_files = (
+        [
             p for p in sorted(src_assets_dir.rglob("*"))
             if p.is_file() and p.name not in {".gitkeep", "README.txt", "README.md"}
         ]
-        if asset_files:
-            azip_path = map_dir / "src_assets.zip"
-            with zipfile.ZipFile(azip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for af in asset_files:
-                    zf.write(af, arcname=str(af.relative_to(src_assets_dir)).replace("\\", "/"))
-            imp_additions.append("src_assets.zip")
-            has_src_assets = True
-            on_log("INFO", f"已打入内置 UI/光标资源包: src_assets.zip ({len(asset_files)} 个文件, {azip_path.stat().st_size // 1024} KB)")
+        if src_assets_dir.is_dir()
+        else []
+    )
+    ui_layout_files = sorted(ui_layouts_dir.glob("*.ui.json")) if ui_layouts_dir.is_dir() else []
+    if asset_files or ui_layout_files:
+        azip_path = map_dir / "src_assets.zip"
+        with zipfile.ZipFile(azip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for af in asset_files:
+                zf.write(af, arcname=str(af.relative_to(src_assets_dir)).replace("\\", "/"))
+            for lf in ui_layout_files:
+                try:
+                    raw_obj = json.loads(lf.read_text(encoding="utf-8"))
+                    out_txt = json.dumps(raw_obj, ensure_ascii=False, separators=(",", ":"))
+                except Exception:
+                    out_txt = lf.read_text(encoding="utf-8", errors="replace")
+                if obf_plugin is not None:
+                    out_txt = obf_plugin.transform_json(f"ui_layouts/{lf.name}", out_txt)
+                zf.writestr(f"__ui_layouts__/{lf.name}", out_txt.encode("utf-8"))
+        imp_additions.append("src_assets.zip")
+        has_src_assets = True
+        on_log(
+            "OK",
+            f"已打入内置 UI/布局/光标资源包: src_assets.zip ({len(asset_files)} 个素材 + {len(ui_layout_files)} 套 .ui.json, {azip_path.stat().st_size // 1024} KB)",
+        )
 
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
@@ -1971,13 +2139,12 @@ def init_new_project(
                 )
                 break
 
-    # 复制运行时 UI 皮肤单图集与 8 态光标资源到 src/assets/（保留 .json 索引文件）
-    for asset_sub in ("ui_skin", "cursors"):
-        for src_root in base_candidates:
-            cand_asset = (src_root / "src" / "assets" / asset_sub) if (src_root / "src" / "assets" / asset_sub).is_dir() else (src_root / "assets" / asset_sub)
-            if cand_asset.is_dir():
-                shutil.copytree(cand_asset, src_root_out / "assets" / asset_sub, dirs_exist_ok=True)
-                break
+    # 通用复制运行时 UI 皮肤/图标/光标等全部 src/assets/ 子目录（不再硬编码 ui_skin，兼容 ui_skin_v2、ui_icons 等）
+    for src_root in base_candidates:
+        cand_src_assets = (src_root / "src" / "assets") if (src_root / "src").is_dir() else (src_root / "assets")
+        if cand_src_assets.is_dir():
+            shutil.copytree(cand_src_assets, src_root_out / "assets", dirs_exist_ok=True)
+            break
 
     # 2. 在 src/ 下生成动态路径 debug.py 与干净的 trigger 入口
     from .path_sync import sync_debug_py

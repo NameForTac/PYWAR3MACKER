@@ -6,7 +6,9 @@ $ToolsDir = Split-Path -Parent $StudioDir
 $WorkspaceDir = Split-Path -Parent $ToolsDir
 
 $AppName = 'PY作图小助手'
-$AppVersion = 'v1.5.019'
+$InitContent = Get-Content -LiteralPath (Join-Path $StudioDir 'war3py_studio\__init__.py') -Raw -Encoding UTF8
+$VerMatch = [regex]::Match($InitContent, '__version__\s*=\s*["'']([^"'']+)["'']')
+$AppVersion = if ($VerMatch.Success) { "v$($VerMatch.Groups[1].Value)" } else { 'v1.5.020' }
 
 # 打包前自动关闭已打开的 PY作图小助手 窗口，避免文件被占用
 $running = Get-Process -Name $AppName -ErrorAction SilentlyContinue
@@ -75,7 +77,7 @@ $shortcutBat = @(
     'chcp 65001 >nul'
     'setlocal'
     'set "APP_DIR=%~dp0"'
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws=New-Object -ComObject WScript.Shell; $exe=(Get-ChildItem -LiteralPath ''%APP_DIR%'' -Filter ''*.exe'' | Select-Object -First 1).FullName; foreach($dir in @([Environment]::GetFolderPath(''Desktop''), [Environment]::GetFolderPath(''Programs''))) { $lnk=$ws.CreateShortcut((Join-Path $dir ''PY作图小助手.lnk'')); $lnk.TargetPath=$exe; $lnk.WorkingDirectory=''%APP_DIR%''; $lnk.IconLocation=\"$exe,0\"; $lnk.Description=''PY作图小助手 v1.5.019''; $lnk.Save() }"'
+    "powershell -NoProfile -ExecutionPolicy Bypass -Command `"`$ws=New-Object -ComObject WScript.Shell; `$exe=(Get-ChildItem -LiteralPath '%APP_DIR%' -Filter '*.exe' | Select-Object -First 1).FullName; foreach(`$dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) { `$lnk=`$ws.CreateShortcut((Join-Path `$dir 'PY作图小助手.lnk')); `$lnk.TargetPath=`$exe; `$lnk.WorkingDirectory='%APP_DIR%'; `$lnk.IconLocation=```"`$exe,0```"; `$lnk.Description='PY作图小助手 $AppVersion'; `$lnk.Save() }`""
     'echo [OK] Desktop and Start Menu shortcuts created.'
     'pause'
     'endlocal'

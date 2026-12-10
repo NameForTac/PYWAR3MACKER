@@ -38,6 +38,7 @@ from PySide6.QtGui import (
     QFont,
     QIcon,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -99,11 +100,15 @@ from ..ui_designer.schema import (
     COMMON_MODEL3D_PRESETS,
     COMMON_VISIBLE_KEYS,
     COMMON_WAR3_ICONS,
+    CONTAINER_TYPES,
     PREFAB_META,
     UI_THEMES,
     WIDGET_TYPE_META,
     abs_to_anchored,
     apply_theme_to_doc,
+    audit_layout_geometry,
+    compute_all_abs_rects,
+    convert_imgui_windows_to_layout_doc,
     create_default_widget,
     create_template_doc,
     delete_user_prefab,
@@ -117,6 +122,7 @@ from ..ui_designer.schema import (
     load_layout_file,
     load_user_prefabs,
     normalize_layout_doc,
+    parse_slice_insets,
     resolve_abs_rect,
     save_layout_file,
     save_user_prefab,
@@ -207,8 +213,9 @@ class _UITextureCache:
         if p.is_file():
             raw = p.read_bytes()
         elif self._project_dir is not None:
-            for base in (self._project_dir, self._project_dir / "assets"):
-                cand = base / key.replace("\\", "/")
+            norm_k = key.replace("\\", "/")
+            for base in (self._project_dir, self._project_dir / "assets", self._project_dir / "src", self._project_dir / "src" / "assets"):
+                cand = base / norm_k
                 if cand.is_file():
                     raw = cand.read_bytes()
                     break
@@ -227,6 +234,73 @@ class _UITextureCache:
             return QPixmap.fromImage(qimg)
         except Exception:
             return None
+
+
+def _draw_pixmap_9slice(
+    painter: QPainter,
+    target: QRectF,
+    pix: QPixmap,
+    *,
+    bg_slice: Any = None,
+    bg_slice_px: Any = None,
+    bg_uv: Any = None,
+    alpha: float = 1.0,
+) -> None:
+    """高保真九宫格（9-Slice）贴图渲染：支持 bg_uv 子图裁切、bg_slice_px / bg_slice 切边与极小目标防倒置。"""
+    if pix.isNull() or target.width() <= 0.5 or target.height() <= 0.5:
+        return
+    pw, ph = float(pix.width()), float(pix.height())
+    if isinstance(bg_uv, (list, tuple)) and len(bg_uv) == 4:
+        u0, v0, u1, v1 = [max(0.0, min(1.0, float(v))) for v in bg_uv]
+        sx0, sy0 = u0 * pw, v0 * ph
+        sw, sh = max(1.0, (u1 - u0) * pw), max(1.0, (v1 - v0) * ph)
+    else:
+        sx0, sy0, sw, sh = 0.0, 0.0, pw, ph
+
+    sl, st, sr, sb = parse_slice_insets(bg_slice, bg_slice_px, sw, sh)
+    prev_op = painter.opacity()
+    if alpha < 0.999:
+        painter.setOpacity(prev_op * max(0.0, min(1.0, float(alpha))))
+
+    if sl <= 0.01 and st <= 0.01 and sr <= 0.01 and sb <= 0.01:
+        painter.drawPixmap(target, pix, QRectF(sx0, sy0, sw, sh))
+        painter.setOpacity(prev_op)
+        return
+
+    # 目标尺寸小于四角切边之和时，等比收缩四角防止翻转重叠
+    tw, th = float(target.width()), float(target.height())
+    dl, dt, dr, db = sl, st, sr, sb
+    if dl + dr > tw and (dl + dr) > 0:
+        kx = tw / (dl + dr)
+        dl *= kx
+        dr *= kx
+    if dt + db > th and (dt + db) > 0:
+        ky = th / (dt + db)
+        dt *= ky
+        db *= ky
+
+    tx0, ty0 = float(target.left()), float(target.top())
+    src_xs = (sx0, sx0 + sl, sx0 + sw - sr, sx0 + sw)
+    src_ys = (sy0, sy0 + st, sy0 + sh - sb, sy0 + sh)
+    dst_xs = (tx0, tx0 + dl, tx0 + tw - dr, tx0 + tw)
+    dst_ys = (ty0, ty0 + dt, ty0 + th - db, ty0 + th)
+
+    for row in range(3):
+        sh_i = src_ys[row + 1] - src_ys[row]
+        dh_i = dst_ys[row + 1] - dst_ys[row]
+        if sh_i <= 0.01 or dh_i <= 0.01:
+            continue
+        for col in range(3):
+            sw_i = src_xs[col + 1] - src_xs[col]
+            dw_i = dst_xs[col + 1] - dst_xs[col]
+            if sw_i <= 0.01 or dw_i <= 0.01:
+                continue
+            painter.drawPixmap(
+                QRectF(dst_xs[col], dst_ys[row], dw_i, dh_i),
+                pix,
+                QRectF(src_xs[col], src_ys[row], sw_i, sh_i),
+            )
+    painter.setOpacity(prev_op)
 
 
 # ── 画布控件图元（支持 WYSIWYG 绘制 + 8 方向缩放手柄 + 网格吸附） ────────────
@@ -252,6 +326,9 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         smart_snap_fn: Optional[Callable[[str, float, float, float, float], Tuple[float, float]]] = None,
         preview_data_fn: Optional[Callable[[], Dict[str, Any]]] = None,
         on_panel_delta: Optional[Callable[[str, float, float], None]] = None,
+        is_reference: bool = False,
+        ref_label: str = "",
+        ref_opacity: float = 0.55,
     ) -> None:
         super().__init__()
         self.widget_id: str = str(node["id"])
@@ -261,6 +338,9 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         self._smart_snap_fn = smart_snap_fn
         self._preview_data_fn = preview_data_fn
         self._on_panel_delta = on_panel_delta
+        self._is_reference: bool = bool(is_reference)
+        self._ref_label: str = str(ref_label or "")
+        self._ref_opacity: float = max(0.15, min(1.0, float(ref_opacity)))
         self._w: float = max(8.0, float(abs_rect[2]))
         self._h: float = max(8.0, float(abs_rect[3]))
         self._resize_handle: Optional[str] = None
@@ -271,10 +351,21 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         self._last_pos = QPointF(abs_rect[0], abs_rect[1])
 
         self.setPos(abs_rect[0], abs_rect[1])
-        self.setAcceptHoverEvents(True)
+        if self._is_reference:
+            self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self.setAcceptHoverEvents(False)
+            self.setOpacity(self._ref_opacity)
+        else:
+            self.setAcceptHoverEvents(True)
         self._apply_flags()
 
     def _apply_flags(self) -> None:
+        if self._is_reference:
+            self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+            self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, False)
+            self.setVisible(bool(self.node.get("visible", True)))
+            return
         locked = bool(self.node.get("locked", False))
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
@@ -426,7 +517,7 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             self._last_pos = QPointF(pt)
             if abs(dx) > 0.01 or abs(dy) > 0.01:
                 self._drag_moved = True
-                if self.node.get("type") == "panel" and self._on_panel_delta is not None:
+                if self.node.get("type") in CONTAINER_TYPES and self._on_panel_delta is not None:
                     self._on_panel_delta(self.widget_id, dx, dy)
                 self.geometryChanged.emit(self.widget_id, pt.x(), pt.y(), self._w, self._h)
         return super().itemChange(change, value)
@@ -460,9 +551,13 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             tex_path = str(props.get("bg_texture") or "")
             pix = self._tex_cache.get_pixmap(tex_path) if tex_path else None
             if pix is not None and not pix.isNull():
-                painter.setOpacity(max(0.15, bg_alpha))
-                painter.drawPixmap(rect.toRect(), pix)
-                painter.setOpacity(1.0)
+                _draw_pixmap_9slice(
+                    painter, rect, pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                    alpha=max(0.15, bg_alpha),
+                )
             else:
                 painter.fillRect(rect, bg_col)
             if not bool(props.get("no_titlebar", True)):
@@ -470,22 +565,74 @@ class UIWidgetGraphicsItem(QGraphicsObject):
                 painter.fillRect(tb, QColor(36, 29, 18, 235))
                 painter.setPen(_parse_qcolor("#F2EAD9"))
                 painter.setFont(QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold))
-                painter.drawText(tb.adjusted(10, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, str(props.get("title") or self.node.get("name") or ""))
+                painter.drawText(tb.adjusted(10, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, self._tpl(str(props.get("title") or self.node.get("name") or "")))
             bsize = float(props.get("border_size", 1.0))
-            if bsize > 0:
-                bcol = _parse_qcolor(str(props.get("border_color") or props.get("accent_color") or "#D9A844"), "#D9A844")
+            bcol_s = str(props.get("border_color") or ("" if pix is not None else (props.get("accent_color") or "#D9A844"))).strip()
+            if bsize > 0 and bcol_s and bcol_s.upper() != "#00000000":
+                bcol = _parse_qcolor(bcol_s, "#D9A844")
                 painter.setPen(QPen(bcol, max(1.0, bsize)))
                 painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
 
+        elif wtype == "clip_box":
+            bg_alpha = max(0.0, min(1.0, float(props.get("bg_alpha", 0.72))))
+            bg_col = _parse_qcolor(str(props.get("bg_color") or "#0E1117"), "#0E1117")
+            bg_col.setAlphaF(bg_alpha)
+            tex_path = str(props.get("bg_texture") or "")
+            pix = self._tex_cache.get_pixmap(tex_path) if tex_path else None
+            if pix is not None and not pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                    alpha=max(0.15, bg_alpha),
+                )
+            else:
+                painter.fillRect(rect, bg_col)
+            if bool(props.get("border", True)):
+                bcol = _parse_qcolor(str(props.get("border_color") or "#64748B"), "#64748B")
+                painter.setPen(QPen(bcol, max(1.0, float(props.get("border_size", 1.0))), Qt.PenStyle.DashLine))
+                painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+            if bool(props.get("scroll", True)) and self._w >= 28 and self._h >= 28:
+                sb_track = QRectF(self._w - 8.0, 4.0, 5.0, max(8.0, self._h - 8.0))
+                painter.fillRect(sb_track, QColor(148, 163, 184, 55))
+                sb_thumb = QRectF(self._w - 8.0, 6.0, 5.0, max(14.0, (self._h - 12.0) * 0.38))
+                painter.fillRect(sb_thumb, QColor(148, 163, 184, 155))
+            tag = QRectF(4.0, 2.0, min(68.0, max(24.0, self._w - 14.0)), 15.0)
+            painter.fillRect(tag, QColor(15, 23, 42, 165))
+            painter.setPen(QColor("#94A3B8"))
+            painter.setFont(QFont("Microsoft YaHei UI", 7))
+            painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, "裁切滚动" if props.get("scroll", True) else "裁切容器")
+
         elif wtype == "header_banner":
             accent = _parse_qcolor(str(props.get("accent") or "#D9A844"), "#D9A844")
-            painter.fillRect(rect, QColor(24, 22, 26, 220))
-            painter.fillRect(QRectF(0.0, 0.0, 4.0, self._h), accent)
-            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 120), 1.0))
-            painter.drawLine(QPointF(0.0, self._h - 1.0), QPointF(self._w, self._h - 1.0))
+            banner_p = str(props.get("bg_texture") or props.get("banner") or "").strip()
+            pix = self._tex_cache.get_pixmap(banner_p) if banner_p else None
+            if pix is not None and not pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                )
+            else:
+                grad = QLinearGradient(0.0, 0.0, self._w, 0.0)
+                grad.setColorAt(0.0, _parse_qcolor(str(props.get("bg_left") or "#2B2112EE"), "#2B2112EE"))
+                grad.setColorAt(1.0, _parse_qcolor(str(props.get("bg_right") or "#151520DD"), "#151520DD"))
+                painter.fillRect(rect, QBrush(grad))
+                painter.fillRect(QRectF(0.0, 0.0, 4.0, self._h), accent)
+                painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 120), 1.0))
+                painter.drawLine(QPointF(0.0, self._h - 1.0), QPointF(self._w, self._h - 1.0))
+            left_pad = 12.0
+            ic_p = str(props.get("icon") or "").strip()
+            ic_pix = self._tex_cache.get_pixmap(ic_p) if ic_p else None
+            if ic_pix is not None and not ic_pix.isNull():
+                ics = max(14.0, min(self._h - 6.0, 28.0))
+                painter.drawPixmap(QRectF(8.0, (self._h - ics) / 2.0, ics, ics), ic_pix, QRectF(0, 0, ic_pix.width(), ic_pix.height()))
+                left_pad = 14.0 + ics
             painter.setFont(QFont("Microsoft YaHei UI", 11, QFont.Weight.Bold))
             painter.setPen(QColor("#FFF2CC"))
-            painter.drawText(rect.adjusted(12, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._tpl(str(props.get("left") or "")))
+            painter.drawText(rect.adjusted(left_pad, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._tpl(str(props.get("left") or "")))
             painter.setFont(QFont("Microsoft YaHei UI", 10))
             painter.setPen(QColor("#C8D2E0"))
             painter.drawText(rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._tpl(str(props.get("right") or "")))
@@ -502,14 +649,115 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             painter.drawText(rect.adjusted(2, 2, -2, -2), flags, txt)
 
         elif wtype == "button":
-            bg = _parse_qcolor(str(props.get("color") or "#38527A"), "#38527A")
-            painter.fillRect(rect, bg)
-            painter.setPen(QPen(QColor(217, 168, 68, 210), 1.2))
-            painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+            if bool(props.get("disabled", False)):
+                painter.setOpacity(painter.opacity() * 0.55)
+            btn_tex = str(props.get("bg_texture") or "").strip()
+            pix = self._tex_cache.get_pixmap(btn_tex) if btn_tex else None
+            if pix is not None and not pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                )
+                bcol_s = str(props.get("border_color") or "").strip()
+                if bcol_s and bcol_s.upper() != "#00000000":
+                    painter.setPen(QPen(_parse_qcolor(bcol_s, "#D9A844"), 1.2))
+                    painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+            else:
+                bg = _parse_qcolor(str(props.get("color") or "#38527A"), "#38527A")
+                painter.fillRect(rect, bg)
+                bcol_s = str(props.get("border_color") or "#D9A844D2").strip()
+                if bcol_s and bcol_s.upper() != "#00000000":
+                    painter.setPen(QPen(_parse_qcolor(bcol_s, "#D9A844"), 1.2))
+                    painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+            ic_p = str(props.get("icon") or "").strip()
+            ic_pix = self._tex_cache.get_pixmap(ic_p) if ic_p else None
+            text_rect = rect
+            if ic_pix is not None and not ic_pix.isNull():
+                ics = max(14.0, min(self._h - 8.0, 26.0))
+                painter.drawPixmap(QRectF(8.0, (self._h - ics) / 2.0, ics, ics), ic_pix, QRectF(0, 0, ic_pix.width(), ic_pix.height()))
+                text_rect = rect.adjusted(10.0 + ics, 0, -6.0, 0)
             painter.setPen(_parse_qcolor(str(props.get("text_color") or "#FFF6E0"), "#FFF6E0"))
             painter.setFont(QFont("Microsoft YaHei UI", 11, QFont.Weight.Bold))
             lbl = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("label") or "按钮"))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, lbl)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, lbl)
+
+        elif wtype == "checkbox":
+            if bool(props.get("disabled", False)):
+                painter.setOpacity(painter.opacity() * 0.55)
+            chk = bool(pdata[bind_key]) if (bind_key and bind_key in pdata) else bool(props.get("checked", True))
+            bsz = max(14.0, min(22.0, self._h - 6.0))
+            box = QRectF(2.0, (self._h - bsz) / 2.0, bsz, bsz)
+            ac = _parse_qcolor(str(props.get("color") or "#D9A844"), "#D9A844")
+            painter.fillRect(box, QColor(20, 24, 34, 235))
+            painter.setPen(QPen(ac if chk else QColor("#64748B"), 1.6))
+            painter.drawRect(box)
+            if chk:
+                painter.setPen(QPen(ac, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawLine(QPointF(box.left() + bsz * 0.22, box.top() + bsz * 0.52), QPointF(box.left() + bsz * 0.44, box.top() + bsz * 0.74))
+                painter.drawLine(QPointF(box.left() + bsz * 0.44, box.top() + bsz * 0.74), QPointF(box.left() + bsz * 0.80, box.top() + bsz * 0.26))
+            painter.setPen(_parse_qcolor(str(props.get("text_color") or "#F2EAD9"), "#F2EAD9"))
+            painter.setFont(QFont("Microsoft YaHei UI", 10))
+            painter.drawText(rect.adjusted(bsz + 10.0, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._tpl(str(props.get("label") or "启用选项")))
+
+        elif wtype == "slider":
+            if bool(props.get("disabled", False)):
+                painter.setOpacity(painter.opacity() * 0.55)
+            s_min = float(props.get("min", 0.0) or 0.0)
+            s_max = float(props.get("max", 1.0) if props.get("max") is not None else 1.0)
+            if s_max <= s_min:
+                s_max = s_min + 1.0
+            raw_sv = pdata[bind_key] if (bind_key and bind_key in pdata) else props.get("value", s_min)
+            try:
+                s_val = max(s_min, min(s_max, float(raw_sv)))
+            except (TypeError, ValueError):
+                s_val = s_min
+            ratio = (s_val - s_min) / (s_max - s_min)
+            lbl = self._tpl(str(props.get("label") or ""))
+            track_w = self._w * 0.68 if lbl else self._w
+            track = QRectF(0.0, 2.0, max(24.0, track_w), max(12.0, self._h - 4.0))
+            ac = _parse_qcolor(str(props.get("color") or "#D9A844"), "#D9A844")
+            painter.fillRect(track, QColor(20, 24, 34, 235))
+            painter.fillRect(QRectF(track.left() + 1, track.top() + 1, max(0.0, (track.width() - 2) * ratio), track.height() - 2), QColor(ac.red(), ac.green(), ac.blue(), 110))
+            gx = track.left() + 2.0 + max(0.0, track.width() - 14.0) * ratio
+            painter.fillRect(QRectF(gx, track.top() + 2.0, 10.0, max(6.0, track.height() - 4.0)), ac)
+            painter.setPen(QPen(QColor("#64748B"), 1.0))
+            painter.drawRect(track.adjusted(0.5, 0.5, -0.5, -0.5))
+            fmt = str(props.get("format") or "%.2f")
+            try:
+                val_txt = fmt % s_val
+            except Exception:
+                val_txt = f"{s_val:.2f}"
+            painter.setPen(QColor("#FFFFFF"))
+            painter.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+            painter.drawText(track, Qt.AlignmentFlag.AlignCenter, val_txt)
+            if lbl:
+                painter.setPen(_parse_qcolor(str(props.get("text_color") or "#F2EAD9"), "#F2EAD9"))
+                painter.setFont(QFont("Microsoft YaHei UI", 10))
+                painter.drawText(QRectF(track.right() + 8.0, 0.0, max(10.0, self._w - track.right() - 8.0), self._h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lbl)
+
+        elif wtype == "input_text":
+            if bool(props.get("disabled", False)):
+                painter.setOpacity(painter.opacity() * 0.55)
+            lbl = self._tpl(str(props.get("label") or ""))
+            box_w = self._w * 0.72 if lbl else self._w
+            box = QRectF(0.0, 1.0, max(32.0, box_w), max(16.0, self._h - 2.0))
+            painter.fillRect(box, _parse_qcolor(str(props.get("bg_color") or "#141821"), "#141821"))
+            painter.setPen(QPen(_parse_qcolor(str(props.get("border_color") or "#64748B"), "#64748B"), 1.2))
+            painter.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5))
+            val_s = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else self._tpl(str(props.get("value") or ""))
+            hint_s = self._tpl(str(props.get("hint") or "请输入内容..."))
+            painter.setFont(QFont("Microsoft YaHei UI", 10))
+            if val_s:
+                painter.setPen(_parse_qcolor(str(props.get("text_color") or "#F2EAD9"), "#F2EAD9"))
+                painter.drawText(box.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, val_s + "│")
+            else:
+                painter.setPen(QColor("#64748B"))
+                painter.drawText(box.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hint_s)
+            if lbl:
+                painter.setPen(_parse_qcolor(str(props.get("text_color") or "#F2EAD9"), "#F2EAD9"))
+                painter.drawText(QRectF(box.right() + 8.0, 0.0, max(10.0, self._w - box.right() - 8.0), self._h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lbl)
 
         elif wtype == "progress":
             raw_v = pdata[bind_key] if (bind_key and bind_key in pdata) else props.get("value", 0.75)
@@ -517,12 +765,37 @@ class UIWidgetGraphicsItem(QGraphicsObject):
                 val = max(0.0, min(1.0, float(raw_v)))
             except (TypeError, ValueError):
                 val = 0.75
-            painter.fillRect(rect, QColor(18, 20, 26, 230))
+            bg_tex = str(props.get("bg_texture") or "").strip()
+            bg_pix = self._tex_cache.get_pixmap(bg_tex) if bg_tex else None
+            if bg_pix is not None and not bg_pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, bg_pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                )
+            else:
+                painter.fillRect(rect, QColor(18, 20, 26, 230))
             fill_w = max(0.0, (self._w - 2.0) * val)
             if fill_w > 0:
-                painter.fillRect(QRectF(1.0, 1.0, fill_w, max(1.0, self._h - 2.0)), _parse_qcolor(str(props.get("color") or "#28AA55"), "#28AA55"))
-            painter.setPen(QPen(QColor(158, 130, 72, 200), 1.0))
-            painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+                fill_r = QRectF(1.0, 1.0, fill_w, max(1.0, self._h - 2.0))
+                fill_tex = str(props.get("fill_texture") or "").strip()
+                fill_pix = self._tex_cache.get_pixmap(fill_tex) if fill_tex else None
+                if fill_pix is not None and not fill_pix.isNull():
+                    painter.save()
+                    painter.setClipRect(fill_r)
+                    _draw_pixmap_9slice(
+                        painter, rect.adjusted(1.0, 1.0, -1.0, -1.0), fill_pix,
+                        bg_slice=props.get("bg_slice"),
+                        bg_slice_px=props.get("bg_slice_px"),
+                    )
+                    painter.restore()
+                else:
+                    painter.fillRect(fill_r, _parse_qcolor(str(props.get("color") or "#28AA55"), "#28AA55"))
+            bcol_s = str(props.get("border_color") or ("" if bg_pix is not None else "#9E8248C8")).strip()
+            if bcol_s and bcol_s.upper() != "#00000000":
+                painter.setPen(QPen(_parse_qcolor(bcol_s, "#9E8248"), 1.0))
+                painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
             overlay = self._tpl(str(props.get("overlay") or ""))
             if overlay:
                 painter.setPen(QColor("#FFFFFF"))
@@ -530,18 +803,61 @@ class UIWidgetGraphicsItem(QGraphicsObject):
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, overlay)
 
         elif wtype == "icon_slot":
-            painter.fillRect(rect, QColor(16, 18, 24, 235))
-            pix = self._tex_cache.get_pixmap(str(props.get("path") or ""))
+            # 第 1 层：外底槽贴图（或暗色底）
+            slot_bg_p = str(props.get("bg_texture") or "").strip()
+            slot_bg_pix = self._tex_cache.get_pixmap(slot_bg_p) if slot_bg_p else None
+            if slot_bg_pix is not None and not slot_bg_pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, slot_bg_pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                )
+            else:
+                painter.fillRect(rect, QColor(16, 18, 24, 235))
+            # 第 2 层：内部图标贴图（支持圆形裁切与双层槽框内缩）
+            frame_p = str(props.get("frame_texture") or "").strip()
+            frame_pix = self._tex_cache.get_pixmap(frame_p) if frame_p else None
+            inset = 4.0 if (slot_bg_pix is not None or frame_pix is not None) else 2.0
+            inner_r = rect.adjusted(inset, inset, -inset, -inset)
+            icon_p = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else str(props.get("path") or "")
+            pix = self._tex_cache.get_pixmap(icon_p) if icon_p else None
             if pix is not None and not pix.isNull():
-                painter.drawPixmap(rect.adjusted(2, 2, -2, -2).toRect(), pix)
+                if bool(props.get("circle_mask", False)):
+                    painter.save()
+                    cp = QPainterPath()
+                    cp.addEllipse(inner_r)
+                    painter.setClipPath(cp)
+                    painter.drawPixmap(inner_r, pix, QRectF(0, 0, pix.width(), pix.height()))
+                    painter.restore()
+                else:
+                    painter.drawPixmap(inner_r, pix, QRectF(0, 0, pix.width(), pix.height()))
             else:
                 painter.setPen(QColor("#8E9AAF"))
                 painter.setFont(QFont("Microsoft YaHei UI", 9))
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "图标")
-            bcol = _parse_qcolor(str(props.get("border_color") or "#D9A844"), "#D9A844")
-            painter.setPen(QPen(bcol, 2.0))
-            painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
-            corner = self._tpl(str(props.get("corner_text") or ""))
+            # 第 3 层：外框装饰贴图（双层槽框）或品质边框色
+            if frame_pix is not None and not frame_pix.isNull():
+                _draw_pixmap_9slice(
+                    painter, rect, frame_pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                )
+            else:
+                bcol_s = str(props.get("border_color") or ("" if slot_bg_pix is not None else "#D9A844")).strip()
+                if bcol_s and bcol_s.upper() != "#00000000":
+                    painter.setPen(QPen(_parse_qcolor(bcol_s, "#D9A844"), 2.0))
+                    painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
+            gcol_s = str(props.get("glow_border") or "").strip()
+            if gcol_s and gcol_s.upper() != "#00000000":
+                painter.setPen(QPen(_parse_qcolor(gcol_s, "#FFE066"), 2.5))
+                painter.drawRect(rect.adjusted(-1.0, -1.0, 1.0, 1.0))
+            hotkey = self._tpl(str(props.get("hotkey") or ""))
+            if hotkey:
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                painter.drawText(rect.adjusted(4, 3, -2, -2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, hotkey)
+            corner = self._tpl(str(props.get("charges") or props.get("corner_text") or ""))
             if corner:
                 painter.setPen(QColor("#FFE066"))
                 painter.setFont(QFont("Microsoft YaHei UI", 9, QFont.Weight.Bold))
@@ -552,9 +868,13 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             img_path = str(pdata[bind_key]) if (bind_key and bind_key in pdata) else str(props.get("path") or "")
             pix = self._tex_cache.get_pixmap(img_path)
             if pix is not None and not pix.isNull():
-                painter.setOpacity(alpha)
-                painter.drawPixmap(rect.toRect(), pix)
-                painter.setOpacity(1.0)
+                _draw_pixmap_9slice(
+                    painter, rect, pix,
+                    bg_slice=props.get("bg_slice"),
+                    bg_slice_px=props.get("bg_slice_px"),
+                    bg_uv=props.get("bg_uv"),
+                    alpha=alpha,
+                )
             else:
                 painter.fillRect(rect, QColor(24, 30, 42, 180))
                 painter.setPen(QColor("#94A3B8"))
@@ -571,10 +891,9 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             fb = str(props.get("fallback_icon") or "")
             pix = self._tex_cache.get_pixmap(fb) if fb else None
             if pix is not None and not pix.isNull():
-                painter.setOpacity(0.55)
+                painter.setOpacity(painter.opacity() * 0.55)
                 painter.drawPixmap(rect.adjusted(3, 3, -3, -3).toRect(), pix)
-                painter.setOpacity(1.0)
-            # 3D 视口网格角标与模型名
+                painter.setOpacity(self._ref_opacity if self._is_reference else (0.25 if cond_hidden else 1.0))
             painter.fillRect(QRectF(4.0, 4.0, 56.0, 18.0), QColor(14, 165, 233, 210))
             painter.setPen(QColor("#FFFFFF"))
             painter.setFont(QFont("Microsoft YaHei UI", 8, QFont.Weight.Bold))
@@ -627,59 +946,151 @@ class UIWidgetGraphicsItem(QGraphicsObject):
 
         elif wtype == "button_row":
             btns = props.get("buttons") or []
+            def_tex = str(props.get("bg_texture") or "").strip()
             n = max(1, len(btns))
             gap = 6.0
             bw = max(16.0, (self._w - gap * (n - 1)) / n)
             painter.setFont(QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold))
             for i, b in enumerate(btns):
                 br = QRectF(i * (bw + gap), 0.0, bw, self._h)
-                painter.fillRect(br, _parse_qcolor(str(b.get("color") or "#38527A"), "#38527A"))
-                painter.setPen(QPen(QColor(217, 168, 68, 200), 1.0))
-                painter.drawRect(br.adjusted(0.5, 0.5, -0.5, -0.5))
-                painter.setPen(QColor("#FFF6E0"))
-                painter.drawText(br, Qt.AlignmentFlag.AlignCenter, self._tpl(str(b.get("label") or f"按钮{i + 1}")))
+                b_tex = str(b.get("bg_texture") or def_tex).strip()
+                b_pix = self._tex_cache.get_pixmap(b_tex) if b_tex else None
+                if b_pix is not None and not b_pix.isNull():
+                    src_s = b if b.get("bg_texture") else props
+                    _draw_pixmap_9slice(
+                        painter, br, b_pix,
+                        bg_slice=src_s.get("bg_slice"),
+                        bg_slice_px=src_s.get("bg_slice_px"),
+                        bg_uv=src_s.get("bg_uv"),
+                    )
+                    bc = str(b.get("border_color") or "").strip()
+                    if bc and bc.upper() != "#00000000":
+                        painter.setPen(QPen(_parse_qcolor(bc, "#D9A844"), 1.0))
+                        painter.drawRect(br.adjusted(0.5, 0.5, -0.5, -0.5))
+                else:
+                    painter.fillRect(br, _parse_qcolor(str(b.get("color") or "#38527A"), "#38527A"))
+                    painter.setPen(QPen(QColor(217, 168, 68, 200), 1.0))
+                    painter.drawRect(br.adjusted(0.5, 0.5, -0.5, -0.5))
+                tr = br
+                ic_p = str(b.get("icon") or "").strip()
+                ic_pix = self._tex_cache.get_pixmap(ic_p) if ic_p else None
+                if ic_pix is not None and not ic_pix.isNull():
+                    ics = max(12.0, min(self._h - 8.0, 22.0))
+                    painter.drawPixmap(QRectF(br.left() + 6.0, (self._h - ics) / 2.0, ics, ics), ic_pix, QRectF(0, 0, ic_pix.width(), ic_pix.height()))
+                    tr = br.adjusted(8.0 + ics, 0, -4.0, 0)
+                painter.setPen(_parse_qcolor(str(b.get("text_color") or "#FFF6E0"), "#FFF6E0"))
+                painter.drawText(tr, Qt.AlignmentFlag.AlignCenter, self._tpl(str(b.get("label") or f"按钮{i + 1}")))
 
         elif wtype == "tabs":
             items = props.get("items") or []
-            active_i = int(props.get("active_index", 0) or 0)
+            active_i = int(pdata[bind_key]) if (bind_key and bind_key in pdata and isinstance(pdata[bind_key], int)) else int(props.get("active_index", 0) or 0)
+            def_bg = str(props.get("bg_texture") or "").strip()
+            def_act = str(props.get("active_bg_texture") or "").strip()
             cx = 0.0
             painter.setFont(QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold))
             for i, it in enumerate(items):
                 tw = max(48.0, float(it.get("w", 110) or 110))
                 tr = QRectF(cx, 0.0, tw, self._h)
                 is_act = i == active_i
-                painter.fillRect(tr, QColor("#4A3B1E") if is_act else QColor("#1D222D"))
-                painter.setPen(QPen(QColor("#F5C242") if is_act else QColor("#475569"), 1.5 if is_act else 1.0))
-                painter.drawRect(tr.adjusted(0.5, 0.5, -0.5, -0.5))
+                t_tex = str((it.get("active_bg_texture") or def_act) if is_act else (it.get("bg_texture") or def_bg)).strip()
+                if not t_tex:
+                    t_tex = str(it.get("bg_texture") or def_bg).strip()
+                t_pix = self._tex_cache.get_pixmap(t_tex) if t_tex else None
+                if t_pix is not None and not t_pix.isNull():
+                    src_s = it if (it.get("bg_texture") or it.get("active_bg_texture")) else props
+                    _draw_pixmap_9slice(
+                        painter, tr, t_pix,
+                        bg_slice=src_s.get("bg_slice"),
+                        bg_slice_px=src_s.get("bg_slice_px"),
+                        bg_uv=src_s.get("bg_uv"),
+                    )
+                else:
+                    painter.fillRect(tr, QColor("#4A3B1E") if is_act else QColor("#1D222D"))
+                    painter.setPen(QPen(QColor("#F5C242") if is_act else QColor("#475569"), 1.5 if is_act else 1.0))
+                    painter.drawRect(tr.adjusted(0.5, 0.5, -0.5, -0.5))
+                txt_r = tr
+                ic_p = str(it.get("icon") or "").strip()
+                ic_pix = self._tex_cache.get_pixmap(ic_p) if ic_p else None
+                if ic_pix is not None and not ic_pix.isNull():
+                    ics = max(12.0, min(self._h - 8.0, 20.0))
+                    painter.drawPixmap(QRectF(tr.left() + 6.0, (self._h - ics) / 2.0, ics, ics), ic_pix, QRectF(0, 0, ic_pix.width(), ic_pix.height()))
+                    txt_r = tr.adjusted(8.0 + ics, 0, -4.0, 0)
                 painter.setPen(QColor("#FFF2CC") if is_act else QColor("#94A3B8"))
-                painter.drawText(tr, Qt.AlignmentFlag.AlignCenter, self._tpl(str(it.get("label") or f"页签{i + 1}")))
+                painter.drawText(txt_r, Qt.AlignmentFlag.AlignCenter, self._tpl(str(it.get("label") or f"页签{i + 1}")))
                 cx += tw + 4.0
 
         elif wtype == "grid":
             cols = max(1, int(props.get("cols", 3) or 3))
-            cards = props.get("cards") or []
+            cards = pdata[bind_key] if (bind_key and isinstance(pdata.get(bind_key), list)) else (props.get("cards") or [])
+            def_cbg = str(props.get("card_bg_texture") or "").strip()
+            def_bbg = str(props.get("btn_bg_texture") or "").strip()
             gap = 8.0
-            cw = max(40.0, (self._w - gap * (cols - 1)) / cols)
-            ch = max(48.0, float(props.get("card_h", 116) or 116))
+            cw_c = max(40.0, (self._w - gap * (cols - 1)) / cols)
+            ch_c = max(48.0, float(props.get("card_h", 116) or 116))
             for idx, c in enumerate(cards):
+                if not isinstance(c, dict):
+                    continue
                 r_i, c_i = divmod(idx, cols)
-                cr = QRectF(c_i * (cw + gap), r_i * (ch + gap), cw, ch)
+                cr = QRectF(c_i * (cw_c + gap), r_i * (ch_c + gap), cw_c, ch_c)
                 if cr.bottom() > self._h + 24:
                     break
                 ac = _parse_qcolor(str(c.get("accent_color") or "#D9A844"), "#D9A844")
-                painter.fillRect(cr, QColor(18, 22, 30, 230))
-                painter.fillRect(QRectF(cr.left(), cr.top(), cw, 3.0), ac)
-                painter.setPen(QPen(ac, 1.0))
-                painter.drawRect(cr.adjusted(0.5, 0.5, -0.5, -0.5))
-                painter.setPen(QColor("#FFE066"))
+                c_tex = str(c.get("bg_texture") or def_cbg).strip()
+                c_pix = self._tex_cache.get_pixmap(c_tex) if c_tex else None
+                if c_pix is not None and not c_pix.isNull():
+                    _draw_pixmap_9slice(
+                        painter, cr, c_pix,
+                        bg_slice=c.get("bg_slice") if c.get("bg_texture") else props.get("card_bg_slice"),
+                        bg_slice_px=c.get("bg_slice_px") if c.get("bg_texture") else props.get("card_bg_slice_px"),
+                        bg_uv=c.get("bg_uv"),
+                    )
+                else:
+                    painter.fillRect(cr, QColor(18, 22, 30, 230))
+                    painter.fillRect(QRectF(cr.left(), cr.top(), cw_c, 3.0), ac)
+                    painter.setPen(QPen(ac, 1.0))
+                    painter.drawRect(cr.adjusted(0.5, 0.5, -0.5, -0.5))
+
+                top_off = 8.0
+                ban_p = str(c.get("banner") or "").strip()
+                ban_pix = self._tex_cache.get_pixmap(ban_p) if ban_p else None
+                if ban_pix is not None and not ban_pix.isNull():
+                    ban_r = QRectF(cr.left() + 4.0, cr.top() + 4.0, max(12.0, cw_c - 8.0), 22.0)
+                    _draw_pixmap_9slice(painter, ban_r, ban_pix)
+                    top_off = 6.0
+
+                left_off = 8.0
+                ic_p = str(c.get("icon") or "").strip()
+                ic_pix = self._tex_cache.get_pixmap(ic_p) if ic_p else None
+                if ic_pix is not None and not ic_pix.isNull():
+                    ics = min(40.0, max(24.0, ch_c - 44.0))
+                    ic_r = QRectF(cr.left() + 8.0, cr.top() + (28.0 if ban_pix else 10.0), ics, ics)
+                    painter.drawPixmap(ic_r, ic_pix, QRectF(0, 0, ic_pix.width(), ic_pix.height()))
+                    painter.setPen(QPen(ac, 1.2))
+                    painter.drawRect(ic_r)
+                    left_off = 14.0 + ics
+
+                painter.setPen(_parse_qcolor(str(c.get("title_color") or "#FFE066"), "#FFE066"))
                 painter.setFont(QFont("Microsoft YaHei UI", 10, QFont.Weight.Bold))
-                painter.drawText(cr.adjusted(8, 8, -8, -8), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, self._tpl(str(c.get("title") or "")))
+                painter.drawText(cr.adjusted(left_off, top_off, -8, -8), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, self._tpl(str(c.get("title") or "")))
+                sub_s = self._tpl(str(c.get("subtitle") or ""))
+                desc_top = top_off + 20.0
+                if sub_s:
+                    painter.setPen(_parse_qcolor(str(c.get("sub_color") or "#66FFCC"), "#66FFCC"))
+                    painter.setFont(QFont("Microsoft YaHei UI", 8))
+                    painter.drawText(cr.adjusted(left_off, desc_top, -8, -28), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, sub_s)
+                    desc_top += 15.0
                 painter.setPen(QColor("#94A3B8"))
                 painter.setFont(QFont("Microsoft YaHei UI", 8))
-                painter.drawText(cr.adjusted(8, 28, -8, -28), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, self._tpl(str(c.get("desc") or "")))
-                br = QRectF(cr.left() + 8, cr.bottom() - 28, max(24.0, cw - 16), 22.0)
-                painter.fillRect(br, QColor("#2D4A38"))
+                painter.drawText(cr.adjusted(left_off, desc_top, -8, -30), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, self._tpl(str(c.get("desc") or "")))
+                br = QRectF(cr.left() + 8, cr.bottom() - 28, max(24.0, cw_c - 16), 22.0)
+                cb_tex = str(c.get("btn_bg_texture") or def_bbg).strip()
+                cb_pix = self._tex_cache.get_pixmap(cb_tex) if cb_tex else None
+                if cb_pix is not None and not cb_pix.isNull():
+                    _draw_pixmap_9slice(painter, br, cb_pix)
+                else:
+                    painter.fillRect(br, _parse_qcolor(str(c.get("btn_color") or "#2D4A38"), "#2D4A38"))
                 painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Microsoft YaHei UI", 9, QFont.Weight.Bold))
                 painter.drawText(br, Qt.AlignmentFlag.AlignCenter, self._tpl(str(c.get("btn_label") or "选择")))
 
         elif wtype == "minimap":
@@ -697,6 +1108,18 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             bcol = _parse_qcolor(str(props.get("border_color") or "#D9A844"), "#D9A844")
             painter.setPen(QPen(bcol, 2.0))
             painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
+
+        # 参考叠层徽标（只读垫底/置顶参考布局）
+        if self._is_reference and self._ref_label and wtype in CONTAINER_TYPES and not self.node.get("parent"):
+            painter.setOpacity(0.95)
+            rb = QRectF(4.0, 4.0, min(self._w - 8.0, 160.0), 18.0)
+            painter.fillRect(rb, QColor(14, 116, 144, 210))
+            painter.setPen(QColor("#E0F2FE"))
+            painter.setFont(QFont("Microsoft YaHei UI", 8, QFont.Weight.Bold))
+            painter.drawText(rb.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"参考: {self._ref_label}")
+            painter.setPen(QPen(QColor(34, 211, 238, 180), 1.4, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5))
 
         # 条件隐藏提示角标（visible_key 在模拟数据中为 False 时）
         if cond_hidden:
@@ -834,6 +1257,7 @@ class UIDesignerCanvasView(QGraphicsView):
         self._guide_v: List[Tuple[float, float, float]] = []  # (x, y1, y2)
         self._guide_h: List[Tuple[float, float, float]] = []  # (y, x1, x2)
         self._guide_badges: List[Tuple[float, float, str]] = []  # (x, y, text)
+        self._audit_issues: List[Dict[str, Any]] = []
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
         self.setRenderHints(
@@ -952,27 +1376,65 @@ class UIDesignerCanvasView(QGraphicsView):
         self.contextMenuRequested.emit(sp, event.globalPos())
         event.accept()
 
+    def set_audit_issues(self, issues: List[Dict[str, Any]]) -> None:
+        self._audit_issues = list(issues or [])
+        self.viewport().update()
+
+    def clear_audit_issues(self) -> None:
+        if self._audit_issues:
+            self._audit_issues = []
+            self.viewport().update()
+
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
-        if not self._guide_v and not self._guide_h and not self._guide_badges:
+        if not self._guide_v and not self._guide_h and not self._guide_badges and not self._audit_issues:
             return
         painter.save()
-        pen = QPen(QColor("#F43F5E"), max(1.0, 1.5 / max(0.25, self._zoom)), Qt.PenStyle.DashLine)
-        painter.setPen(pen)
-        for gx, y1, y2 in self._guide_v:
-            painter.drawLine(QPointF(gx, y1), QPointF(gx, y2))
-        for gy, x1, x2 in self._guide_h:
-            painter.drawLine(QPointF(x1, gy), QPointF(x2, gy))
-        if self._guide_badges:
-            inv_z = 1.0 / max(0.3, self._zoom)
-            painter.setFont(QFont("Consolas", max(8, int(round(10 * inv_z))), QFont.Weight.Bold))
-            for bx, by, txt in self._guide_badges:
-                bw = (len(txt) * 7.5 + 10) * inv_z
-                bh = 18 * inv_z
-                r = QRectF(bx - bw / 2.0, by - bh / 2.0, bw, bh)
-                painter.fillRect(r, QColor("#0EA5E9"))
+        inv_z = 1.0 / max(0.3, self._zoom)
+        if self._audit_issues:
+            kind_lbl = {
+                "out_of_bounds": "越界",
+                "parent_overflow": "超出父框",
+                "overlap": "碰撞重叠",
+                "ref_overlap": "挡参考层",
+            }
+            painter.setFont(QFont("Microsoft YaHei UI", max(8, int(round(9 * inv_z))), QFont.Weight.Bold))
+            for iss in self._audit_issues:
+                rr = iss.get("rect")
+                if not isinstance(rr, (list, tuple)) or len(rr) < 4:
+                    continue
+                qrect = QRectF(float(rr[0]), float(rr[1]), max(4.0, float(rr[2])), max(4.0, float(rr[3])))
+                kind = str(iss.get("kind") or "overlap")
+                col = QColor("#EF4444") if kind in ("out_of_bounds", "parent_overflow") else (
+                    QColor("#F97316") if kind == "ref_overlap" else QColor("#FB7185")
+                )
+                painter.fillRect(qrect, QColor(col.red(), col.green(), col.blue(), 46))
+                painter.setPen(QPen(col, max(1.6, 2.2 * inv_z), Qt.PenStyle.SolidLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(qrect)
+                tag_txt = kind_lbl.get(kind, "警告")
+                tw = (len(tag_txt) * 11 + 10) * inv_z
+                th = 16 * inv_z
+                tr = QRectF(qrect.left(), max(0.0, qrect.top() - th), tw, th)
+                painter.fillRect(tr, col)
                 painter.setPen(QColor("#FFFFFF"))
-                painter.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
+                painter.drawText(tr, Qt.AlignmentFlag.AlignCenter, tag_txt)
+        if self._guide_v or self._guide_h or self._guide_badges:
+            pen = QPen(QColor("#F43F5E"), max(1.0, 1.5 / max(0.25, self._zoom)), Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            for gx, y1, y2 in self._guide_v:
+                painter.drawLine(QPointF(gx, y1), QPointF(gx, y2))
+            for gy, x1, x2 in self._guide_h:
+                painter.drawLine(QPointF(x1, gy), QPointF(x2, gy))
+            if self._guide_badges:
+                painter.setFont(QFont("Consolas", max(8, int(round(10 * inv_z))), QFont.Weight.Bold))
+                for bx, by, txt in self._guide_badges:
+                    bw = (len(txt) * 7.5 + 10) * inv_z
+                    bh = 18 * inv_z
+                    r = QRectF(bx - bw / 2.0, by - bh / 2.0, bw, bh)
+                    painter.fillRect(r, QColor("#0EA5E9"))
+                    painter.setPen(QColor("#FFFFFF"))
+                    painter.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
         painter.restore()
 
     def dragEnterEvent(self, event) -> None:
@@ -1056,15 +1518,21 @@ class UIDesignerCanvasView(QGraphicsView):
 
 
 def import_image_to_project_assets(src_path: Path, project_root: Optional[Path]) -> str:
-    """将图片归档到项目 assets/ui/（若已在项目 assets/ 内则直接返回相对路径），确保打包与跨机不丢图。"""
+    """将图片归档到项目 assets/ui/（若已在项目 assets/ 或 src/assets/ 内则直接返回相对路径），确保打包与跨机不丢图。"""
     src = Path(src_path)
     if project_root is None:
         return str(src)
     proj_res = Path(project_root).resolve()
     assets_root = proj_res / "assets"
+    src_assets_root = proj_res / "src" / "assets"
     try:
         rel_in_assets = src.resolve().relative_to(assets_root)
-        return ("assets/" + str(rel_in_assets).replace("\\", "/"))
+        return "assets/" + str(rel_in_assets).replace("\\", "/")
+    except Exception:
+        pass
+    try:
+        rel_in_src_assets = src.resolve().relative_to(src_assets_root)
+        return "src/assets/" + str(rel_in_src_assets).replace("\\", "/")
     except Exception:
         pass
     ui_dir = assets_root / "ui"
@@ -1173,16 +1641,21 @@ class _ImagePickerDialog(QDialog):
         self.proj_list.clear()
         if self._project_root is None:
             return
-        assets_dir = self._project_root / "assets"
-        if not assets_dir.is_dir():
-            return
         exts = {".png", ".blp", ".jpg", ".jpeg", ".tga"}
-        files = sorted(
-            (p for p in assets_dir.rglob("*") if p.is_file() and p.suffix.lower() in exts),
-            key=lambda p: str(p).lower(),
-        )
-        for p in files[:200]:
-            rel = "assets/" + str(p.relative_to(assets_dir)).replace("\\", "/")
+        entries: List[Tuple[str, Path]] = []
+        seen_rel: set[str] = set()
+        for prefix, folder in (
+            ("assets/", self._project_root / "assets"),
+            ("src/assets/", self._project_root / "src" / "assets"),
+        ):
+            if not folder.is_dir():
+                continue
+            for p in sorted((f for f in folder.rglob("*") if f.is_file() and f.suffix.lower() in exts), key=lambda x: str(x).lower()):
+                rel = prefix + str(p.relative_to(folder)).replace("\\", "/")
+                if rel not in seen_rel:
+                    seen_rel.add(rel)
+                    entries.append((rel, p))
+        for rel, p in entries[:400]:
             pix = self._tex_cache.get_pixmap(rel)
             icon = QIcon(pix.scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)) if (pix and not pix.isNull()) else QIcon()
             it = QListWidgetItem(icon, p.name)
@@ -1387,6 +1860,11 @@ class QtUIDesignerPage(QWidget):
         self._drag_snap_cache: Optional[Tuple[str, List[Tuple[float, float, float]], List[Tuple[float, float, float]]]] = None
         self._proj_events_cache: Tuple[float, str, List[Tuple[str, str]]] = (0.0, "", [])
         self._grid_snap_step: int = 8
+        self._ref_layout_files: List[Path] = []
+        self._ref_docs_cache: List[Dict[str, Any]] = []
+        self._ref_opacity: float = 0.55
+        self._ref_on_top: bool = False
+        self._audit_enabled: bool = False
 
         self._tex_cache = _UITextureCache()
         self._live_enabled: bool = False
@@ -1509,6 +1987,11 @@ class QtUIDesignerPage(QWidget):
         btn_push_once.clicked.connect(self._push_live_now)
         top_lay.addWidget(btn_push_once)
 
+        btn_pull_scene = QPushButton("📥 抓局内")
+        btn_pull_scene.setToolTip("从运行中的魔兽 (15679) 直接抓回当前 imgui_overlay 全部实时窗口到设计器")
+        btn_pull_scene.clicked.connect(self._on_pull_live_scene)
+        top_lay.addWidget(btn_pull_scene)
+
         btn_clear_live = QPushButton("清除")
         btn_clear_live.setToolTip("清除魔兽局内的实时预览窗口")
         btn_clear_live.clicked.connect(self._clear_live_preview)
@@ -1547,6 +2030,26 @@ class QtUIDesignerPage(QWidget):
         self.zoom_lbl = QLabel("55%")
         self.zoom_lbl.setMinimumWidth(38)
         top_row2.addWidget(self.zoom_lbl)
+
+        # P2-8: 多布局叠层参考菜单
+        self.btn_ref_overlay = QPushButton("📑 叠层参考")
+        self.btn_ref_overlay.setToolTip("叠加项目内其他 .ui.json 作为只读参考底图（如垫底主 HUD / Boss 条审计弹窗遮挡）")
+        self.ref_overlay_menu = QMenu(self)
+        self.ref_overlay_menu.aboutToShow.connect(self._refresh_ref_overlay_menu)
+        self.btn_ref_overlay.setMenu(self.ref_overlay_menu)
+        top_row2.addWidget(self.btn_ref_overlay)
+
+        # P2-9: 一键碰撞重叠 / 越界红框审计
+        self.btn_audit = QPushButton("🔍 碰撞/越界检测")
+        self.btn_audit.setCheckable(True)
+        self.btn_audit.setToolTip("一键高亮检测画布越界、父容器溢出、同级重叠及与参考叠层的遮挡碰撞")
+        self.btn_audit.setStyleSheet(
+            "QPushButton { padding: 3px 9px; border-radius: 6px; }"
+            "QPushButton:checked { background: #DC2626; color: #FFFFFF; border: 1px solid #B91C1C; font-weight: 600; }"
+        )
+        self.btn_audit.toggled.connect(self._on_audit_toggled)
+        top_row2.addWidget(self.btn_audit)
+
         top_row2.addStretch(1)
         top_vbox.addLayout(top_row2)
 
@@ -2136,13 +2639,9 @@ class QtUIDesignerPage(QWidget):
         return f"{wtype}_{n}"
 
     def _compute_panel_rects(self) -> Dict[str, Tuple[float, float, float, float]]:
-        out: Dict[str, Tuple[float, float, float, float]] = {}
-        for w in self._doc.get("widgets", []):
-            if w.get("type") == "panel":
-                out[w["id"]] = resolve_abs_rect(
-                    w["x"], w["y"], w["w"], w["h"], w.get("anchor", "top_left"), CANVAS_W, CANVAS_H
-                )
-        return out
+        widgets = self._doc.get("widgets", [])
+        all_rects = compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
+        return {w["id"]: all_rects[w["id"]] for w in widgets if w.get("type") in CONTAINER_TYPES and w.get("id") in all_rects}
 
     def _compute_abs_rect(self, node: Dict[str, Any], panel_rects: Dict[str, Tuple[float, float, float, float]]) -> Tuple[float, float, float, float]:
         pid = str(node.get("parent") or "")
@@ -2152,17 +2651,32 @@ class QtUIDesignerPage(QWidget):
             return (round(px + cx, 1), round(py + cy, 1), cw, ch)
         return resolve_abs_rect(node["x"], node["y"], node["w"], node["h"], node.get("anchor", "top_left"), CANVAS_W, CANVAS_H)
 
+    def _descendant_ids(self, container_id: str) -> set[str]:
+        out: set[str] = set()
+        frontier = {container_id}
+        widgets = self._doc.get("widgets", [])
+        while frontier:
+            nxt: set[str] = set()
+            for w in widgets:
+                if w.get("parent") in frontier and w["id"] not in out and w["id"] != container_id:
+                    out.add(w["id"])
+                    nxt.add(w["id"])
+            frontier = nxt
+        return out
+
     def _add_widget(self, wtype: str) -> None:
         self._push_undo()
         wid = self._gen_unique_id(wtype)
         parent_id = ""
-        if wtype != "panel":
-            sel = self._find_node(self._selected_id)
-            if sel is not None:
-                if sel["type"] == "panel":
+        sel = self._find_node(self._selected_id)
+        if sel is not None:
+            if wtype != "panel":
+                if sel["type"] in CONTAINER_TYPES:
                     parent_id = sel["id"]
                 elif sel.get("parent"):
                     parent_id = str(sel["parent"])
+            elif sel["type"] in CONTAINER_TYPES and sel["type"] == "clip_box":
+                parent_id = sel["id"]
         if parent_id:
             node = create_default_widget(wtype, wid, x=24, y=48, parent_id=parent_id)
         else:
@@ -2177,8 +2691,8 @@ class QtUIDesignerPage(QWidget):
     def _move_selected_order(self, delta: int) -> None:
         """
         层级优先级调整（delta > 0 提高优先级/前移置顶，delta < 0 降低优先级/后移置底）：
-        - 选中顶层面板或顶层自由控件时：在顶层容器之间调整整组优先级（面板子控件随面板联动）；
-        - 选中面板内子控件时：仅在同面板的兄弟控件之间调整先后顺序。
+        - 选中容器或顶层控件时，整棵子树随之整体调序；
+        - 选中容器内子控件时，仅在同父容器的兄弟控件间调整先后顺序。
         """
         if not self._selected_id:
             return
@@ -2186,12 +2700,11 @@ class QtUIDesignerPage(QWidget):
         node = self._find_node(self._selected_id)
         if node is None:
             return
-        valid_panels = {w["id"] for w in widgets if w.get("type") == "panel"}
+        valid_containers = {w["id"] for w in widgets if w.get("type") in CONTAINER_TYPES}
         pid = str(node.get("parent") or "")
-        is_child = bool(pid and pid in valid_panels)
+        is_child = bool(pid and pid in valid_containers)
 
         if is_child:
-            # 在同一父面板的子控件之间调序
             sib_indices = [i for i, w in enumerate(widgets) if str(w.get("parent") or "") == pid]
             sib_nodes = [widgets[i] for i in sib_indices]
             pos = next((k for k, w in enumerate(sib_nodes) if w["id"] == self._selected_id), -1)
@@ -2205,12 +2718,11 @@ class QtUIDesignerPage(QWidget):
             for slot_i, new_w in zip(sib_indices, sib_nodes):
                 widgets[slot_i] = new_w
         else:
-            # 在顶层条目（面板 + 顶层自由控件）之间整体调序，保持每个面板与其子控件的归属关系
-            top_nodes = [w for w in widgets if not (w.get("parent") and str(w["parent"]) in valid_panels)]
+            top_nodes = [w for w in widgets if not (w.get("parent") and str(w["parent"]) in valid_containers)]
             kids_by_p: Dict[str, List[Dict[str, Any]]] = {}
             for w in widgets:
                 wp = str(w.get("parent") or "")
-                if wp and wp in valid_panels:
+                if wp and wp in valid_containers:
                     kids_by_p.setdefault(wp, []).append(w)
             pos = next((k for k, w in enumerate(top_nodes) if w["id"] == self._selected_id), -1)
             if pos < 0:
@@ -2221,10 +2733,15 @@ class QtUIDesignerPage(QWidget):
             self._push_undo()
             top_nodes.insert(npos, top_nodes.pop(pos))
             rebuilt: List[Dict[str, Any]] = []
+
+            def _emit_sub(n: Dict[str, Any]) -> None:
+                rebuilt.append(n)
+                if n.get("type") in CONTAINER_TYPES:
+                    for ch in kids_by_p.get(n["id"], []):
+                        _emit_sub(ch)
+
             for tn in top_nodes:
-                rebuilt.append(tn)
-                if tn.get("type") == "panel":
-                    rebuilt.extend(kids_by_p.get(tn["id"], []))
+                _emit_sub(tn)
             self._doc["widgets"] = rebuilt
 
         self._set_dirty(True)
@@ -2320,49 +2837,94 @@ class QtUIDesignerPage(QWidget):
         try:
             self.scene.clear()
             self._items_by_id.clear()
-            panel_rects = self._compute_panel_rects()
             widgets = self._doc.get("widgets", [])
-            valid_panels = {w["id"] for w in widgets if w.get("type") == "panel"}
+            all_rects = compute_all_abs_rects(widgets, CANVAS_W, CANVAS_H)
+            valid_containers = {w["id"] for w in widgets if w.get("type") in CONTAINER_TYPES}
 
-            # 拆分为顶层条目（面板 + 顶层自由控件）和各面板子控件列表
+            # 0. 先绘制多布局参考叠层（只读半透明，垫底 Z < 0 或置顶 Z > 500000）
+            self._load_ref_docs()
+            for r_idx, rdoc in enumerate(self._ref_docs_cache):
+                r_widgets = rdoc.get("widgets", [])
+                r_rects = compute_all_abs_rects(r_widgets, CANVAS_W, CANVAS_H)
+                r_valid = {w["id"] for w in r_widgets if w.get("type") in CONTAINER_TYPES}
+                r_kids: Dict[str, List[Dict[str, Any]]] = {}
+                r_tops: List[Dict[str, Any]] = []
+                for rw in r_widgets:
+                    rp = str(rw.get("parent") or "")
+                    if rp and rp in r_valid:
+                        r_kids.setdefault(rp, []).append(rw)
+                    else:
+                        r_tops.append(rw)
+                r_base = (500000.0 + r_idx * 5000.0) if self._ref_on_top else (-50000.0 + r_idx * 5000.0)
+                r_step = [0]
+                r_pdata = rdoc.get("preview_data") or {}
+                r_lbl = str(rdoc.get("name") or rdoc.get("id") or "")
+
+                def _add_ref_subtree(rn: Dict[str, Any]) -> None:
+                    r_step[0] += 1
+                    rid = rn["id"]
+                    if rid in r_rects:
+                        ritem = UIWidgetGraphicsItem(
+                            rn,
+                            r_rects[rid],
+                            self._tex_cache,
+                            grid_snap_fn=lambda: 1,
+                            preview_data_fn=lambda d=r_pdata: d,
+                            is_reference=True,
+                            ref_label=r_lbl,
+                            ref_opacity=self._ref_opacity,
+                        )
+                        ritem.setZValue(r_base + r_step[0])
+                        self.scene.addItem(ritem)
+                    if rn.get("type") in CONTAINER_TYPES:
+                        for rc in r_kids.get(rid, []):
+                            _add_ref_subtree(rc)
+
+                for rt in r_tops:
+                    _add_ref_subtree(rt)
+
+            # 1. 拆分为顶层条目和各级容器子控件列表（支持任意深度 panel / clip_box 嵌套）
             top_nodes: List[Dict[str, Any]] = []
-            kids_by_panel: Dict[str, List[Dict[str, Any]]] = {}
+            kids_by_parent: Dict[str, List[Dict[str, Any]]] = {}
             for node in widgets:
                 pid = str(node.get("parent") or "")
-                if pid and pid in valid_panels:
-                    kids_by_panel.setdefault(pid, []).append(node)
+                if pid and pid in valid_containers:
+                    kids_by_parent.setdefault(pid, []).append(node)
                 else:
                     top_nodes.append(node)
 
-            # 严格树形分组 Z 序：每个顶层面板占一个 1000 级段（面板=base，子控件=base+1..N），
-            # 彻底杜绝下层面板的子控件穿透覆盖到上层面板之上！
+            # 严格树形分组 DFS Z 序：每个顶层树占一个 1000 级段，杜绝跨层穿透
             for layer_idx, node in enumerate(top_nodes):
                 base_z = (layer_idx + 1) * 1000.0
-                if node.get("type") == "panel":
-                    pid = node["id"]
-                    p_item = self._create_graphics_item(node, panel_rects[pid], base_z)
-                    self.scene.addItem(p_item)
-                    self._items_by_id[pid] = p_item
-                    for c_idx, child in enumerate(kids_by_panel.get(pid, [])):
-                        c_item = self._create_graphics_item(
-                            child, self._compute_abs_rect(child, panel_rects), base_z + c_idx + 1.0
-                        )
-                        self.scene.addItem(c_item)
-                        self._items_by_id[child["id"]] = c_item
-                else:
-                    item = self._create_graphics_item(node, self._compute_abs_rect(node, panel_rects), base_z)
-                    self.scene.addItem(item)
-                    self._items_by_id[node["id"]] = item
+                z_step = [0]
 
-            # 重建层级大纲树（顶部 = 最前/最高优先级，与 Figma/PS 图层直觉完全一致）
+                def _add_subtree(cur: Dict[str, Any]) -> None:
+                    cid = cur["id"]
+                    it = self._create_graphics_item(cur, all_rects[cid], base_z + z_step[0])
+                    z_step[0] += 1
+                    self.scene.addItem(it)
+                    self._items_by_id[cid] = it
+                    if cur.get("type") in CONTAINER_TYPES:
+                        for ch in kids_by_parent.get(cid, []):
+                            _add_subtree(ch)
+
+                _add_subtree(node)
+
+            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，递归支持多层嵌套）
             self.tree.clear()
+
+            def _build_tree_node(cur: Dict[str, Any]) -> QTreeWidgetItem:
+                ti = self._make_tree_item(cur)
+                if cur.get("type") in CONTAINER_TYPES:
+                    for ch in reversed(kids_by_parent.get(cur["id"], [])):
+                        ti.addChild(_build_tree_node(ch))
+                return ti
+
             for node in reversed(top_nodes):
-                ti = self._make_tree_item(node)
+                ti = _build_tree_node(node)
                 self.tree.addTopLevelItem(ti)
-                if node.get("type") == "panel":
-                    ti.setExpanded(True)
-                    for child in reversed(kids_by_panel.get(node["id"], [])):
-                        ti.addChild(self._make_tree_item(child))
+                ti.setExpanded(True)
+                self.tree.expandAll()
 
             # 恢复选中状态
             if self._selected_id and self._selected_id in self._items_by_id:
@@ -2374,6 +2936,8 @@ class QtUIDesignerPage(QWidget):
             self._rebuild_inspector()
             self._rebuild_mock_data_tab()
             self._update_code_and_json_preview()
+            if self._audit_enabled:
+                self.run_geometry_audit(show_summary=False)
         finally:
             self._rebuilding_ui = False
 
@@ -2417,15 +2981,14 @@ class QtUIDesignerPage(QWidget):
                 return
 
     def _on_panel_moved_delta(self, panel_id: str, dx: float, dy: float) -> None:
-        """拖动面板时，同步视觉平移其所有子控件图元（子控件相对坐标不变）。"""
-        for node in self._doc.get("widgets", []):
-            if node.get("parent") == panel_id:
-                it = self._items_by_id.get(node["id"])
-                if it is not None:
-                    it._suppress_pos_cb = True
-                    it.setPos(it.pos().x() + dx, it.pos().y() + dy)
-                    it._last_pos = QPointF(it.pos())
-                    it._suppress_pos_cb = False
+        """拖动容器（panel / clip_box）时，递归视觉平移其所有后代子控件。"""
+        for cid in self._descendant_ids(panel_id):
+            it = self._items_by_id.get(cid)
+            if it is not None:
+                it._suppress_pos_cb = True
+                it.setPos(it.pos().x() + dx, it.pos().y() + dy)
+                it._last_pos = QPointF(it.pos())
+                it._suppress_pos_cb = False
 
     def _on_item_geometry_changed(self, wid: str, abs_x: float, abs_y: float, w: float, h: float) -> None:
         if self._rebuilding_ui:
@@ -2438,15 +3001,17 @@ class QtUIDesignerPage(QWidget):
             self._drag_undo_pushed = True
         panel_rects = self._compute_panel_rects()
         self._apply_abs_rect_to_node(node, abs_x, abs_y, w, h, panel_rects)
-        # 若缩放/移动了面板，实时同步其带锚点（如居中/右下）的子控件视觉坐标
-        if node.get("type") == "panel":
-            new_panel_rects = self._compute_panel_rects()
-            for child in self._doc.get("widgets", []):
-                if child.get("parent") == wid:
-                    cit = self._items_by_id.get(child["id"])
-                    if cit is not None:
-                        cit.sync_from_node(child, self._compute_abs_rect(child, new_panel_rects))
+        # 若缩放/移动了容器，实时同步其所有后代控件的视觉坐标
+        if node.get("type") in CONTAINER_TYPES:
+            new_all_rects = compute_all_abs_rects(self._doc.get("widgets", []), CANVAS_W, CANVAS_H)
+            for cid in self._descendant_ids(wid):
+                child = self._find_node(cid)
+                cit = self._items_by_id.get(cid)
+                if child is not None and cit is not None and cid in new_all_rects:
+                    cit.sync_from_node(child, new_all_rects[cid])
         self._set_dirty(True)
+        if self._audit_enabled:
+            self.run_geometry_audit(show_summary=False)
         self._schedule_code_preview()
         self._schedule_live_push()
 
@@ -2484,11 +3049,12 @@ class QtUIDesignerPage(QWidget):
                 for gy in (py, py + ph / 2.0, py + ph):
                     ys.append((gy, px, px + pw))
 
+            cur_desc = self._descendant_ids(wid) if (cur_node and cur_node.get("type") in CONTAINER_TYPES) else set()
             for other in self._doc.get("widgets", []):
                 oid = other.get("id")
                 if oid == wid or not other.get("visible", True):
                     continue
-                if cur_node and cur_node.get("type") == "panel" and other.get("parent") == wid:
+                if oid in cur_desc:
                     continue
                 ox, oy, ow, oh = self._compute_abs_rect(other, panel_rects)
                 for gx in (ox, ox + ow / 2.0, ox + ow):
@@ -2545,6 +3111,9 @@ class QtUIDesignerPage(QWidget):
         field_map = {
             "text": ("text", "编辑文本内容"),
             "button": ("label", "编辑按钮文字"),
+            "checkbox": ("label", "编辑复选框文字"),
+            "slider": ("label", "编辑滑块标签"),
+            "input_text": ("hint", "编辑输入框占位提示"),
             "panel": ("title", "编辑面板标题"),
             "header_banner": ("left", "编辑横幅标题"),
             "progress": ("overlay", "编辑进度条覆盖文字"),
@@ -2597,17 +3166,23 @@ class QtUIDesignerPage(QWidget):
             new_nodes.append(dup)
             new_sel_ids.append(nid)
 
-        # 若克隆了面板，自动把该面板下未被单独选中的子控件也整组克隆进新面板
-        for old_pid, new_pid in list(id_remap.items()):
-            src_p = self._find_node(old_pid)
-            if src_p is None or src_p.get("type") != "panel":
-                continue
+        # 若克隆了容器（panel / clip_box），递归把该容器下未被单独选中的全部后代整组克隆
+        def _clone_descendants(old_pid: str, new_pid: str) -> None:
             for c in list(widgets):
                 if c.get("parent") == old_pid and c["id"] not in selected_set:
                     cdup = copy.deepcopy(c)
-                    cdup["id"] = _next_id(c["type"])
+                    new_cid = _next_id(c["type"])
+                    cdup["id"] = new_cid
                     cdup["parent"] = new_pid
                     new_nodes.append(cdup)
+                    if c.get("type") in CONTAINER_TYPES:
+                        _clone_descendants(c["id"], new_cid)
+
+        for old_pid, new_pid in list(id_remap.items()):
+            src_p = self._find_node(old_pid)
+            if src_p is None or src_p.get("type") not in CONTAINER_TYPES:
+                continue
+            _clone_descendants(old_pid, new_pid)
 
         widgets.extend(new_nodes)
         self._selected_id = new_sel_ids[0] if new_sel_ids else ""
@@ -2862,17 +3437,19 @@ class QtUIDesignerPage(QWidget):
         name_e.editingFinished.connect(lambda: self._edit_node_field(node["id"], "name", name_e.text()))
         form.addRow("名称:", name_e)
 
-        if wtype != "panel":
-            parent_cb = _fit_w(QComboBox())
-            parent_cb.addItem("(顶层画布)", "")
-            for w in self._doc.get("widgets", []):
-                if w["type"] == "panel":
-                    parent_cb.addItem(f"面板: {w.get('name') or w['id']}", w["id"])
-            cur_pid = str(node.get("parent") or "")
-            pidx = parent_cb.findData(cur_pid)
-            parent_cb.setCurrentIndex(max(0, pidx))
-            parent_cb.currentIndexChanged.connect(lambda _i: self._reparent_node(node["id"], str(parent_cb.currentData() or "")))
-            form.addRow("面板:", parent_cb)
+        # 支持所有控件（含嵌套 panel / clip_box）选择父容器（自动排除自身与后代防环）
+        parent_cb = _fit_w(QComboBox())
+        parent_cb.addItem("(顶层画布)", "")
+        forbidden_p = {node["id"]} | (self._descendant_ids(node["id"]) if wtype in CONTAINER_TYPES else set())
+        for w in self._doc.get("widgets", []):
+            if w["type"] in CONTAINER_TYPES and w["id"] not in forbidden_p:
+                tag_c = "面板" if w["type"] == "panel" else "裁切框"
+                parent_cb.addItem(f"{tag_c}: {w.get('name') or w['id']}", w["id"])
+        cur_pid = str(node.get("parent") or "")
+        pidx = parent_cb.findData(cur_pid)
+        parent_cb.setCurrentIndex(max(0, pidx))
+        parent_cb.currentIndexChanged.connect(lambda _i: self._reparent_node(node["id"], str(parent_cb.currentData() or "")))
+        form.addRow("父容器:", parent_cb)
 
         vis_row = QHBoxLayout()
         chk_vis = QCheckBox("可见")
@@ -3000,6 +3577,47 @@ class QtUIDesignerPage(QWidget):
             row.addWidget(btn)
             pform.addRow(label, row)
 
+        def _add_slice_prop(label: str = "九宫格(px):", px_key: str = "bg_slice_px", rel_key: str = "bg_slice") -> None:
+            cur_px = props.get(px_key)
+            cur_rel = props.get(rel_key)
+            if isinstance(cur_px, (list, tuple)) and len(cur_px) >= 4 and any(float(x or 0) > 0 for x in cur_px[:4]):
+                init_txt = ", ".join(str(int(float(x))) for x in cur_px[:4])
+            elif isinstance(cur_rel, (list, tuple)) and len(cur_rel) >= 4 and any(float(x or 0) > 0 for x in cur_rel[:4]):
+                init_txt = ", ".join(f"{float(x):.2f}" for x in cur_rel[:4])
+            else:
+                init_txt = ""
+            le = _fit_w(QLineEdit(init_txt))
+            le.setPlaceholderText("左,上,右,下（如 16,16,16,16 或 0.15）")
+            le.setToolTip("填 >1 数值按源图像素(bg_slice_px)九宫格切边，填 0~0.5 按比例(bg_slice)切边，留空关闭")
+
+            def _commit_slice() -> None:
+                raw = le.text().strip().replace("，", ",")
+                if not raw:
+                    self._edit_node_prop(node["id"], px_key, [0, 0, 0, 0])
+                    self._edit_node_prop(node["id"], rel_key, [])
+                    return
+                parts = [p.strip() for p in raw.split(",") if p.strip()]
+                try:
+                    nums = [max(0.0, float(p)) for p in parts]
+                except ValueError:
+                    return
+                if len(nums) == 1:
+                    nums = [nums[0]] * 4
+                elif len(nums) == 2:
+                    nums = [nums[0], nums[1], nums[0], nums[1]]
+                elif len(nums) < 4:
+                    return
+                nums = nums[:4]
+                if max(nums) <= 0.5:
+                    self._edit_node_prop(node["id"], rel_key, [round(v, 4) for v in nums])
+                    self._edit_node_prop(node["id"], px_key, [0, 0, 0, 0])
+                else:
+                    self._edit_node_prop(node["id"], px_key, [int(round(v)) for v in nums])
+                    self._edit_node_prop(node["id"], rel_key, [])
+
+            le.editingFinished.connect(_commit_slice)
+            pform.addRow(label, le)
+
         if wtype in ("icon_slot", "model3d", "image", "button"):
             btn_from_obj = QPushButton("🧩 从本项目物编一键填充（名称 / 图标 / 模型 / 说明）")
             btn_from_obj.setStyleSheet("QPushButton { background: rgba(99, 102, 241, 0.24); border: 1px solid rgba(129, 140, 248, 0.65); font-weight: 600; padding: 5px 6px; border-radius: 6px; }")
@@ -3009,7 +3627,7 @@ class QtUIDesignerPage(QWidget):
         if wtype == "panel":
             _add_str_prop("标题:", "title")
             mode_cb = _fit_w(QComboBox())
-            mode_cb.addItem("自由定位（所见即所得）", "free")
+            mode_cb.addItem("自由定位（单窗口绝对坐标）", "free")
             mode_cb.addItem("流式自动排布", "flow")
             mode_cb.setCurrentIndex(0 if props.get("layout_mode", "free") == "free" else 1)
             mode_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "layout_mode", str(mode_cb.currentData())))
@@ -3044,6 +3662,7 @@ class QtUIDesignerPage(QWidget):
             _add_color_prop("主题色:", "accent_color", "#D9A844")
             _add_color_prop("发光边:", "glow_border", "#00000000")
             _add_image_prop("背景图:", "bg_texture")
+            _add_slice_prop("九宫格(px):")
 
             for flag_k, flag_lbl in (
                 ("no_titlebar", "隐藏标题栏"),
@@ -3055,10 +3674,39 @@ class QtUIDesignerPage(QWidget):
                 cb.toggled.connect(lambda on, fk=flag_k: self._edit_node_prop(node["id"], fk, on))
                 pform.addRow("", cb)
 
+        elif wtype == "clip_box":
+            mode_cb = _fit_w(QComboBox())
+            mode_cb.addItem("自由定位（绝对坐标）", "free")
+            mode_cb.addItem("流式自动排布", "flow")
+            mode_cb.setCurrentIndex(0 if props.get("layout_mode", "free") == "free" else 1)
+            mode_cb.currentIndexChanged.connect(lambda _i: self._edit_node_prop(node["id"], "layout_mode", str(mode_cb.currentData())))
+            pform.addRow("排版:", mode_cb)
+
+            sp_alpha = QDoubleSpinBox()
+            sp_alpha.setMinimumWidth(0)
+            sp_alpha.setRange(0.0, 1.0)
+            sp_alpha.setSingleStep(0.05)
+            sp_alpha.setValue(float(props.get("bg_alpha", 0.72)))
+            sp_alpha.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "bg_alpha", round(v, 2)))
+            pform.addRow("透明度:", sp_alpha)
+
+            _add_color_prop("背景色:", "bg_color", "#0E1117")
+            _add_color_prop("边框色:", "border_color", "#64748B")
+            _add_image_prop("背景图:", "bg_texture")
+            _add_slice_prop("九宫格(px):")
+            for flag_k, flag_lbl in (("scroll", "启用纵向滚动条"), ("border", "显示容器边框")):
+                cb = QCheckBox(flag_lbl)
+                cb.setChecked(bool(props.get(flag_k, True)))
+                cb.toggled.connect(lambda on, fk=flag_k: self._edit_node_prop(node["id"], fk, on))
+                pform.addRow("", cb)
+
         elif wtype == "header_banner":
             _add_str_prop("左侧标题:", "left")
             _add_str_prop("右侧副标:", "right")
             _add_color_prop("主题条色:", "accent", "#D9A844")
+            _add_image_prop("横幅贴图:", "bg_texture")
+            _add_slice_prop("九宫格(px):")
+            _add_image_prop("左侧图标:", "icon")
 
         elif wtype == "text":
             _add_str_prop("内容:", "text", multiline=True)
@@ -3078,6 +3726,64 @@ class QtUIDesignerPage(QWidget):
             _add_str_prop("按钮文字:", "label")
             _add_color_prop("按钮底色:", "color", "#38527A")
             _add_color_prop("文字颜色:", "text_color", "#FFF6E0")
+            _add_color_prop("边框颜色:", "border_color", "#00000000")
+            _add_image_prop("皮肤贴图:", "bg_texture")
+            _add_slice_prop("九宫格(px):")
+            _add_image_prop("按钮图标:", "icon")
+            cb_dis = QCheckBox("禁用状态")
+            cb_dis.setChecked(bool(props.get("disabled", False)))
+            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
+            pform.addRow("", cb_dis)
+
+        elif wtype == "checkbox":
+            _add_str_prop("选项文字:", "label")
+            cb_chk = QCheckBox("默认勾选")
+            cb_chk.setChecked(bool(props.get("checked", True)))
+            cb_chk.toggled.connect(lambda on: self._edit_node_prop(node["id"], "checked", on))
+            pform.addRow("", cb_chk)
+            _add_color_prop("勾选色:", "color", "#D9A844")
+            _add_color_prop("文字颜色:", "text_color", "#F2EAD9")
+            cb_dis = QCheckBox("禁用状态")
+            cb_dis.setChecked(bool(props.get("disabled", False)))
+            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
+            pform.addRow("", cb_dis)
+
+        elif wtype == "slider":
+            _add_str_prop("滑块标签:", "label")
+            for fk, flbl, rng in (("value", "当前值:", (-99999.0, 99999.0)), ("min", "最小值:", (-99999.0, 99999.0)), ("max", "最大值:", (-99999.0, 99999.0))):
+                sp = QDoubleSpinBox()
+                sp.setMinimumWidth(0)
+                sp.setDecimals(2)
+                sp.setRange(rng[0], rng[1])
+                sp.setSingleStep(0.1)
+                sp.setValue(float(props.get(fk, 0.5 if fk == "value" else (0.0 if fk == "min" else 1.0))))
+                sp.valueChanged.connect(lambda v, k=fk: self._edit_node_prop(node["id"], k, round(v, 3)))
+                pform.addRow(flbl, sp)
+            _add_str_prop("显示格式:", "format")
+            _add_color_prop("滑块颜色:", "color", "#D9A844")
+            _add_color_prop("文字颜色:", "text_color", "#F2EAD9")
+            cb_dis = QCheckBox("禁用状态")
+            cb_dis.setChecked(bool(props.get("disabled", False)))
+            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
+            pform.addRow("", cb_dis)
+
+        elif wtype == "input_text":
+            _add_str_prop("右侧标签:", "label")
+            _add_str_prop("初始文本:", "value")
+            _add_str_prop("占位提示:", "hint")
+            sp_ml = QSpinBox()
+            sp_ml.setMinimumWidth(0)
+            sp_ml.setRange(8, 2048)
+            sp_ml.setValue(int(props.get("max_len", 128) or 128))
+            sp_ml.valueChanged.connect(lambda v: self._edit_node_prop(node["id"], "max_len", int(v)))
+            pform.addRow("最大字数:", sp_ml)
+            _add_color_prop("底色:", "bg_color", "#141821")
+            _add_color_prop("边框色:", "border_color", "#64748B")
+            _add_color_prop("文字色:", "text_color", "#F2EAD9")
+            cb_dis = QCheckBox("禁用状态")
+            cb_dis.setChecked(bool(props.get("disabled", False)))
+            cb_dis.toggled.connect(lambda on: self._edit_node_prop(node["id"], "disabled", on))
+            pform.addRow("", cb_dis)
 
         elif wtype == "progress":
             sp_val = QDoubleSpinBox()
@@ -3089,14 +3795,28 @@ class QtUIDesignerPage(QWidget):
             _add_str_prop("覆盖文字:", "overlay")
             _add_color_prop("填充颜色:", "color", "#28AA55")
             _add_color_prop("残影颜色:", "trail_color", "#FFFFFFCC")
+            _add_color_prop("边框颜色:", "border_color", "#00000000")
+            _add_image_prop("底框贴图:", "bg_texture")
+            _add_image_prop("填充贴图:", "fill_texture")
+            _add_slice_prop("九宫格(px):")
 
         elif wtype == "icon_slot":
             _add_image_prop("图标路径:", "path")
+            _add_image_prop("底槽贴图:", "bg_texture")
+            _add_image_prop("外框贴图:", "frame_texture")
+            _add_slice_prop("九宫格(px):")
             _add_color_prop("品质边框:", "border_color", "#D9A844")
+            _add_color_prop("外发光边:", "glow_border", "#00000000")
+            _add_str_prop("左上热键:", "hotkey")
             _add_str_prop("右下角标:", "corner_text")
+            cb_cm = QCheckBox("圆形头像裁切")
+            cb_cm.setChecked(bool(props.get("circle_mask", False)))
+            cb_cm.toggled.connect(lambda on: self._edit_node_prop(node["id"], "circle_mask", on))
+            pform.addRow("", cb_cm)
 
         elif wtype == "image":
             _add_image_prop("图片路径:", "path")
+            _add_slice_prop("九宫格(px):")
             sp_a = QDoubleSpinBox()
             sp_a.setRange(0.0, 1.0)
             sp_a.setSingleStep(0.05)
@@ -3182,6 +3902,8 @@ class QtUIDesignerPage(QWidget):
             _add_color_prop("曲线颜色:", "color", "#66EE99")
 
         elif wtype == "button_row":
+            _add_image_prop("统一底图:", "bg_texture")
+            _add_slice_prop("九宫格(px):")
             btns = props.get("buttons") or []
             lines_txt = "\n".join(
                 f"{b.get('label', '')} | {b.get('action', '')} | {b.get('color', '#38527A')}"
@@ -3209,6 +3931,9 @@ class QtUIDesignerPage(QWidget):
             pform.addRow("按钮列表:", te)
 
         elif wtype == "tabs":
+            _add_image_prop("常态底图:", "bg_texture")
+            _add_image_prop("激活底图:", "active_bg_texture")
+            _add_slice_prop("九宫格(px):")
             sp_act = QSpinBox()
             sp_act.setMinimumWidth(0)
             sp_act.setRange(0, 20)
@@ -3246,6 +3971,9 @@ class QtUIDesignerPage(QWidget):
             pform.addRow("页签列表:", te)
 
         elif wtype == "grid":
+            _add_image_prop("卡底贴图:", "card_bg_texture")
+            _add_slice_prop("卡底九宫格:", "card_bg_slice_px", "card_bg_slice")
+            _add_image_prop("按钮贴图:", "btn_bg_texture")
             sp_cols = QSpinBox()
             sp_cols.setMinimumWidth(0)
             sp_cols.setRange(1, 8)
@@ -3304,7 +4032,7 @@ class QtUIDesignerPage(QWidget):
 
         bform = _mk_form()
 
-        if wtype in ("button", "icon_slot", "model3d", "image"):
+        if wtype in ("button", "icon_slot", "model3d", "image", "checkbox", "slider", "input_text"):
             cur_amode = str(node.get("action_mode") or ("callback" if node.get("action") else "none"))
             mode_cb = _fit_w(QComboBox())
             for mk, mlbl in ACTION_MODES.items():
@@ -3424,13 +4152,15 @@ class QtUIDesignerPage(QWidget):
             self._rebuild_scene_and_tree()
         else:
             panel_rects = self._compute_panel_rects()
-            if node["type"] == "panel":
-                # 面板坐标或尺寸变了，同步面板及其所有子控件
+            if node["type"] in CONTAINER_TYPES:
+                # 容器坐标或尺寸变了，同步容器及其所有后代控件
                 self._rebuild_scene_and_tree()
             else:
                 it = self._items_by_id.get(wid)
                 if it is not None:
                     it.sync_from_node(node, self._compute_abs_rect(node, panel_rects))
+                if self._audit_enabled:
+                    self.run_geometry_audit(show_summary=False)
                 self._update_code_and_json_preview()
         self._schedule_live_push()
 
@@ -3468,6 +4198,8 @@ class QtUIDesignerPage(QWidget):
         node = self._find_node(wid)
         if node is None or node.get("parent") == new_parent_id:
             return
+        if new_parent_id == wid or (node.get("type") in CONTAINER_TYPES and new_parent_id in self._descendant_ids(wid)):
+            return
         self._push_undo()
         panel_rects = self._compute_panel_rects()
         ax, ay, w, h = self._compute_abs_rect(node, panel_rects)
@@ -3476,6 +4208,107 @@ class QtUIDesignerPage(QWidget):
         self._set_dirty(True)
         self._rebuild_scene_and_tree()
         self._schedule_live_push()
+
+    # ── P2-8 多布局叠层参考 & P2-9 碰撞/越界红框审计 ───────────────────────
+
+    def _load_ref_docs(self) -> None:
+        docs: List[Dict[str, Any]] = []
+        valid_files: List[Path] = []
+        cur_res = self._current_file.resolve() if (self._current_file and self._current_file.is_file()) else None
+        for fp in self._ref_layout_files:
+            if not fp.is_file():
+                continue
+            if cur_res is not None and fp.resolve() == cur_res:
+                continue
+            try:
+                docs.append(load_layout_file(fp))
+                valid_files.append(fp)
+            except Exception:
+                continue
+        self._ref_layout_files = valid_files
+        self._ref_docs_cache = docs
+        n = len(docs)
+        self.btn_ref_overlay.setText(f"📑 叠层参考 ({n})" if n else "📑 叠层参考")
+
+    def _refresh_ref_overlay_menu(self) -> None:
+        self.ref_overlay_menu.clear()
+        cur_res = self._current_file.resolve() if (self._current_file and self._current_file.is_file()) else None
+        files = sorted(self._layouts_dir.glob("*.ui.json")) if (self._layouts_dir and self._layouts_dir.is_dir()) else []
+        selected_res = {p.resolve() for p in self._ref_layout_files if p.is_file()}
+        other_files = [f for f in files if cur_res is None or f.resolve() != cur_res]
+        if not other_files:
+            empty_act = self.ref_overlay_menu.addAction("(项目内暂无其他 .ui.json 可叠层)")
+            empty_act.setEnabled(False)
+        else:
+            for f in other_files:
+                act = self.ref_overlay_menu.addAction(f.name)
+                act.setCheckable(True)
+                act.setChecked(f.resolve() in selected_res)
+                act.toggled.connect(lambda checked, p=f: self._toggle_ref_layout(p, checked))
+        self.ref_overlay_menu.addSeparator()
+        op_menu = self.ref_overlay_menu.addMenu("参考层透明度")
+        for pct in (35, 55, 80):
+            oa = op_menu.addAction(f"{pct}%")
+            oa.setCheckable(True)
+            oa.setChecked(abs(self._ref_opacity - pct / 100.0) < 0.05)
+            oa.triggered.connect(lambda _c=False, v=pct / 100.0: self._set_ref_opacity(v))
+        act_top = self.ref_overlay_menu.addAction("参考层置于顶层（默认垫底）")
+        act_top.setCheckable(True)
+        act_top.setChecked(self._ref_on_top)
+        act_top.toggled.connect(self._set_ref_on_top)
+        if self._ref_layout_files:
+            self.ref_overlay_menu.addSeparator()
+            self.ref_overlay_menu.addAction("🧹 清除全部参考叠层", self._clear_ref_overlays)
+
+    def _toggle_ref_layout(self, path: Path, enabled: bool) -> None:
+        res = path.resolve()
+        self._ref_layout_files = [p for p in self._ref_layout_files if p.resolve() != res]
+        if enabled:
+            self._ref_layout_files.append(path)
+        self._rebuild_scene_and_tree()
+
+    def _set_ref_opacity(self, alpha: float) -> None:
+        self._ref_opacity = max(0.15, min(1.0, float(alpha)))
+        self._rebuild_scene_and_tree()
+
+    def _set_ref_on_top(self, on_top: bool) -> None:
+        self._ref_on_top = bool(on_top)
+        self._rebuild_scene_and_tree()
+
+    def _clear_ref_overlays(self) -> None:
+        self._ref_layout_files.clear()
+        self._ref_docs_cache.clear()
+        self._rebuild_scene_and_tree()
+
+    def _on_audit_toggled(self, checked: bool) -> None:
+        self._audit_enabled = bool(checked)
+        if checked:
+            self.run_geometry_audit(show_summary=True)
+        else:
+            self.canvas_view.clear_audit_issues()
+            self.status_hint_lbl.setText("已关闭碰撞/越界红框检测")
+
+    def run_geometry_audit(self, *, show_summary: bool = False) -> List[Dict[str, Any]]:
+        """执行一键碰撞重叠 / 越界红框检测并刷新画布高亮。"""
+        issues = audit_layout_geometry(self._doc, ref_docs=self._ref_docs_cache or None)
+        self.canvas_view.set_audit_issues(issues)
+        if not issues:
+            self.status_hint_lbl.setText("✅ 布局审计通过：无重叠、无越界")
+        else:
+            n_oob = sum(1 for i in issues if i["kind"] in ("out_of_bounds", "parent_overflow"))
+            n_ov = sum(1 for i in issues if i["kind"] == "overlap")
+            n_ref = sum(1 for i in issues if i["kind"] == "ref_overlap")
+            parts = []
+            if n_oob:
+                parts.append(f"{n_oob} 处越界")
+            if n_ov:
+                parts.append(f"{n_ov} 处重叠")
+            if n_ref:
+                parts.append(f"{n_ref} 处挡参考层")
+            self.status_hint_lbl.setText(f"⚠ 审计发现：{' · '.join(parts)}")
+            if show_summary:
+                self.btn_audit.setToolTip("\n".join(i["message"] for i in issues[:12]))
+        return issues
 
     # ── 画布拖图自动归档并生成图片控件 ────────────────────────────────────
 
@@ -3764,6 +4597,10 @@ class QtUIDesignerPage(QWidget):
         self._live_client.pull_game_data()
         self.status_hint_lbl.setText("正在向运行中的魔兽 (15679) 请求真实玩家与英雄数据...")
 
+    def _on_pull_live_scene(self) -> None:
+        self._live_client.pull_live_scene()
+        self.status_hint_lbl.setText("正在向运行中的魔兽 (15679) 抓取当前 imgui_overlay 全部实时界面...")
+
     def _flash_widget_by_action(self, action_ev: str) -> None:
         """15679 双向联调：局内点击某控件时，在设计器画布上闪烁绿色高亮框 800ms。"""
         matched_ids: List[str] = []
@@ -3971,6 +4808,27 @@ class QtUIDesignerPage(QWidget):
                 self.status_hint_lbl.setText(f"📡 已抓取局内真实数据 ({len(gdata)} 项)")
             else:
                 self.status_hint_lbl.setText("📡 已连接魔兽，但当前局内暂无可读英雄数据")
+        elif t == "ui_live_scene":
+            wins = obj.get("windows")
+            if isinstance(wins, (dict, list)) and len(wins) > 0:
+                proj_root = Path(self._cfg.project_path) if (self._cfg and self._cfg.project_path) else None
+                self._push_undo()
+                cur_id = str(self._doc.get("id") or "live_captured")
+                cur_name = str(self._doc.get("name") or "局内抓取界面")
+                self._doc = convert_imgui_windows_to_layout_doc(
+                    wins,
+                    layout_id=cur_id,
+                    name=cur_name,
+                    project_root=proj_root,
+                )
+                self._selected_id = ""
+                self._set_dirty(True)
+                self._rebuild_scene_and_tree()
+                self.status_hint_lbl.setText(
+                    f"📥 已从魔兽抓回 {len(wins)} 个窗口、{len(self._doc.get('widgets', []))} 个控件（Ctrl+Z 可还原）"
+                )
+            else:
+                self.status_hint_lbl.setText("📥 已连接魔兽，但当前局内 imgui_overlay 暂无活动窗口")
         elif t == "error":
             self.live_status_lbl.setText("▲ 局内报错")
             self.live_status_lbl.setStyleSheet("color: #F87171; font-weight: 600; font-size: 12px;")
