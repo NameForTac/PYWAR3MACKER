@@ -1066,5 +1066,399 @@ class TestTerrainPageExternalResizeSync(unittest.TestCase):
             app.processEvents()
 
 
+class TestUIDesignerAndLiveBridge(unittest.TestCase):
+    def test_schema_anchors_compiler_and_qt_designer_page(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.qt_ui.ui_designer_page import QtUIDesignerPage
+        from war3py_studio.ui_designer.schema import (
+            ANCHOR_PRESETS,
+            BUILTIN_TEMPLATES,
+            abs_to_anchored,
+            compile_layout_to_imgui_windows,
+            create_template_doc,
+            load_layout_file,
+            resolve_abs_rect,
+            save_layout_file,
+        )
+
+        # 1. 9 锚点正反算无损校验
+        for anc in ANCHOR_PRESETS:
+            rx, ry = abs_to_anchored(420.0, 260.0, 300.0, 120.0, anc, 1920.0, 1080.0)
+            ax, ay, aw, ah = resolve_abs_rect(rx, ry, 300.0, 120.0, anc, 1920.0, 1080.0)
+            self.assertAlmostEqual(ax, 420.0, places=1)
+            self.assertAlmostEqual(ay, 260.0, places=1)
+            self.assertEqual((aw, ah), (300.0, 120.0))
+
+        # 2. 全部内置模板生成、持久化与 ImGui 编译（free + flow + {{key}} + bind_key）
+        with tempfile.TemporaryDirectory(prefix="w3ui_designer_") as td:
+            proj = Path(td)
+            layouts_dir = proj / "src" / "ui_layouts"
+            for tpl_key in BUILTIN_TEMPLATES:
+                doc = create_template_doc(tpl_key, f"test_{tpl_key}")
+                out_p = layouts_dir / f"test_{tpl_key}.ui.json"
+                save_layout_file(out_p, doc)
+                reloaded = load_layout_file(out_p)
+                self.assertEqual(reloaded["id"], f"test_{tpl_key}")
+                wins = compile_layout_to_imgui_windows(reloaded, {"wave": 7, "base_hp_ratio": 0.42})
+                self.assertGreater(len(wins), 0)
+
+            hud_doc = create_template_doc("hud_top_bar", "hud_live")
+            wins_free = compile_layout_to_imgui_windows(hud_doc, {"wave": 9, "alive": 12, "base_hp_ratio": 0.6})
+            # free 模式：1 个底板窗口 + 2 个子控件微窗口
+            self.assertEqual(len(wins_free), 3)
+            stat_w = wins_free[1][1]["widgets"][0]
+            self.assertIn("第 9 / 15 波", stat_w["left"])
+            self.assertIn("12", stat_w["right"])
+            prog_w = wins_free[2][1]["widgets"][0]
+            self.assertAlmostEqual(prog_w["value"], 0.6, places=2)
+
+            # flow 模式：合并为单个 ImGui 窗口
+            hud_doc["widgets"][0]["props"]["layout_mode"] = "flow"
+            wins_flow = compile_layout_to_imgui_windows(hud_doc, {"wave": 3})
+            self.assertEqual(len(wins_flow), 1)
+            self.assertEqual(len(wins_flow[0][1]["widgets"]), 2)
+
+            # 3. QtUIDesignerPage 实例化、添加控件、切换锚点保持坐标、撤销/重做、保存与外部修改冲突守卫
+            app = QApplication.instance() or QApplication([])
+            cfg = StudioConfig(project_dir=str(proj), tools_dir=str(STUDIO_ROOT.parent), map_name="demo")
+            page = QtUIDesignerPage(get_cfg=lambda: cfg)
+            page.reload(force=True)
+            init_count = len(page._doc["widgets"])
+            page._add_widget("button")
+            self.assertEqual(len(page._doc["widgets"]), init_count + 1)
+            added_id = page._selected_id
+            panel_rects = page._compute_panel_rects()
+            before_abs = page._compute_abs_rect(page._find_node(added_id), panel_rects)
+            page._change_node_anchor(added_id, "bottom_right")
+            after_abs = page._compute_abs_rect(page._find_node(added_id), page._compute_panel_rects())
+            self.assertAlmostEqual(before_abs[0], after_abs[0], places=1)
+            self.assertAlmostEqual(before_abs[1], after_abs[1], places=1)
+
+            page.undo()
+            self.assertEqual(page._find_node(added_id)["anchor"], "top_left")
+            page.redo()
+            self.assertEqual(page._find_node(added_id)["anchor"], "bottom_right")
+
+            self.assertTrue(page.save_now())
+            self.assertFalse(page._dirty)
+
+            # 模拟外部修改：干净状态自动热加载
+            cur_f = page._current_file
+            self.assertIsNotNone(cur_f)
+            ext_doc = load_layout_file(cur_f)
+            ext_doc["name"] = "AI外部更新名称"
+            save_layout_file(cur_f, ext_doc)
+            page._suppress_watcher = False
+            page._handle_external_change()
+            self.assertEqual(page._doc["name"], "AI外部更新名称")
+
+            # 脏状态外部修改 -> 弹出冲突条不覆盖本地
+            page._set_dirty(True)
+            page._handle_external_change()
+            self.assertFalse(page.conflict_bar.isHidden())
+
+            # 4. 3D 模型控件、全部 7 套预制控件 (Prefabs)、事件/数据绑定提取与模拟数据更新校验
+            from war3py_studio.ui_designer.schema import PREFAB_META, extract_layout_bindings
+
+            page._add_widget("model3d")
+            m3d_node = page._find_node(page._selected_id)
+            self.assertEqual(m3d_node["type"], "model3d")
+            self.assertIn(".mdx", m3d_node["props"]["path"].lower())
+            m3d_wins = compile_layout_to_imgui_windows(page._doc)
+            self.assertTrue(any(w["type"] == "model3d" for _, spec in m3d_wins for w in spec.get("widgets", [])))
+
+            for pkey in PREFAB_META:
+                before_n = len(page._doc["widgets"])
+                page._add_prefab(pkey)
+                self.assertGreater(len(page._doc["widgets"]), before_n)
+
+            bindings = extract_layout_bindings(page._doc)
+            self.assertIn("boss_hp_ratio", bindings["data_keys"])
+            self.assertIn("show_boss", bindings["visible_keys"])
+            self.assertTrue(any(a["mode"] == "close_self" for a in bindings["actions"]))
+            self.assertTrue(any(a["mode"] == "sync" for a in bindings["actions"]))
+
+            page._set_mock_value("boss_hp_ratio", 0.33)
+            self.assertAlmostEqual(page._doc["preview_data"]["boss_hp_ratio"], 0.33, places=2)
+
+            # 5. 独立图片控件、外部图片自动归档到 assets/ui/ 与画布拖图生成
+            from PIL import Image as _PilImg
+
+            ext_png = proj / "external_banner.png"
+            _PilImg.new("RGBA", (320, 160), (220, 170, 60, 255)).save(ext_png)
+            page._on_canvas_image_dropped(str(ext_png), 960.0, 540.0)
+            img_node = page._find_node(page._selected_id)
+            self.assertEqual(img_node["type"], "image")
+            self.assertEqual(img_node["props"]["path"], "assets/ui/external_banner.png")
+            self.assertTrue((proj / "assets" / "ui" / "external_banner.png").is_file())
+            img_wins = compile_layout_to_imgui_windows(page._doc, project_root=proj)
+            self.assertTrue(
+                any("external_banner.png" in str(spec.get("bg_texture", "")) for _, spec in img_wins),
+                "Expected borderless image widget to compile to bg_texture window",
+            )
+
+            # 6. Figma 级画布能力：智能磁吸、Ctrl+D 整组克隆、多选等距分布/同宽、打组到面板、项目事件扫描
+            from war3py_studio.ui_designer.schema import scan_project_ui_events
+
+            (proj / "src" / "demo_ui.py").write_text(
+                'ui_sync.on("my_map:upgrade", lambda p, d: None)\nview.on("my_map:open_bag", lambda e: None)\n',
+                encoding="utf-8",
+            )
+            scanned_evs = dict(scan_project_ui_events(proj))
+            self.assertEqual(scanned_evs.get("my_map:upgrade"), "sync")
+            self.assertEqual(scanned_evs.get("my_map:open_bag"), "callback")
+
+            sx, _sy = page._smart_snap_position(img_node["id"], 3.0, 200.0, img_node["w"], img_node["h"])
+            self.assertAlmostEqual(sx, 0.0, places=1)
+            self.assertGreater(len(page.canvas_view._guide_v), 0)
+
+            before_dup = len(page._doc["widgets"])
+            page._selected_id = img_node["id"]
+            page.scene.clearSelection()
+            page._items_by_id[img_node["id"]].setSelected(True)
+            page.duplicate_selected()
+            self.assertEqual(len(page._doc["widgets"]), before_dup + 1)
+
+            # 添加 3 个按钮测试水平均分、同宽与打组到新面板
+            b_ids = []
+            for bx, bw in ((100.0, 80.0), (260.0, 120.0), (500.0, 100.0)):
+                page._selected_id = ""
+                page.scene.clearSelection()
+                page._add_widget("button")
+                bn = page._find_node(page._selected_id)
+                bn["x"], bn["y"], bn["w"], bn["h"] = bx, 300.0, bw, 36.0
+                b_ids.append(bn["id"])
+            page._rebuild_scene_and_tree()
+            page.scene.clearSelection()
+            for bid in b_ids:
+                page._items_by_id[bid].setSelected(True)
+            page.match_selected_size("w")
+            self.assertEqual({page._find_node(bid)["w"] for bid in b_ids}, {page._find_node(b_ids[0])["w"]})
+            page.scene.clearSelection()
+            for bid in b_ids:
+                page._items_by_id[bid].setSelected(True)
+            page.distribute_selected("h")
+            xs_sorted = sorted(page._find_node(bid)["x"] for bid in b_ids)
+            self.assertAlmostEqual(xs_sorted[1] - xs_sorted[0], xs_sorted[2] - xs_sorted[1], places=1)
+            page.scene.clearSelection()
+            for bid in b_ids:
+                page._items_by_id[bid].setSelected(True)
+            page.group_selected_into_panel()
+            new_pid = page._selected_id
+            self.assertEqual(page._find_node(new_pid)["type"], "panel")
+            self.assertTrue(all(page._find_node(bid)["parent"] == new_pid for bid in b_ids))
+
+            # 7. 高级控件 (button_row/tabs/grid/minimap)、主题一键换肤、自定义预制体、Python View 类生成与 15679 双向联调
+            import ast as _ast
+            from war3py_studio.ui_designer.schema import (
+                UI_THEMES,
+                apply_theme_to_doc,
+                delete_user_prefab,
+                generate_python_view_code,
+                instantiate_user_prefab,
+                load_user_prefabs,
+                save_user_prefab,
+            )
+
+            for adv_wt in ("button_row", "tabs", "grid", "minimap"):
+                page._selected_id = ""
+                page._add_widget(adv_wt)
+                self.assertEqual(page._find_node(page._selected_id)["type"], adv_wt)
+
+            adv_wins = compile_layout_to_imgui_windows(page._doc, project_root=proj)
+            compiled_types = {w["type"] for _, spec in adv_wins for w in spec.get("widgets", [])}
+            for adv_wt in ("button_row", "tabs", "grid", "minimap"):
+                self.assertIn(adv_wt, compiled_types)
+
+            # 一键换肤 + 持久化保留 theme
+            apply_theme_to_doc(page._doc, "xianxia")
+            self.assertEqual(page._doc["theme"], "xianxia")
+            self.assertTrue(page.save_now())
+            self.assertEqual(load_layout_file(page._current_file)["theme"], "xianxia")
+
+            # 自动生成完整 Python View 类并通过 AST 语法检查
+            view_code = generate_python_view_code(page._doc)
+            _ast.parse(view_code)
+            self.assertIn("class ", view_code)
+            self.assertIn("load_ui_layout", view_code)
+
+            # 自定义预制体保存、加载、实例化与删除
+            pf_dir = proj / "user_prefabs"
+            save_user_prefab(pf_dir, "我的商店卡", [page._find_node(new_pid)], {"gold": 999})
+            loaded_pfs = load_user_prefabs(pf_dir)
+            self.assertEqual(len(loaded_pfs), 1)
+            pf_info = next(iter(loaded_pfs.values()))
+            pf_nodes, pf_data = instantiate_user_prefab(pf_info, {w["id"] for w in page._doc["widgets"]})
+            self.assertEqual(len(pf_nodes), 1)
+            self.assertEqual(pf_data.get("gold"), 999)
+            self.assertTrue(delete_user_prefab(pf_dir, pf_info["key"]))
+
+            # 15679 双向联调：收到局内真实数据回传 + 收到局内点击回显高亮 + 多比例切换
+            page._on_live_ack({"type": "ui_game_data", "data": {"gold": 8888, "hp_ratio": 0.55}})
+            self.assertEqual(page._doc["preview_data"]["gold"], 8888)
+            page._on_live_ack({"type": "ui_live_event", "action": page._find_node(b_ids[0])["action"]})
+            self.assertTrue(getattr(page._items_by_id[b_ids[0]], "_live_flash", False))
+            page.canvas_view.set_aspect_mode("4:3")
+            self.assertEqual(page.canvas_view._aspect_mode, "4:3")
+
+            # 8. 树形分组 Z 序防穿层（上层面板必须严格高于下层面板及其全部子控件）+ 整套 UI 导出/导入 (.w3ui.zip)
+            from war3py_studio.ui_designer.schema import (
+                export_all_views_to_project,
+                export_ui_bundle_zip,
+                import_ui_bundle_zip,
+            )
+
+            z_doc = create_template_doc("blank", "z_check")
+            page._doc = z_doc
+            page._rebuild_scene_and_tree()
+            page._add_prefab("hero_card")  # 新面板叠加在 main_panel 之上
+            p1_z = page._items_by_id["main_panel"].zValue()
+            p1_btn_z = page._items_by_id["ok_btn"].zValue()
+            p2_z = page._items_by_id["hero_card"].zValue()
+            p2_m3d_z = page._items_by_id["hero_m3d"].zValue()
+            self.assertLess(p1_z, p1_btn_z)
+            self.assertLess(p1_btn_z, p2_z)  # 关键：下层面板的按钮绝不穿透上层面板！
+            self.assertLess(p2_z, p2_m3d_z)
+
+            # ImGui 编译输出顺序也必须满足同样严格分组：main_panel -> ok_btn -> hero_card -> hero_m3d
+            z_wins = [wid for wid, _ in compile_layout_to_imgui_windows(page._doc)]
+            i_p1 = next(i for i, w in enumerate(z_wins) if w.endswith("__main_panel"))
+            i_p1_btn = next(i for i, w in enumerate(z_wins) if w.endswith("__ok_btn"))
+            i_p2 = next(i for i, w in enumerate(z_wins) if w.endswith("__hero_card"))
+            i_p2_m3d = next(i for i, w in enumerate(z_wins) if w.endswith("__hero_m3d"))
+            self.assertTrue(i_p1 < i_p1_btn < i_p2 < i_p2_m3d, f"Bad window order: {z_wins}")
+
+            # 降低 hero_card 优先级 -> main_panel 及其子控件整组翻到最前
+            page._selected_id = "hero_card"
+            page._move_selected_order(-1)
+            self.assertGreater(page._items_by_id["main_panel"].zValue(), page._items_by_id["hero_m3d"].zValue())
+
+            # 整套 UI 导出为 .w3ui.zip 并导入到一个全新空项目
+            all_v = export_all_views_to_project(proj)
+            self.assertGreaterEqual(all_v["layout_count"], 1)
+            self.assertTrue((proj / "src" / "gameplay" / "ui" / "ui_bundle.py").is_file())
+            _ast.parse((proj / "src" / "gameplay" / "ui" / "ui_bundle.py").read_text(encoding="utf-8"))
+
+            bundle_zip = proj / "my_ui_suite.w3ui.zip"
+            exp_res = export_ui_bundle_zip(proj, bundle_zip, include_views=True)
+            self.assertGreaterEqual(exp_res["layout_count"], 1)
+            self.assertGreaterEqual(exp_res["asset_count"], 1)
+            self.assertTrue(bundle_zip.is_file())
+
+            fresh_proj = proj / "fresh_project"
+            fresh_proj.mkdir()
+            imp_res = import_ui_bundle_zip(fresh_proj, bundle_zip, import_views=True)
+            self.assertEqual(imp_res["layout_count"], exp_res["layout_count"])
+            self.assertEqual(imp_res["asset_count"], exp_res["asset_count"])
+            self.assertTrue((fresh_proj / "src" / "gameplay" / "ui" / "ui_bundle.py").is_file())
+            self.assertTrue((fresh_proj / "assets" / "ui" / "external_banner.png").is_file())
+
+            page.close()
+            app.processEvents()
+
+    def test_runtime_u16_layout_loader_live_preview(self) -> None:
+        import importlib.util
+        import types
+
+        # 构造轻量 stub ui.u14_imgui_bridge，验证 u16_layout_loader.py 独立运行与 15679 实时联调清理旧窗口
+        class _DummyOverlay:
+            def __init__(self) -> None:
+                self.windows: dict[str, dict] = {}
+                self.flushed = 0
+                self.handlers: list = []
+
+            def set_window(self, wid: str, spec: dict) -> None:
+                self.windows[wid] = spec
+
+            def remove_window(self, wid: str) -> None:
+                self.windows.pop(wid, None)
+
+            def flush(self) -> bool:
+                self.flushed += 1
+                return True
+
+            def on_action(self, prefix: str, fn) -> None:
+                self.handlers.append((prefix, fn))
+
+            def off_action(self, fn) -> None:
+                self.handlers = [(p, f) for p, f in self.handlers if f is not fn]
+
+        dummy = _DummyOverlay()
+        fake_ui_pkg = types.ModuleType("ui")
+        fake_bridge = types.ModuleType("ui.u14_imgui_bridge")
+        fake_bridge.imgui_overlay = dummy  # type: ignore[attr-defined]
+        saved_ui = sys.modules.get("ui")
+        saved_bridge = sys.modules.get("ui.u14_imgui_bridge")
+        sys.modules["ui"] = fake_ui_pkg
+        sys.modules["ui.u14_imgui_bridge"] = fake_bridge
+        try:
+            loader_path = STUDIO_ROOT / "tools" / "templates" / "project_base" / "ui" / "u16_layout_loader.py"
+            spec = importlib.util.spec_from_file_location("u16_layout_loader_test", loader_path)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            from war3py_studio.ui_designer.schema import create_template_doc
+
+            doc = create_template_doc("quick_bar", "qb_live")
+            n1 = mod.apply_live_preview("qb_live", doc)
+            self.assertEqual(n1, 7)  # 1 面板 + 6 按钮
+            self.assertEqual(len(dummy.windows), 7)
+            self.assertEqual(dummy.flushed, 1)
+
+            # 删掉 2 个按钮再次实时推送 -> 旧微窗口应被自动清除
+            doc["widgets"] = doc["widgets"][:-2]
+            n2 = mod.apply_live_preview("qb_live", doc)
+            self.assertEqual(n2, 5)
+            self.assertEqual(len(dummy.windows), 5)
+
+            removed = mod.remove_live_preview("qb_live")
+            self.assertEqual(removed, 5)
+            self.assertEqual(len(dummy.windows), 0)
+
+            # 测试 load_all_ui_layouts + 自动磁盘热重载（保留业务数据）
+            import os as _os
+            from war3py_studio.ui_designer.schema import save_layout_file
+
+            with tempfile.TemporaryDirectory(prefix="w3ui_suite_") as td:
+                ldir = Path(td)
+                doc1 = create_template_doc("hud_top_bar", "hud_main")
+                p1 = ldir / "hud_main.ui.json"
+                save_layout_file(p1, doc1)
+
+                suite = mod.load_all_ui_layouts(layouts_dir=ldir, auto_show=("hud_main",), auto_watch=False)
+                self.assertEqual(suite.layout_ids, ["hud_main"])
+                suite.set_data("hud_main", wave=11)
+                self.assertEqual(suite["hud_main"]._data["wave"], 11)
+                # 重复设置相同值触发脏检查早退（不额外增加 flush/重复重编译）
+                before_n = len(dummy.windows)
+                suite.set_data("hud_main", wave=11)
+                self.assertEqual(len(dummy.windows), before_n)
+
+                # 外部修改磁盘上的 hud_main.ui.json + 新增 second.ui.json -> poll_disk_changes 自动热重载并保留 wave=11
+                doc1["widgets"][1]["props"]["left"] = "热重载新标题 第 {{wave}} 波"
+                save_layout_file(p1, doc1)
+                st = p1.stat()
+                _os.utime(p1, ns=(st.st_atime_ns, st.st_mtime_ns + 20_000_000))
+                save_layout_file(ldir / "second.ui.json", create_template_doc("blank", "second"))
+
+                cnt = suite.poll_disk_changes()
+                self.assertEqual(cnt, 2)
+                self.assertEqual(suite.layout_ids, ["hud_main", "second"])
+                self.assertEqual(suite["hud_main"]._data["wave"], 11)
+                self.assertTrue(any("热重载新标题 第 11 波" in str(spec) for spec in dummy.windows.values()))
+                suite.destroy_all()
+        finally:
+            if saved_ui is not None:
+                sys.modules["ui"] = saved_ui
+            else:
+                sys.modules.pop("ui", None)
+            if saved_bridge is not None:
+                sys.modules["ui.u14_imgui_bridge"] = saved_bridge
+            else:
+                sys.modules.pop("ui.u14_imgui_bridge", None)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

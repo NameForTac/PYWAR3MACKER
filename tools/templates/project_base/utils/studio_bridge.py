@@ -391,6 +391,73 @@ def _reload_module_in_main_thread(mod_name: str) -> None:
         _broadcast({"type": "error", "text": f"热重载 {mod_name} 失败:\n{traceback.format_exc()}"})
 
 
+def _handle_ui_live_update(msg: Dict[str, Any]) -> None:
+    """15679 局内 UI 实时联调：将设计器传来的 .ui.json 文档即时渲染到 war3_imgui.dll，并开启点击回显。"""
+    try:
+        from ui.u16_layout_loader import apply_live_preview, set_live_event_echo
+
+        set_live_event_echo(lambda ev: _broadcast({"type": "ui_live_event", "action": str(ev)}))
+        layout_id = str(msg.get("layout_id") or "")
+        doc = msg.get("doc")
+        if not isinstance(doc, dict):
+            _broadcast({"type": "error", "text": "ui_live_update 缺少有效的 doc 对象"})
+            return
+        data = msg.get("data") if isinstance(msg.get("data"), dict) else None
+        count = apply_live_preview(layout_id, doc, data=data)
+        _broadcast({"type": "ui_live_ack", "layout_id": layout_id or str(doc.get("id") or ""), "windows": count})
+    except Exception:
+        _broadcast({"type": "error", "text": f"UI 实时联调更新失败:\n{traceback.format_exc()}"})
+
+
+def _handle_ui_live_remove(msg: Dict[str, Any]) -> None:
+    """清除 15679 局内 UI 实时联调预览层。"""
+    try:
+        from ui.u16_layout_loader import remove_live_preview
+
+        layout_id = str(msg.get("layout_id") or "")
+        removed = remove_live_preview(layout_id)
+        _broadcast({"type": "ui_live_removed", "layout_id": layout_id, "removed": removed})
+    except Exception:
+        _broadcast({"type": "error", "text": f"清除 UI 实时预览失败:\n{traceback.format_exc()}"})
+
+
+def _handle_ui_pull_game_data() -> None:
+    """15679 双向联调：抓取当前运行中魔兽的本地玩家金木与主力英雄实时数据回传至设计器。"""
+    snapshot: Dict[str, Any] = {}
+    try:
+        from core.m01_platform import cj
+        from core.m10_player import Player
+
+        p = Player.local() if hasattr(Player, "local") else Player(0)
+        snapshot["gold"] = int(getattr(p, "gold", 0))
+        snapshot["lumber"] = int(getattr(p, "lumber", 0))
+        # 查找本地玩家第一个存活英雄（或选中单位）
+        from core.m04_object_manager import ObjectManager
+
+        heroes = [
+            u for u in ObjectManager.get_all_units()
+            if getattr(u, "owner_id", -1) == getattr(p, "id", 0) and getattr(u, "is_hero", False) and not getattr(u, "is_destroyed", False)
+        ] if hasattr(ObjectManager, "get_all_units") else []
+        if heroes:
+            h = heroes[0]
+            hp = max(0.0, float(getattr(h, "life", 0.0)))
+            mhp = max(1.0, float(getattr(h, "max_life", 1.0)))
+            mp = max(0.0, float(getattr(h, "mana", 0.0)))
+            mmp = max(1.0, float(getattr(h, "max_mana", 1.0)))
+            snapshot["hero_name"] = str(getattr(h, "name", "") or "英雄")
+            snapshot["hero_lv"] = int(getattr(h, "level", 1) or 1)
+            snapshot["hero_hp"] = int(round(hp))
+            snapshot["hero_max_hp"] = int(round(mhp))
+            snapshot["hp_ratio"] = round(hp / mhp, 3)
+            snapshot["hero_mp"] = int(round(mp))
+            snapshot["hero_max_mp"] = int(round(mmp))
+            snapshot["mp_ratio"] = round(mp / mmp, 3)
+            snapshot["is_alive"] = hp > 0.0
+    except Exception:
+        pass
+    _broadcast({"type": "ui_game_data", "data": snapshot})
+
+
 def poll(max_per_tick: int = 8) -> None:
     """在魔兽主线程 Tick 中调用，安全消费并执行待处理调试指令。"""
     if _cmd_queue.empty():
@@ -409,5 +476,11 @@ def poll(max_per_tick: int = 8) -> None:
             _reload_module_in_main_thread(str(msg.get("module", "")))
         elif mtype == "list_modules":
             _broadcast({"type": "modules", "items": _list_project_modules()})
+        elif mtype == "ui_live_update":
+            _handle_ui_live_update(msg)
+        elif mtype == "ui_live_remove":
+            _handle_ui_live_remove(msg)
+        elif mtype == "ui_pull_game_data":
+            _handle_ui_pull_game_data()
         else:
             _broadcast({"type": "error", "text": f"未知调试指令类型: {mtype}"})

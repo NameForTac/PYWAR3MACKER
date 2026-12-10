@@ -59,6 +59,15 @@ from tools import (
 from ui.u12_pointer import PointerManager, pointer
 from ui.u14_imgui_bridge import ImGuiOverlayBridge, imgui_overlay
 from ui.u14_mdx_camera import MdxCameraInfo, ResolvedPortrait, parse_mdx_camera, resolve_unit_portrait
+from ui.u16_layout_loader import (
+    ImGuiLayoutView,
+    UILayoutSuite,
+    apply_live_preview,
+    compile_layout_windows,
+    load_all_ui_layouts,
+    load_ui_layout,
+    remove_live_preview,
+)
 from tools.keyboard_events import set_ui_hooks as _set_kb_ui_hooks
 
 # 向 tools 层注入 UI 后端与控件树查询回调，保持严格单向依赖（tools 不反向 import ui）
@@ -87,6 +96,13 @@ __all__ = [
     "init_ui",
     "ImGuiOverlayBridge",
     "imgui_overlay",
+    "ImGuiLayoutView",
+    "UILayoutSuite",
+    "load_all_ui_layouts",
+    "load_ui_layout",
+    "apply_live_preview",
+    "remove_live_preview",
+    "compile_layout_windows",
     # 常量与坐标
     "Anchor",
     "FrameEvent",

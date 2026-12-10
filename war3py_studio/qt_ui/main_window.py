@@ -6,7 +6,7 @@ import sys
 import threading
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QLibraryInfo, Qt, QTimer, QTranslator
 from PySide6.QtGui import QKeySequence, QShortcut, QSurfaceFormat
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,6 +28,7 @@ from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
 from .terrain_page import QtTerrainEditorPage
 from .theme import BackdropContainer, build_qpalette, build_qss, get_app_qicon
+from .ui_designer_page import QtUIDesignerPage
 from .workbench_page import QtWorkbenchPage
 
 
@@ -98,6 +99,7 @@ class War3PyMainWindow(QMainWindow):
             ("workbench", "🏠  项目工作台"),
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
+            ("ui_designer", "🎨  UI 设计器"),
             ("code_structure", "🗂  代码结构"),
         ]
         for key, text in nav_items:
@@ -148,6 +150,12 @@ class War3PyMainWindow(QMainWindow):
                 on_request_lni=lambda: self.workbench.convert_map("lni"),
             )
             page.reload(force=True)
+        elif key == "ui_designer":
+            page = QtUIDesignerPage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+            )
+            page.reload(force=True)
         elif key == "code_structure":
             page = QtCodeStructurePage(
                 get_cfg=lambda: self.cfg,
@@ -174,6 +182,8 @@ class War3PyMainWindow(QMainWindow):
             self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
         if "terrain" in self._pages:
             self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+        if "ui_designer" in self._pages:
+            self._pages["ui_designer"].reload(force=True)  # type: ignore[attr-defined]
         if "code_structure" in self._pages:
             self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
 
@@ -215,6 +225,8 @@ class War3PyMainWindow(QMainWindow):
             tp: QtTerrainEditorPage = self._pages["terrain"]  # type: ignore[assignment]
             tp._asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
             tp.gl_view.update()
+        if "ui_designer" in self._pages:
+            self._pages["ui_designer"].reload(force=True)  # type: ignore[attr-defined]
 
     # ── 全局可自定义快捷键绑定 ───────────────────────────────────────────────
     def _bind_shortcuts(self) -> None:
@@ -247,13 +259,15 @@ class War3PyMainWindow(QMainWindow):
             self._pages["objects"].save_all()  # type: ignore[attr-defined]
         elif self._active_page == "terrain" and "terrain" in self._pages:
             self._pages["terrain"].save_all(silent=False)  # type: ignore[attr-defined]
+        elif self._active_page == "ui_designer" and "ui_designer" in self._pages:
+            self._pages["ui_designer"].save_now()  # type: ignore[attr-defined]
 
     def _sc_undo(self) -> None:
-        if self._active_page in ("objects", "terrain") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ui_designer") and self._active_page in self._pages:
             self._pages[self._active_page].undo()  # type: ignore[attr-defined]
 
     def _sc_redo(self) -> None:
-        if self._active_page in ("objects", "terrain") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ui_designer") and self._active_page in self._pages:
             self._pages[self._active_page].redo()  # type: ignore[attr-defined]
 
     def _sc_global_search(self) -> None:
@@ -261,8 +275,16 @@ class War3PyMainWindow(QMainWindow):
         self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
 
     def _sc_delete(self) -> None:
-        if self._active_page == "terrain" and "terrain" in self._pages:
-            self._pages["terrain"].delete_selected()  # type: ignore[attr-defined]
+        if self._active_page in ("terrain", "ui_designer") and self._active_page in self._pages:
+            self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
+
+    def closeEvent(self, event) -> None:
+        if "ui_designer" in self._pages:
+            try:
+                self._pages["ui_designer"]._live_client.stop()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        super().closeEvent(event)
 
 
 def launch_qt_gui() -> int:
@@ -273,6 +295,17 @@ def launch_qt_gui() -> int:
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication.instance() or QApplication(sys.argv)
     app.setWindowIcon(get_app_qicon())
+
+    # 加载 Qt 内置简体中文翻译（汉化颜色选择器、文件对话框、标准确认/取消按钮与右键菜单）
+    try:
+        tr_dir = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        for qm_name in ("qtbase_zh_CN", "qt_zh_CN"):
+            tr = QTranslator(app)
+            if tr.load(qm_name, tr_dir):
+                app.installTranslator(tr)
+                break
+    except Exception:
+        pass
 
     cfg = load_config()
     win = War3PyMainWindow(cfg)

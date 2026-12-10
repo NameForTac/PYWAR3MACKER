@@ -716,14 +716,35 @@ def smart_run_map(
         if not need_update_bridge:
             try:
                 old_bridge = dst_bridge.read_text(encoding="utf-8", errors="ignore")
-                if "加入端 (-join) 自动跳过调试桥监听" not in old_bridge:
+                if "加入端 (-join) 自动跳过调试桥监听" not in old_bridge or "ui_pull_game_data" not in old_bridge:
                     need_update_bridge = True
             except Exception:
                 pass
         if need_update_bridge:
             dst_bridge.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tpl_bridge, dst_bridge)
-            on_log("OK", f"已同步多开安全版实时调试桥: {dst_bridge}")
+            on_log("OK", f"已同步支持 UI 实时联调的调试桥: {dst_bridge}")
+
+    # 补齐通用 .ui.json 运行时加载器 src/ui/u16_layout_loader.py（供局内加载与 15679 实时联调）
+    dst_ui_loader = mod_root / "ui" / "u16_layout_loader.py"
+    tpl_ui_loader_candidates = [
+        cfg.tools_path / "templates" / "project_base" / "ui" / "u16_layout_loader.py",
+        find_workspace_root() / "tools" / "templates" / "project_base" / "ui" / "u16_layout_loader.py",
+    ]
+    tpl_ui_loader = next((p for p in tpl_ui_loader_candidates if p.is_file()), None)
+    if tpl_ui_loader is not None:
+        need_loader = not dst_ui_loader.is_file()
+        if not need_loader:
+            try:
+                old_loader = dst_ui_loader.read_text(encoding="utf-8", errors="ignore")
+                if '"model3d"' not in old_loader or "button_row" not in old_loader or "load_all_ui_layouts" not in old_loader:
+                    need_loader = True
+            except Exception:
+                pass
+        if need_loader:
+            dst_ui_loader.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tpl_ui_loader, dst_ui_loader)
+            on_log("OK", f"已同步支持 3D 模型与多模式事件的 ImGui 布局加载器: {dst_ui_loader}")
 
     # 若启用了 debugpy 调试，自动创建/同步多开防冲突版 debug.py，并在 .venv 缺少 debugpy 时补齐
     if cfg.enable_debug:
