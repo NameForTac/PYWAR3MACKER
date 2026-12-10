@@ -1455,6 +1455,15 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             # 离屏渲染全部 19 种控件 + 9-slice 贴图，确保零崩溃
             page._doc = rich_doc
             page._rebuild_scene_and_tree()
+            # 级联显隐校验：隐藏顶层 panel 时，其嵌套 clip_box / inner_panel / checkbox 必须全部联动隐藏；全显后全部恢复
+            page.toggle_widget_visibility("skin_panel")
+            self.assertFalse(page._items_by_id["skin_panel"].isVisible())
+            self.assertFalse(page._items_by_id["scroll_box"].isVisible())
+            self.assertFalse(page._items_by_id["inner_panel"].isVisible())
+            self.assertFalse(page._items_by_id["chk_auto"].isVisible())
+            page.show_all_widgets()
+            self.assertTrue(page._items_by_id["skin_panel"].isVisible())
+            self.assertTrue(page._items_by_id["chk_auto"].isVisible())
             off_img = _QImg(1200, 720, _QImg.Format.Format_ARGB32)
             off_img.fill(0)
             qp = _QPainter(off_img)
@@ -1852,9 +1861,9 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
                     if str(stage) in sys.path:
                         sys.path.remove(str(stage))
 
-                # 4d. P1: 15679 ui_live_update 命中现存真实窗口时原地移动/换肤，不叠 uil_live_* 重影
+                # 4d. P1: 15679 ui_live_update 命中现存真实窗口时原地移动/换肤与隐藏，不叠 uil_live_* 重影
                 dummy.set_window("ig_shop", {
-                    "title": "圣域商店", "x": 100, "y": 100, "w": 500, "h": 300,
+                    "title": "圣域商店", "x": 100, "y": 100, "w": 500, "h": 300, "visible": True,
                     "widgets": [{"type": "text", "text": "真实业务内容"}],
                 })
                 edited_doc = {"id": "shop_live", "widgets": [create_default_widget("panel", "ig_shop", x=360, y=220, w=720, h=460)]}
@@ -1863,6 +1872,13 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
                 self.assertEqual(list(dummy._windows.keys()), ["ig_shop"])  # 绝不生成 uil_live_* 重影！
                 self.assertEqual((dummy._windows["ig_shop"]["x"], dummy._windows["ig_shop"]["y"]), (360.0, 220.0))
                 self.assertEqual(dummy._windows["ig_shop"]["widgets"][0]["text"], "真实业务内容")
+                # 隐藏 ig_shop 面板 -> 真实窗口 visible 同步置为 False
+                edited_doc["widgets"][0]["visible"] = False
+                self.assertEqual(mod.apply_live_preview("shop_live", edited_doc), 1)
+                self.assertFalse(dummy._windows["ig_shop"]["visible"])
+                edited_doc["widgets"][0]["visible"] = True
+                self.assertEqual(mod.apply_live_preview("shop_live", edited_doc), 1)
+                self.assertTrue(dummy._windows["ig_shop"]["visible"])
 
                 # 4e. P1: bind_window_layout + 磁盘热重载原地生效
                 reloaded_events: list[str] = []

@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ui.u14_imgui_bridge import imgui_overlay
 
-_LOADER_TEMPLATE_VERSION = 3
+_LOADER_TEMPLATE_VERSION = 4
 
 _ANCHOR_FACTORS: Dict[str, Tuple[float, float]] = {
     "top_left": (0.0, 0.0),
@@ -1150,9 +1150,12 @@ def _apply_doc_to_real_window(
     if not isinstance(existing_wins, dict) or win_id not in existing_wins:
         return False
     override = _extract_panel_spec_from_doc(doc, panel_id=panel_id or win_id, data=data)
-    if override is None:
-        return False
     cur = dict(existing_wins[win_id])
+    if override is None:
+        cur["visible"] = False
+        imgui_overlay.set_window(win_id, cur)
+        return True
+    cur["visible"] = True
     for k in _INPLACE_STYLE_KEYS:
         if k in override:
             cur[k] = override[k]
@@ -1205,6 +1208,7 @@ def _inplace_live_update(
                 target_wid = lid
             if target_wid and target_wid not in matched_win_ids:
                 cur = dict(existing_wins[target_wid])
+                cur["visible"] = True
                 for k in _INPLACE_STYLE_KEYS:
                     if k in cspec:
                         cur[k] = cspec[k]
@@ -1212,6 +1216,27 @@ def _inplace_live_update(
                     cur["widgets"] = cspec["widgets"]
                 imgui_overlay.set_window(target_wid, cur)
                 matched_win_ids.add(target_wid)
+                hit_count += 1
+
+        # 2b. 若设计器中把某个顶层容器设为隐藏（visible=False），同步将魔兽中同名真实窗口置为 visible=False
+        merged_d: Dict[str, Any] = {}
+        if isinstance(doc.get("preview_data"), dict):
+            merged_d.update(doc["preview_data"])
+        if isinstance(data, dict):
+            merged_d.update(data)
+        for wn in doc.get("widgets", []) if isinstance(doc.get("widgets"), list) else []:
+            if not isinstance(wn, dict) or wn.get("type") not in _CONTAINER_TYPES or wn.get("parent"):
+                continue
+            wid_n = str(wn.get("id") or "")
+            if not wid_n or wid_n in matched_win_ids or wid_n.startswith("uil_live_"):
+                continue
+            vk = str(wn.get("visible_key") or "").strip()
+            is_vis = bool(wn.get("visible", True)) and (bool(merged_d[vk]) if (vk and vk in merged_d) else True)
+            if not is_vis and wid_n in existing_wins:
+                cur = dict(existing_wins[wid_n])
+                cur["visible"] = False
+                imgui_overlay.set_window(wid_n, cur)
+                matched_win_ids.add(wid_n)
                 hit_count += 1
 
     # 命中真实窗口时，自动清理历史 uil_live_<lid>* 重影窗口

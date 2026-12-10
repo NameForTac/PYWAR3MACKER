@@ -329,6 +329,7 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         is_reference: bool = False,
         ref_label: str = "",
         ref_opacity: float = 0.55,
+        effective_visible: bool = True,
     ) -> None:
         super().__init__()
         self.widget_id: str = str(node["id"])
@@ -341,6 +342,7 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         self._is_reference: bool = bool(is_reference)
         self._ref_label: str = str(ref_label or "")
         self._ref_opacity: float = max(0.15, min(1.0, float(ref_opacity)))
+        self._effective_visible: bool = bool(effective_visible)
         self._w: float = max(8.0, float(abs_rect[2]))
         self._h: float = max(8.0, float(abs_rect[3]))
         self._resize_handle: Optional[str] = None
@@ -360,17 +362,18 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         self._apply_flags()
 
     def _apply_flags(self) -> None:
+        vis = bool(self._effective_visible and self.node.get("visible", True))
         if self._is_reference:
             self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
             self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
             self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, False)
-            self.setVisible(bool(self.node.get("visible", True)))
+            self.setVisible(vis)
             return
         locked = bool(self.node.get("locked", False))
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges, True)
-        self.setVisible(bool(self.node.get("visible", True)))
+        self.setVisible(vis)
 
     def sync_from_node(self, node: Dict[str, Any], abs_rect: Tuple[float, float, float, float]) -> None:
         self.prepareGeometryChange()
@@ -2114,11 +2117,18 @@ class QtUIDesignerPage(QWidget):
         tlbl.setStyleSheet("font-weight: 700; border: none; background: transparent;")
         tree_hdr.addWidget(tlbl)
         tree_hdr.addStretch(1)
+        btn_show_all = QPushButton("👁 全显")
+        btn_show_all.setToolTip("一键显示所有已隐藏的控件")
+        btn_show_all.setMinimumWidth(0)
+        btn_show_all.setStyleSheet("QPushButton { padding: 1px 6px; font-size: 11px; }")
+        btn_show_all.clicked.connect(self.show_all_widgets)
+        tree_hdr.addWidget(btn_show_all)
         left_lay.addLayout(tree_hdr)
 
         tree_ops = QHBoxLayout()
         tree_ops.setSpacing(3)
         for lbl, tip, fn in (
+            ("显隐", "切换选中控件显示/隐藏 (Ctrl+H)", self.toggle_selected_visibility),
             ("置顶", "置于最前（最高优先级）", lambda: self._move_selected_order(999)),
             ("上移", "前移一层（提高优先级）", lambda: self._move_selected_order(1)),
             ("下移", "后移一层（降低优先级）", lambda: self._move_selected_order(-1)),
@@ -2128,15 +2138,19 @@ class QtUIDesignerPage(QWidget):
             tb = QPushButton(lbl)
             tb.setToolTip(tip)
             tb.setMinimumWidth(0)
-            tb.setStyleSheet("QPushButton { padding: 2px 4px; font-size: 11px; }")
+            tb.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
             tb.clicked.connect(fn)
             tree_ops.addWidget(tb, 1)
         left_lay.addLayout(tree_ops)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["控件", "类型"])
-        self.tree.setColumnWidth(0, 145)
+        self.tree.setHeaderLabels(["控件", "显", "类型"])
+        self.tree.setColumnWidth(0, 122)
+        self.tree.setColumnWidth(1, 28)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
+        self.tree.itemClicked.connect(self._on_tree_item_clicked)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         left_lay.addWidget(self.tree, 1)
 
         splitter.addWidget(left_panel)
@@ -2603,6 +2617,10 @@ class QtUIDesignerPage(QWidget):
                 self.duplicate_selected()
                 event.accept()
                 return
+            if key == Qt.Key.Key_H:
+                self.toggle_selected_visibility()
+                event.accept()
+                return
         if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.canvas_view.hasFocus():
             self.delete_selected()
             event.accept()
@@ -2860,9 +2878,10 @@ class QtUIDesignerPage(QWidget):
                 r_pdata = rdoc.get("preview_data") or {}
                 r_lbl = str(rdoc.get("name") or rdoc.get("id") or "")
 
-                def _add_ref_subtree(rn: Dict[str, Any]) -> None:
+                def _add_ref_subtree(rn: Dict[str, Any], parent_vis: bool = True) -> None:
                     r_step[0] += 1
                     rid = rn["id"]
+                    cur_vis = bool(parent_vis and rn.get("visible", True))
                     if rid in r_rects:
                         ritem = UIWidgetGraphicsItem(
                             rn,
@@ -2873,15 +2892,16 @@ class QtUIDesignerPage(QWidget):
                             is_reference=True,
                             ref_label=r_lbl,
                             ref_opacity=self._ref_opacity,
+                            effective_visible=cur_vis,
                         )
                         ritem.setZValue(r_base + r_step[0])
                         self.scene.addItem(ritem)
                     if rn.get("type") in CONTAINER_TYPES:
                         for rc in r_kids.get(rid, []):
-                            _add_ref_subtree(rc)
+                            _add_ref_subtree(rc, cur_vis)
 
                 for rt in r_tops:
-                    _add_ref_subtree(rt)
+                    _add_ref_subtree(rt, True)
 
             # 1. 拆分为顶层条目和各级容器子控件列表（支持任意深度 panel / clip_box 嵌套）
             top_nodes: List[Dict[str, Any]] = []
@@ -2893,42 +2913,46 @@ class QtUIDesignerPage(QWidget):
                 else:
                     top_nodes.append(node)
 
-            # 严格树形分组 DFS Z 序：每个顶层树占一个 1000 级段，杜绝跨层穿透
+            # 严格树形分组 DFS Z 序（父容器隐藏时，递归级联隐藏其全部子控件！）
             for layer_idx, node in enumerate(top_nodes):
                 base_z = (layer_idx + 1) * 1000.0
                 z_step = [0]
 
-                def _add_subtree(cur: Dict[str, Any]) -> None:
+                def _add_subtree(cur: Dict[str, Any], parent_vis: bool = True) -> None:
                     cid = cur["id"]
-                    it = self._create_graphics_item(cur, all_rects[cid], base_z + z_step[0])
+                    cur_vis = bool(parent_vis and cur.get("visible", True))
+                    it = self._create_graphics_item(cur, all_rects[cid], base_z + z_step[0], effective_visible=cur_vis)
                     z_step[0] += 1
                     self.scene.addItem(it)
                     self._items_by_id[cid] = it
                     if cur.get("type") in CONTAINER_TYPES:
                         for ch in kids_by_parent.get(cid, []):
-                            _add_subtree(ch)
+                            _add_subtree(ch, cur_vis)
 
-                _add_subtree(node)
+                _add_subtree(node, True)
 
-            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，递归支持多层嵌套）
+            # 2. 重建层级大纲树（顶部 = 最前/最高优先级，带 👁 一键显隐列与父级隐藏态联动显示）
             self.tree.clear()
 
-            def _build_tree_node(cur: Dict[str, Any]) -> QTreeWidgetItem:
-                ti = self._make_tree_item(cur)
+            def _build_tree_node(cur: Dict[str, Any], parent_vis: bool = True) -> QTreeWidgetItem:
+                cur_vis = bool(parent_vis and cur.get("visible", True))
+                ti = self._make_tree_item(cur, parent_visible=parent_vis)
                 if cur.get("type") in CONTAINER_TYPES:
                     for ch in reversed(kids_by_parent.get(cur["id"], [])):
-                        ti.addChild(_build_tree_node(ch))
+                        ti.addChild(_build_tree_node(ch, cur_vis))
                 return ti
 
             for node in reversed(top_nodes):
-                ti = _build_tree_node(node)
+                ti = _build_tree_node(node, True)
                 self.tree.addTopLevelItem(ti)
                 ti.setExpanded(True)
                 self.tree.expandAll()
 
-            # 恢复选中状态
+            # 恢复选中状态（即使当前选中控件处于隐藏状态，也保持层级大纲选中以便在右侧再次勾选显示！）
             if self._selected_id and self._selected_id in self._items_by_id:
-                self._items_by_id[self._selected_id].setSelected(True)
+                it_sel = self._items_by_id[self._selected_id]
+                if it_sel.isVisible():
+                    it_sel.setSelected(True)
                 self._select_tree_item_by_id(self._selected_id)
             else:
                 self._selected_id = ""
@@ -2941,7 +2965,14 @@ class QtUIDesignerPage(QWidget):
         finally:
             self._rebuilding_ui = False
 
-    def _create_graphics_item(self, node: Dict[str, Any], abs_r: Tuple[float, float, float, float], z: float) -> UIWidgetGraphicsItem:
+    def _create_graphics_item(
+        self,
+        node: Dict[str, Any],
+        abs_r: Tuple[float, float, float, float],
+        z: float,
+        *,
+        effective_visible: bool = True,
+    ) -> UIWidgetGraphicsItem:
         item = UIWidgetGraphicsItem(
             node,
             abs_r,
@@ -2950,6 +2981,7 @@ class QtUIDesignerPage(QWidget):
             smart_snap_fn=self._smart_snap_position,
             preview_data_fn=lambda: self._doc.get("preview_data") or {},
             on_panel_delta=self._on_panel_moved_delta,
+            effective_visible=effective_visible,
         )
         item.setZValue(z)
         item.geometryChanged.connect(self._on_item_geometry_changed)
@@ -2957,14 +2989,92 @@ class QtUIDesignerPage(QWidget):
         item.doubleClicked.connect(self._on_item_double_clicked)
         return item
 
-    def _make_tree_item(self, node: Dict[str, Any]) -> QTreeWidgetItem:
+    def _make_tree_item(self, node: Dict[str, Any], *, parent_visible: bool = True) -> QTreeWidgetItem:
         wtype = node.get("type", "text")
         meta = WIDGET_TYPE_META.get(wtype, {"icon": "•", "label": wtype})
-        vis_mark = "" if node.get("visible", True) else "[隐] "
+        own_vis = bool(node.get("visible", True))
+        eff_vis = bool(parent_visible and own_vis)
+        vis_mark = "" if own_vis else "[隐] "
         lock_mark = "🔒" if node.get("locked", False) else ""
-        ti = QTreeWidgetItem([f"{vis_mark}{lock_mark}{meta['icon']} {node.get('name') or node['id']}", meta["label"]])
+        eye_txt = "👁" if eff_vis else ("🚫" if not own_vis else "◌")
+        ti = QTreeWidgetItem([f"{vis_mark}{lock_mark}{meta['icon']} {node.get('name') or node['id']}", eye_txt, meta["label"]])
         ti.setData(0, Qt.ItemDataRole.UserRole, node["id"])
+        ti.setTextAlignment(1, Qt.AlignmentFlag.AlignCenter)
+        ti.setToolTip(1, "点击切换此控件显示/隐藏" if parent_visible else "父容器已隐藏；点击可切换本控件自身可见标记")
+        if not eff_vis:
+            dim = QBrush(QColor("#64748B"))
+            for c_i in range(3):
+                ti.setForeground(c_i, dim)
         return ti
+
+    def toggle_widget_visibility(self, wid: str) -> None:
+        node = self._find_node(wid)
+        if node is None:
+            return
+        self._edit_node_field(wid, "visible", not bool(node.get("visible", True)), rebuild_inspector=True)
+
+    def toggle_selected_visibility(self) -> None:
+        ids = self._get_selected_ids()
+        if not ids:
+            return
+        nodes = [self._find_node(wid) for wid in ids]
+        nodes = [n for n in nodes if n is not None]
+        if not nodes:
+            return
+        # 若选中项中存在可见项则统一隐藏，否则统一显示
+        target_vis = not any(bool(n.get("visible", True)) for n in nodes)
+        self._push_undo()
+        for n in nodes:
+            n["visible"] = target_vis
+        self._set_dirty(True)
+        self._rebuild_scene_and_tree()
+        self._schedule_live_push()
+        self.status_hint_lbl.setText(f"已{'显示' if target_vis else '隐藏'} {len(nodes)} 个控件")
+
+    def show_all_widgets(self) -> None:
+        hidden = [w for w in self._doc.get("widgets", []) if not bool(w.get("visible", True))]
+        if not hidden:
+            self.status_hint_lbl.setText("当前全部控件均已显示")
+            return
+        self._push_undo()
+        for w in hidden:
+            w["visible"] = True
+        self._set_dirty(True)
+        self._rebuild_scene_and_tree()
+        self._schedule_live_push()
+        self.status_hint_lbl.setText(f"已一键恢复显示 {len(hidden)} 个隐藏控件")
+
+    def _on_tree_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._rebuilding_ui or column != 1:
+            return
+        wid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+        if wid:
+            self._selected_id = wid
+            self.toggle_widget_visibility(wid)
+
+    def _on_tree_context_menu(self, pos: Any) -> None:
+        item = self.tree.itemAt(pos)
+        menu = QMenu(self)
+        if item is not None:
+            wid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+            node = self._find_node(wid)
+            if node is not None:
+                self._selected_id = wid
+                own_vis = bool(node.get("visible", True))
+                menu.addAction("🙈 隐藏控件 (Ctrl+H)" if own_vis else "👁 显示控件 (Ctrl+H)", lambda: self.toggle_widget_visibility(wid))
+                locked = bool(node.get("locked", False))
+                menu.addAction("🔓 解锁" if locked else "🔒 锁定", lambda: self._edit_node_field(wid, "locked", not locked))
+                menu.addSeparator()
+                menu.addAction("⬆ 置于顶层", lambda: self._move_selected_order(999))
+                menu.addAction("↑ 上移一层", lambda: self._move_selected_order(1))
+                menu.addAction("↓ 下移一层", lambda: self._move_selected_order(-1))
+                menu.addAction("⬇ 置于底层", lambda: self._move_selected_order(-999))
+                menu.addSeparator()
+                menu.addAction("⧉ 克隆 (Ctrl+D)", self.duplicate_selected)
+                menu.addAction("🗑 删除 (Delete)", self.delete_selected)
+                menu.addSeparator()
+        menu.addAction("👁 全部显示", self.show_all_widgets)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _select_tree_item_by_id(self, wid: str) -> None:
         def _walk(item: QTreeWidgetItem) -> bool:
@@ -3052,7 +3162,8 @@ class QtUIDesignerPage(QWidget):
             cur_desc = self._descendant_ids(wid) if (cur_node and cur_node.get("type") in CONTAINER_TYPES) else set()
             for other in self._doc.get("widgets", []):
                 oid = other.get("id")
-                if oid == wid or not other.get("visible", True):
+                o_item = self._items_by_id.get(str(oid or ""))
+                if oid == wid or not other.get("visible", True) or (o_item is not None and not o_item.isVisible()):
                     continue
                 if oid in cur_desc:
                     continue
@@ -3311,12 +3422,15 @@ class QtUIDesignerPage(QWidget):
             menu.addSeparator()
             cur = self._find_node(sel_ids[0])
             if cur is not None:
+                own_vis = bool(cur.get("visible", True))
+                menu.addAction("🙈 隐藏 (Ctrl+H)" if own_vis else "👁 显示 (Ctrl+H)", self.toggle_selected_visibility)
                 locked = bool(cur.get("locked", False))
                 menu.addAction("🔓 解锁" if locked else "🔒 锁定", lambda: self._edit_node_field(cur["id"], "locked", not locked))
             menu.addAction("🗑 删除 (Delete)", self.delete_selected)
         else:
             if self._clipboard_node is not None:
                 menu.addAction("📌 粘贴 (Ctrl+V)", self.paste_selected)
+            menu.addAction("👁 全部显示", self.show_all_widgets)
             add_menu = menu.addMenu("➕ 在此处添加基础控件")
             for wt, meta in WIDGET_TYPE_META.items():
                 add_menu.addAction(
