@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -52,6 +52,7 @@ class QtWorkbenchPage(QWidget):
         self._busy = False
         self._log_buffer: List[Tuple[str, str, str]] = []  # (ts, level, msg)
         self._live_console: Optional[QtLiveConsoleDialog] = None
+        self._env_snapshot: Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]] = ((), ())
 
         self.sig_log.connect(self._append_log_ui)
         self.sig_busy.connect(self._set_busy_ui)
@@ -59,6 +60,11 @@ class QtWorkbenchPage(QWidget):
 
         self._build_ui()
         self.refresh_from_cfg()
+
+        self._ext_poll_timer = QTimer(self)
+        self._ext_poll_timer.setInterval(2000)
+        self._ext_poll_timer.timeout.connect(self._poll_external_changes)
+        self._ext_poll_timer.start()
 
     def log(self, level: str, msg: str) -> None:
         self.sig_log.emit(level, msg)
@@ -302,6 +308,48 @@ class QtWorkbenchPage(QWidget):
         self.cmb_players.blockSignals(False)
 
         self._refresh_lamps()
+        self._env_snapshot = self._compute_env_snapshot()
+
+    def _compute_env_snapshot(self) -> Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]]:
+        cfg = self.get_cfg()
+        if not cfg.project_dir or not cfg.project_path.is_dir():
+            return ((), ())
+        maps = tuple(scan_project_maps(cfg.project_path))
+        file_states: List[Tuple[str, int, int]] = []
+        if cfg.map_name:
+            for fp in (
+                cfg.map_w3x_path,
+                cfg.map_lni_dir / "map" / "war3map.w3e",
+                cfg.map_lni_dir / "map" / "war3map.w3i",
+            ):
+                try:
+                    if fp.is_file():
+                        st = fp.stat()
+                        file_states.append((str(fp), st.st_mtime_ns, st.st_size))
+                    else:
+                        file_states.append((str(fp), -1, -1))
+                except OSError:
+                    file_states.append((str(fp), -1, -1))
+        return (maps, tuple(file_states))
+
+    def _poll_external_changes(self) -> None:
+        if not self.isVisible() or self._busy:
+            return
+        self._check_external_changes()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._busy:
+            self._check_external_changes()
+
+    def _check_external_changes(self) -> bool:
+        """监听 dist/maps 地图增删及 war3map.w3e / war3map.w3i 变更，自动刷新地图列表、状态灯与联机人数上限。"""
+        cur = self._compute_env_snapshot()
+        if cur == self._env_snapshot:
+            return False
+        self._env_snapshot = cur
+        self.refresh_from_cfg()
+        return True
 
     def _refresh_lamps(self) -> None:
         cfg = self.get_cfg()
@@ -355,6 +403,7 @@ class QtWorkbenchPage(QWidget):
         cfg.record_recent_project(cfg.project_dir, name)
         save_config(cfg)
         self._refresh_lamps()
+        self._env_snapshot = self._compute_env_snapshot()
         self.on_project_changed()
 
     def _on_switch_changed(self, *_args) -> None:

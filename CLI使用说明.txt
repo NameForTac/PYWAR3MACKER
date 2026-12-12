@@ -66,6 +66,19 @@
    PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>]
        创建全新的 6 层纯 Python 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
 
+6. 地形编辑器外部 AI 联动（MCP Server + 本地 HTTP 15680 + 离线自动回退）
+   PY作图小助手.exe terrain-mcp [--port 15680] [--project <目录>] [--map <图名>]
+       启动标准 MCP stdio 服务器，供 Antigravity / Cursor / Claude Code / Codex 直连。
+       桌面端地形页开启「🤖 AI联动」时实时热刷 3D 视口并支持 Ctrl+Z 撤销；未开启时自动离线改盘。
+
+   PY作图小助手.exe terrain-ai <status|scene|catalog|audit|snapshot|apply|camera|undo|redo|save> [参数]
+       单次 CLI 调用地形 AI 桥接（输出 UTF-8 JSON），例如：
+       - terrain-ai scene --grid 16
+       - terrain-ai catalog --kind doodad --q 树 --limit 30
+       - terrain-ai apply --ops-file ops.json --label "生成河流与村庄"
+       - terrain-ai audit
+       - terrain-ai snapshot --mode both --pathing basic --out preview.png
+
 【底层 w3pack.exe 独立 CLI 用法】
    tools\w3pack\w3pack.exe unpack  <输入.w3x> <输出工程目录>
    tools\w3pack\w3pack.exe pack    <工程目录> <输出.w3x> [--mode dev|release] [--cache <缓存目录>] [--prune-objects --scan-dir <源码目录>]

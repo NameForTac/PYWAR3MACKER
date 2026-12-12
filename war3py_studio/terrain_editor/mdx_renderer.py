@@ -937,9 +937,10 @@ class War3AssetLoader:
         if not rel_path:
             return None
         norm = rel_path.strip().replace("/", "\\").lstrip("\\")
-        # 1. 优先索引项目美术源目录 assets/，其次查地图内 resource/ 与 map/
+        # 1. 优先索引项目美术源目录 assets/ 与 src/assets/，其次查地图内 resource/ 与 map/
         for base in (
             self._project_dir / "assets" if self._project_dir else None,
+            self._project_dir / "src" / "assets" if self._project_dir else None,
             self._map_lni_dir / "resource" if self._map_lni_dir else None,
             self._map_lni_dir / "map" if self._map_lni_dir else None,
         ):
@@ -1320,11 +1321,18 @@ class War3AssetLoader:
         if self._doodad_catalog is not None:
             return self._doodad_catalog
         we_str = self.get_we_strings()
+        we_str_lower = {k.lower(): v for k, v in we_str.items()}
         res: Dict[str, Dict[str, str]] = {}
 
         def _clean(val: str) -> str:
             v = (val or "").strip()
             return "" if v in ("_", "-", "none") else v
+
+        def _tr_we(raw_key: str) -> str:
+            rk = (raw_key or "").strip()
+            if not rk:
+                return ""
+            return we_str.get(rk) or we_str_lower.get(rk.lower(), "")
 
         for row in self._parse_slk_rows(r"Doodads\Doodads.slk"):
             did = row.get("doodID", "").strip()
@@ -1332,7 +1340,7 @@ class War3AssetLoader:
             if not did or not fpath:
                 continue
             raw_name = row.get("Name", "").strip()
-            cn_name = we_str.get(raw_name, "")
+            cn_name = _tr_we(raw_name)
             fallback = (row.get("comment") or raw_name or did).strip()
             name = cn_name or fallback
             res[did] = {
@@ -1361,9 +1369,13 @@ class War3AssetLoader:
             if not did or not fpath:
                 continue
             raw_name = row.get("Name", "").strip()
-            cn_name = we_str.get(raw_name, "")
+            cn_name = _tr_we(raw_name)
             fallback = (row.get("comment") or raw_name or did).strip()
             name = cn_name or fallback
+            raw_suf = _clean(row.get("EditorSuffix", ""))
+            cn_suf = _tr_we(raw_suf) if raw_suf else ""
+            if cn_suf and cn_suf not in name:
+                name = f"{name} {cn_suf}"
             tid = _clean(row.get("texID", ""))
             tfile = _clean(row.get("texFile", ""))
             min_s = row.get("minScale", "0.8").strip() or "0.8"

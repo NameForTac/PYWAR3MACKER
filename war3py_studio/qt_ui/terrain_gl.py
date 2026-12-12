@@ -256,6 +256,15 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._mdx_tex_cache: Dict[str, Optional[MdxTexturedModel]] = {}
         self._unit_gl_tex_cache: Dict[str, int] = {}
 
+        # 装饰物空间分块静态合批缓存（大幅加速数千棵树/装饰物渲染与向量化拾取）
+        self._doodad_batch_dirty: bool = True
+        self._doodad_xyz_dirty: bool = True
+        self._doodad_xyz: Optional[np.ndarray] = None  # (N, 3) float32 (x, y, rz)
+        self._doodad_chunks: List[Tuple[np.ndarray, List[Tuple[int, int, bool, float, np.ndarray, np.ndarray, Optional[np.ndarray]]]]] = []
+        self._doodad_chunk_corners: Optional[np.ndarray] = None  # (C*8, 3) float32
+        self._doodad_batch_excluded: Set[int] = set()
+        self._doodad_rest_pose_cache: Dict[Tuple[str, int], Tuple[Optional[MdxTexturedModel], List]] = {}
+
         # 右下角小地图缓存
         self._minimap_size = 136
         self._minimap_dirty = True
@@ -293,7 +302,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._unit_meta_map = unit_meta_map
         self._asset_loader = asset_loader
         self._mdx_tex_cache.clear()
-        self._gl_tex_cache.clear()
+        self._cliff_mdx_cache.clear()
+        self._doodad_rest_pose_cache.clear()
+        self.mark_doodads_dirty()
+        self._clear_gl_texture_dict(self._unit_gl_tex_cache)
+        self._clear_gl_texture_dict(self._gl_tex_cache)
         self._gl_tex_meta.clear()
         self._water_anim_tex_ids.clear()
         self._water_anim_loaded = False
@@ -317,6 +330,38 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._terrain_lasso_active = False
         self._terrain_paste_active = False
         self.mark_terrain_dirty()
+
+    def _clear_gl_texture_dict(self, tex_dict: Dict[str, int]) -> None:
+        if not tex_dict:
+            return
+        tids = [int(t) for t in tex_dict.values() if isinstance(t, int) and t > 0]
+        tex_dict.clear()
+        if tids and self.isValid():
+            try:
+                self.makeCurrent()
+                GL.glDeleteTextures(tids)
+                self.doneCurrent()
+            except Exception:
+                pass
+
+    def invalidate_asset_caches(self, include_terrain_tex: bool = True) -> None:
+        """热重载外部模型与贴图资源缓存（保留当前镜头与未保存地形编辑）。"""
+        self._mdx_tex_cache.clear()
+        self._cliff_mdx_cache.clear()
+        self._doodad_rest_pose_cache.clear()
+        self.mark_doodads_dirty()
+        self._clear_gl_texture_dict(self._unit_gl_tex_cache)
+        if include_terrain_tex:
+            self._clear_gl_texture_dict(self._gl_tex_cache)
+            self._gl_tex_meta.clear()
+            self._custom_tex_overrides.clear()
+            self._water_anim_tex_ids.clear()
+            self._water_anim_loaded = False
+            self._shore_tex_loaded = False
+            self._minimap_pm = None
+            self._minimap_dirty = True
+            self.mark_terrain_dirty()
+        self.update()
 
     def set_terrain_selection(
         self,
@@ -543,41 +588,66 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glColor4f(0.72, 0.84, 0.98, 0.52 if wid == "RAhr" else 0.42)
             dx = -16.0 if wid == "RAhr" else -6.0
             dz = -92.0 if wid == "RAhr" else -64.0
-            GL.glBegin(GL.GL_LINES)
-            for x, y, z in zip(wx.tolist(), wy.tolist(), wz.tolist()):
-                GL.glVertex3f(x, y, z)
-                GL.glVertex3f(x + dx, y, z + dz)
-            GL.glEnd()
-        elif wid in ("SNls", "SNhs"):
+            n = len(wx)
+            if n > 0:
+                verts = np.empty((n * 2, 3), dtype=np.float32)
+                verts[0::2, 0] = wx
+                verts[0::2, 1] = wy
+                verts[0::2, 2] = wz
+                verts[1::2, 0] = wx + dx
+                verts[1::2, 1] = wy
+                verts[1::2, 2] = wz + dz
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
+                GL.glDrawArrays(GL.GL_LINES, 0, n * 2)
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+        elif wid in ("SNls", "SNhs", "WOlw"):
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glPointSize(4.2 if wid == "SNhs" else 3.2)
-            GL.glColor4f(0.95, 0.97, 1.0, 0.85)
-            GL.glBegin(GL.GL_POINTS)
-            for x, y, z in zip(wx.tolist(), wy.tolist(), wz.tolist()):
-                GL.glVertex3f(x, y, z)
-            GL.glEnd()
-        elif wid == "WOlw":
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glPointSize(4.5)
-            GL.glColor4f(0.76, 0.66, 0.24, 0.82)
-            GL.glBegin(GL.GL_POINTS)
-            for x, y, z in zip(wx.tolist(), wy.tolist(), wz.tolist()):
-                GL.glVertex3f(x, y, z)
-            GL.glEnd()
+            if wid == "WOlw":
+                GL.glPointSize(4.5)
+                GL.glColor4f(0.76, 0.66, 0.24, 0.82)
+            else:
+                GL.glPointSize(4.2 if wid == "SNhs" else 3.2)
+                GL.glColor4f(0.95, 0.97, 1.0, 0.85)
+            n = len(wx)
+            if n > 0:
+                verts = np.column_stack((wx, wy, wz)).astype(np.float32, copy=False)
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
+                GL.glDrawArrays(GL.GL_POINTS, 0, n)
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
         elif wid == "LRaa":
-            # 洛丹伦斜射光柱（加法混合体积光束）
+            # 洛丹伦斜射光柱（加法混合体积光束，向量化批渲染）
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE)
             t_pulse = 0.08 + 0.03 * math.sin(self._anim_tick_count * 0.08)
-            GL.glBegin(GL.GL_QUADS)
-            for x, y, z in zip(wx.tolist(), wy.tolist(), wz.tolist()):
+            n = len(wx)
+            if n > 0:
                 w_beam = 78.0
-                GL.glColor4f(1.0, 0.96, 0.78, t_pulse)
-                GL.glVertex3f(x - w_beam, y, z + 1150.0)
-                GL.glVertex3f(x + w_beam, y, z + 1150.0)
-                GL.glColor4f(1.0, 0.94, 0.70, 0.0)
-                GL.glVertex3f(x + w_beam + 260.0, y + 180.0, z - 40.0)
-                GL.glVertex3f(x - w_beam + 260.0, y + 180.0, z - 40.0)
-            GL.glEnd()
+                verts = np.empty((n * 4, 3), dtype=np.float32)
+                verts[0::4, 0] = wx - w_beam
+                verts[0::4, 1] = wy
+                verts[0::4, 2] = wz + 1150.0
+                verts[1::4, 0] = wx + w_beam
+                verts[1::4, 1] = wy
+                verts[1::4, 2] = wz + 1150.0
+                verts[2::4, 0] = wx + w_beam + 260.0
+                verts[2::4, 1] = wy + 180.0
+                verts[2::4, 2] = wz - 40.0
+                verts[3::4, 0] = wx - w_beam + 260.0
+                verts[3::4, 1] = wy + 180.0
+                verts[3::4, 2] = wz - 40.0
+                cols = np.empty((n * 4, 4), dtype=np.float32)
+                cols[0::4] = (1.0, 0.96, 0.78, t_pulse)
+                cols[1::4] = (1.0, 0.96, 0.78, t_pulse)
+                cols[2::4] = (1.0, 0.94, 0.70, 0.0)
+                cols[3::4] = (1.0, 0.94, 0.70, 0.0)
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
+                GL.glColorPointer(4, GL.GL_FLOAT, 0, cols)
+                GL.glDrawArrays(GL.GL_QUADS, 0, n * 4)
+                GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
 
         GL.glDepthMask(GL.GL_TRUE)
@@ -627,6 +697,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     self._shore_gl_tex = tid
         return self._shore_gl_tex
 
+    def mark_doodads_dirty(self) -> None:
+        """标记装饰物静态分块合批与坐标缓存失效（在增删/移动/地形高度变化时调用）。"""
+        self._doodad_batch_dirty = True
+        self._doodad_xyz_dirty = True
+
     def mark_terrain_dirty(self, rebuild_minimap: bool = True) -> None:
         self._mesh_dirty = True
         self._wpm_grid_cache = None
@@ -634,12 +709,15 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._wpm_lines_cache = None
         if rebuild_minimap:
             self._minimap_dirty = True
+            self.mark_doodads_dirty()
         self.update()
 
     def set_doodads(self, doodads: List[PlacedDoodad], doodad_meta_map: Optional[Dict[str, Dict[str, str]]] = None) -> None:
         self._doodads = doodads
         if doodad_meta_map is not None:
             self._doodad_meta_map = doodad_meta_map
+            self._doodad_rest_pose_cache.clear()
+        self.mark_doodads_dirty()
         self.update()
 
     def set_place_doodad_preview(self, did: str, variation: int, angle_deg: float, scale: float) -> None:
@@ -695,7 +773,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self.update()
 
     def set_hidden_scene_keys(self, hidden_keys: set[str]) -> None:
-        self._hidden_scene_keys = set(hidden_keys)
+        new_h = set(hidden_keys)
+        if new_h != self._hidden_scene_keys:
+            self._hidden_scene_keys = new_h
+            self._doodad_batch_dirty = True
         self.update()
 
     def set_selection(
@@ -711,6 +792,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._selected_doodad_idx = doodad_idx
         self._selected_unit_idxs = set(unit_idxs) if unit_idxs is not None else ({unit_idx} if unit_idx is not None else set())
         self._selected_doodad_idxs = set(doodad_idxs) if doodad_idxs is not None else ({doodad_idx} if doodad_idx is not None else set())
+        want_excl = set(self._selected_doodad_idxs) if len(self._selected_doodad_idxs) <= 200 else set()
+        if want_excl != self._doodad_batch_excluded:
+            self._doodad_batch_excluded = want_excl
+            self._doodad_batch_dirty = True
         self._selected_region_idx = region_idx
         self._region_drag = region_drag
         self.update()
@@ -1049,12 +1134,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         xy_key = (gw, gh, float(w3e.center_x), float(w3e.center_y))
         xy_cache = getattr(self, "_xy_grid_cache", None)
         if xy_cache is not None and xy_cache[0] == xy_key:
-            XX, YY = xy_cache[1], xy_cache[2]
+            xs, ys, XX, YY = xy_cache[1], xy_cache[2], xy_cache[3], xy_cache[4]
         else:
             xs = w3e.center_x + np.arange(gw, dtype=np.float32) * 128.0
             ys = w3e.center_y + np.arange(gh, dtype=np.float32) * 128.0
             XX, YY = np.meshgrid(xs, ys)
-            self._xy_grid_cache = (xy_key, XX, YY)
+            self._xy_grid_cache = (xy_key, xs, ys, XX, YY)
 
         # 平滑顶点法线（严格对齐 WE：仅对地形起伏与斜坡过渡求导，绝不混入陡崖阶跃）
         Z_gh = (gh_arr - 8192.0) * 0.25 + ramp_mid_lift
@@ -1652,6 +1737,21 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         sx = vw * 0.5 + (cx / cz) * f
         sy = vh * 0.5 - (cy / cz) * f
         return (sx, sy, cz)
+
+    def _project_world_batch(self, pts: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """用 NumPy 批量将 (M, 3) 世界坐标投影为屏幕坐标 (sx, sy, cz)。"""
+        vw = max(1, self.width())
+        vh = max(1, self.height())
+        eye, forward, right, up = self.cam.basis()
+        rel = pts - np.asarray(eye, dtype=np.float32)
+        cz = rel @ np.asarray(forward, dtype=np.float32)
+        cx = rel @ np.asarray(right, dtype=np.float32)
+        cy = rel @ np.asarray(up, dtype=np.float32)
+        f = np.float32((vh * 0.5) / math.tan(math.radians(self.cam.fov_y_deg) * 0.5))
+        safe_cz = np.where(cz > 1.0, cz, np.float32(1.0))
+        sx = np.float32(vw * 0.5) + (cx / safe_cz) * f
+        sy = np.float32(vh * 0.5) - (cy / safe_cz) * f
+        return sx, sy, cz
 
     def screen_to_grid(self, sx: float, sy: float) -> Tuple[float, float]:
         assert self._w3e is not None
@@ -2353,6 +2453,230 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 rep_tex = None
         return self._asset_loader.load_mdx_textured(mpath, variation=max(0, int(variation)), replaceable_tex=rep_tex)
 
+    def _ensure_doodad_xyz(self) -> np.ndarray:
+        """批量预计算全部装饰物世界坐标 (N, 3) float32（用于 0.1ms 级视锥裁剪、拾取与框选）。"""
+        n = len(self._doodads)
+        if not self._doodad_xyz_dirty and self._doodad_xyz is not None and len(self._doodad_xyz) == n:
+            return self._doodad_xyz
+        if n == 0 or self._w3e is None:
+            self._doodad_xyz = np.empty((0, 3), dtype=np.float32)
+            self._doodad_xyz_dirty = False
+            return self._doodad_xyz
+        w3e = self._w3e
+        xs = np.fromiter((float(d.x) for d in self._doodads), dtype=np.float32, count=n)
+        ys = np.fromiter((float(d.y) for d in self._doodads), dtype=np.float32, count=n)
+        dzs = np.fromiter((float(d.z) for d in self._doodads), dtype=np.float32, count=n)
+        if self._Z_grid is not None and self._Z_grid.shape == (w3e.grid_h, w3e.grid_w):
+            gxf = np.clip((xs - np.float32(w3e.center_x)) * np.float32(1.0 / 128.0), 0.0, float(w3e.grid_w - 1))
+            gyf = np.clip((ys - np.float32(w3e.center_y)) * np.float32(1.0 / 128.0), 0.0, float(w3e.grid_h - 1))
+            ix0 = np.floor(gxf).astype(np.int32)
+            iy0 = np.floor(gyf).astype(np.int32)
+            ix1 = np.minimum(ix0 + 1, w3e.grid_w - 1)
+            iy1 = np.minimum(iy0 + 1, w3e.grid_h - 1)
+            fx = gxf - ix0
+            fy = gyf - iy0
+            Z = self._Z_grid
+            z00 = Z[iy0, ix0]
+            z10 = Z[iy0, ix1]
+            z01 = Z[iy1, ix0]
+            z11 = Z[iy1, ix1]
+            gzs = ((z00 * (1.0 - fx) + z10 * fx) * (1.0 - fy) + (z01 * (1.0 - fx) + z11 * fx) * fy).astype(np.float32)
+        else:
+            gzs = np.array(
+                [self.sample_ground_z(*w3e.world_to_grid(float(d.x), float(d.y))) for d in self._doodads],
+                dtype=np.float32,
+            )
+        use_custom_z = (np.abs(dzs - gzs) > 1.5) & ((np.abs(dzs) > 1e-3) | (np.abs(gzs) < 1.5))
+        rzs = np.where(use_custom_z, dzs, gzs).astype(np.float32)
+        xyz = np.empty((n, 3), dtype=np.float32)
+        xyz[:, 0] = xs
+        xyz[:, 1] = ys
+        xyz[:, 2] = rzs
+        self._doodad_xyz = xyz
+        self._doodad_xyz_dirty = False
+        return xyz
+
+    @staticmethod
+    def _fallback_box_mesh() -> Tuple[np.ndarray, np.ndarray]:
+        r0, h0 = 28.0, 72.0
+        verts: List[Tuple[float, float, float]] = []
+        norms: List[Tuple[float, float, float]] = []
+        for a0, a1 in ((0, 90), (90, 180), (180, 270), (270, 360)):
+            c0, s0 = math.cos(math.radians(a0)) * r0, math.sin(math.radians(a0)) * r0
+            c1, s1 = math.cos(math.radians(a1)) * r0, math.sin(math.radians(a1)) * r0
+            nx, ny, nz = (c0 + c1) * 0.5, (s0 + s1) * 0.5, 0.2
+            inv_l = 1.0 / max(1e-6, math.sqrt(nx * nx + ny * ny + nz * nz))
+            n_t = (nx * inv_l, ny * inv_l, nz * inv_l)
+            verts.extend([(c0, s0, 0.0), (c1, s1, 0.0), (c1, s1, h0), (c0, s0, 0.0), (c1, s1, h0), (c0, s0, h0)])
+            norms.extend([n_t] * 6)
+        return np.asarray(verts, dtype=np.float32), np.asarray(norms, dtype=np.float32)
+
+    def _ensure_doodad_batches(self) -> None:
+        """按 2048 世界单位空间分块 + (纹理/混合/无光照) 材质合批静态装饰物，将数千次绘制合并为十余次。"""
+        if not self._doodad_batch_dirty:
+            return
+        self._doodad_batch_dirty = False
+        self._doodad_chunks = []
+        self._doodad_chunk_corners = None
+        if self._w3e is None or not self._doodads:
+            return
+
+        xyz = self._ensure_doodad_xyz()
+        hidden = self._hidden_scene_keys
+        excluded = self._doodad_batch_excluded
+        chunk_sz = 2048.0
+
+        # 1. 按空间分块 -> (type_id, variation) 归组
+        chunk_groups: Dict[Tuple[int, int], Dict[Tuple[str, int], List[int]]] = {}
+        chunk_bounds: Dict[Tuple[int, int], List[float]] = {}
+        for idx, d in enumerate(self._doodads):
+            if idx in excluded:
+                continue
+            if hidden:
+                dkey = f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}"
+                if dkey in hidden:
+                    continue
+            wx = float(xyz[idx, 0])
+            wy = float(xyz[idx, 1])
+            wz = float(xyz[idx, 2])
+            ck = (int(math.floor(wx / chunk_sz)), int(math.floor(wy / chunk_sz)))
+            tkey = (d.type_id, max(0, int(d.variation)))
+            chunk_groups.setdefault(ck, {}).setdefault(tkey, []).append(idx)
+            b = chunk_bounds.get(ck)
+            if b is None:
+                chunk_bounds[ck] = [wx, wy, wz, wx, wy, wz]
+            else:
+                if wx < b[0]: b[0] = wx
+                if wy < b[1]: b[1] = wy
+                if wz < b[2]: b[2] = wz
+                if wx > b[3]: b[3] = wx
+                if wy > b[4]: b[4] = wy
+                if wz > b[5]: b[5] = wz
+
+        if not chunk_groups:
+            return
+
+        fb_v, fb_n = self._fallback_box_mesh()
+        corners_list: List[np.ndarray] = []
+
+        for ck, tmap in chunk_groups.items():
+            mat_accum: Dict[Tuple[int, int, bool, float], Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]] = {}
+            max_rad = 180.0
+            for (did, var), idxs in tmap.items():
+                cached_pose = self._doodad_rest_pose_cache.get((did, var))
+                if cached_pose is None:
+                    mdl = self._get_doodad_textured_model(did, var)
+                    posed = mdl.evaluate_pose(0.0, alternate=False) if mdl is not None else []
+                    cached_pose = (mdl, posed)
+                    self._doodad_rest_pose_cache[(did, var)] = cached_pose
+                mdl, posed_geos = cached_pose
+
+                k = len(idxs)
+                idx_arr = np.asarray(idxs, dtype=np.int32)
+                tx = xyz[idx_arr, 0]
+                ty = xyz[idx_arr, 1]
+                tz = xyz[idx_arr, 2]
+                ang_rad = np.fromiter(
+                    (math.radians(float(self._doodads[i].angle_deg)) for i in idxs),
+                    dtype=np.float32,
+                    count=k,
+                )
+                ca = np.cos(ang_rad)[:, None]
+                sa = np.sin(ang_rad)[:, None]
+                sx = np.fromiter(
+                    (max(0.2, min(4.0, float(self._doodads[i].scale_x or 1.0))) for i in idxs),
+                    dtype=np.float32,
+                    count=k,
+                )[:, None]
+                sy = np.fromiter(
+                    (max(0.2, min(4.0, float(self._doodads[i].scale_y or 1.0))) for i in idxs),
+                    dtype=np.float32,
+                    count=k,
+                )[:, None]
+                sz = np.fromiter(
+                    (max(0.2, min(4.0, float(self._doodads[i].scale_z or 1.0))) for i in idxs),
+                    dtype=np.float32,
+                    count=k,
+                )[:, None]
+                max_sc = float(max(float(sx.max()), float(sy.max()), float(sz.max())))
+                if mdl is not None:
+                    max_rad = max(max_rad, float(mdl.radius) * max_sc + 80.0)
+
+                if mdl is not None and posed_geos:
+                    for geo, v_arr, n_arr, g_alpha in posed_geos:
+                        nv = len(v_arr)
+                        if nv == 0:
+                            continue
+                        tid = self._get_unit_gl_tex(geo.tex_path, "") if geo.tex_path else 0
+                        mkey = (tid, int(geo.filter_mode), bool(geo.unshaded), round(float(g_alpha), 2))
+                        vx = v_arr[:, 0][None, :] * sx
+                        vy = v_arr[:, 1][None, :] * sy
+                        vz = v_arr[:, 2][None, :] * sz
+                        out_v = np.empty((k, nv, 3), dtype=np.float32)
+                        out_v[:, :, 0] = vx * ca - vy * sa + tx[:, None]
+                        out_v[:, :, 1] = vx * sa + vy * ca + ty[:, None]
+                        out_v[:, :, 2] = vz + tz[:, None]
+
+                        nx0 = n_arr[:, 0][None, :]
+                        ny0 = n_arr[:, 1][None, :]
+                        out_n = np.empty((k, nv, 3), dtype=np.float32)
+                        out_n[:, :, 0] = nx0 * ca - ny0 * sa
+                        out_n[:, :, 1] = nx0 * sa + ny0 * ca
+                        out_n[:, :, 2] = n_arr[:, 2][None, :]
+
+                        bucket = mat_accum.setdefault(mkey, ([], [], []))
+                        bucket[0].append(out_v.reshape(-1, 3))
+                        bucket[1].append(out_n.reshape(-1, 3))
+                        if tid:
+                            bucket[2].append(np.tile(geo.uvs, (k, 1)))
+                else:
+                    nv = len(fb_v)
+                    vx = fb_v[:, 0][None, :] * sx
+                    vy = fb_v[:, 1][None, :] * sy
+                    vz = fb_v[:, 2][None, :] * sz
+                    out_v = np.empty((k, nv, 3), dtype=np.float32)
+                    out_v[:, :, 0] = vx * ca - vy * sa + tx[:, None]
+                    out_v[:, :, 1] = vx * sa + vy * ca + ty[:, None]
+                    out_v[:, :, 2] = vz + tz[:, None]
+                    nx0 = fb_n[:, 0][None, :]
+                    ny0 = fb_n[:, 1][None, :]
+                    out_n = np.empty((k, nv, 3), dtype=np.float32)
+                    out_n[:, :, 0] = nx0 * ca - ny0 * sa
+                    out_n[:, :, 1] = nx0 * sa + ny0 * ca
+                    out_n[:, :, 2] = fb_n[:, 2][None, :]
+                    mkey = (0, 0, False, 1.0)
+                    bucket = mat_accum.setdefault(mkey, ([], [], []))
+                    bucket[0].append(out_v.reshape(-1, 3))
+                    bucket[1].append(out_n.reshape(-1, 3))
+
+            batches: List[Tuple[int, int, bool, float, np.ndarray, np.ndarray, Optional[np.ndarray]]] = []
+            for (tid, fmode, unshaded, g_alpha), (v_l, n_l, uv_l) in sorted(
+                mat_accum.items(), key=lambda kv: (kv[0][2], kv[0][1], kv[0][0], kv[0][3])
+            ):
+                va = v_l[0] if len(v_l) == 1 else np.concatenate(v_l, axis=0)
+                na = n_l[0] if len(n_l) == 1 else np.concatenate(n_l, axis=0)
+                uva: Optional[np.ndarray] = None
+                if tid and uv_l:
+                    uva = uv_l[0] if len(uv_l) == 1 else np.concatenate(uv_l, axis=0)
+                batches.append((tid, fmode, unshaded, g_alpha, va, na, uva))
+
+            if batches:
+                b = chunk_bounds[ck]
+                x0, y0, z0 = b[0] - max_rad, b[1] - max_rad, b[2] - 60.0
+                x1, y1, z1 = b[3] + max_rad, b[4] + max_rad, b[5] + max_rad + 220.0
+                c8 = np.array(
+                    [
+                        [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                        [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+                    ],
+                    dtype=np.float32,
+                )
+                self._doodad_chunks.append((c8, batches))
+                corners_list.append(c8)
+
+        if corners_list:
+            self._doodad_chunk_corners = np.concatenate(corners_list, axis=0)
+
     def _draw_doodads_gl(self) -> None:
         if self._w3e is None:
             return
@@ -2365,25 +2689,126 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         )
         if not self._doodads and not has_ghost:
             return
-        anim_time_ms = (time.perf_counter() - self._anim_t0) * 1000.0
-        pose_cache: Dict[Tuple[int, bool, int], List] = {}
         vw, vh = max(1, self.width()), max(1, self.height())
         GL.glEnable(GL.GL_LIGHTING)
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.36, 0.39, 0.44, 1.0))
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.76, 0.78, 0.80, 1.0))
 
-        for idx, d in enumerate(self._doodads):
-            dkey = f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}"
-            if dkey in self._hidden_scene_keys:
-                continue
-            gx, gy = self._w3e.world_to_grid(d.x, d.y)
-            gz = self.sample_ground_z(gx, gy)
-            proj = self.project_world(d.x, d.y, gz + 45.0)
-            if proj is None or not (-220.0 <= proj[0] <= vw + 220.0 and -220.0 <= proj[1] <= vh + 220.0):
-                continue
-            is_sel = (idx == self._selected_doodad_idx) or (idx in self._selected_doodad_idxs)
-            self._draw_single_doodad_gl(d, idx, anim_time_ms, is_sel=is_sel, ghost_alpha=1.0, pose_cache=pose_cache)
+        # 1. 高速绘制所有静态装饰物分块（空间视锥裁剪 + 材质合批，数千棵树仅需十余次 glDrawArrays）
+        self._ensure_doodad_batches()
+        if self._doodad_chunks and self._doodad_chunk_corners is not None:
+            sx, sy, cz = self._project_world_batch(self._doodad_chunk_corners)
+            num_c = len(self._doodad_chunks)
+            sx8 = sx.reshape(num_c, 8)
+            sy8 = sy.reshape(num_c, 8)
+            cz8 = cz.reshape(num_c, 8)
+            in_front = np.any(cz8 > 25.0, axis=1)
+            straddle = np.any(cz8 <= 25.0, axis=1)
+            pad = 240.0
+            in_rect = (
+                (sx8.max(axis=1) >= -pad)
+                & (sx8.min(axis=1) <= vw + pad)
+                & (sy8.max(axis=1) >= -pad)
+                & (sy8.min(axis=1) <= vh + pad)
+            )
+            vis_mask = in_front & (straddle | in_rect)
+            vis_idxs = np.flatnonzero(vis_mask)
+
+            if len(vis_idxs) > 0:
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+                cur_unshaded: Optional[bool] = None
+                cur_filter: Optional[int] = None
+                cur_tid: int = -1
+                cur_uv_on: bool = False
+
+                for ci in vis_idxs:
+                    for tid, fmode, unshaded, g_alpha, va, na, uva in self._doodad_chunks[int(ci)][1]:
+                        if unshaded != cur_unshaded:
+                            if unshaded:
+                                GL.glDisable(GL.GL_LIGHTING)
+                            else:
+                                GL.glEnable(GL.GL_LIGHTING)
+                            cur_unshaded = unshaded
+                        if fmode != cur_filter:
+                            if fmode == 1:
+                                GL.glEnable(GL.GL_ALPHA_TEST)
+                                GL.glAlphaFunc(GL.GL_GREATER, 0.45)
+                                GL.glDisable(GL.GL_BLEND)
+                            elif fmode == 2:
+                                GL.glEnable(GL.GL_ALPHA_TEST)
+                                GL.glAlphaFunc(GL.GL_GREATER, 0.05)
+                                GL.glEnable(GL.GL_BLEND)
+                                GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+                            else:
+                                GL.glDisable(GL.GL_ALPHA_TEST)
+                                GL.glDisable(GL.GL_BLEND)
+                            cur_filter = fmode
+                        if tid and uva is not None:
+                            if not cur_uv_on:
+                                GL.glEnable(GL.GL_TEXTURE_2D)
+                                GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+                                cur_uv_on = True
+                            if tid != cur_tid:
+                                GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+                                cur_tid = tid
+                            GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uva)
+                            GL.glColor4f(1.0, 1.0, 1.0, g_alpha)
+                        else:
+                            if cur_uv_on:
+                                GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+                                GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+                                GL.glDisable(GL.GL_TEXTURE_2D)
+                                cur_uv_on = False
+                                cur_tid = 0
+                            GL.glColor4f(0.45, 0.62, 0.38, g_alpha)
+                        GL.glVertexPointer(3, GL.GL_FLOAT, 0, va)
+                        GL.glNormalPointer(GL.GL_FLOAT, 0, na)
+                        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(va))
+
+                if cur_uv_on:
+                    GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+                    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+                    GL.glDisable(GL.GL_TEXTURE_2D)
+                GL.glEnable(GL.GL_LIGHTING)
+                GL.glEnable(GL.GL_BLEND)
+                GL.glDisable(GL.GL_ALPHA_TEST)
+                GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+
+        # 2. 动态绘制当前被选中/正在拖拽的少量装饰物（带绿色选中光圈）
+        anim_time_ms = 0.0
+        pose_cache: Dict[Tuple[int, bool, int], List] = {}
+        if self._doodad_batch_excluded:
+            anim_time_ms = (time.perf_counter() - self._anim_t0) * 1000.0
+            for idx in sorted(self._doodad_batch_excluded):
+                if not (0 <= idx < len(self._doodads)):
+                    continue
+                d = self._doodads[idx]
+                if self._hidden_scene_keys:
+                    dkey = f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}"
+                    if dkey in self._hidden_scene_keys:
+                        continue
+                self._draw_single_doodad_gl(d, idx, anim_time_ms, is_sel=True, ghost_alpha=1.0, pose_cache=pose_cache)
+        elif self._selected_doodad_idxs:
+            xyz = self._ensure_doodad_xyz()
+            sel_arr = np.asarray([i for i in self._selected_doodad_idxs if 0 <= i < len(xyz)], dtype=np.int32)
+            if len(sel_arr) > 0:
+                GL.glDisable(GL.GL_LIGHTING)
+                GL.glPointSize(7.0)
+                GL.glColor4f(0.20, 0.92, 0.56, 1.0)
+                pts_sel = xyz[sel_arr].copy()
+                pts_sel[:, 2] += 18.0
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, pts_sel)
+                GL.glDrawArrays(GL.GL_POINTS, 0, len(pts_sel))
+                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+                GL.glEnable(GL.GL_LIGHTING)
+
+        # 3. 摆放虚影预览
         if has_ghost and self._hover_grid is not None:
+            if anim_time_ms == 0.0:
+                anim_time_ms = (time.perf_counter() - self._anim_t0) * 1000.0
             gx, gy = self._hover_grid
             wx, wy = self._w3e.grid_to_world(gx, gy)
             p_did, p_var, p_ang, p_sc = self._place_doodad_preview
@@ -2817,45 +3242,85 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if not verts:
                 return
             half = 62.0
-            # 半透明贴地格点高亮（超过 16000 点抽样填充防掉帧，轮廓仍精确绘制）
-            step = 1 if len(verts) <= 16000 else max(2, len(verts) // 16000)
+            # NumPy 向量化批量绘制选区填充 + 外轮廓边，替代每帧最多 6.4 万次 Python glVertex3f 调用
+            pts_list = [(gx, gy) for (gx, gy) in verts if w3e.in_bounds(gx, gy)]
+            if not pts_list:
+                return
+            arr = np.asarray(pts_list, dtype=np.int32)
+            gxs = arr[:, 0]
+            gys = arr[:, 1]
+            wxs = w3e.center_x + gxs.astype(np.float32) * 128.0
+            wys = w3e.center_y + gys.astype(np.float32) * 128.0
+            if self._Z_grid is not None and self._Z_grid.shape == (w3e.grid_h, w3e.grid_w):
+                gzs = self._Z_grid[gys, gxs].astype(np.float32) + float(z_off)
+            else:
+                gzs = np.array([self.sample_ground_z(int(gx), int(gy)) + z_off for gx, gy in pts_list], dtype=np.float32)
+
+            n = len(pts_list)
+            q_verts = np.empty((n * 4, 3), dtype=np.float32)
+            q_verts[0::4, 0] = wxs - half
+            q_verts[0::4, 1] = wys - half
+            q_verts[0::4, 2] = gzs
+            q_verts[1::4, 0] = wxs + half
+            q_verts[1::4, 1] = wys - half
+            q_verts[1::4, 2] = gzs
+            q_verts[2::4, 0] = wxs + half
+            q_verts[2::4, 1] = wys + half
+            q_verts[2::4, 2] = gzs
+            q_verts[3::4, 0] = wxs - half
+            q_verts[3::4, 1] = wys + half
+            q_verts[3::4, 2] = gzs
+
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
             GL.glColor4f(*fill_rgba)
-            GL.glBegin(GL.GL_QUADS)
-            for idx_v, (gx, gy) in enumerate(verts):
-                if step > 1 and (idx_v % step != 0):
-                    continue
-                if not w3e.in_bounds(gx, gy):
-                    continue
-                wx, wy = w3e.grid_to_world(gx, gy)
-                gz = self.sample_ground_z(gx, gy) + z_off
-                GL.glVertex3f(wx - half, wy - half, gz)
-                GL.glVertex3f(wx + half, wy - half, gz)
-                GL.glVertex3f(wx + half, wy + half, gz)
-                GL.glVertex3f(wx - half, wy + half, gz)
-            GL.glEnd()
+            GL.glVertexPointer(3, GL.GL_FLOAT, 0, q_verts)
+            GL.glDrawArrays(GL.GL_QUADS, 0, n * 4)
 
             # 仅绘制选区外轮廓边（魔棒边界效果）
-            GL.glLineWidth(2.2)
-            GL.glColor4f(*edge_rgba)
-            GL.glBegin(GL.GL_LINES)
-            for gx, gy in verts:
-                if not w3e.in_bounds(gx, gy):
-                    continue
-                wx, wy = w3e.grid_to_world(gx, gy)
-                gz = self.sample_ground_z(gx, gy) + z_off + 3.0
-                if (gx - 1, gy) not in verts:
-                    GL.glVertex3f(wx - half, wy - half, gz)
-                    GL.glVertex3f(wx - half, wy + half, gz)
-                if (gx + 1, gy) not in verts:
-                    GL.glVertex3f(wx + half, wy - half, gz)
-                    GL.glVertex3f(wx + half, wy + half, gz)
-                if (gx, gy - 1) not in verts:
-                    GL.glVertex3f(wx - half, wy - half, gz)
-                    GL.glVertex3f(wx + half, wy - half, gz)
-                if (gx, gy + 1) not in verts:
-                    GL.glVertex3f(wx - half, wy + half, gz)
-                    GL.glVertex3f(wx + half, wy + half, gz)
-            GL.glEnd()
+            mask = np.zeros((w3e.grid_h, w3e.grid_w), dtype=np.bool_)
+            mask[gys, gxs] = True
+            gz_e = gzs + 3.0
+            edge_chunks: List[np.ndarray] = []
+
+            m_l = (gxs == 0) | (~mask[gys, np.maximum(0, gxs - 1)])
+            if np.any(m_l):
+                x_e, y_e, z_e = wxs[m_l] - half, wys[m_l], gz_e[m_l]
+                seg = np.empty((len(x_e) * 2, 3), dtype=np.float32)
+                seg[0::2, 0] = x_e; seg[0::2, 1] = y_e - half; seg[0::2, 2] = z_e
+                seg[1::2, 0] = x_e; seg[1::2, 1] = y_e + half; seg[1::2, 2] = z_e
+                edge_chunks.append(seg)
+
+            m_r = (gxs == w3e.grid_w - 1) | (~mask[gys, np.minimum(w3e.grid_w - 1, gxs + 1)])
+            if np.any(m_r):
+                x_e, y_e, z_e = wxs[m_r] + half, wys[m_r], gz_e[m_r]
+                seg = np.empty((len(x_e) * 2, 3), dtype=np.float32)
+                seg[0::2, 0] = x_e; seg[0::2, 1] = y_e - half; seg[0::2, 2] = z_e
+                seg[1::2, 0] = x_e; seg[1::2, 1] = y_e + half; seg[1::2, 2] = z_e
+                edge_chunks.append(seg)
+
+            m_d = (gys == 0) | (~mask[np.maximum(0, gys - 1), gxs])
+            if np.any(m_d):
+                x_e, y_e, z_e = wxs[m_d], wys[m_d] - half, gz_e[m_d]
+                seg = np.empty((len(x_e) * 2, 3), dtype=np.float32)
+                seg[0::2, 0] = x_e - half; seg[0::2, 1] = y_e; seg[0::2, 2] = z_e
+                seg[1::2, 0] = x_e + half; seg[1::2, 1] = y_e; seg[1::2, 2] = z_e
+                edge_chunks.append(seg)
+
+            m_u = (gys == w3e.grid_h - 1) | (~mask[np.minimum(w3e.grid_h - 1, gys + 1), gxs])
+            if np.any(m_u):
+                x_e, y_e, z_e = wxs[m_u], wys[m_u] + half, gz_e[m_u]
+                seg = np.empty((len(x_e) * 2, 3), dtype=np.float32)
+                seg[0::2, 0] = x_e - half; seg[0::2, 1] = y_e; seg[0::2, 2] = z_e
+                seg[1::2, 0] = x_e + half; seg[1::2, 1] = y_e; seg[1::2, 2] = z_e
+                edge_chunks.append(seg)
+
+            if edge_chunks:
+                e_verts = np.concatenate(edge_chunks, axis=0)
+                GL.glLineWidth(2.2)
+                GL.glColor4f(*edge_rgba)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, e_verts)
+                GL.glDrawArrays(GL.GL_LINES, 0, len(e_verts))
+            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
 
         # 1. 已选地形选区（青蓝色高亮 + 外轮廓）
         if self._terrain_sel_verts:
@@ -3092,23 +3557,33 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         return best_idx
 
     def hit_test_doodad(self, sx: float, sy: float) -> int:
-        if self._w3e is None:
+        if self._w3e is None or not self._doodads:
+            return -1
+        xyz = self._ensure_doodad_xyz()
+        if len(xyz) == 0:
+            return -1
+        pts = xyz.copy()
+        pts[:, 2] += 38.0
+        px, py, cz = self._project_world_batch(pts)
+        dx = px - np.float32(sx)
+        dy = py - np.float32(sy)
+        dist2 = dx * dx + dy * dy
+        cand = np.flatnonzero((cz > 25.0) & (dist2 < 900.0))
+        if len(cand) == 0:
             return -1
         best_idx = -1
         best_key = (float("inf"), float("inf"))
-        for idx, dd in enumerate(self._doodads):
-            gx, gy = self._w3e.world_to_grid(dd.x, dd.y)
-            gz = self.sample_ground_z(gx, gy)
-            proj = self.project_world(dd.x, dd.y, gz + 38.0)
-            if proj is None:
-                continue
-            ux, uy, depth = proj
-            dist = math.hypot(sx - ux, sy - uy)
-            if dist < 30.0:
-                key = (depth, dist)
-                if key < best_key:
-                    best_key = key
-                    best_idx = idx
+        hidden = self._hidden_scene_keys
+        for ci in cand:
+            idx = int(ci)
+            if hidden:
+                dd = self._doodads[idx]
+                if f"doodad:{dd.creation_id if dd.creation_id > 0 else idx + 1}" in hidden:
+                    continue
+            key = (float(cz[idx]), float(dist2[idx]))
+            if key < best_key:
+                best_key = key
+                best_idx = idx
         return best_idx
 
     def mousePressEvent(self, e) -> None:
@@ -3184,35 +3659,6 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         gx, gy = self.screen_to_grid(pos.x(), pos.y())
         self._hover_grid = (gx, gy)
-        if self._drag_mode == "box_select":
-            self._drag_mode = ""
-            if self._box_select_start is not None and self._box_select_cur is not None and self._w3e is not None:
-                x0, y0 = self._box_select_start.x(), self._box_select_start.y()
-                x1, y1 = self._box_select_cur.x(), self._box_select_cur.y()
-                rx0, rx1 = min(x0, x1), max(x0, x1)
-                ry0, ry1 = min(y0, y1), max(y0, y1)
-                if (rx1 - rx0) >= 6.0 or (ry1 - ry0) >= 6.0:
-                    u_hits: List[int] = []
-                    d_hits: List[int] = []
-                    for idx, u in enumerate(self._units):
-                        if f"unit:{u.creation_id if u.creation_id > 0 else idx + 1}" in self._hidden_scene_keys:
-                            continue
-                        gx, gy = self._w3e.world_to_grid(u.x, u.y)
-                        proj = self.project_world(u.x, u.y, self.sample_ground_z(gx, gy) + 35.0)
-                        if proj and rx0 <= proj[0] <= rx1 and ry0 <= proj[1] <= ry1:
-                            u_hits.append(idx)
-                    for idx, d in enumerate(self._doodads):
-                        if f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}" in self._hidden_scene_keys:
-                            continue
-                        gx, gy = self._w3e.world_to_grid(d.x, d.y)
-                        proj = self.project_world(d.x, d.y, self.sample_ground_z(gx, gy) + 38.0)
-                        if proj and rx0 <= proj[0] <= rx1 and ry0 <= proj[1] <= ry1:
-                            d_hits.append(idx)
-                    self.sig_box_select.emit(u_hits, d_hits)
-            self._box_select_start = None
-            self._box_select_cur = None
-            self.update()
-            return
         if self._drag_mode == "left":
             self.sig_left_drag.emit(gx, gy)
         self.sig_hover.emit(gx, gy)
@@ -3239,13 +3685,21 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                         proj = self.project_world(u.x, u.y, self.sample_ground_z(gx, gy) + 35.0)
                         if proj and rx0 <= proj[0] <= rx1 and ry0 <= proj[1] <= ry1:
                             u_hits.append(idx)
-                    for idx, d in enumerate(self._doodads):
-                        if f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}" in self._hidden_scene_keys:
-                            continue
-                        gx, gy = self._w3e.world_to_grid(d.x, d.y)
-                        proj = self.project_world(d.x, d.y, self.sample_ground_z(gx, gy) + 38.0)
-                        if proj and rx0 <= proj[0] <= rx1 and ry0 <= proj[1] <= ry1:
-                            d_hits.append(idx)
+                    if self._doodads:
+                        xyz = self._ensure_doodad_xyz()
+                        if len(xyz) > 0:
+                            pts = xyz.copy()
+                            pts[:, 2] += 38.0
+                            px, py, cz = self._project_world_batch(pts)
+                            hit_arr = np.flatnonzero((cz > 25.0) & (px >= rx0) & (px <= rx1) & (py >= ry0) & (py <= ry1))
+                            hidden = self._hidden_scene_keys
+                            for ci in hit_arr:
+                                idx = int(ci)
+                                if hidden:
+                                    d = self._doodads[idx]
+                                    if f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}" in hidden:
+                                        continue
+                                d_hits.append(idx)
                     self.sig_box_select.emit(u_hits, d_hits)
             self._box_select_start = None
             self._box_select_cur = None

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from . import __version__
 from .checker import run_env_check
@@ -77,6 +79,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--name", default="new_map", help="地图名称")
     p_init.add_argument("--template-w3x", default="", help="可选：指定本地任意 .w3x 作为底图")
 
+    # ── 地形编辑器外部 AI 联动（标准 MCP stdio Server + 单次 CLI 调用） ──
+    p_mcp = sub.add_parser("terrain-mcp", help="启动地形编辑器标准 MCP stdio Server（供外部 AI 直连）")
+    p_mcp.add_argument("--port", type=int, default=15680, help="优先连接的桌面端 AI 联动端口（默认 15680）")
+    p_mcp.add_argument("--project", dest="sub_project", help="可选：指定离线回退项目目录")
+    p_mcp.add_argument("--map", dest="sub_map_name", help="可选：指定离线回退地图名")
+
+    p_tai = sub.add_parser("terrain-ai", help="通过 CLI 调用地形 AI 桥接（实时连桌面端或自动离线改盘）")
+    p_tai.add_argument(
+        "action",
+        choices=("status", "scene", "catalog", "audit", "snapshot", "apply", "camera", "undo", "redo", "save"),
+        help="要执行的地形 AI 动作",
+    )
+    p_tai.add_argument("--port", type=int, default=15680, help="桌面端 AI 联动端口（默认 15680）")
+    p_tai.add_argument("--offline", action="store_true", help="跳过实时 GUI 检测，直接离线操作磁盘地图文件")
+    p_tai.add_argument("--project", dest="sub_project", help="可选：指定项目目录")
+    p_tai.add_argument("--map", dest="sub_map_name", help="可选：指定地图名")
+    p_tai.add_argument("--grid", type=int, default=16, help="scene: 粗略俯视 ASCII 采样网格大小（默认 16）")
+    p_tai.add_argument("--kind", default="doodad", help="catalog: doodad / destructable / unit / tile / all")
+    p_tai.add_argument("--q", default="", help="catalog: 关键字过滤")
+    p_tai.add_argument("--limit", type=int, default=50, help="catalog: 最大返回条数")
+    p_tai.add_argument("--mode", default="both", choices=("both", "3d", "topdown"), help="snapshot: 截图模式")
+    p_tai.add_argument("--pathing", default="off", help="snapshot: 通行叠加层（off/basic/wpm_fine/buildable 等）")
+    p_tai.add_argument("--out", default="", help="snapshot: 输出 PNG 路径")
+    p_tai.add_argument("--ops-file", default="", help="apply: 包含 ops 列表或 {ops:[...]} 的 JSON 文件路径")
+    p_tai.add_argument("--ops-json", default="", help="apply: 直接传入 JSON 字符串")
+    p_tai.add_argument("--label", default="CLI AI 地形操作", help="apply: 撤销记录标题")
+    p_tai.add_argument("--no-save", action="store_true", help="apply: 仅实时预览不自动落盘")
+    p_tai.add_argument("--x", type=float, default=None, help="camera: 目标世界 X")
+    p_tai.add_argument("--y", type=float, default=None, help="camera: 目标世界 Y")
+    p_tai.add_argument("--distance", type=float, default=None, help="camera: 镜头距离")
+    p_tai.add_argument("--yaw", type=float, default=None, help="camera: 偏航角")
+    p_tai.add_argument("--pitch", type=float, default=None, help="camera: 俯视角")
+
     return parser
 
 
@@ -85,12 +120,12 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = load_config()
-    if args.project:
-        cfg.project_dir = str(Path(args.project).resolve())
+    if args.project or getattr(args, "sub_project", None):
+        cfg.project_dir = str(Path(args.sub_project or args.project).resolve())
     if args.tools:
         cfg.tools_dir = str(Path(args.tools).resolve())
-    if args.map_name:
-        cfg.map_name = args.map_name
+    if args.map_name or getattr(args, "sub_map_name", None):
+        cfg.map_name = str(args.sub_map_name or args.map_name)
 
     cmd = args.command
     if cmd == "check":
@@ -150,6 +185,59 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
     if cmd == "init-project":
         custom_w3x = Path(args.template_w3x) if args.template_w3x else None
         return 0 if init_new_project(Path(args.target_dir), args.name, cfg.project_path, cfg=cfg, custom_w3x=custom_w3x) else 1
+
+    if cmd == "terrain-mcp":
+        from .terrain_editor.ai_bridge import run_terrain_mcp_stdio
+
+        return run_terrain_mcp_stdio(cfg, port=int(args.port))
+
+    if cmd == "terrain-ai":
+        from .terrain_editor.ai_bridge import call_terrain_ai
+
+        act_map = {"status": "health", "apply": "ops"}
+        action = act_map.get(args.action, args.action)
+        payload: Dict[str, Any] = {}
+        if action == "scene":
+            payload["grid"] = int(args.grid)
+        elif action == "catalog":
+            payload.update({"kind": args.kind, "q": args.q, "limit": int(args.limit)})
+        elif action == "snapshot":
+            payload.update({"mode": args.mode, "pathing_overlay": args.pathing, "out_path": args.out})
+        elif action == "camera":
+            if args.x is not None:
+                payload["x"] = args.x
+            if args.y is not None:
+                payload["y"] = args.y
+            if args.distance is not None:
+                payload["distance"] = args.distance
+            if args.yaw is not None:
+                payload["yaw_deg"] = args.yaw
+            if args.pitch is not None:
+                payload["pitch_deg"] = args.pitch
+        elif action == "ops":
+            raw_obj: Any = None
+            if args.ops_file:
+                raw_obj = json.loads(Path(args.ops_file).read_text(encoding="utf-8"))
+            elif args.ops_json:
+                raw_obj = json.loads(args.ops_json)
+            else:
+                raw_text = sys.stdin.read().strip()
+                if raw_text:
+                    raw_obj = json.loads(raw_text)
+            if isinstance(raw_obj, list):
+                payload["ops"] = raw_obj
+            elif isinstance(raw_obj, dict):
+                payload.update(raw_obj)
+            else:
+                print(json.dumps({"ok": False, "error": "请通过 --ops-file / --ops-json / stdin 提供 ops JSON"}, ensure_ascii=False))
+                return 1
+            payload.setdefault("label", args.label)
+            if args.no_save:
+                payload["auto_save"] = False
+
+        res = call_terrain_ai(cfg, action, payload, port=int(args.port), offline_only=bool(args.offline))
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok", True) else 1
 
     parser.print_help()
     return 0

@@ -129,6 +129,51 @@ _FIELD_ENUMS: Dict[str, List[Tuple[str, str]]] = {
     "hero": [("0", "否 (0)"), ("1", "是 (1)")],
     "item": [("0", "否 (0)"), ("1", "是 (1)")],
     "walkable": [("0", "不可行走 (0)"), ("1", "可行走 (1)")],
+    "armor": [
+        ("Wood", "木材 (Wood)"),
+        ("Stone", "石头 (Stone)"),
+        ("Metal", "金属 (Metal)"),
+        ("Flesh", "血肉 (Flesh)"),
+        ("Ethereal", "虚无 (Ethereal)"),
+    ],
+    "onCliffs": [("0", "否 (0)"), ("1", "是 (1)")],
+    "onWater": [("0", "否 (0)"), ("1", "是 (1)")],
+    "selectable": [("0", "否 (0)"), ("1", "是 (1)")],
+    "floats": [("0", "否 (0)"), ("1", "是 (1)")],
+    "showInFog": [("0", "否 (0)"), ("1", "是 (1)")],
+    "animInFog": [("0", "否 (0)"), ("1", "是 (1)")],
+    "fogVis": [("0", "否 (0)"), ("1", "是 (1)")],
+    "showInMM": [("0", "否 (0)"), ("1", "是 (1)")],
+    "useMMColor": [("0", "否 (0)"), ("1", "是 (1)")],
+    "canPlaceRandScale": [("0", "否 (0)"), ("1", "是 (1)")],
+    "canPlaceDead": [("0", "否 (0)"), ("1", "是 (1)")],
+    "fatLOS": [("0", "否 (0)"), ("1", "是 (1)")],
+    "lightweight": [("0", "否 (0)"), ("1", "是 (1)")],
+    "useClickHelper": [("0", "否 (0)"), ("1", "是 (1)")],
+    "ignoreModelClick": [("0", "否 (0)"), ("1", "是 (1)")],
+    "tilesetSpecific": [("0", "否 (0)"), ("1", "是 (1)")],
+    "UserList": [("0", "否 (0)"), ("1", "是 (1)")],
+}
+
+# 按分类区分的枚举表（如 category 在可破坏物与装饰物下含义不同，shadow 在装饰物为 0/1）
+_FIELD_ENUMS_BY_CAT: Dict[Tuple[str, str], List[Tuple[str, str]]] = {
+    ("destructable", "category"): [
+        ("D", "树木/可破坏物 (D)"),
+        ("B", "桥/斜坡 (B)"),
+        ("P", "路径阻挡器 (P)"),
+    ],
+    ("doodad", "category"): [
+        ("O", "道具 (O)"),
+        ("S", "建筑/结构 (S)"),
+        ("E", "环境 (E)"),
+        ("Z", "悬崖/地形 (Z)"),
+        ("W", "水面 (W)"),
+        ("C", "电影/特殊 (C)"),
+    ],
+    ("doodad", "shadow"): [
+        ("0", "否 (0)"),
+        ("1", "是 (1)"),
+    ],
 }
 
 # 数值合法上下界：防止负数血量、0秒攻击间隔、超速等越界值
@@ -162,10 +207,34 @@ _FIELD_RANGES: Dict[str, Tuple[float, float]] = {
     "STRplus": (0.0, 1000.0),
     "AGIplus": (0.0, 1000.0),
     "INTplus": (0.0, 1000.0),
+    "numVar": (1, 20),
+    "colorR": (0, 255),
+    "colorG": (0, 255),
+    "colorB": (0, 255),
+    "MMRed": (0, 255),
+    "MMGreen": (0, 255),
+    "MMBlue": (0, 255),
+    "fixedRot": (-1.0, 360.0),
+    "maxPitch": (-360.0, 360.0),
+    "maxRoll": (-360.0, 360.0),
+    "flyH": (-1000.0, 5000.0),
+    "occH": (0.0, 5000.0),
+    "selSize": (0.0, 5000.0),
+    "selcircsize": (0.0, 5000.0),
+    "radius": (0.0, 5000.0),
+    "visRadius": (0.0, 5000.0),
+    "fogRadius": (0.0, 5000.0),
+    "cliffHeight": (0, 10),
+    "buildTime": (0, 1000000),
+    "repairTime": (0, 1000000),
+    "goldRep": (0, 1000000),
+    "lumberRep": (0, 1000000),
+    "texID": (0, 99),
 }
 
 _ASSET_FIELDS = {
-    "file", "Art", "ResearchArt", "Buffart", "CasterArt", "TargetArt", "EffectArt", "Missileart", "pathTex"
+    "file", "Art", "ResearchArt", "Buffart", "CasterArt", "TargetArt", "EffectArt", "Missileart",
+    "pathTex", "pathTexDeath", "portraitmodel", "texFile",
 }
 _FOURCC_LIST_FIELDS = {"abilList", "heroAbilList"}
 
@@ -175,27 +244,44 @@ _GROUP_ORDER = [
     "战斗与属性",
     "移动与碰撞",
     "技能、科技与经济",
+    "小地图显示",
 ]
 
 _FIELD_GROUP_MAP: Dict[str, str] = {
     # 基础与提示
     "Name": "基础与提示", "Propernames": "基础与提示", "Tip": "基础与提示", "Ubertip": "基础与提示",
-    "Description": "基础与提示", "EditorName": "基础与提示", "Bufftip": "基础与提示", "Buffubertip": "基础与提示",
+    "Description": "基础与提示", "EditorName": "基础与提示", "EditorSuffix": "基础与提示",
+    "Bufftip": "基础与提示", "Buffubertip": "基础与提示",
     "Hotkey": "基础与提示", "race": "基础与提示", "class": "基础与提示", "Level": "基础与提示",
     "Buttonpos_1": "基础与提示", "Buttonpos_2": "基础与提示",
+    "category": "基础与提示", "tilesets": "基础与提示", "tilesetSpecific": "基础与提示", "UserList": "基础与提示",
     # 美术与模型
     "file": "美术与模型", "Art": "美术与模型", "ResearchArt": "美术与模型", "Buffart": "美术与模型",
     "modelScale": "美术与模型", "scale": "美术与模型", "defScale": "美术与模型", "minScale": "美术与模型",
-    "maxScale": "美术与模型", "CasterArt": "美术与模型", "TargetArt": "美术与模型", "Targetattach": "美术与模型",
+    "maxScale": "美术与模型", "canPlaceRandScale": "美术与模型", "numVar": "美术与模型",
+    "texFile": "美术与模型", "texID": "美术与模型", "portraitmodel": "美术与模型", "shadow": "美术与模型",
+    "fixedRot": "美术与模型", "maxPitch": "美术与模型", "maxRoll": "美术与模型",
+    "colorR": "美术与模型", "colorG": "美术与模型", "colorB": "美术与模型",
+    "vertR": "美术与模型", "vertG": "美术与模型", "vertB": "美术与模型",
+    "flyH": "美术与模型", "occH": "美术与模型", "selSize": "美术与模型", "selcircsize": "美术与模型",
+    "visRadius": "美术与模型", "showInFog": "美术与模型", "animInFog": "美术与模型",
+    "lightweight": "美术与模型", "useClickHelper": "美术与模型", "ignoreModelClick": "美术与模型",
+    "canPlaceDead": "美术与模型", "deathSnd": "美术与模型", "soundLoop": "美术与模型",
+    "CasterArt": "美术与模型", "TargetArt": "美术与模型", "Targetattach": "美术与模型",
     "EffectArt": "美术与模型", "Missileart": "美术与模型",
     # 战斗与属性
     "HP": "战斗与属性", "regenHP": "战斗与属性", "manaN": "战斗与属性", "mana0": "战斗与属性",
-    "regenMana": "战斗与属性", "def": "战斗与属性", "defType": "战斗与属性", "dmgplus1": "战斗与属性",
-    "dice1": "战斗与属性", "sides1": "战斗与属性", "cool1": "战斗与属性", "rangeN1": "战斗与属性",
-    "atkType1": "战斗与属性", "Primary": "战斗与属性", "STR": "战斗与属性", "AGI": "战斗与属性",
-    "INT": "战斗与属性", "STRplus": "战斗与属性", "AGIplus": "战斗与属性", "INTplus": "战斗与属性",
+    "regenMana": "战斗与属性", "def": "战斗与属性", "defType": "战斗与属性", "armor": "战斗与属性",
+    "targType": "战斗与属性", "selectable": "战斗与属性", "fogVis": "战斗与属性",
+    "fogRadius": "战斗与属性", "fatLOS": "战斗与属性", "radius": "战斗与属性",
+    "dmgplus1": "战斗与属性", "dice1": "战斗与属性", "sides1": "战斗与属性", "cool1": "战斗与属性",
+    "rangeN1": "战斗与属性", "atkType1": "战斗与属性", "Primary": "战斗与属性", "STR": "战斗与属性",
+    "AGI": "战斗与属性", "INT": "战斗与属性", "STRplus": "战斗与属性", "AGIplus": "战斗与属性",
+    "INTplus": "战斗与属性",
     # 移动与碰撞
-    "spd": "移动与碰撞", "collision": "移动与碰撞", "pathTex": "移动与碰撞", "walkable": "移动与碰撞",
+    "spd": "移动与碰撞", "collision": "移动与碰撞", "pathTex": "移动与碰撞", "pathTexDeath": "移动与碰撞",
+    "walkable": "移动与碰撞", "onCliffs": "移动与碰撞", "onWater": "移动与碰撞",
+    "cliffHeight": "移动与碰撞", "floats": "移动与碰撞",
     # 技能、科技与经济
     "abilList": "技能、科技与经济", "heroAbilList": "技能、科技与经济", "goldcost": "技能、科技与经济",
     "lumbercost": "技能、科技与经济", "uses": "技能、科技与经济", "usable": "技能、科技与经济",
@@ -207,6 +293,11 @@ _FIELD_GROUP_MAP: Dict[str, str] = {
     "DataC": "技能、科技与经济", "DataD": "技能、科技与经济", "maxlevel": "技能、科技与经济",
     "goldbase": "技能、科技与经济", "goldmod": "技能、科技与经济", "lumberbase": "技能、科技与经济",
     "lumbermod": "技能、科技与经济", "timebase": "技能、科技与经济",
+    "buildTime": "技能、科技与经济", "repairTime": "技能、科技与经济",
+    "goldRep": "技能、科技与经济", "lumberRep": "技能、科技与经济",
+    # 小地图显示
+    "showInMM": "小地图显示", "useMMColor": "小地图显示",
+    "MMRed": "小地图显示", "MMGreen": "小地图显示", "MMBlue": "小地图显示",
 }
 
 
@@ -311,15 +402,27 @@ class _NewObjectDialog(QDialog):
         lay.setSpacing(8)
 
         lay.addWidget(QLabel("1. 搜索并选择原版父模板（或直接输入 4 字符模板 ID）："))
+        s_row = QHBoxLayout()
+        self.cmb_tpl_subcat = QComboBox()
+        for sc in OBJECT_SUBCATEGORIES.get(cat_key, ("全部",)):
+            self.cmb_tpl_subcat.addItem(sc)
+        self.cmb_tpl_subcat.setFixedWidth(120)
+        self.cmb_tpl_subcat.currentTextChanged.connect(lambda _t: self._fill_list(self.ed_search.text()))
         self.ed_search = QLineEdit()
-        self.ed_search.setPlaceholderText("输入关键词筛选模板（如 步兵 / 圣骑士 / hfoo / 治疗）...")
+        self.ed_search.setPlaceholderText("输入关键词筛选模板（如 步兵 / 圣骑士 / 树木 / 城门 / hfoo）...")
         self.ed_search.textChanged.connect(self._fill_list)
-        lay.addWidget(self.ed_search)
+        s_row.addWidget(self.cmb_tpl_subcat)
+        s_row.addWidget(self.ed_search, 1)
+        lay.addLayout(s_row)
 
         self.lst = QListWidget()
         self.lst.currentItemChanged.connect(self._on_pick_template)
         self.lst.itemDoubleClicked.connect(lambda _it: self._on_ok())
         lay.addWidget(self.lst, 1)
+
+        self.lbl_tpl_count = QLabel("")
+        self.lbl_tpl_count.setObjectName("Muted")
+        lay.addWidget(self.lbl_tpl_count)
 
         form = QFormLayout()
         self.ed_pid = QLineEdit()
@@ -355,25 +458,46 @@ class _NewObjectDialog(QDialog):
         btn_row.addWidget(b_ok)
         lay.addLayout(btn_row)
 
+        def _tpl_display_name(tid: str, props: Dict[str, str]) -> str:
+            nm = (props.get("name") or props.get("bufftip") or props.get("editorname") or tid).strip()
+            suf = str(props.get("editorsuffix", "")).strip()
+            if suf and suf not in nm:
+                return f"{nm} {suf}"
+            return nm
+
         self._sorted_templates = sorted(
-            [(tid, (props.get("name") or props.get("bufftip") or props.get("editorname") or tid)) for tid, props in base_templates.items()],
+            [
+                (
+                    tid,
+                    _tpl_display_name(tid, props),
+                    get_object_subtags(cat_key, tid, props),
+                    get_primary_subcat_label(cat_key, tid, props),
+                )
+                for tid, props in base_templates.items()
+            ],
             key=lambda t: (t[0].lower(), t[1]),
         )
         self._fill_list("")
 
     def _fill_list(self, q: str) -> None:
         ql = q.strip().lower()
+        sub_lbl = self.cmb_tpl_subcat.currentText() if hasattr(self, "cmb_tpl_subcat") else "全部"
+        self.lst.setUpdatesEnabled(False)
         self.lst.clear()
         shown = 0
-        for tid, tname in self._sorted_templates:
-            if ql and ql not in tid.lower() and ql not in tname.lower():
+        for tid, tname, tags, primary_sc in self._sorted_templates:
+            if sub_lbl and sub_lbl != "全部" and sub_lbl not in tags:
                 continue
-            it = QListWidgetItem(f"[{tid}] {tname}")
+            if ql and ql not in tid.lower() and ql not in tname.lower() and ql not in primary_sc.lower():
+                continue
+            sc_part = f"  [{primary_sc}]" if primary_sc and primary_sc != "-" else ""
+            it = QListWidgetItem(f"[{tid}] {tname}{sc_part}")
             it.setData(Qt.ItemDataRole.UserRole, (tid, tname))
             self.lst.addItem(it)
             shown += 1
-            if shown >= 150:
-                break
+        self.lst.setUpdatesEnabled(True)
+        if hasattr(self, "lbl_tpl_count"):
+            self.lbl_tpl_count.setText(f"显示 {shown} / 共 {len(self._sorted_templates)} 个原版模板")
         if self.lst.count() > 0:
             self.lst.setCurrentRow(0)
 
@@ -1113,9 +1237,11 @@ class QtObjectEditorPage(QWidget):
     def _refresh_subcat_combo(self) -> None:
         self.cmb_subcat.blockSignals(True)
         self.cmb_subcat.clear()
-        self.cmb_subcat.addItem("全部")
-        for sc in OBJECT_SUBCATEGORIES.get(self._cat_key, ()):
-            self.cmb_subcat.addItem(sc[1])
+        subs = OBJECT_SUBCATEGORIES.get(self._cat_key, ("全部",))
+        if not subs or subs[0] != "全部":
+            self.cmb_subcat.addItem("全部")
+        for sc in subs:
+            self.cmb_subcat.addItem(sc)
         self.cmb_subcat.blockSignals(False)
 
     def _refresh_list(self) -> None:
@@ -1123,11 +1249,7 @@ class QtObjectEditorPage(QWidget):
         base = self._base_templates.get(self._cat_key, {})
         q = self.ed_filter.text().strip().lower()
         sub_lbl = self.cmb_subcat.currentText()
-        sub_key = None
-        for sc in OBJECT_SUBCATEGORIES.get(self._cat_key, ()):
-            if sc[1] == sub_lbl:
-                sub_key = sc[0]
-                break
+        sub_key = None if (not sub_lbl or sub_lbl == "全部") else sub_lbl
 
         folders, assign = self._cat_folder_data()
         self.obj_tree.blockSignals(True)
@@ -1152,7 +1274,11 @@ class QtObjectEditorPage(QWidget):
         first_obj_item = None
         for e in entries:
             dname = e.display_name(base)
-            p_props = base.get(e.parent_id, {})
+            p_props = dict(base.get(e.parent_id, {}))
+            for _ck in ("category", "race", "class", "isbldg", "hero", "item", "file"):
+                _rv = e.get_raw(_ck)
+                if _rv is not None:
+                    p_props[_ck] = unquote_lni_value(_rv)
             if sub_key and sub_key not in get_object_subtags(self._cat_key, e.obj_id, p_props):
                 continue
             if q and q not in e.obj_id.lower() and q not in dname.lower() and q not in e.parent_id.lower():
@@ -1251,7 +1377,7 @@ class QtObjectEditorPage(QWidget):
         grouped: Dict[str, List[Tuple[str, str, str]]] = {g: [] for g in _GROUP_ORDER}
         grouped["其他属性"] = []
         for fkey, flbl, ftype in COMMON_FIELDS.get(self._cat_key, []):
-            is_mod = fkey in entry.fields
+            is_mod = entry.get_raw(fkey) is not None
             if diff_only and not is_mod:
                 continue
             if q and q not in fkey.lower() and q not in flbl.lower():
@@ -1263,7 +1389,7 @@ class QtObjectEditorPage(QWidget):
             fields = grouped.get(gname, [])
             if not fields:
                 continue
-            mod_cnt = sum(1 for fk, _fl, _ft in fields if fk in entry.fields)
+            mod_cnt = sum(1 for fk, _fl, _ft in fields if entry.get_raw(fk) is not None)
             collapsed = (gname in self._collapsed_groups) and (not q)
             arrow = "▶" if collapsed else "▼"
             mod_txt = f" · {mod_cnt} 已改" if mod_cnt else ""
@@ -1283,8 +1409,8 @@ class QtObjectEditorPage(QWidget):
             gform.setSpacing(6)
 
             for fkey, flbl, ftype in fields:
-                is_mod = fkey in entry.fields
-                raw_val = entry.fields.get(fkey)
+                raw_val = entry.get_raw(fkey)
+                is_mod = raw_val is not None
                 if raw_val is not None:
                     disp = unquote_lni_value(raw_val)
                 else:
@@ -1296,9 +1422,10 @@ class QtObjectEditorPage(QWidget):
                 rl.setContentsMargins(0, 0, 0, 0)
                 rl.setSpacing(5)
 
-                if fkey in _FIELD_ENUMS:
+                enum_opts = _FIELD_ENUMS_BY_CAT.get((self._cat_key, fkey)) or _FIELD_ENUMS.get(fkey)
+                if enum_opts is not None:
                     cmb = QComboBox()
-                    opts = _FIELD_ENUMS[fkey]
+                    opts = enum_opts
                     matched_idx = -1
                     for idx_o, (ov, olbl) in enumerate(opts):
                         cmb.addItem(olbl, ov)
@@ -1399,19 +1526,21 @@ class QtObjectEditorPage(QWidget):
             return
         val = str(cmb.currentData() if cmb.currentData() is not None else "")
         formatted = format_lni_value(val, ftype)
-        if entry.fields.get(fkey) == formatted:
+        if entry.get_raw(fkey) == formatted:
             return
         self._push_undo()
-        entry.fields[fkey] = formatted
+        entry.set_raw(fkey, formatted)
         self._mark_dirty()
         if fkey in self._field_badges:
             self._field_badges[fkey].setText("已修改")
             self._field_badges[fkey].setStyleSheet("color:#60A5FA; font-weight:700;")
+        if fkey == "category":
+            self._refresh_list()
         self._rebuild_raw_table()
 
     def _update_tip_preview(self, entry: ObjectEntry, parent_map: Dict[str, str]) -> None:
-        tip = unquote_lni_value(entry.fields.get("Tip", "")) or parent_map.get("tip", "")
-        ub = unquote_lni_value(entry.fields.get("Ubertip", "")) or parent_map.get("ubertip", "")
+        tip = unquote_lni_value(entry.get_raw("Tip") or "") or parent_map.get("tip", "")
+        ub = unquote_lni_value(entry.get_raw("Ubertip") or "") or parent_map.get("ubertip", "")
         html = f"<b>{war3_text_to_html(tip)}</b><br>{war3_text_to_html(ub)}"
         self.tip_preview.setHtml(html)
 
@@ -1455,10 +1584,10 @@ class QtObjectEditorPage(QWidget):
             except ValueError:
                 return
         formatted = format_lni_value(val, ftype)
-        if entry.fields.get(fkey) == formatted:
+        if entry.get_raw(fkey) == formatted:
             return
         self._push_undo()
-        entry.fields[fkey] = formatted
+        entry.set_raw(fkey, formatted)
         self._mark_dirty()
         if fkey in self._field_badges:
             self._field_badges[fkey].setText("已修改")
@@ -1471,10 +1600,10 @@ class QtObjectEditorPage(QWidget):
 
     def _reset_field(self, fkey: str) -> None:
         entry = self._current_entry()
-        if entry is None or fkey not in entry.fields:
+        if entry is None or entry.get_raw(fkey) is None:
             return
         self._push_undo()
-        entry.fields.pop(fkey, None)
+        entry.delete_key(fkey)
         self._mark_dirty()
         self._rebuild_prop_form()
         self._rebuild_raw_table()
@@ -1568,7 +1697,7 @@ class QtObjectEditorPage(QWidget):
             self.batch_table.setItem(r, 0, it0)
             self.batch_table.setItem(r, 1, it1)
             for c, (fkey, _lbl, ftype) in enumerate(cols, start=2):
-                raw = e.fields.get(fkey)
+                raw = e.get_raw(fkey)
                 val = unquote_lni_value(raw) if raw is not None else str(p_map.get(fkey.lower(), ""))
                 val = _format_num_display(val, ftype)
                 it = QTableWidgetItem(val)
@@ -1597,7 +1726,7 @@ class QtObjectEditorPage(QWidget):
             except ValueError:
                 return
         self._push_undo()
-        entries[item.row()].fields[fkey] = format_lni_value(val, ftype)
+        entries[item.row()].set_raw(fkey, format_lni_value(val, ftype))
         item.setForeground(QColor("#60A5FA"))
         self._mark_dirty()
 

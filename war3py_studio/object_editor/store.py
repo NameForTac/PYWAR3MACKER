@@ -132,21 +132,94 @@ COMMON_FIELDS: Dict[str, List[Tuple[str, str, str]]] = {
     ],
     "destructable": [
         ("Name", "名称 (Name)", "str"),
+        ("EditorSuffix", "编辑器后缀 (EditorSuffix)", "str"),
+        ("category", "类别 (category)", "str"),
+        ("tilesets", "适用地形 (tilesets)", "str"),
+        ("tilesetSpecific", "地形专属数据 0/1 (tilesetSpecific)", "int"),
+        ("UserList", "显示在用户指定列表 0/1 (UserList)", "int"),
         ("file", "模型文件 (file)", "str"),
-        ("HP", "生命值 (HP)", "float"),
+        ("numVar", "模型变体数 (numVar)", "int"),
+        ("texFile", "可替换纹理文件 (texFile)", "str"),
+        ("texID", "可替换纹理 ID (texID)", "int"),
+        ("portraitmodel", "头像模型 (portraitmodel)", "str"),
+        ("shadow", "阴影贴图 (shadow)", "str"),
         ("minScale", "最小缩放 (minScale)", "float"),
         ("maxScale", "最大缩放 (maxScale)", "float"),
+        ("canPlaceRandScale", "放置时随机缩放 0/1 (canPlaceRandScale)", "int"),
+        ("fixedRot", "固定旋转角度 (fixedRot)", "float"),
+        ("maxPitch", "最大俯仰角/度 (maxPitch)", "float"),
+        ("maxRoll", "最大滚动角/度 (maxRoll)", "float"),
+        ("colorR", "颜色染色 - 红 (colorR)", "int"),
+        ("colorG", "颜色染色 - 绿 (colorG)", "int"),
+        ("colorB", "颜色染色 - 蓝 (colorB)", "int"),
+        ("flyH", "飞行/悬浮高度 (flyH)", "float"),
+        ("occH", "视野遮挡高度 (occH)", "float"),
+        ("selSize", "选择尺寸 - 编辑器 (selSize)", "float"),
+        ("selcircsize", "选择圆圈 - 游戏内 (selcircsize)", "float"),
+        ("lightweight", "轻量级模型 0/1 (lightweight)", "int"),
+        ("useClickHelper", "显示点击辅助框 0/1 (useClickHelper)", "int"),
+        ("canPlaceDead", "面板显示死亡版本 0/1 (canPlaceDead)", "int"),
+        ("deathSnd", "死亡音效 (deathSnd)", "str"),
+        ("HP", "生命值 (HP)", "float"),
+        ("armor", "护甲类型 (armor)", "str"),
+        ("targType", "作为目标类型 (targType)", "str"),
+        ("selectable", "游戏内可选中 0/1 (selectable)", "int"),
+        ("fogVis", "战争迷雾中可见 0/1 (fogVis)", "int"),
+        ("fogRadius", "迷雾视野半径 (fogRadius)", "float"),
+        ("fatLOS", "宽阔视野阻挡 0/1 (fatLOS)", "int"),
+        ("radius", "放置/碰撞半径 (radius)", "float"),
         ("pathTex", "路径纹理 (pathTex)", "str"),
+        ("pathTexDeath", "死亡路径纹理 (pathTexDeath)", "str"),
         ("walkable", "可行走 0/1 (walkable)", "int"),
+        ("onCliffs", "可置于悬崖 0/1 (onCliffs)", "int"),
+        ("onWater", "可置于水面 0/1 (onWater)", "int"),
+        ("cliffHeight", "悬崖层高 (cliffHeight)", "int"),
+        ("buildTime", "建造时间 (buildTime)", "int"),
+        ("repairTime", "修理时间 (repairTime)", "int"),
+        ("goldRep", "修理金币消耗 (goldRep)", "int"),
+        ("lumberRep", "修理木材消耗 (lumberRep)", "int"),
+        ("showInMM", "小地图显示 0/1 (showInMM)", "int"),
+        ("useMMColor", "小地图自定义颜色 0/1 (useMMColor)", "int"),
+        ("MMRed", "小地图颜色 - 红 (MMRed)", "int"),
+        ("MMGreen", "小地图颜色 - 绿 (MMGreen)", "int"),
+        ("MMBlue", "小地图颜色 - 蓝 (MMBlue)", "int"),
     ],
     "doodad": [
         ("Name", "名称 (Name)", "str"),
+        ("category", "类别 (category)", "str"),
+        ("tilesets", "适用地形 (tilesets)", "str"),
+        ("tilesetSpecific", "地形专属数据 0/1 (tilesetSpecific)", "int"),
+        ("UserList", "显示在用户指定列表 0/1 (UserList)", "int"),
         ("file", "模型文件 (file)", "str"),
+        ("numVar", "模型变体数 (numVar)", "int"),
         ("defScale", "默认缩放 (defScale)", "float"),
         ("minScale", "最小缩放 (minScale)", "float"),
         ("maxScale", "最大缩放 (maxScale)", "float"),
+        ("canPlaceRandScale", "放置时随机缩放 0/1 (canPlaceRandScale)", "int"),
+        ("fixedRot", "固定旋转角度 (fixedRot)", "float"),
+        ("maxPitch", "最大俯仰角/度 (maxPitch)", "float"),
+        ("maxRoll", "最大滚动角/度 (maxRoll)", "float"),
+        ("vertR", "变体染色 - 红 (vertR)", "raw"),
+        ("vertG", "变体染色 - 绿 (vertG)", "raw"),
+        ("vertB", "变体染色 - 蓝 (vertB)", "raw"),
+        ("shadow", "显示阴影 0/1 (shadow)", "int"),
+        ("showInFog", "战争迷雾中显示 0/1 (showInFog)", "int"),
+        ("animInFog", "战争迷雾中播放动画 0/1 (animInFog)", "int"),
+        ("visRadius", "可见半径 (visRadius)", "float"),
+        ("selSize", "选择尺寸 (selSize)", "float"),
+        ("ignoreModelClick", "忽略模型点击 0/1 (ignoreModelClick)", "int"),
+        ("useClickHelper", "显示点击辅助框 0/1 (useClickHelper)", "int"),
+        ("soundLoop", "循环环境音效 (soundLoop)", "str"),
         ("pathTex", "路径纹理 (pathTex)", "str"),
         ("walkable", "可行走 0/1 (walkable)", "int"),
+        ("onCliffs", "可置于悬崖 0/1 (onCliffs)", "int"),
+        ("onWater", "可置于水面 0/1 (onWater)", "int"),
+        ("floats", "水面漂浮 0/1 (floats)", "int"),
+        ("showInMM", "小地图显示 0/1 (showInMM)", "int"),
+        ("useMMColor", "小地图自定义颜色 0/1 (useMMColor)", "int"),
+        ("MMRed", "小地图颜色 - 红 (MMRed)", "int"),
+        ("MMGreen", "小地图颜色 - 绿 (MMGreen)", "int"),
+        ("MMBlue", "小地图颜色 - 蓝 (MMBlue)", "int"),
     ],
 }
 
@@ -195,8 +268,9 @@ class ObjectEntry:
 
     def display_name(self, base_lookup: Optional[Dict[str, Dict[str, str]]] = None) -> str:
         for k in ("Name", "EditorName", "Bufftip", "Tip"):
-            if k in self.fields:
-                v = unquote_lni_value(self.fields[k])
+            raw = self.get_raw(k)
+            if raw is not None:
+                v = unquote_lni_value(raw)
                 if v:
                     return v
         pid = self.parent_id or self.obj_id
@@ -204,7 +278,11 @@ class ObjectEntry:
             base = base_lookup[pid]
             for k in ("Name", "name", "EditorName", "editorname", "Bufftip", "bufftip"):
                 if k in base and base[k]:
-                    return base[k]
+                    nm = str(base[k]).strip()
+                    suf = str(base.get("editorsuffix", "")).strip()
+                    if suf and suf not in nm:
+                        return f"{nm} {suf}"
+                    return nm
         return self.obj_id
 
 
@@ -658,8 +736,8 @@ OBJECT_SUBCATEGORIES: Dict[str, Tuple[str, ...]] = {
     "ability": ("全部", "英雄技能", "单位技能", "物品技能"),
     "buff": ("全部", "状态/Buff", "效果/特效"),
     "upgrade": ("全部", "人族", "兽族", "不死族", "暗夜精灵", "中立"),
-    "destructable": ("全部", "树木/植被", "建筑/门墙", "其他"),
-    "doodad": ("全部", "植被/环境", "建筑/结构", "其他"),
+    "destructable": ("全部", "树木/可破坏物", "桥/斜坡", "路径阻挡器"),
+    "doodad": ("全部", "道具", "建筑/结构", "环境", "悬崖/地形", "水面", "电影/特殊"),
 }
 
 _RACE_CN_MAP: Dict[str, str] = {
@@ -713,20 +791,23 @@ def get_object_subtags(category: str, obj_id: str, props: Dict[str, str]) -> set
         tags.add(_RACE_CN_MAP.get(race_raw, "中立"))
     elif category == "destructable":
         cat_raw = str(props.get("category", "")).strip().upper()
-        if cat_raw in ("D", "T") or "tree" in str(props.get("file", "")).lower():
-            tags.add("树木/植被")
-        elif cat_raw in ("B", "S", "P") or "gate" in str(props.get("file", "")).lower():
-            tags.add("建筑/门墙")
+        if cat_raw == "B":
+            tags.add("桥/斜坡")
+        elif cat_raw == "P":
+            tags.add("路径阻挡器")
         else:
-            tags.add("其他")
+            tags.add("树木/可破坏物")
     elif category == "doodad":
         cat_raw = str(props.get("category", "")).strip().upper()
-        if cat_raw in ("E", "P", "W", "C"):
-            tags.add("植被/环境")
-        elif cat_raw in ("S", "O"):
-            tags.add("建筑/结构")
-        else:
-            tags.add("其他")
+        dood_cat_map = {
+            "O": "道具",
+            "S": "建筑/结构",
+            "E": "环境",
+            "Z": "悬崖/地形",
+            "W": "水面",
+            "C": "电影/特殊",
+        }
+        tags.add(dood_cat_map.get(cat_raw, "道具"))
     return tags
 
 
@@ -862,6 +943,7 @@ RICHTEXT_FIELDS: set[str] = {
 # 美术资产字段映射：lowercase_key -> "model" | "icon"
 ASSET_FIELD_KIND: Dict[str, str] = {
     "file": "model",
+    "portraitmodel": "model",
     "missileart": "model",
     "missileart_1": "model",
     "targetart": "model",
@@ -872,6 +954,9 @@ ASSET_FIELD_KIND: Dict[str, str] = {
     "buffart": "icon",
     "researchart": "icon",
     "unart": "icon",
+    "pathtex": "icon",
+    "pathtexdeath": "icon",
+    "texfile": "icon",
 }
 
 # 跨物编 ID 引用字段映射：lowercase_key -> 目标物编分类元组

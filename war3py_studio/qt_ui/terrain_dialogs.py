@@ -7,6 +7,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -16,11 +17,16 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
+    QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from ..terrain_editor.ai_bridge import build_ai_prompt_guide, build_mcp_config_snippet
 from ..terrain_editor.mdx_renderer import War3AssetLoader
 
 # ── 魔兽3 精选地表与悬崖快捷替换预设（直接从客户端 MPQ 读取原版 BLP1，零失真） ──
@@ -409,3 +415,225 @@ class AddTileSlotDialog(QDialog):
         self.picked_code = str(it.data(Qt.ItemDataRole.UserRole) or "")
         if self.picked_code:
             self.accept()
+
+
+class TerrainAIBridgeDialog(QDialog):
+    """地形编辑器外部 AI 联动控制面板（本地 HTTP 桥接 + MCP Server 一键配置 + AI 操作日志）。"""
+
+    def __init__(
+        self,
+        *,
+        is_running_fn: Callable[[], bool],
+        get_port_fn: Callable[[], int],
+        get_conflict_ports_fn: Callable[[], Dict[int, str]],
+        get_project_info_fn: Callable[[], Tuple[str, str]],
+        get_history_fn: Callable[[], List[str]],
+        on_start: Callable[[int], Tuple[bool, str]],
+        on_stop: Callable[[], None],
+        on_undo: Callable[[], None],
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._is_running_fn = is_running_fn
+        self._get_port_fn = get_port_fn
+        self._get_conflict_ports_fn = get_conflict_ports_fn
+        self._get_project_info_fn = get_project_info_fn
+        self._get_history_fn = get_history_fn
+        self._on_start = on_start
+        self._on_stop = on_stop
+        self._on_undo = on_undo
+
+        self.setWindowTitle("🤖 地形编辑器 · 外部 AI 联动桥接 (HTTP + MCP)")
+        self.resize(660, 560)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        intro = QLabel(
+            "开启后，外部 AI 助手（Antigravity / Cursor / Claude Code / Codex）可通过标准 MCP Server 或本地 HTTP "
+            "实时读取地形结构、生成地貌/水域/装饰物/单位/区域、执行通行连通性审计并截取 3D 与俯视验收图；"
+            "所有批量修改均支持在编辑器内 Ctrl+Z 一键撤销。"
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color:#94A3B8; font-size:12px;")
+        lay.addWidget(intro)
+
+        # 状态与端口控制行
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(8)
+        self.lbl_status = QLabel()
+        self.lbl_status.setStyleSheet("font-weight:700; font-size:13px;")
+        ctrl.addWidget(self.lbl_status)
+        ctrl.addStretch(1)
+
+        ctrl.addWidget(QLabel("本地端口:"))
+        self.sp_port = QSpinBox()
+        self.sp_port.setRange(1024, 65535)
+        self.sp_port.setValue(int(get_port_fn()))
+        self.sp_port.setFixedWidth(86)
+        self.sp_port.setToolTip("仅监听本机 127.0.0.1；默认 15680，避免与魔兽联调端口 15679 及 debugpy 5678 冲突")
+        self.sp_port.valueChanged.connect(self._on_port_changed)
+        ctrl.addWidget(self.sp_port)
+
+        self.btn_toggle = QPushButton()
+        self.btn_toggle.setFixedHeight(30)
+        self.btn_toggle.clicked.connect(self._on_toggle)
+        ctrl.addWidget(self.btn_toggle)
+        lay.addLayout(ctrl)
+
+        self.lbl_port_warn = QLabel("")
+        self.lbl_port_warn.setWordWrap(True)
+        self.lbl_port_warn.setStyleSheet("color:#F59E0B; font-size:11px;")
+        self.lbl_port_warn.hide()
+        lay.addWidget(self.lbl_port_warn)
+
+        # MCP 配置 / 提示词标签页
+        self.tabs = QTabWidget()
+
+        tab_mcp = QWidget()
+        t1 = QVBoxLayout(tab_mcp)
+        t1.setContentsMargins(8, 8, 8, 8)
+        t1.setSpacing(6)
+        t1_desc = QLabel("将以下 JSON 粘贴至 Antigravity / Cursor / Claude Code / Codex 的 MCP 配置文件即可直连（未开地编时自动离线改图）：")
+        t1_desc.setWordWrap(True)
+        t1_desc.setStyleSheet("color:#94A3B8; font-size:11px;")
+        t1.addWidget(t1_desc)
+        self.ed_mcp = QPlainTextEdit()
+        self.ed_mcp.setReadOnly(True)
+        self.ed_mcp.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+        t1.addWidget(self.ed_mcp, 1)
+        r_mcp = QHBoxLayout()
+        r_mcp.addStretch(1)
+        b_copy_mcp = QPushButton("📋 复制 MCP 配置 JSON")
+        b_copy_mcp.clicked.connect(lambda: self._copy_text(self.ed_mcp.toPlainText(), "已复制 MCP 配置 JSON"))
+        r_mcp.addWidget(b_copy_mcp)
+        t1.addLayout(r_mcp)
+        self.tabs.addTab(tab_mcp, "MCP Server 配置（推荐）")
+
+        tab_prompt = QWidget()
+        t2 = QVBoxLayout(tab_prompt)
+        t2.setContentsMargins(8, 8, 8, 8)
+        t2.setSpacing(6)
+        t2_desc = QLabel("若暂不配置 MCP，可直接复制以下联动提示词发给外部 AI 聊天窗口，让它通过本地 HTTP / CLI 操控当前地编：")
+        t2_desc.setWordWrap(True)
+        t2_desc.setStyleSheet("color:#94A3B8; font-size:11px;")
+        t2.addWidget(t2_desc)
+        self.ed_prompt = QPlainTextEdit()
+        self.ed_prompt.setReadOnly(True)
+        self.ed_prompt.setStyleSheet("font-family: Consolas, monospace; font-size: 12px;")
+        t2.addWidget(self.ed_prompt, 1)
+        r_pr = QHBoxLayout()
+        r_pr.addStretch(1)
+        b_copy_pr = QPushButton("📋 复制 AI 提示词")
+        b_copy_pr.clicked.connect(lambda: self._copy_text(self.ed_prompt.toPlainText(), "已复制 AI 联动提示词"))
+        r_pr.addWidget(b_copy_pr)
+        t2.addLayout(r_pr)
+        self.tabs.addTab(tab_prompt, "对话提示词 / HTTP API")
+
+        lay.addWidget(self.tabs, 1)
+
+        # 最近 AI 操作日志
+        log_hdr = QHBoxLayout()
+        log_hdr.addWidget(QLabel("最近 AI 联动记录:"))
+        log_hdr.addStretch(1)
+        b_ref = QPushButton("🔄 刷新")
+        b_ref.clicked.connect(self._refresh_ui)
+        b_undo = QPushButton("↶ 撤销上一步 AI 操作")
+        b_undo.clicked.connect(self._on_undo_clicked)
+        log_hdr.addWidget(b_ref)
+        log_hdr.addWidget(b_undo)
+        lay.addLayout(log_hdr)
+
+        self.ed_log = QPlainTextEdit()
+        self.ed_log.setReadOnly(True)
+        self.ed_log.setFixedHeight(105)
+        self.ed_log.setPlaceholderText("尚未收到外部 AI 操作请求...")
+        self.ed_log.setStyleSheet("font-family: Consolas, monospace; font-size: 11px;")
+        lay.addWidget(self.ed_log)
+
+        bot = QHBoxLayout()
+        self.lbl_copy_tip = QLabel("")
+        self.lbl_copy_tip.setStyleSheet("color:#10B981; font-size:12px;")
+        bot.addWidget(self.lbl_copy_tip)
+        bot.addStretch(1)
+        b_close = QPushButton("关闭")
+        b_close.clicked.connect(self.accept)
+        bot.addWidget(b_close)
+        lay.addLayout(bot)
+
+        self._refresh_ui()
+
+    def _on_port_changed(self, _val: int) -> None:
+        self._refresh_snippets()
+        self._check_port_warning()
+
+    def _check_port_warning(self) -> Optional[str]:
+        port = int(self.sp_port.value())
+        conflicts = self._get_conflict_ports_fn() or {}
+        reason = conflicts.get(port)
+        if reason:
+            msg = f"⚠ 端口 {port} 已被「{reason}」占用或保留，请改用其他端口（推荐 15680）。"
+            self.lbl_port_warn.setText(msg)
+            self.lbl_port_warn.show()
+            return msg
+        self.lbl_port_warn.hide()
+        return None
+
+    def _refresh_snippets(self) -> None:
+        port = int(self.sp_port.value())
+        proj_dir, map_name = self._get_project_info_fn()
+        self.ed_mcp.setPlainText(build_mcp_config_snippet(port=port, project_dir=proj_dir, map_name=map_name))
+        self.ed_prompt.setPlainText(build_ai_prompt_guide(port=port, project_dir=proj_dir, map_name=map_name))
+
+    def _refresh_ui(self) -> None:
+        running = self._is_running_fn()
+        cur_port = int(self._get_port_fn())
+        if running:
+            self.sp_port.blockSignals(True)
+            self.sp_port.setValue(cur_port)
+            self.sp_port.blockSignals(False)
+            self.sp_port.setEnabled(False)
+            self.lbl_status.setText(f"● 运行中  http://127.0.0.1:{cur_port}")
+            self.lbl_status.setStyleSheet("color:#10B981; font-weight:700; font-size:13px;")
+            self.btn_toggle.setText("■ 停止 AI 联动")
+            self.btn_toggle.setProperty("accent", "red")
+        else:
+            self.sp_port.setEnabled(True)
+            self.lbl_status.setText("○ 未开启（外部 MCP 仍可离线直改磁盘）")
+            self.lbl_status.setStyleSheet("color:#94A3B8; font-weight:700; font-size:13px;")
+            self.btn_toggle.setText("▶ 开启 AI 联动")
+            self.btn_toggle.setProperty("accent", "green")
+        self.btn_toggle.style().unpolish(self.btn_toggle)
+        self.btn_toggle.style().polish(self.btn_toggle)
+        self._refresh_snippets()
+        self._check_port_warning()
+        hist = self._get_history_fn() or []
+        self.ed_log.setPlainText("\n".join(hist[-30:]))
+
+    def _on_toggle(self) -> None:
+        if self._is_running_fn():
+            self._on_stop()
+            self._refresh_ui()
+            return
+        warn = self._check_port_warning()
+        if warn:
+            QMessageBox.warning(self, "端口冲突", warn)
+            return
+        ok, msg = self._on_start(int(self.sp_port.value()))
+        if not ok:
+            QMessageBox.warning(self, "启动失败", msg)
+        else:
+            self.lbl_copy_tip.setText(f"✓ {msg}")
+        self._refresh_ui()
+
+    def _on_undo_clicked(self) -> None:
+        self._on_undo()
+        self.lbl_copy_tip.setText("✓ 已撤销上一步地形操作")
+        self._refresh_ui()
+
+    def _copy_text(self, text: str, tip: str) -> None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        self.lbl_copy_tip.setText(f"✓ {tip}")

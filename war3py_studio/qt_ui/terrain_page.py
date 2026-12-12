@@ -5,12 +5,16 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import random
 import shutil
+import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -43,8 +47,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..config import StudioConfig
 from ..object_editor.store import load_base_templates, load_map_objects
+from ..terrain_editor.ai_bridge import DEFAULT_TERRAIN_AI_PORT, TerrainAIBridgeServer
+from ..terrain_editor.ai_ops import (
+    _sample_ground_z as _ai_sample_ground_z,
+    apply_terrain_ai_ops,
+    audit_pathing,
+    inspect_scene,
+    render_topdown_map_png,
+)
 from ..terrain_editor.mdx_renderer import War3AssetLoader
 from ..terrain_editor.scene_transforms import (
     align_or_distribute as _tr_align_dist,
@@ -89,6 +102,7 @@ from .terrain_dialogs import (
     CLIFF_QUICK_PRESETS as _CLIFF_QUICK_PRESETS,
     FULL_TILESET_THEMES as _FULL_TILESET_THEMES,
     GROUND_QUICK_PRESETS as _GROUND_QUICK_PRESETS,
+    TerrainAIBridgeDialog as _TerrainAIBridgeDialog,
     TexturePresetDialog as _TexturePresetDialog,
 )
 from .terrain_gl import TerrainGLWidget, _TILE_CODE_TO_BLP
@@ -131,6 +145,8 @@ class _SceneTreeWidget(QTreeWidget):
 
 
 class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
+    sig_ai_request = Signal(str, object, object)
+
     def __init__(
         self,
         get_cfg: Callable[[], StudioConfig],
@@ -142,6 +158,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.get_cfg = get_cfg
         self.on_log = on_log
         self.on_request_lni = on_request_lni
+
+        self._ai_bridge_port: int = DEFAULT_TERRAIN_AI_PORT
+        self._ai_bridge = TerrainAIBridgeServer(self._dispatch_ai_request, port=self._ai_bridge_port)
+        self._ai_history: List[str] = []
+        self.sig_ai_request.connect(self._on_ai_request_main)
 
         self._w3e: Optional[W3eMap] = None
         self._units: List[PlacedUnit] = []
@@ -256,6 +277,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         # 外部地形/地图文件修改监听（防改地图大小或外部工具写入后界面仍显示旧缓存）
         self._disk_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._asset_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._asset_poll_tick: int = 0
         self._external_conflict: bool = False
         self._fs_watcher = QFileSystemWatcher(self)
         self._fs_watcher.fileChanged.connect(self._on_fs_event)
@@ -528,6 +551,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             lambda _i: self.gl_view.set_weather(str(self.cmb_weather.currentData() or "none"))
         )
         mid_lay.addWidget(self.cmb_weather)
+        mid_lay.addWidget(_vsep())
+        self.btn_ai_bridge = QPushButton("🤖 AI联动")
+        self.btn_ai_bridge.setFixedHeight(26)
+        self.btn_ai_bridge.setMinimumWidth(84)
+        self.btn_ai_bridge.setStyleSheet("QPushButton { padding: 2px 8px; font-size: 11px; }")
+        self.btn_ai_bridge.setToolTip(
+            "开启/配置地形编辑器外部 AI 联动桥接（默认 127.0.0.1:15680 + MCP Server，与 15679 魔兽调试端口完全独立）"
+        )
+        self.btn_ai_bridge.clicked.connect(self._open_ai_bridge_dialog)
+        mid_lay.addWidget(self.btn_ai_bridge)
         mid_lay.addStretch(1)
         mid_scroll.setWidget(mid_host)
         top.addWidget(mid_scroll, 1)
@@ -2034,7 +2067,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         if hasattr(self, "gl_view"):
             self.gl_view.update()
         self._disk_snapshot = self._compute_disk_snapshot()
-        self._sync_file_watcher()
+        self._asset_snapshot, _adirs = self._scan_external_assets()
+        self._sync_file_watcher(asset_dirs=_adirs)
 
     def _fill_doodad_catalog_list(self) -> None:
         if not hasattr(self, "_dcat_list"):
@@ -2083,15 +2117,52 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             for cat_k, ini_n in (("unit", "unit.ini"), ("doodad", "doodad.ini"), ("destructable", "destructable.ini")):
                 files.append(cfg.map_lni_dir / "objects" / f"{cat_k}.json")
                 files.append(cfg.map_lni_dir / "table" / ini_n)
-            # 同时索引项目 assets/（美术源目录）与地图内 resource/ 下的地表与悬崖自定义贴图
-            for base_res in (cfg.project_path / "assets", cfg.map_lni_dir / "resource"):
-                for sub in ("TerrainArt", "ReplaceableTextures/Cliff"):
-                    sub_dir = base_res / sub
-                    if sub_dir.is_dir():
-                        for p in sub_dir.rglob("*.blp"):
-                            if p.is_file():
-                                files.append(p)
         return files
+
+    def _scan_external_assets(self) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+        """高速扫描项目 assets/、src/assets/ 与地图 resource/ 下的全部模型与贴图资源及子目录。"""
+        cfg = self.get_cfg()
+        snap: Dict[str, Tuple[int, int]] = {}
+        dirs: List[str] = []
+        if not (cfg.project_dir and cfg.map_name):
+            return snap, dirs
+        asset_exts = {".mdx", ".mdl", ".blp", ".tga", ".png", ".jpg", ".jpeg", ".dds"}
+        roots = [
+            cfg.project_path / "assets",
+            cfg.project_path / "src" / "assets",
+            cfg.map_lni_dir / "resource",
+        ]
+        seen_dirs: set[str] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            stack: List[str] = [str(root)]
+            while stack:
+                cur_d = stack.pop()
+                if cur_d in seen_dirs:
+                    continue
+                seen_dirs.add(cur_d)
+                if len(dirs) < 256:
+                    dirs.append(cur_d)
+                try:
+                    with os.scandir(cur_d) as it:
+                        for ent in it:
+                            name = ent.name
+                            if name.startswith(".") or name == "__pycache__":
+                                continue
+                            if ent.is_dir(follow_symlinks=False):
+                                stack.append(ent.path)
+                            elif ent.is_file(follow_symlinks=False):
+                                _, ext = os.path.splitext(name)
+                                if ext.lower() in asset_exts:
+                                    try:
+                                        st = ent.stat(follow_symlinks=False)
+                                        snap[ent.path] = (st.st_mtime_ns, st.st_size)
+                                    except OSError:
+                                        continue
+                except OSError:
+                    continue
+        return snap, dirs
 
     def _compute_disk_snapshot(self) -> Dict[str, Tuple[int, int]]:
         snap: Dict[str, Tuple[int, int]] = {}
@@ -2104,42 +2175,47 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 continue
         return snap
 
-    def _sync_file_watcher(self) -> None:
-        old_files = self._fs_watcher.files()
-        if old_files:
-            self._fs_watcher.removePaths(old_files)
-        old_dirs = self._fs_watcher.directories()
-        if old_dirs:
-            self._fs_watcher.removePaths(old_dirs)
-
+    def _sync_file_watcher(self, asset_dirs: Optional[List[str]] = None) -> None:
         cfg = self.get_cfg()
-        watch_dirs: List[str] = []
-        watch_files: List[str] = []
+        want_dirs: set[str] = set()
+        want_files: set[str] = set()
         if cfg.project_dir and cfg.project_path.is_dir():
-            watch_dirs.append(str(cfg.project_path))
+            want_dirs.add(str(cfg.project_path))
         if cfg.project_dir and cfg.map_name:
             for d in (
                 cfg.project_path / "assets",
-                cfg.project_path / "assets" / "TerrainArt",
-                cfg.project_path / "assets" / "ReplaceableTextures" / "Cliff",
+                cfg.project_path / "src" / "assets",
                 cfg.map_lni_dir,
                 cfg.map_lni_dir / "map",
                 cfg.map_lni_dir / "objects",
                 cfg.map_lni_dir / "table",
                 cfg.map_lni_dir / "resource",
-                cfg.map_lni_dir / "resource" / "TerrainArt",
-                cfg.map_lni_dir / "resource" / "ReplaceableTextures" / "Cliff",
             ):
                 if d.is_dir():
-                    watch_dirs.append(str(d))
+                    want_dirs.add(str(d))
+            if asset_dirs is None:
+                _, asset_dirs = self._scan_external_assets()
+            want_dirs.update(asset_dirs)
         for p in self._watched_terrain_files():
             if p.is_file():
-                watch_files.append(str(p))
+                want_files.add(str(p))
 
-        if watch_dirs:
-            self._fs_watcher.addPaths(watch_dirs)
-        if watch_files:
-            self._fs_watcher.addPaths(watch_files)
+        # 增量 diff 更新 OS 目录/文件监听句柄，避免每次文件变动重建全部句柄
+        old_dirs = set(self._fs_watcher.directories())
+        rem_dirs = list(old_dirs - want_dirs)
+        add_dirs = list(want_dirs - old_dirs)
+        if rem_dirs:
+            self._fs_watcher.removePaths(rem_dirs)
+        if add_dirs:
+            self._fs_watcher.addPaths(add_dirs)
+
+        old_files = set(self._fs_watcher.files())
+        rem_files = list(old_files - want_files)
+        add_files = list(want_files - old_files)
+        if rem_files:
+            self._fs_watcher.removePaths(rem_files)
+        if add_files:
+            self._fs_watcher.addPaths(add_files)
 
     def _on_fs_event(self, _path: str) -> None:
         self._ext_debounce_timer.start()
@@ -2147,26 +2223,57 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _poll_external_changes(self) -> None:
         if not self.isVisible():
             return
-        self._check_external_changes()
+        # 鼠标正在画笔拖拽或旋转视角时跳过磁盘轮询，确保 3D 交互零微卡顿
+        if self._stroke_pushed or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        self._asset_poll_tick = (self._asset_poll_tick + 1) % 4
+        # QFileSystemWatcher 已实时捕获目录事件，全目录美术资产轮询兜底每 6 秒（4*1.5s）执行一次即可
+        self._check_external_changes(scan_assets=(self._asset_poll_tick == 0))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._check_external_changes()
+        self._check_external_changes(scan_assets=True)
 
-    def _check_external_changes(self) -> bool:
-        """检测磁盘地形/地图文件（war3map.w3e / w3i / wpm / doo / w3r 等）是否被外部修改或改大小。"""
+    def _check_external_changes(self, scan_assets: bool = True) -> bool:
+        """检测磁盘地形/地图文件与外部模型/贴图资源（.mdx/.mdl/.blp/.tga/.png 等）是否被外部修改。"""
         cfg = self.get_cfg()
         if not (cfg.project_dir and cfg.map_name):
             return False
+
+        # 1. 先检测模型/贴图等美术资源变更：无损原地热刷新 GPU 缓存，不重置镜头也不影响未保存地形编辑
+        asset_changed = False
+        asset_dirs: Optional[List[str]] = None
+        if scan_assets:
+            cur_assets, asset_dirs = self._scan_external_assets()
+            if cur_assets != self._asset_snapshot:
+                changed_assets = [
+                    k for k in (set(cur_assets.keys()) | set(self._asset_snapshot.keys()))
+                    if cur_assets.get(k) != self._asset_snapshot.get(k)
+                ]
+                self._asset_snapshot = cur_assets
+                asset_changed = bool(changed_assets)
+                if asset_changed:
+                    include_terrain_tex = any(
+                        any(tag in p.lower() for tag in ("terrainart", "cliff", "water"))
+                        for p in changed_assets
+                    )
+                    self._asset_loader.invalidate_resource_caches()
+                    self.gl_view.invalidate_asset_caches(include_terrain_tex=include_terrain_tex)
+                    names = sorted({Path(p).name for p in changed_assets})
+                    preview = ", ".join(names[:4]) + ("..." if len(names) > 4 else "")
+                    self.on_log("INFO", f"检测到外部更新了模型/贴图资源（{preview}），已实时热重载 3D 视口。")
+
         current = self._compute_disk_snapshot()
         if current == self._disk_snapshot:
-            return False
+            if asset_changed:
+                self._sync_file_watcher(asset_dirs=asset_dirs)
+            return asset_changed
 
         changed_paths = [
             k for k in (set(current.keys()) | set(self._disk_snapshot.keys()))
             if current.get(k) != self._disk_snapshot.get(k)
         ]
-        self._sync_file_watcher()
+        self._sync_file_watcher(asset_dirs=asset_dirs)
 
         obj_catalog_names = {
             "unit.json", "doodad.json", "destructable.json",
@@ -2228,7 +2335,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._refresh_unit_tree()
         self._sync_selected_unit_fields()
         self._disk_snapshot = self._compute_disk_snapshot()
-        self._sync_file_watcher()
+        self._asset_snapshot, _adirs = self._scan_external_assets()
+        self._sync_file_watcher(asset_dirs=_adirs)
 
     def reload(self, force: bool = False, preserve_camera: bool = False) -> None:
         if self._dirty and not force:
@@ -2250,7 +2358,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._refresh_unit_tree()
             self._set_dirty(False)
             self._disk_snapshot = self._compute_disk_snapshot()
-            self._sync_file_watcher()
+            self._asset_snapshot, _adirs = self._scan_external_assets()
+            self._sync_file_watcher(asset_dirs=_adirs)
             return
 
         self.warn_bar.hide()
@@ -2294,7 +2403,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         else:
             self.gl_view.update()
         self._disk_snapshot = self._compute_disk_snapshot()
-        self._sync_file_watcher()
+        self._asset_snapshot, _adirs = self._scan_external_assets()
+        self._sync_file_watcher(asset_dirs=_adirs)
 
     # ── 画笔绘制 + 插值 + 单位与区域交互 ─────────────────────────────────────
     def _apply_terrain_brush(self, gx_f: float, gy_f: float) -> bool:
@@ -2662,23 +2772,31 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         return [], [], False, ""
 
     def _scatter_doodads_at(self, gx: float, gy: float) -> bool:
-        """森林撒点刷：在笔刷半径内随机撒放装饰物，自动检查最小间距避免重叠。"""
+        """森林撒点刷：在笔刷半径内随机撒放装饰物，使用局部邻域预过滤避免全图遍历卡顿。"""
         if self._w3e is None:
             return False
         cx, cy = self._w3e.grid_to_world(gx, gy)
         rad_w = max(80.0, float(self._brush_radius) * 128.0)
-        min_d2 = max(48.0, float(self._doodad_spacing)) ** 2
+        min_d = max(48.0, float(self._doodad_spacing))
+        min_d2 = min_d * min_d
+        bound = rad_w + min_d
+        bx0, bx1 = cx - bound, cx + bound
+        by0, by1 = cy - bound, cy + bound
+        nearby: List[Tuple[float, float]] = [
+            (d.x, d.y) for d in self._doodads if bx0 <= d.x <= bx1 and by0 <= d.y <= by1
+        ]
         attempts = max(2, int(round(self._brush_radius * 2.5 * self._brush_strength)))
         added = False
         for _ in range(attempts):
             a = random.uniform(0.0, 2.0 * math.pi)
             r = rad_w * math.sqrt(random.random())
             wx, wy = cx + math.cos(a) * r, cy + math.sin(a) * r
-            if any((d.x - wx) ** 2 + (d.y - wy) ** 2 < min_d2 for d in self._doodads):
+            if any((nx - wx) ** 2 + (ny - wy) ** 2 < min_d2 for nx, ny in nearby):
                 continue
             nd = self._make_placed_doodad(wx, wy)
             if nd is not None:
                 self._doodads.append(nd)
+                nearby.append((wx, wy))
                 added = True
         return added
 
@@ -3697,14 +3815,19 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.gl_view.set_selection(self._selected_unit_idx, self._selected_region_idx, None)
 
         if self._dragging_unit or self._dragging_doodad:
+            was_dood = self._dragging_doodad
             self._dragging_unit = False
             self._dragging_doodad = False
             self._drag_last_world = None
+            if was_dood:
+                self.gl_view.mark_doodads_dirty()
+                self.gl_view.update()
             self._refresh_unit_tree()
             need_sync = True
         if self._stroke_pushed:
             self._stroke_pushed = False
             self.gl_view._minimap_dirty = True
+            self.gl_view.mark_doodads_dirty()
             self.gl_view.update()
             if self._tool == "place_doodad":
                 self._refresh_unit_tree()
@@ -4307,79 +4430,96 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.on_log("OK", desc)
 
     def _refresh_unit_tree(self) -> None:
+        self.unit_tree.setUpdatesEnabled(False)
         self.unit_tree.blockSignals(True)
-        self.unit_tree.clear()
-        q = self.ed_scene_search.text().strip().lower() if hasattr(self, "ed_scene_search") else ""
-        flt = self._scene_type_filter
-        mode = self._scene_group_mode
+        try:
+            self.unit_tree.clear()
+            q = self.ed_scene_search.text().strip().lower() if hasattr(self, "ed_scene_search") else ""
+            flt = self._scene_type_filter
+            mode = self._scene_group_mode
 
-        entries: List[Tuple[str, int, str, str, str, str, str]] = []
-        # (kind, idx, disp, owner_col, coord_col, group_key, ikey)
-        if flt in ("all", "unit"):
-            for idx, u in enumerate(self._units):
-                disp = f"★ P{u.player + 1} 出生点" if u.type_id == "sloc" else f"🧍 {u.type_id} {self._unit_name_map.get(u.type_id, u.type_id)}"
-                p_str = f"P{u.player + 1}" if u.player < 12 else f"中立{u.player}"
-                ikey = self._scene_item_key("unit", u.creation_id, idx)
-                if mode == "type":
-                    gkey = "出生点" if u.type_id == "sloc" else f"单位·{self._unit_name_map.get(u.type_id, u.type_id)}"
-                elif mode == "player":
-                    gkey = p_str
-                else:
-                    gkey = self._scene_item_folder.get(ikey, "")
-                if q and (q not in disp.lower()) and (q not in p_str.lower()) and (q not in gkey.lower()):
-                    continue
-                entries.append(("unit", idx, disp, p_str, f"{u.x:.0f},{u.y:.0f}", gkey, ikey))
+            entries: List[Tuple[str, int, str, str, str, str, str]] = []
+            # (kind, idx, disp, owner_col, coord_col, group_key, ikey)
+            if flt in ("all", "unit"):
+                for idx, u in enumerate(self._units):
+                    disp = f"★ P{u.player + 1} 出生点" if u.type_id == "sloc" else f"🧍 {u.type_id} {self._unit_name_map.get(u.type_id, u.type_id)}"
+                    p_str = f"P{u.player + 1}" if u.player < 12 else f"中立{u.player}"
+                    ikey = self._scene_item_key("unit", u.creation_id, idx)
+                    if mode == "type":
+                        gkey = "出生点" if u.type_id == "sloc" else f"单位·{self._unit_name_map.get(u.type_id, u.type_id)}"
+                    elif mode == "player":
+                        gkey = p_str
+                    else:
+                        gkey = self._scene_item_folder.get(ikey, "")
+                    if q and (q not in disp.lower()) and (q not in p_str.lower()) and (q not in gkey.lower()):
+                        continue
+                    entries.append(("unit", idx, disp, p_str, f"{u.x:.0f},{u.y:.0f}", gkey, ikey))
 
-        if flt in ("all", "doodad"):
-            for idx, d in enumerate(self._doodads):
-                dname = self._doodad_name_map.get(d.type_id, d.type_id)
-                disp = f"🌲 {d.type_id} {dname}"
-                ikey = self._scene_item_key("doodad", d.creation_id, idx)
-                if mode == "type":
-                    gkey = f"装饰·{dname}"
-                elif mode == "player":
-                    gkey = "装饰物"
-                else:
-                    gkey = self._scene_item_folder.get(ikey, "")
-                if q and (q not in disp.lower()) and (q not in gkey.lower()):
-                    continue
-                entries.append(("doodad", idx, disp, "装饰", f"{d.x:.0f},{d.y:.0f}", gkey, ikey))
+            omitted_doodads = 0
+            doodad_limit = 500 if q else 300
+            doodad_added = 0
+            if flt in ("all", "doodad"):
+                for idx, d in enumerate(self._doodads):
+                    dname = self._doodad_name_map.get(d.type_id, d.type_id)
+                    disp = f"🌲 {d.type_id} {dname}"
+                    ikey = self._scene_item_key("doodad", d.creation_id, idx)
+                    if mode == "type":
+                        gkey = f"装饰·{dname}"
+                    elif mode == "player":
+                        gkey = "装饰物"
+                    else:
+                        gkey = self._scene_item_folder.get(ikey, "")
+                    if q and (q not in disp.lower()) and (q not in gkey.lower()):
+                        continue
+                    # 归入自定义文件夹或当前选中的装饰物始终展示；海量散落装饰物限量建树防卡顿
+                    is_pinned = (mode == "folder" and bool(gkey)) or (idx == self._selected_doodad_idx)
+                    if not is_pinned and doodad_added >= doodad_limit:
+                        omitted_doodads += 1
+                        continue
+                    entries.append(("doodad", idx, disp, "装饰", f"{d.x:.0f},{d.y:.0f}", gkey, ikey))
+                    doodad_added += 1
 
-        folder_nodes: Dict[str, QTreeWidgetItem] = {}
-        if mode == "folder":
-            for fname in self._scene_folders:
-                if q and q not in fname.lower():
-                    continue
-                fnode = QTreeWidgetItem([f"📁 {fname}", "", ""])
-                fnode.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
-                self.unit_tree.addTopLevelItem(fnode)
-                folder_nodes[fname] = fnode
-
-        for kind, idx, disp, owner_col, coord_col, gkey, _ikey in entries:
-            it = QTreeWidgetItem([disp, owner_col, coord_col])
-            it.setData(0, Qt.ItemDataRole.UserRole, (kind, idx))
-            if gkey:
-                parent = folder_nodes.get(gkey)
-                if parent is None:
-                    prefix = "📁" if mode == "folder" else ("🏷" if mode == "type" else "🚩")
-                    parent = QTreeWidgetItem([f"{prefix} {gkey}", "", ""])
-                    parent.setData(0, Qt.ItemDataRole.UserRole, ("folder" if mode == "folder" else "group", gkey))
-                    self.unit_tree.addTopLevelItem(parent)
-                    folder_nodes[gkey] = parent
-                parent.addChild(it)
-            else:
-                self.unit_tree.addTopLevelItem(it)
-
-        for gname, fnode in folder_nodes.items():
-            cnt = fnode.childCount()
+            folder_nodes: Dict[str, QTreeWidgetItem] = {}
             if mode == "folder":
-                prefix = "🚫" if gname in self._hidden_folders else "📁"
-            else:
-                prefix = "🏷" if mode == "type" else "🚩"
-            fnode.setText(0, f"{prefix} {gname} ({cnt})")
-            fnode.setExpanded(True)
+                for fname in self._scene_folders:
+                    if q and q not in fname.lower():
+                        continue
+                    fnode = QTreeWidgetItem([f"📁 {fname}", "", ""])
+                    fnode.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
+                    self.unit_tree.addTopLevelItem(fnode)
+                    folder_nodes[fname] = fnode
 
-        self.unit_tree.blockSignals(False)
+            for kind, idx, disp, owner_col, coord_col, gkey, _ikey in entries:
+                it = QTreeWidgetItem([disp, owner_col, coord_col])
+                it.setData(0, Qt.ItemDataRole.UserRole, (kind, idx))
+                if gkey:
+                    parent = folder_nodes.get(gkey)
+                    if parent is None:
+                        prefix = "📁" if mode == "folder" else ("🏷" if mode == "type" else "🚩")
+                        parent = QTreeWidgetItem([f"{prefix} {gkey}", "", ""])
+                        parent.setData(0, Qt.ItemDataRole.UserRole, ("folder" if mode == "folder" else "group", gkey))
+                        self.unit_tree.addTopLevelItem(parent)
+                        folder_nodes[gkey] = parent
+                    parent.addChild(it)
+                else:
+                    self.unit_tree.addTopLevelItem(it)
+
+            if omitted_doodads > 0:
+                hint_it = QTreeWidgetItem([f"⋯ 其余 {omitted_doodads} 个装饰物已折叠防卡顿（输入关键词可搜全部）", "", ""])
+                hint_it.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.unit_tree.addTopLevelItem(hint_it)
+
+            for gname, fnode in folder_nodes.items():
+                cnt = fnode.childCount()
+                if mode == "folder":
+                    prefix = "🚫" if gname in self._hidden_folders else "📁"
+                else:
+                    prefix = "🏷" if mode == "type" else "🚩"
+                fnode.setText(0, f"{prefix} {gname} ({cnt})")
+                fnode.setExpanded(cnt <= 40 or bool(q))
+        finally:
+            self.unit_tree.blockSignals(False)
+            self.unit_tree.setUpdatesEnabled(True)
         self.lbl_unit_cnt.setText(f"场景对象 ({len(self._units)}单/{len(self._doodads)}饰)")
 
     def _on_unit_tree_select(self, cur: Optional[QTreeWidgetItem], _prev) -> None:
@@ -4430,6 +4570,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._doodads[di].z = round(self._doodads[di].z + dz, 1)
         self._set_dirty(True)
         self._sync_selected_unit_fields()
+        self.gl_view.mark_doodads_dirty()
         self.gl_view.update()
         self.gl_view.set_placement_overlay(label=f"⛰ 已调整 {len(u_idxs) + len(d_idxs)} 个对象高度 ({dz:+.0f})")
         self._hud_hint_timer.start()
@@ -4481,6 +4622,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             u.player = self._owner_label_to_id(self.cmb_uowner.currentText())
             self._set_dirty(True)
             self._refresh_unit_tree()
+            self.gl_view.mark_doodads_dirty()
             self.gl_view.update()
             self._schedule_autosync()
             return
@@ -4504,6 +4646,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 return
             self._set_dirty(True)
             self._refresh_unit_tree()
+            self.gl_view.mark_doodads_dirty()
             self.gl_view.update()
             self._schedule_autosync()
 
@@ -4711,7 +4854,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._external_conflict = False
         self.ext_change_bar.hide()
         self._disk_snapshot = self._compute_disk_snapshot()
-        self._sync_file_watcher()
+        self._asset_snapshot, _adirs = self._scan_external_assets()
+        self._sync_file_watcher(asset_dirs=_adirs)
         self._set_dirty(False, synced_text="✓ 已实时同步" if silent else "已同步")
         if not silent:
             u_cnt = sum(1 for u in self._units if u.type_id != "sloc")
@@ -4722,3 +4866,338 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 + f" + {json_path.name})！",
             )
         return True
+
+    # ════════════════════════════════════════════════════════════════════════
+    # 外部 AI 联动桥接（127.0.0.1:15680 实时主线程派发 + 3D/俯视视觉验收）
+    # ════════════════════════════════════════════════════════════════════════
+
+    def _ai_conflict_ports(self) -> Dict[int, str]:
+        cfg = self.get_cfg()
+        conflicts: Dict[int, str] = {5678: "VS Code Python debugpy 调试端口"}
+        dbg_port = int(getattr(cfg, "debug_bridge_port", 15679) or 15679)
+        conflicts[dbg_port] = "魔兽局内联调 / UI 实时桥接端口 (studio_bridge)"
+        return conflicts
+
+    def start_ai_bridge(self, port: Optional[int] = None) -> Tuple[bool, str]:
+        target_port = self._ai_bridge_port if port is None else int(port)
+        if target_port != 0:
+            reason = self._ai_conflict_ports().get(target_port)
+            if reason:
+                return False, f"端口 {target_port} 与「{reason}」冲突，请改用其他端口（推荐 15680）"
+        ok, msg = self._ai_bridge.start(port=target_port)
+        if ok:
+            self._ai_bridge_port = self._ai_bridge.port
+            self.on_log("OK", f"地形编辑器 {msg}")
+        else:
+            self.on_log("WARN", f"地形编辑器 AI 联动启动失败：{msg}")
+        self._update_ai_bridge_btn()
+        return ok, msg
+
+    def stop_ai_bridge(self) -> None:
+        was_running = self._ai_bridge.is_running
+        self._ai_bridge.stop()
+        if was_running:
+            self.on_log("INFO", "已停止地形编辑器外部 AI 联动服务。")
+        self._update_ai_bridge_btn()
+
+    def _update_ai_bridge_btn(self) -> None:
+        if not hasattr(self, "btn_ai_bridge"):
+            return
+        if self._ai_bridge.is_running:
+            self.btn_ai_bridge.setText(f"🤖 AI:{self._ai_bridge.port}")
+            self.btn_ai_bridge.setProperty("accent", "green")
+        else:
+            self.btn_ai_bridge.setText("🤖 AI联动")
+            self.btn_ai_bridge.setProperty("accent", "")
+        self.btn_ai_bridge.style().unpolish(self.btn_ai_bridge)
+        self.btn_ai_bridge.style().polish(self.btn_ai_bridge)
+
+    def _open_ai_bridge_dialog(self) -> None:
+        dlg = _TerrainAIBridgeDialog(
+            is_running_fn=lambda: self._ai_bridge.is_running,
+            get_port_fn=lambda: self._ai_bridge.port if self._ai_bridge.is_running else self._ai_bridge_port,
+            get_conflict_ports_fn=self._ai_conflict_ports,
+            get_project_info_fn=lambda: (self.get_cfg().project_dir, self.get_cfg().map_name),
+            get_history_fn=lambda: list(self._ai_history),
+            on_start=self.start_ai_bridge,
+            on_stop=self.stop_ai_bridge,
+            on_undo=self.undo,
+            parent=self,
+        )
+        dlg.exec()
+        self._update_ai_bridge_btn()
+
+    def _dispatch_ai_request(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """由 HTTP 后台线程调用，通过 Qt 信号同步派发至主线程执行，保证线程安全。"""
+        if threading.current_thread() is threading.main_thread():
+            return self._execute_ai_action_on_main(action, payload)
+        box: Dict[str, Any] = {"event": threading.Event(), "result": None}
+        self.sig_ai_request.emit(action, payload, box)
+        if not box["event"].wait(timeout=120.0):
+            return {"ok": False, "error": f"主线程执行 AI 动作 {action} 超时（120s）"}
+        res = box.get("result")
+        return res if isinstance(res, dict) else {"ok": False, "error": "主线程未返回有效结果"}
+
+    def _on_ai_request_main(self, action: str, payload: object, box: object) -> None:
+        try:
+            res = self._execute_ai_action_on_main(action, payload if isinstance(payload, dict) else {})
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        if isinstance(box, dict):
+            box["result"] = res
+            ev = box.get("event")
+            if isinstance(ev, threading.Event):
+                ev.set()
+
+    def _record_ai_history(self, entry: str) -> None:
+        ts = time.strftime("%H:%M:%S")
+        self._ai_history.append(f"[{ts}] {entry}")
+        if len(self._ai_history) > 80:
+            del self._ai_history[:-80]
+
+    def _search_live_catalog(self, kind: str, q: str, limit: int = 50) -> Dict[str, Any]:
+        ql = (q or "").strip().lower()
+        lim = max(1, min(200, int(limit or 50)))
+        k = (kind or "doodad").strip().lower()
+        items: List[Dict[str, Any]] = []
+
+        if k == "tile":
+            if self._w3e is not None:
+                for idx, code in enumerate(self._w3e.ground_tiles):
+                    lbl, rgb = tile_label_and_rgb(code, idx)
+                    if ql and ql not in code.lower() and ql not in lbl.lower():
+                        continue
+                    items.append({"index": idx, "code": code, "label": lbl, "rgb": list(rgb)})
+            return {"ok": True, "mode": "live_gui", "kind": "tile", "total": len(items), "items": items[:lim]}
+
+        if k in ("doodad", "destructable", "all_doodad", "all"):
+            for did, lbl, dk in self._doodad_catalog:
+                if k == "destructable" and dk != "destructable":
+                    continue
+                if ql and ql not in did.lower() and ql not in lbl.lower():
+                    continue
+                items.append({"id": did, "name": lbl, "kind": dk})
+                if len(items) >= lim:
+                    break
+        if k in ("unit", "all") and len(items) < lim:
+            for uid, lbl, is_custom in self._unit_catalog:
+                if ql and ql not in uid.lower() and ql not in lbl.lower():
+                    continue
+                items.append({"id": uid, "name": lbl, "kind": "unit", "custom": bool(is_custom)})
+                if len(items) >= lim:
+                    break
+        return {"ok": True, "mode": "live_gui", "kind": k, "total": len(items), "items": items[:lim]}
+
+    def _execute_ai_action_on_main(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = self.get_cfg()
+        if action == "health":
+            return {
+                "ok": True,
+                "mode": "live_gui",
+                "version": __version__,
+                "port": self._ai_bridge.port,
+                "project_dir": cfg.project_dir,
+                "map_name": cfg.map_name,
+                "loaded": self._w3e is not None,
+                "undo_depth": len(self._undo_stack),
+                "redo_depth": len(self._redo_stack),
+                "doodad_count": len(self._doodads),
+                "unit_count": len(self._units),
+                "region_count": len(self._regions),
+                "recent_ai_ops": self._ai_history[-10:],
+            }
+
+        if action == "catalog":
+            return self._search_live_catalog(
+                str(payload.get("kind", "doodad")),
+                str(payload.get("q", "")),
+                int(payload.get("limit", 50) or 50),
+            )
+
+        if self._w3e is None:
+            return {"ok": False, "mode": "live_gui", "error": "当前地形编辑器尚未加载地图，请先在工作台打开并解包地图。"}
+
+        if action == "scene":
+            grid_n = int(payload.get("grid", 16) or 16)
+            data = inspect_scene(
+                self._w3e,
+                self._units,
+                self._doodads,
+                self._regions,
+                self._unit_name_map,
+                self._doodad_name_map,
+                coarse_grid=grid_n,
+            )
+            data["ok"] = True
+            data["mode"] = "live_gui"
+            data["camera"] = {
+                "x": round(self.gl_view.cam.target_x, 1),
+                "y": round(self.gl_view.cam.target_y, 1),
+                "z": round(self.gl_view.cam.target_z, 1),
+                "distance": round(self.gl_view.cam.distance, 1),
+                "yaw_deg": round(self.gl_view.cam.yaw_deg, 1),
+                "pitch_deg": round(self.gl_view.cam.pitch_deg, 1),
+            }
+            return data
+
+        if action == "audit":
+            data = audit_pathing(self._w3e, self._units, self._doodads, self._regions)
+            data["ok"] = True
+            data["mode"] = "live_gui"
+            return data
+
+        if action == "camera":
+            cam = self.gl_view.cam
+            if payload.get("x") is not None:
+                cam.target_x = float(payload["x"])
+            if payload.get("y") is not None:
+                cam.target_y = float(payload["y"])
+            if payload.get("z") is not None:
+                cam.target_z = float(payload["z"])
+            elif payload.get("x") is not None or payload.get("y") is not None:
+                gx, gy = self._w3e.world_to_grid(cam.target_x, cam.target_y)
+                cam.target_z = float(_ai_sample_ground_z(self._w3e, gx, gy))
+            if payload.get("distance") is not None:
+                cam.distance = max(420.0, min(8500.0, float(payload["distance"])))
+            if payload.get("yaw_deg") is not None:
+                cam.yaw_deg = float(payload["yaw_deg"]) % 360.0
+            if payload.get("pitch_deg") is not None:
+                cam.pitch_deg = max(20.0, min(88.5, float(payload["pitch_deg"])))
+            self.gl_view.update()
+            return {
+                "ok": True,
+                "mode": "live_gui",
+                "camera": {
+                    "x": round(cam.target_x, 1),
+                    "y": round(cam.target_y, 1),
+                    "z": round(cam.target_z, 1),
+                    "distance": round(cam.distance, 1),
+                    "yaw_deg": round(cam.yaw_deg, 1),
+                    "pitch_deg": round(cam.pitch_deg, 1),
+                },
+            }
+
+        if action == "snapshot":
+            mode = str(payload.get("mode") or "both").lower()
+            p_ov = str(payload.get("pathing_overlay") or "off").lower()
+            out_raw = str(payload.get("out_path") or "").strip()
+            stamp = int(time.time() * 1000)
+            out_res: Dict[str, Any] = {"ok": True, "mode": "live_gui", "files": {}}
+
+            if mode in ("topdown", "both"):
+                if out_raw and mode == "topdown":
+                    td_path = Path(out_raw)
+                elif out_raw:
+                    bp = Path(out_raw)
+                    td_path = bp.with_name(f"{bp.stem}_topdown{bp.suffix or '.png'}")
+                else:
+                    td_path = Path(tempfile.gettempdir()) / f"war3py_terrain_topdown_{stamp}.png"
+                render_topdown_map_png(
+                    self._w3e,
+                    self._units,
+                    self._doodads,
+                    self._regions,
+                    td_path,
+                    show_pathing=(p_ov not in ("", "off", "0", "false")),
+                )
+                out_res["topdown_path"] = str(td_path)
+                out_res["files"]["topdown"] = str(td_path)
+
+            if mode in ("3d", "both"):
+                if out_raw and mode == "3d":
+                    v3_path = Path(out_raw)
+                elif out_raw:
+                    bp = Path(out_raw)
+                    v3_path = bp.with_name(f"{bp.stem}_3d{bp.suffix or '.png'}")
+                else:
+                    v3_path = Path(tempfile.gettempdir()) / f"war3py_terrain_3d_{stamp}.png"
+                v3_path.parent.mkdir(parents=True, exist_ok=True)
+                old_pathing = self._show_pathing
+                changed_pathing = False
+                try:
+                    if p_ov and p_ov != old_pathing:
+                        self.gl_view.set_tool_state(self._tool, self._brush_radius, self._brush_shape, self._show_grid, p_ov)
+                        changed_pathing = True
+                    img = None
+                    if self.gl_view.isValid():
+                        self.gl_view.repaint()
+                        img = self.gl_view.grabFramebuffer()
+                    if img is None or img.isNull():
+                        pm = self.gl_view.grab()
+                        if not pm.isNull():
+                            img = pm.toImage()
+                    if img is not None and not img.isNull() and img.save(str(v3_path), "PNG"):
+                        out_res["viewport_3d_path"] = str(v3_path)
+                        out_res["files"]["3d"] = str(v3_path)
+                    else:
+                        out_res["viewport_3d_note"] = "3D 视口当前未处于可见 OpenGL 上下文，已跳过 3D 帧缓冲截屏。"
+                finally:
+                    if changed_pathing:
+                        self.gl_view.set_tool_state(self._tool, self._brush_radius, self._brush_shape, self._show_grid, old_pathing)
+            return out_res
+
+        if action == "ops":
+            ops = payload.get("ops")
+            if not isinstance(ops, list) or not ops:
+                return {"ok": False, "mode": "live_gui", "error": "ops 必须为非空操作列表"}
+            label = str(payload.get("label") or f"AI 批量地形操作 ({len(ops)} 步)")
+            auto_save = bool(payload.get("auto_save", True))
+
+            self._push_undo()
+            rep = apply_terrain_ai_ops(
+                self._w3e,
+                self._units,
+                self._doodads,
+                self._regions,
+                ops,
+                unit_name_map=self._unit_name_map,
+                doodad_meta_map=self._doodad_meta_map,
+            )
+            dirty = rep.get("dirty") or {}
+            if dirty.get("doodads") or dirty.get("terrain"):
+                self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+            if dirty.get("terrain"):
+                self.gl_view.mark_terrain_dirty(rebuild_minimap=True)
+            else:
+                self.gl_view.update()
+            if dirty.get("units") or dirty.get("doodads") or dirty.get("regions"):
+                self._refresh_unit_tree()
+            if self._tool == "region" and dirty.get("regions"):
+                self._rebuild_tool_options()
+            self._set_dirty(True)
+
+            saved = False
+            if auto_save:
+                saved = self.save_all(silent=True)
+            else:
+                self._schedule_autosync()
+
+            self.gl_view.set_placement_overlay(label=f"🤖 AI 已执行: {label} (Ctrl+Z 可撤销)")
+            self._hud_hint_timer.start()
+            self._record_ai_history(f"{label} -> {rep.get('applied_count', 0)}/{len(ops)} 步成功")
+            self.on_log("OK", f"[AI联动] {label}（{rep.get('applied_count', 0)}/{len(ops)} 步成功，Ctrl+Z 可一键撤销）")
+            rep["mode"] = "live_gui"
+            rep["label"] = label
+            rep["saved"] = saved
+            rep["undo_depth"] = len(self._undo_stack)
+            return rep
+
+        if action == "undo":
+            had = bool(self._undo_stack)
+            if had:
+                self.undo()
+                self._record_ai_history("撤销上一步地形操作")
+            return {"ok": True, "mode": "live_gui", "undone": had, "undo_depth": len(self._undo_stack)}
+
+        if action == "redo":
+            had = bool(self._redo_stack)
+            if had:
+                self.redo()
+                self._record_ai_history("重做地形操作")
+            return {"ok": True, "mode": "live_gui", "redone": had, "redo_depth": len(self._redo_stack)}
+
+        if action == "save":
+            saved = self.save_all(silent=True)
+            return {"ok": bool(saved), "mode": "live_gui", "saved": bool(saved)}
+
+        return {"ok": False, "mode": "live_gui", "error": f"未知 AI 动作: {action}"}

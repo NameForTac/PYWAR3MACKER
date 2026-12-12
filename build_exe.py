@@ -37,6 +37,8 @@ def main() -> int:
         "bg_catgirl_terrain.png;.",
         "--hidden-import",
         "PIL.Image",
+        "--hidden-import",
+        "PIL.ImageDraw",
         "--name",
         APP_EXE_NAME,
         "main.py",

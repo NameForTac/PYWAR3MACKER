@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..config import DEFAULT_SHORTCUTS, StudioConfig, load_config
 from ..object_editor.store import load_base_templates
+from .blueprint_page import QtBlueprintEditorPage
 from .code_structure_page import QtCodeStructurePage
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
@@ -100,6 +101,7 @@ class War3PyMainWindow(QMainWindow):
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
             ("ui_designer", "🎨  UI 设计器"),
+            ("blueprint", "🔌  蓝图编辑器"),
             ("code_structure", "🗂  代码结构"),
         ]
         for key, text in nav_items:
@@ -156,6 +158,12 @@ class War3PyMainWindow(QMainWindow):
                 on_log=self.workbench.log,
             )
             page.reload(force=True)
+        elif key == "blueprint":
+            page = QtBlueprintEditorPage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+            )
+            page.reload(force=True)
         elif key == "code_structure":
             page = QtCodeStructurePage(
                 get_cfg=lambda: self.cfg,
@@ -184,6 +192,8 @@ class War3PyMainWindow(QMainWindow):
             self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
         if "ui_designer" in self._pages:
             self._pages["ui_designer"].reload(force=True)  # type: ignore[attr-defined]
+        if "blueprint" in self._pages:
+            self._pages["blueprint"].reload(force=True)  # type: ignore[attr-defined]
         if "code_structure" in self._pages:
             self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
 
@@ -261,13 +271,15 @@ class War3PyMainWindow(QMainWindow):
             self._pages["terrain"].save_all(silent=False)  # type: ignore[attr-defined]
         elif self._active_page == "ui_designer" and "ui_designer" in self._pages:
             self._pages["ui_designer"].save_now()  # type: ignore[attr-defined]
+        elif self._active_page == "blueprint" and "blueprint" in self._pages:
+            self._pages["blueprint"].save_now()  # type: ignore[attr-defined]
 
     def _sc_undo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ui_designer") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].undo()  # type: ignore[attr-defined]
 
     def _sc_redo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ui_designer") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].redo()  # type: ignore[attr-defined]
 
     def _sc_global_search(self) -> None:
@@ -275,13 +287,18 @@ class War3PyMainWindow(QMainWindow):
         self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
 
     def _sc_delete(self) -> None:
-        if self._active_page in ("terrain", "ui_designer") and self._active_page in self._pages:
+        if self._active_page in ("terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
 
     def closeEvent(self, event) -> None:
         if "ui_designer" in self._pages:
             try:
                 self._pages["ui_designer"]._live_client.stop()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if "terrain" in self._pages:
+            try:
+                self._pages["terrain"].stop_ai_bridge()  # type: ignore[attr-defined]
             except Exception:
                 pass
         super().closeEvent(event)

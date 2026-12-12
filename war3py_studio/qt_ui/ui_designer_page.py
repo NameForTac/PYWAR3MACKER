@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 import re
 import shutil
 import time
@@ -197,6 +198,11 @@ class _UITextureCache:
         self._project_dir = project_dir
         self._loader.configure(war3_dir or None, map_lni_dir, project_dir)
         self._cache.clear()
+
+    def invalidate(self) -> None:
+        """清空本地贴图 QPixmap 缓存与底层 War3AssetLoader 资源缓存（外部改图/改模型热重载用）。"""
+        self._cache.clear()
+        self._loader.invalidate_resource_caches()
 
     def get_pixmap(self, path_str: str) -> Optional[QPixmap]:
         key = str(path_str or "").strip()
@@ -416,32 +422,133 @@ class UIWidgetGraphicsItem(QGraphicsObject):
                 extra_b = pad
         return QRectF(-m, -m - extra_t, self._w + m * 2 + extra_r, self._h + m * 2 + extra_t + extra_b)
 
-    def _handle_rects(self) -> Dict[str, QRectF]:
+    def shape(self) -> QPainterPath:
+        # 严格按控件真实矩形命中，绝不把 boundingRect 外扩的 20px 防残影脏区当作点击区域，
+        # 彻底杜绝未选中的相邻/子控件在外部 20px 范围内偷走选中手柄的点击！
+        path = QPainterPath()
+        path.addRect(QRectF(0.0, 0.0, self._w, self._h))
+        return path
+
+    def handle_points(self, zoom: float = 1.0) -> Dict[str, Tuple[float, float]]:
         w, h = self._w, self._h
-        # 根据控件尺寸自适应缩放手柄大小，小控件自动隐藏易遮挡文字的边中点手柄
-        hs = min(_HANDLE_SIZE, max(4.5, min(w, h) * 0.28))
-        half = hs / 2.0
+        z = max(0.20, float(zoom or 1.0))
         pts: Dict[str, Tuple[float, float]] = {
             "tl": (0.0, 0.0),
             "tr": (w, 0.0),
             "br": (w, h),
             "bl": (0.0, h),
         }
-        if w >= 44.0 and h >= 22.0:
+        # 按屏幕像素尺寸决定是否显示边中点手柄（放大后小控件也能拉四边）
+        if w * z >= 24.0:
             pts["t"] = (w / 2.0, 0.0)
             pts["b"] = (w / 2.0, h)
-        if h >= 28.0:
+        if h * z >= 20.0:
             pts["l"] = (0.0, h / 2.0)
             pts["r"] = (w, h / 2.0)
-        return {k: QRectF(px - half, py - half, hs, hs) for k, (px, py) in pts.items()}
+        return pts
+
+    def _handle_rects(self, zoom: float = 1.0) -> Dict[str, QRectF]:
+        z = max(0.20, float(zoom or 1.0))
+        hs = max(4.5, 8.0 / z)
+        half = hs / 2.0
+        return {k: QRectF(px - half, py - half, hs, hs) for k, (px, py) in self.handle_points(z).items()}
+
+    def hit_handle_at(self, pos: QPointF, zoom: float = 1.0) -> Optional[str]:
+        if not self.isSelected() or self.node.get("locked", False) or self._is_reference:
+            return None
+        z = max(0.20, float(zoom or 1.0))
+        # 按屏幕像素反算命中半径（恒定约 19x19 屏幕像素），低缩放下依然一抓就中
+        hit_r = max(6.0, 9.5 / z)
+        w, h = self._w, self._h
+        # 极小控件：鼠标正好点在最中心核心区时优先移动，点到边缘/四角则命中缩放手柄
+        if w * z < 28.0 or h * z < 24.0:
+            if abs(pos.x() - w * 0.5) < w * 0.25 and abs(pos.y() - h * 0.5) < h * 0.25:
+                return None
+        best_key: Optional[str] = None
+        best_score: Tuple[float, int] = (1e18, 9)
+        for k, (px, py) in self.handle_points(z).items():
+            dx = abs(pos.x() - px)
+            dy = abs(pos.y() - py)
+            if dx <= hit_r and dy <= hit_r:
+                # 距离最近优先，等距时四角优先于边中点
+                is_edge = 1 if len(k) == 1 else 0
+                score = (dx * dx + dy * dy, is_edge)
+                if score < best_score:
+                    best_score = score
+                    best_key = k
+        return best_key
+
+    def _current_view_zoom(self) -> float:
+        sc = self.scene()
+        if sc is not None:
+            views = sc.views()
+            if views:
+                return max(0.20, float(getattr(views[0], "_zoom", views[0].transform().m11())))
+        return 1.0
 
     def _hit_handle(self, pos: QPointF) -> Optional[str]:
-        if not self.isSelected() or self.node.get("locked", False):
-            return None
-        for k, r in self._handle_rects().items():
-            if r.adjusted(-3, -3, 3, 3).contains(pos):
-                return k
-        return None
+        return self.hit_handle_at(pos, self._current_view_zoom())
+
+    def begin_handle_resize(self, handle: str, scene_pos: QPointF) -> None:
+        self._resize_handle = handle
+        self._resize_start_scene = QPointF(scene_pos)
+        self._resize_start_rect = (self.pos().x(), self.pos().y(), self._w, self._h)
+        self._drag_moved = False
+
+    def update_handle_resize(self, scene_pos: QPointF) -> None:
+        if self._resize_handle is None or self._resize_start_scene is None or self._resize_start_rect is None:
+            return
+        dx = scene_pos.x() - self._resize_start_scene.x()
+        dy = scene_pos.y() - self._resize_start_scene.y()
+        x0, y0, w0, h0 = self._resize_start_rect
+        nx, ny, nw, nh = x0, y0, w0, h0
+        step = self._grid_snap_fn()
+        min_w, min_h = 16.0, 8.0
+        if "l" in self._resize_handle:
+            nx = x0 + dx
+            if step > 1:
+                nx = round(nx / step) * step
+            nx = min(nx, x0 + w0 - min_w)
+            nw = (x0 + w0) - nx
+        elif "r" in self._resize_handle:
+            nw = w0 + dx
+            if step > 1:
+                nw = round(nw / step) * step
+            nw = max(min_w, nw)
+        if "t" in self._resize_handle:
+            ny = y0 + dy
+            if step > 1:
+                ny = round(ny / step) * step
+            ny = min(ny, y0 + h0 - min_h)
+            nh = (y0 + h0) - ny
+        elif "b" in self._resize_handle:
+            nh = h0 + dy
+            if step > 1:
+                nh = round(nh / step) * step
+            nh = max(min_h, nh)
+        nw = max(min_w, nw)
+        nh = max(min_h, nh)
+        self.prepareGeometryChange()
+        self._suppress_pos_cb = True
+        self.setPos(nx, ny)
+        self._last_pos = QPointF(nx, ny)
+        self._suppress_pos_cb = False
+        self._w = nw
+        self._h = nh
+        self._drag_moved = True
+        self.update()
+        self.geometryChanged.emit(self.widget_id, nx, ny, nw, nh)
+
+    def end_handle_resize(self) -> None:
+        if self._resize_handle is None:
+            return
+        moved = self._drag_moved
+        self._resize_handle = None
+        self._resize_start_scene = None
+        self._resize_start_rect = None
+        self._drag_moved = False
+        if moved:
+            self.dragFinished.emit(self.widget_id)
 
     def hoverMoveEvent(self, event) -> None:
         h = self._hit_handle(event.pos())
@@ -461,60 +568,22 @@ class UIWidgetGraphicsItem(QGraphicsObject):
         if event.button() == Qt.MouseButton.LeftButton:
             h = self._hit_handle(event.pos())
             if h is not None:
-                self._resize_handle = h
-                self._resize_start_scene = event.scenePos()
-                self._resize_start_rect = (self.pos().x(), self.pos().y(), self._w, self._h)
-                self._drag_moved = False
+                self.begin_handle_resize(h, event.scenePos())
                 event.accept()
                 return
             self._drag_moved = False
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._resize_handle is not None and self._resize_start_scene is not None and self._resize_start_rect is not None:
-            dx = event.scenePos().x() - self._resize_start_scene.x()
-            dy = event.scenePos().y() - self._resize_start_scene.y()
-            x0, y0, w0, h0 = self._resize_start_rect
-            nx, ny, nw, nh = x0, y0, w0, h0
-            step = self._grid_snap_fn()
-            if "l" in self._resize_handle:
-                nx = x0 + dx
-                nw = w0 - dx
-            if "r" in self._resize_handle:
-                nw = w0 + dx
-            if "t" in self._resize_handle:
-                ny = y0 + dy
-                nh = h0 - dy
-            if "b" in self._resize_handle:
-                nh = h0 + dy
-            if step > 1:
-                nx = round(nx / step) * step
-                ny = round(ny / step) * step
-                nw = round(nw / step) * step
-                nh = round(nh / step) * step
-            nw = max(16.0, nw)
-            nh = max(8.0, nh)
-            self.prepareGeometryChange()
-            self._suppress_pos_cb = True
-            self.setPos(nx, ny)
-            self._last_pos = QPointF(nx, ny)
-            self._suppress_pos_cb = False
-            self._w = nw
-            self._h = nh
-            self._drag_moved = True
-            self.update()
-            self.geometryChanged.emit(self.widget_id, nx, ny, nw, nh)
+        if self._resize_handle is not None:
+            self.update_handle_resize(event.scenePos())
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if self._resize_handle is not None:
-            self._resize_handle = None
-            self._resize_start_scene = None
-            self._resize_start_rect = None
-            if self._drag_moved:
-                self.dragFinished.emit(self.widget_id)
+            self.end_handle_resize()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -1202,23 +1271,7 @@ class UIWidgetGraphicsItem(QGraphicsObject):
             painter.setBrush(QBrush(QColor(34, 197, 94, 48)))
             painter.drawRect(rect.adjusted(-2, -2, 2, 2))
 
-        # 选中高亮边框 + 缩放手柄（Figma 风格白底蓝框，按视图缩放反算避免放大后手柄遮挡小文字）
-        if self.isSelected():
-            lod = max(0.35, float(painter.worldTransform().m11()))
-            inv_s = 1.0 / lod
-            pen = QPen(QColor("#38BDF8"), max(1.0, 1.5 * inv_s), Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(rect.adjusted(-0.5 * inv_s, -0.5 * inv_s, 0.5 * inv_s, 0.5 * inv_s))
-            if not self.node.get("locked", False):
-                vis_hs = max(3.0, min(6.5 * inv_s, min(self._w, self._h) * 0.30))
-                half_v = vis_hs / 2.0
-                painter.setPen(QPen(QColor("#0284C7"), max(0.9, 1.2 * inv_s)))
-                painter.setBrush(QBrush(QColor("#FFFFFF")))
-                for hr in self._handle_rects().values():
-                    c = hr.center()
-                    painter.drawRect(QRectF(c.x() - half_v, c.y() - half_v, vis_hs, vis_hs))
-
+        # 选中高亮框与缩放手柄统一由 UIDesignerCanvasView.drawForeground 顶层绘制（永不被子控件/上层控件遮挡）
         painter.restore()
 
 
@@ -1331,6 +1384,8 @@ class UIDesignerCanvasView(QGraphicsView):
         self._guide_h: List[Tuple[float, float, float]] = []  # (y, x1, x2)
         self._guide_badges: List[Tuple[float, float, str]] = []  # (x, y, text)
         self._audit_issues: List[Dict[str, Any]] = []
+        self._resizing_item: Optional[UIWidgetGraphicsItem] = None
+        self._hover_handle: Optional[Tuple[str, str]] = None
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
         self.setRenderHints(
@@ -1443,6 +1498,45 @@ class UIDesignerCanvasView(QGraphicsView):
         else:
             self.viewport().unsetCursor()
 
+    def _active_resize_target(self) -> Optional[UIWidgetGraphicsItem]:
+        sc = self.scene()
+        if sc is None:
+            return None
+        sel = [it for it in sc.selectedItems() if isinstance(it, UIWidgetGraphicsItem) and not it._is_reference]
+        if len(sel) == 1 and not sel[0].node.get("locked", False):
+            return sel[0]
+        return None
+
+    def _hit_selected_handle(self, scene_pos: QPointF) -> Tuple[Optional[UIWidgetGraphicsItem], Optional[str]]:
+        target = self._active_resize_target()
+        if target is None:
+            return None, None
+        h = target.hit_handle_at(target.mapFromScene(scene_pos), self._zoom)
+        return (target, h) if h is not None else (None, None)
+
+    @staticmethod
+    def _cursor_for_handle(h: Optional[str]) -> Optional[Qt.CursorShape]:
+        if h in ("tl", "br"):
+            return Qt.CursorShape.SizeFDiagCursor
+        if h in ("tr", "bl"):
+            return Qt.CursorShape.SizeBDiagCursor
+        if h in ("t", "b"):
+            return Qt.CursorShape.SizeVerCursor
+        if h in ("l", "r"):
+            return Qt.CursorShape.SizeHorCursor
+        return None
+
+    def _end_handle_resize_view(self) -> None:
+        if self._resizing_item is not None:
+            try:
+                self._resizing_item.end_handle_resize()
+            except RuntimeError:
+                pass
+            self._resizing_item = None
+            if not self._panning:
+                self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+            self.viewport().update()
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.MiddleButton or (self._space_held and event.button() == Qt.MouseButton.LeftButton):
             self.setFocus()
@@ -1455,11 +1549,39 @@ class UIDesignerCanvasView(QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
+        # 顶层优先拦截选中控件的缩放手柄，彻底避免被子控件、上层控件或框选抢走点击
+        if event.button() == Qt.MouseButton.LeftButton:
+            sp = self.mapToScene(event.position().toPoint())
+            target, h = self._hit_selected_handle(sp)
+            if target is not None and h is not None:
+                self.setFocus()
+                self._resizing_item = target
+                self._hover_handle = (target.widget_id, h)
+                self.setDragMode(QGraphicsView.DragMode.NoDrag)
+                target.begin_handle_resize(h, sp)
+                cur = self._cursor_for_handle(h)
+                if cur is not None:
+                    self.viewport().setCursor(cur)
+                self.viewport().update()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
         sp = self.mapToScene(event.position().toPoint())
         self.cursorMovedScene.emit(sp.x(), sp.y())
+        if self._resizing_item is not None:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._end_handle_resize_view()
+            else:
+                try:
+                    self._resizing_item.update_handle_resize(sp)
+                except RuntimeError:
+                    self._resizing_item = None
+                    self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+                self.viewport().update()
+                event.accept()
+                return
         if self._panning:
             btns = event.buttons()
             still_pan = bool(btns & Qt.MouseButton.MiddleButton) or (
@@ -1473,9 +1595,24 @@ class UIDesignerCanvasView(QGraphicsView):
                 self.verticalScrollBar().setValue(int(round(self._pan_start_vval - d.y())))
                 event.accept()
                 return
+        elif event.buttons() == Qt.MouseButton.NoButton and not self._space_held:
+            target, h = self._hit_selected_handle(sp)
+            new_hover = (target.widget_id, h) if (target is not None and h is not None) else None
+            if new_hover != self._hover_handle:
+                self._hover_handle = new_hover
+                cur = self._cursor_for_handle(h)
+                if cur is not None:
+                    self.viewport().setCursor(cur)
+                else:
+                    self.viewport().unsetCursor()
+                self.viewport().update()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._resizing_item is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._end_handle_resize_view()
+            event.accept()
+            return
         if self._panning and event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton):
             self._end_pan()
             event.accept()
@@ -1484,6 +1621,8 @@ class UIDesignerCanvasView(QGraphicsView):
 
     def focusOutEvent(self, event) -> None:
         self._space_held = False
+        if self._resizing_item is not None:
+            self._end_handle_resize_view()
         if self._panning:
             self._end_pan()
         super().focusOutEvent(event)
@@ -1504,10 +1643,48 @@ class UIDesignerCanvasView(QGraphicsView):
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
-        if not self._guide_v and not self._guide_h and not self._guide_badges and not self._audit_issues:
+        sc = self.scene()
+        sel_items = [
+            it for it in (sc.selectedItems() if sc is not None else [])
+            if isinstance(it, UIWidgetGraphicsItem) and not it._is_reference
+        ]
+        if not sel_items and not self._guide_v and not self._guide_h and not self._guide_badges and not self._audit_issues:
             return
         painter.save()
-        inv_z = 1.0 / max(0.3, self._zoom)
+        inv_z = 1.0 / max(0.20, self._zoom)
+
+        # 顶层绘制选中框与 Figma 风格缩放手柄（恒定 8px 屏幕尺寸，悬停高亮，永不被子控件遮挡）
+        if sel_items:
+            pen_sel = QPen(QColor("#38BDF8"), max(1.0, 1.5 * inv_z), Qt.PenStyle.DashLine)
+            for it in sel_items:
+                p0 = it.pos()
+                srect = QRectF(p0.x(), p0.y(), it._w, it._h)
+                painter.setPen(pen_sel)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(srect.adjusted(-0.5 * inv_z, -0.5 * inv_z, 0.5 * inv_z, 0.5 * inv_z))
+
+            if len(sel_items) == 1 and not sel_items[0].node.get("locked", False):
+                target = sel_items[0]
+                p0 = target.pos()
+                vis_hs = 8.0 * inv_z
+                half_v = vis_hs * 0.5
+                active_h = target._resize_handle or (
+                    self._hover_handle[1]
+                    if (self._hover_handle is not None and self._hover_handle[0] == target.widget_id)
+                    else None
+                )
+                for hk, (px, py) in target.handle_points(self._zoom).items():
+                    cx, cy = p0.x() + px, p0.y() + py
+                    is_hot = (hk == active_h)
+                    hs_draw = (10.0 * inv_z) if is_hot else vis_hs
+                    hd = hs_draw * 0.5
+                    if is_hot:
+                        painter.setPen(QPen(QColor("#FFFFFF"), max(1.0, 1.5 * inv_z)))
+                        painter.setBrush(QBrush(QColor("#0EA5E9")))
+                    else:
+                        painter.setPen(QPen(QColor("#0284C7"), max(1.0, 1.35 * inv_z)))
+                        painter.setBrush(QBrush(QColor("#FFFFFF")))
+                    painter.drawRect(QRectF(cx - hd, cy - hd, hs_draw, hs_draw))
         if self._audit_issues:
             kind_lbl = {
                 "out_of_bounds": "越界",
@@ -2069,8 +2246,15 @@ class QtUIDesignerPage(QWidget):
         self._watcher.directoryChanged.connect(self._on_external_fs_event)
         self._watch_debounce = QTimer(self)
         self._watch_debounce.setSingleShot(True)
-        self._watch_debounce.setInterval(350)
+        self._watch_debounce.setInterval(300)
         self._watch_debounce.timeout.connect(self._handle_external_change)
+
+        self._asset_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._layout_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._asset_poll_timer = QTimer(self)
+        self._asset_poll_timer.setInterval(3000)
+        self._asset_poll_timer.timeout.connect(self._poll_external_changes)
+        self._asset_poll_timer.start()
 
         self._build_ui()
         self._rebuild_scene_and_tree()
@@ -2624,39 +2808,218 @@ class QtUIDesignerPage(QWidget):
 
     def _reload_current_from_disk(self) -> None:
         self.conflict_bar.setVisible(False)
+        self._tex_cache.invalidate()
+        self._proj_events_cache = (0.0, "", [])
         if self._current_file is not None and self._current_file.is_file():
             self._load_file(self._current_file)
         else:
             self._refresh_file_list(select_first=True)
+        self._asset_snapshot, _ = self._scan_ui_assets_and_dirs()
+        self._layout_snapshot = self._scan_layout_snapshot()
 
-    def _rewatch_files(self) -> None:
-        old_files = self._watcher.files()
-        if old_files:
-            self._watcher.removePaths(old_files)
-        old_dirs = self._watcher.directories()
-        if old_dirs:
-            self._watcher.removePaths(old_dirs)
+    def _scan_ui_assets_and_dirs(self) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+        """扫描项目 assets/、src/assets/ 与地图 resource/ 下的 UI 贴图与模型文件及子目录。"""
+        snap: Dict[str, Tuple[int, int]] = {}
+        dirs: List[str] = []
+        if self._cfg is None or not self._cfg.project_path:
+            return snap, dirs
+        proj = Path(self._cfg.project_path)
+        roots: List[Path] = [proj / "assets", proj / "src" / "assets"]
+        map_lni = getattr(self._cfg, "map_lni_dir", None)
+        if map_lni:
+            roots.append(Path(map_lni) / "resource")
+        exts = {".png", ".blp", ".tga", ".jpg", ".jpeg", ".dds", ".mdx", ".mdl"}
+        seen: set[str] = set()
+        for root in roots:
+            if not root.is_dir():
+                continue
+            stack: List[str] = [str(root)]
+            while stack:
+                cur_d = stack.pop()
+                if cur_d in seen:
+                    continue
+                seen.add(cur_d)
+                if len(dirs) < 256:
+                    dirs.append(cur_d)
+                try:
+                    with os.scandir(cur_d) as it:
+                        for ent in it:
+                            name = ent.name
+                            if name.startswith(".") or name == "__pycache__":
+                                continue
+                            if ent.is_dir(follow_symlinks=False):
+                                stack.append(ent.path)
+                            elif ent.is_file(follow_symlinks=False):
+                                _, ext = os.path.splitext(name)
+                                if ext.lower() in exts:
+                                    try:
+                                        st = ent.stat(follow_symlinks=False)
+                                        snap[ent.path] = (st.st_mtime_ns, st.st_size)
+                                    except OSError:
+                                        continue
+                except OSError:
+                    continue
+        return snap, dirs
+
+    def _scan_layout_snapshot(self) -> Dict[str, Tuple[int, int]]:
+        snap: Dict[str, Tuple[int, int]] = {}
+        if self._layouts_dir is None or not self._layouts_dir.is_dir():
+            return snap
+        try:
+            for p in self._layouts_dir.glob("*.ui.json"):
+                if p.is_file():
+                    try:
+                        st = p.stat()
+                        snap[str(p)] = (st.st_mtime_ns, st.st_size)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return snap
+
+    def _rewatch_files(self, asset_dirs: Optional[List[str]] = None) -> None:
+        want_dirs: set[str] = set()
+        want_files: set[str] = set()
         if self._layouts_dir is not None and self._layouts_dir.is_dir():
-            self._watcher.addPath(str(self._layouts_dir))
+            want_dirs.add(str(self._layouts_dir))
+        if asset_dirs is None:
+            self._asset_snapshot, asset_dirs = self._scan_ui_assets_and_dirs()
+        want_dirs.update(asset_dirs)
         if self._current_file is not None and self._current_file.is_file():
-            self._watcher.addPath(str(self._current_file))
+            want_files.add(str(self._current_file))
+
+        old_dirs = set(self._watcher.directories())
+        rem_dirs = list(old_dirs - want_dirs)
+        add_dirs = list(want_dirs - old_dirs)
+        if rem_dirs:
+            self._watcher.removePaths(rem_dirs)
+        if add_dirs:
+            self._watcher.addPaths(add_dirs)
+
+        old_files = set(self._watcher.files())
+        rem_files = list(old_files - want_files)
+        add_files = list(want_files - old_files)
+        if rem_files:
+            self._watcher.removePaths(rem_files)
+        if add_files:
+            self._watcher.addPaths(add_files)
+        self._layout_snapshot = self._scan_layout_snapshot()
 
     def _on_external_fs_event(self, _path: str) -> None:
         if self._suppress_watcher:
             return
         self._watch_debounce.start()
 
-    def _handle_external_change(self) -> None:
-        if self._suppress_watcher:
+    def _poll_external_changes(self) -> None:
+        if not self.isVisible() or self._suppress_watcher:
             return
-        if self._current_file is not None and self._current_file.is_file():
-            if self._dirty:
-                self.conflict_bar.setVisible(True)
-                self._rewatch_files()
+        if self._drag_undo_pushed or QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        self._handle_external_change(from_poll=True)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._proj_events_cache = (0.0, "", [])
+        if not self._suppress_watcher:
+            self._handle_external_change(from_poll=True)
+
+    def _hot_refresh_ui_assets(self, changed_names: List[str]) -> None:
+        """无损热重载 UI 贴图/模型缓存并重绘画布（不丢失未保存布局编辑）。"""
+        self._tex_cache.invalidate()
+        for it in self.scene.items():
+            it.update()
+        self.scene.update()
+        self.canvas_view.viewport().update()
+        if self._live_enabled:
+            self._schedule_live_push()
+        if self._on_log and changed_names:
+            preview = ", ".join(changed_names[:4]) + ("..." if len(changed_names) > 4 else "")
+            self._on_log("INFO", f"检测到外部更新了 UI 资源（{preview}），已实时刷新画布贴图。")
+
+    def _handle_external_change(self, from_poll: bool = False) -> bool:
+        if self._suppress_watcher:
+            return False
+
+        # 1. 先检查外部 UI 图片/模型资源变更（即使布局有未保存改动也安全原地刷新贴图）
+        asset_changed = False
+        cur_assets, asset_dirs = self._scan_ui_assets_and_dirs()
+        if cur_assets != self._asset_snapshot:
+            changed_assets = [
+                k for k in (set(cur_assets.keys()) | set(self._asset_snapshot.keys()))
+                if cur_assets.get(k) != self._asset_snapshot.get(k)
+            ]
+            self._asset_snapshot = cur_assets
+            if changed_assets:
+                asset_changed = True
+                names = sorted({Path(p).name for p in changed_assets})
+                self._hot_refresh_ui_assets(names)
+
+        # 2. 再检查 src/ui_layouts/*.ui.json 外部布局变更
+        cur_layouts = self._scan_layout_snapshot()
+        layouts_changed = cur_layouts != self._layout_snapshot
+        if layouts_changed:
+            changed_layouts = [
+                k for k in (set(cur_layouts.keys()) | set(self._layout_snapshot.keys()))
+                if cur_layouts.get(k) != self._layout_snapshot.get(k)
+            ]
+            self._layout_snapshot = cur_layouts
+            cur_f_str = str(self._current_file) if self._current_file is not None else ""
+            ref_resolved = {p.resolve() for p in self._ref_layout_files if p.is_file()}
+            ref_hit = any(Path(cp).resolve() in ref_resolved for cp in changed_layouts if Path(cp).is_file())
+            if cur_f_str and cur_f_str in changed_layouts and self._current_file is not None and self._current_file.is_file():
+                if self._dirty:
+                    self.conflict_bar.setVisible(True)
+                    if ref_hit:
+                        self._rebuild_scene_and_tree()
+                    self._rewatch_files(asset_dirs=asset_dirs)
+                else:
+                    self._load_file(self._current_file)
             else:
-                self._load_file(self._current_file)
-        else:
-            self._refresh_file_list(select_first=True)
+                # 仅非当前布局变动（如叠层参考底图更新或新增/删除布局）：无损更新参考底图与文件列表，不覆盖当前未保存编辑
+                if ref_hit:
+                    self._rebuild_scene_and_tree()
+                    if self._on_log:
+                        self._on_log("INFO", "检测到叠层参考布局已更新，已实时重绘参考底图。")
+                if not self._dirty:
+                    self._refresh_file_list(
+                        select_path=self._current_file if (self._current_file and self._current_file.is_file()) else None,
+                        select_first=(self._current_file is None),
+                    )
+                else:
+                    # 保留未保存编辑，仅静默刷新下拉列表选项
+                    self._rebuilding_ui = True
+                    try:
+                        cur_data = str(self._current_file) if self._current_file else ""
+                        self.file_combo.clear()
+                        files = sorted(self._layouts_dir.glob("*.ui.json")) if (self._layouts_dir and self._layouts_dir.is_dir()) else []
+                        for f in files:
+                            self.file_combo.addItem(f.name, str(f))
+                        if not files:
+                            self.file_combo.addItem("(暂无布局，点击「新建」创建)", "")
+                        elif cur_data:
+                            for i in range(self.file_combo.count()):
+                                if self.file_combo.itemData(i) == cur_data:
+                                    self.file_combo.setCurrentIndex(i)
+                                    break
+                    finally:
+                        self._rebuilding_ui = False
+                self._rewatch_files(asset_dirs=asset_dirs)
+            return True
+
+        if asset_changed:
+            self._rewatch_files(asset_dirs=asset_dirs)
+            return True
+
+        # 来自文件监听器信号（非轮询）且资源未变时，按传统方式处理当前布局外部变更（兼容同秒同大小覆写）
+        if not from_poll:
+            if self._current_file is not None and self._current_file.is_file():
+                if self._dirty:
+                    self.conflict_bar.setVisible(True)
+                    self._rewatch_files(asset_dirs=asset_dirs)
+                else:
+                    self._load_file(self._current_file)
+                return True
+        return False
 
     # ── 新建 / 保存 / 撤销 / 重做 / 复制粘贴 / 删除 ───────────────────────
 

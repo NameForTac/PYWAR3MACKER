@@ -192,6 +192,69 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
         self.assertIn("Hpal", units_base)
         self.assertIn("hfoo", units_base)
 
+        # 验证可破坏物(247)与装饰物(469)100% 汉化（零 WESTRING_ 残留）且字段完整
+        from war3py_studio.object_editor.store import COMMON_FIELDS, OBJECT_SUBCATEGORIES
+
+        dest_base = load_base_templates(tools_dir, "destructable")
+        dood_base = load_base_templates(tools_dir, "doodad")
+        self.assertEqual(len(dest_base), 247)
+        self.assertEqual(len(dood_base), 469)
+        self.assertEqual(
+            [oid for oid, d in dest_base.items() if str(d.get("name", "")).upper().startswith("WESTRING_")],
+            [],
+        )
+        self.assertEqual(
+            [oid for oid, d in dood_base.items() if str(d.get("name", "")).upper().startswith("WESTRING_")],
+            [],
+        )
+        self.assertEqual(dest_base["ATg1"]["name"], "恶魔之门")
+        self.assertEqual(dest_base["ATg1"]["editorsuffix"], "(水平)")
+        self.assertIn("pathtex", dest_base["ATg1"])
+        self.assertIn("category", dest_base["ATg1"])
+        self.assertIn("minscale", dest_base["ATg1"])
+        self.assertIn("国王的王座", dest_base["XOk1"]["name"])
+        self.assertEqual(dood_base["AObd"]["name"], "鸟")
+        self.assertIn("defscale", dood_base["AObd"])
+        self.assertIn("category", dood_base["AObd"])
+        self.assertIn("numvar", dood_base["AObd"])
+        self.assertGreaterEqual(len(COMMON_FIELDS["destructable"]), 50)
+        self.assertGreaterEqual(len(COMMON_FIELDS["doodad"]), 34)
+
+        # 验证 Qt 物编页子分类筛选不拆字、新建模板弹窗不截断在 150 条且全汉化
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.qt_ui.object_page import QtObjectEditorPage, _NewObjectDialog
+
+        _app = QApplication.instance() or QApplication([])
+        dlg_dest = _NewObjectDialog(None, "destructable", dest_base, set())
+        self.assertEqual(dlg_dest.lst.count(), 247)
+        self.assertIn("恶魔之门 (水平)", dlg_dest.lst.item(0).text())
+        dlg_dest.close()
+
+        dlg_dood = _NewObjectDialog(None, "doodad", dood_base, set())
+        self.assertEqual(dlg_dood.lst.count(), 469)
+        self.assertNotIn("WESTRING_", dlg_dood.lst.item(0).text())
+        dlg_dood.close()
+
+        cfg = StudioConfig(tools_dir=str(tools_dir))
+        opage = QtObjectEditorPage(lambda: cfg, lambda _l, _m: None)
+        opage._cat_key = "destructable"
+        opage._base_templates["destructable"] = dest_base
+        opage._entries["destructable"] = [
+            ObjectEntry(obj_id="B001", fields={"_parent": '"ATg1"', "hp": "999", "pathtex": '"PathTextures\\\\Gate1Path.tga"'})
+        ]
+        opage._refresh_subcat_combo()
+        combo_items = [opage.cmb_subcat.itemText(i) for i in range(opage.cmb_subcat.count())]
+        self.assertEqual(combo_items, list(OBJECT_SUBCATEGORIES["destructable"]))
+        opage._refresh_list()
+        self.assertEqual(opage.obj_tree.topLevelItemCount(), 1)
+        self.assertIn("恶魔之门", opage.obj_tree.topLevelItem(0).text(1))
+        # 验证大小写不敏感读取解包的小写 hp/pathtex 字段
+        self.assertIn("HP", opage._field_badges)
+        self.assertEqual(opage._field_badges["HP"].text(), "已修改")
+        self.assertEqual(opage._field_editors["HP"].text(), "999")
+        opage.close()
+
         with tempfile.TemporaryDirectory(prefix="w3json_中文_") as td:
             mdir = Path(td)
             entry = ObjectEntry(
@@ -1039,6 +1102,33 @@ class TestTerrainPageExternalResizeSync(unittest.TestCase):
             ext_c_vars = {(reloaded_disk.details[reloaded_disk.idx(x, 0)] >> 5) & 0x07 for x in range(32)}
             self.assertGreater(len(ext_g_vars), 4)
             self.assertGreater(len(ext_c_vars), 1)
+
+            # 5. 大量装饰物(600个)空间分块静态合批、向量化坐标与场景大纲限量防卡顿
+            from war3py_studio.terrain_editor.store import PlacedDoodad
+
+            bulk_d = [
+                PlacedDoodad(
+                    type_id="LTlt",
+                    variation=i % 3,
+                    x=-2000.0 + (i % 30) * 128.0,
+                    y=-2000.0 + (i // 30) * 128.0,
+                    z=0.0,
+                    angle_deg=float((i * 37) % 360),
+                    scale_x=1.0,
+                    scale_y=1.0,
+                    scale_z=1.0,
+                    creation_id=i + 1,
+                )
+                for i in range(600)
+            ]
+            page._doodads = bulk_d
+            page.gl_view.set_doodads(bulk_d, {})
+            page.gl_view._ensure_doodad_batches()
+            self.assertGreaterEqual(len(page.gl_view._doodad_chunks), 2)
+            self.assertEqual(len(page.gl_view._ensure_doodad_xyz()), 600)
+            page._refresh_unit_tree()
+            self.assertLessEqual(page.unit_tree.topLevelItemCount(), 305)
+            self.assertIn("600饰", page.lbl_unit_cnt.text())
 
             # 5. 外部修改 war3mapUnits.doo（摆放/移动单位）触发轻量热重载且不重置当前镜头位置
             from war3py_studio.terrain_editor.store import PlacedUnit, save_units_doo
@@ -2445,9 +2535,470 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             self.assertAlmostEqual(sr_compiled[0]["font_scale"], round(13 / 17.0, 2), places=2)
             self.assertAlmostEqual(sr_compiled[1]["font_scale"], round(24 / 17.0, 2), places=2)
             self.assertGreater(sr_compiled[1]["pos"][0], sr_compiled[0]["pos"][0])
+
+            # 13. 缩放手柄可靠性：紧贴 shape() 不抢邻近点击、低倍率(0.4x)大容差、被高 Z 子控件覆盖时依然点中父面板手柄，且左边界不滑走
+            from PySide6.QtCore import QEvent, QPointF, QRectF
+            from PySide6.QtGui import QMouseEvent
+
+            page._doc = {
+                "id": "handle_hit_test",
+                "widgets": [
+                    create_default_widget("panel", "p_parent", x=100, y=100, w=200, h=120),
+                    # 子控件紧贴父面板右下角且 Z 序更高
+                    create_default_widget("button", "b_cover", x=140, y=80, w=60, h=40, parent_id="p_parent"),
+                    # 仅隔 6px 的相邻控件（此前 20px boundingRect 隐形光环会直接偷走手柄点击）
+                    create_default_widget("button", "b_neighbor", x=306, y=100, w=80, h=120),
+                ],
+            }
+            page._selected_id = "p_parent"
+            page._selected_ids = ["p_parent"]
+            page._grid_snap_step = 1
+            page._rebuild_scene_and_tree()
+            page.canvas_view.set_zoom(0.40)
+            app.processEvents()
+
+            p_item = page._items_by_id["p_parent"]
+            n_item = page._items_by_id["b_neighbor"]
+            # 验证未选中相邻控件的 shape() 严格等于自身矩形，不含 20px 外扩光环
+            self.assertEqual(n_item.shape().boundingRect(), QRectF(0.0, 0.0, 80.0, 120.0))
+            # 验证 0.40x 低倍率下点击被子控件盖住的父面板右下角（略偏外 4 场景像素），顶层视口优先命中 p_parent 的 br 手柄！
+            target_it, hit_h = page.canvas_view._hit_selected_handle(QPointF(304.0, 222.0))
+            self.assertIs(target_it, p_item)
+            self.assertEqual(hit_h, "br")
+
+            # 模拟从视图发起鼠标左键拖拽父面板 br 手柄扩大 40x30
+            vp_start = page.canvas_view.mapFromScene(QPointF(300.0, 220.0))
+            vp_end = page.canvas_view.mapFromScene(QPointF(340.0, 250.0))
+            ev_down = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(vp_start),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mousePressEvent(ev_down)
+            self.assertIs(page.canvas_view._resizing_item, p_item)
+            ev_move = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(vp_end),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mouseMoveEvent(ev_move)
+            ev_up = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(vp_end),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            page.canvas_view.mouseReleaseEvent(ev_up)
+            self.assertIsNone(page.canvas_view._resizing_item)
+            self.assertAlmostEqual(p_item._w, 240.0, delta=3.0)
+            self.assertAlmostEqual(p_item._h, 150.0, delta=3.0)
+
+            # 验证拖左边界超过右边界时，x 锚定在 right - 16 不滑走
+            p_item.begin_handle_resize("l", QPointF(100.0, 160.0))
+            p_item.update_handle_resize(QPointF(600.0, 160.0))
+            p_item.end_handle_resize()
+            self.assertAlmostEqual(p_item._w, 16.0, delta=1.0)
+            self.assertAlmostEqual(p_item.pos().x(), 100.0 + 240.0 - 16.0, delta=3.5)
         finally:
             page.close()
             app.setStyleSheet(old_qss)
+
+    def test_external_model_and_ui_asset_hot_reload(self) -> None:
+        """回归验证：外部修改模型(.mdx/.blp)与 UI 贴图(.png/.blp)时，地形页与 UI 设计器均实时热重载缓存且不丢未保存编辑。"""
+        import os
+        import time
+        from PIL import Image
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.qt_ui import terrain_page as tp
+        from war3py_studio.qt_ui.ui_designer_page import QtUIDesignerPage
+        from war3py_studio.ui_designer.schema import create_default_widget, save_layout_file
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(prefix="hot_asset_reload_") as td:
+            proj = Path(td)
+            map_dir = proj / "dist" / "maps" / "demo" / "map"
+            map_dir.mkdir(parents=True, exist_ok=True)
+            model_dir = proj / "assets" / "models"
+            model_dir.mkdir(parents=True, exist_ok=True)
+            hero_mdx = model_dir / "hero.mdx"
+            hero_mdx.write_bytes(b"MDLX" + b"\x00" * 32)
+
+            ui_dir = proj / "src" / "assets" / "ui"
+            ui_dir.mkdir(parents=True, exist_ok=True)
+            btn_png = ui_dir / "btn_ok.png"
+            Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(btn_png)
+
+            layouts_dir = proj / "src" / "ui_layouts"
+            layouts_dir.mkdir(parents=True, exist_ok=True)
+            doc = {
+                "id": "hud_hot",
+                "widgets": [
+                    create_default_widget("panel", "p1", x=0, y=0, w=200, h=120),
+                    create_default_widget("image", "img1", x=10, y=10, w=64, h=64, parent_id="p1"),
+                ],
+            }
+            doc["widgets"][1]["props"]["path"] = "src/assets/ui/btn_ok.png"
+            save_layout_file(layouts_dir / "hud_hot.ui.json", doc)
+
+            cfg = StudioConfig(project_dir=str(proj), map_name="demo")
+
+            # 1. 地形编辑器：外部修改嵌套子目录 models/hero.mdx -> 无损清理模型与 GL 纹理缓存，不触发冲突横幅
+            PageCls = [v for k, v in vars(tp).items() if k.endswith("Page") and isinstance(v, type)][0]
+            tpage = PageCls(lambda: cfg, lambda _l, _m: None)
+            try:
+                tpage.reload(force=True)
+                tpage._asset_loader._tex_model_cache["models\\hero.mdx"] = None
+                tpage.gl_view._mdx_tex_cache["models\\hero.mdx"] = None
+                tpage.gl_view._unit_gl_tex_cache["models\\hero.blp"] = 0
+                tpage._dirty = True
+
+                hero_mdx.write_bytes(b"MDLX" + b"\x01" * 64)
+                st = hero_mdx.stat()
+                os.utime(hero_mdx, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+
+                self.assertTrue(tpage._check_external_changes())
+                self.assertEqual(tpage._asset_loader._tex_model_cache, {})
+                self.assertEqual(tpage.gl_view._mdx_tex_cache, {})
+                self.assertEqual(tpage.gl_view._unit_gl_tex_cache, {})
+                self.assertTrue(tpage._dirty)
+                self.assertFalse(tpage._external_conflict)
+            finally:
+                tpage.close()
+
+            # 2. UI 设计器：外部覆盖 src/assets/ui/btn_ok.png (红 -> 绿) -> 实时清缓存重读绿色像素，不弹冲突横幅
+            upage = QtUIDesignerPage(on_log=lambda _l, _m: None)
+            try:
+                upage.set_project(cfg)
+                app.processEvents()
+                pix1 = upage._tex_cache.get_pixmap("src/assets/ui/btn_ok.png")
+                self.assertIsNotNone(pix1)
+                c1 = pix1.toImage().pixelColor(8, 8)
+                self.assertEqual((c1.red(), c1.green(), c1.blue()), (255, 0, 0))
+
+                upage._set_dirty(True)
+                Image.new("RGBA", (16, 16), (0, 255, 0, 255)).save(btn_png)
+                st2 = btn_png.stat()
+                os.utime(btn_png, ns=(st2.st_atime_ns, st2.st_mtime_ns + 2_000_000_000))
+
+                self.assertTrue(upage._handle_external_change())
+                self.assertFalse(upage.conflict_bar.isVisible())
+                self.assertTrue(upage._dirty)
+                pix2 = upage._tex_cache.get_pixmap("src/assets/ui/btn_ok.png")
+                self.assertIsNotNone(pix2)
+                c2 = pix2.toImage().pixelColor(8, 8)
+                self.assertEqual((c2.red(), c2.green(), c2.blue()), (0, 255, 0))
+
+                # 3. UI 设计器：外部修改叠层参考布局 ref_hud.ui.json -> 原地刷新参考底图，不弹冲突横幅
+                ref_file = layouts_dir / "ref_hud.ui.json"
+                ref_doc = {
+                    "id": "ref_hud",
+                    "widgets": [create_default_widget("panel", "rp1", x=0, y=0, w=120, h=60)],
+                }
+                save_layout_file(ref_file, ref_doc)
+                upage._layout_snapshot = upage._scan_layout_snapshot()
+                upage._toggle_ref_layout(ref_file, True)
+                self.assertEqual(len(upage._ref_docs_cache), 1)
+                self.assertEqual(upage._ref_docs_cache[0]["widgets"][0]["w"], 120)
+
+                ref_doc["widgets"][0]["w"] = 360
+                save_layout_file(ref_file, ref_doc)
+                st_r = ref_file.stat()
+                os.utime(ref_file, ns=(st_r.st_atime_ns, st_r.st_mtime_ns + 2_000_000_000))
+                self.assertTrue(upage._handle_external_change(from_poll=True))
+                self.assertFalse(upage.conflict_bar.isVisible())
+                self.assertTrue(upage._dirty)
+                self.assertEqual(upage._ref_docs_cache[0]["widgets"][0]["w"], 360)
+            finally:
+                upage.close()
+
+            # 4. 代码结构管理器：外部新增/修改 src/gameplay/boss.py -> 自动重扫收录
+            from war3py_studio.qt_ui.code_structure_page import QtCodeStructurePage
+
+            (proj / "src" / "gameplay").mkdir(parents=True, exist_ok=True)
+            (proj / "src" / "gameplay" / "init_a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+            cpage = QtCodeStructurePage(lambda: cfg, lambda _l, _m: None)
+            try:
+                cpage.reload(force=True)
+                self.assertIn("src/gameplay/init_a.py", cpage._file_map)
+                self.assertNotIn("src/gameplay/boss.py", cpage._file_map)
+
+                boss_py = proj / "src" / "gameplay" / "boss.py"
+                boss_py.write_text("class BossAI:\n    pass\n", encoding="utf-8")
+                self.assertTrue(cpage._check_external_changes())
+                self.assertIn("src/gameplay/boss.py", cpage._file_map)
+            finally:
+                cpage.close()
+
+            # 5. 项目工作台：外部新增地图 w3x 与解包 war3map.w3e -> 自动更新地图下拉与状态灯
+            from war3py_studio.qt_ui.workbench_page import QtWorkbenchPage
+
+            wpage = QtWorkbenchPage(lambda: cfg, lambda: None)
+            try:
+                self.assertIn("未找到", wpage.lbl_lamp_map.text())
+                (map_dir / "war3map.w3e").write_bytes(b"W3E!\x0b\x00\x00\x00")
+                (proj / "dist" / "maps" / "arena2.w3x").write_bytes(b"HM3W")
+                self.assertTrue(wpage._check_external_changes())
+                self.assertIn("JSON 就绪", wpage.lbl_lamp_map.text())
+                map_items = [wpage.cmb_map.itemText(i) for i in range(wpage.cmb_map.count())]
+                self.assertIn("arena2", map_items)
+            finally:
+                wpage.close()
+
+    def test_terrain_ai_bridge_ops_audit_mcp_and_snapshot(self) -> None:
+        """端到端验收地形编辑器外部 AI 联动：端口冲突保护、实时 HTTP 桥接、19 类 AI 指令、审计、俯视截屏、Ctrl+Z 撤销、标准 MCP 与 CLI 解析。"""
+        import json
+        import threading
+        import time
+        from PIL import Image
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.cli import build_parser
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.qt_ui.terrain_page import QtTerrainEditorPage
+        from war3py_studio.terrain_editor.ai_bridge import (
+            build_ai_prompt_guide,
+            build_mcp_config_snippet,
+            call_terrain_ai,
+            handle_mcp_request,
+        )
+        from war3py_studio.terrain_editor.store import PlacedUnit, W3eMap, save_units_doo, save_w3e
+
+        app = QApplication.instance() or QApplication([])
+
+        def _call_while_pumping(fn):
+            out = {}
+            done = threading.Event()
+
+            def _worker():
+                try:
+                    out["val"] = fn()
+                except Exception as exc:
+                    out["err"] = exc
+                finally:
+                    done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            t0 = time.monotonic()
+            while not done.is_set():
+                app.processEvents()
+                time.sleep(0.005)
+                if time.monotonic() - t0 > 20.0:
+                    raise TimeoutError("Live AI bridge call timed out")
+            t.join(timeout=1.0)
+            if "err" in out:
+                raise out["err"]
+            return out["val"]
+
+        gw, gh = 33, 33
+        total = gw * gh
+        w3e = W3eMap(
+            version=11,
+            tileset=b"L",
+            custom_tileset=1,
+            ground_tiles=["Ldrt", "Lgrs", "Lrok", "Ldrg"],
+            cliff_tiles=["CLdi", "CDsq"],
+            grid_w=gw,
+            grid_h=gh,
+            center_x=-2048.0,
+            center_y=-2048.0,
+            ground_heights=[8192] * total,
+            water_raws=[0x2000] * total,
+            flags_and_texs=[1] * total,
+            details=[0] * total,
+            cliff_and_layers=[2] * total,
+        )
+        init_units = [
+            PlacedUnit(type_id="sloc", variation=0, x=-1200.0, y=0.0, z=0.0, angle_deg=0.0, player=0, creation_id=1),
+            PlacedUnit(type_id="sloc", variation=0, x=1200.0, y=0.0, z=0.0, angle_deg=180.0, player=1, creation_id=2),
+        ]
+
+        with tempfile.TemporaryDirectory(prefix="terrain_ai_bridge_") as td:
+            proj = Path(td)
+            map_dir = proj / "dist" / "maps" / "ai_demo" / "map"
+            map_dir.mkdir(parents=True, exist_ok=True)
+            save_w3e(map_dir / "war3map.w3e", w3e, also_update_wpm=True)
+            save_units_doo(map_dir / "war3mapUnits.doo", init_units)
+
+            cfg = StudioConfig(
+                project_dir=str(proj),
+                tools_dir=str(STUDIO_ROOT / "tools"),
+                map_name="ai_demo",
+            )
+
+            # 1. 实时 QtTerrainEditorPage + HTTP 桥接测试
+            page = QtTerrainEditorPage(lambda: cfg, lambda _l, _m: None)
+            try:
+                page.reload(force=True)
+                self.assertIsNotNone(page._w3e)
+
+                # 端口冲突保护：不能绑定到 15679 (studio_bridge) 或 5678 (debugpy)
+                ok_c1, msg_c1 = page.start_ai_bridge(15679)
+                self.assertFalse(ok_c1)
+                self.assertIn("冲突", msg_c1)
+                ok_c2, _ = page.start_ai_bridge(5678)
+                self.assertFalse(ok_c2)
+
+                # 使用系统分配的空闲端口启动实时桥接
+                ok_start, _ = page.start_ai_bridge(0)
+                self.assertTrue(ok_start)
+                live_port = page._ai_bridge.port
+                self.assertGreater(live_port, 0)
+                self.assertIn(str(live_port), page.btn_ai_bridge.text())
+
+                # GET /health & /scene & /catalog
+                h = _call_while_pumping(lambda: call_terrain_ai(cfg, "health", port=live_port))
+                self.assertTrue(h["ok"])
+                self.assertEqual(h["mode"], "live_gui")
+                self.assertTrue(h["loaded"])
+
+                sc = _call_while_pumping(lambda: call_terrain_ai(cfg, "scene", {"grid": 12}, port=live_port))
+                self.assertTrue(sc["ok"])
+                self.assertEqual(sc["mode"], "live_gui")
+                self.assertEqual(sc["map_size"]["grid_w"], 33)
+                self.assertEqual(len(sc["spawn_points"]), 2)
+
+                cat = _call_while_pumping(lambda: call_terrain_ai(cfg, "catalog", {"kind": "doodad", "q": "树", "limit": 10}, port=live_port))
+                self.assertTrue(cat["ok"])
+                self.assertGreater(len(cat["items"]), 0)
+
+                # POST /ops 一次执行多类 AI 地形/水体/悬崖/装饰物/单位/区域/通行/自动修路/镜像指令
+                ops_batch = [
+                    {"op": "generate_macro_terrain", "preset": "river_valley", "seed": 7, "river_width": 260},
+                    {"op": "paint_texture", "tile": "Lrok", "shape": "polyline", "points": [[-1200, 0], [1200, 0]], "radius": 220},
+                    {"op": "paint_cliff", "x": -900, "y": 900, "radius": 320, "layer": 3},
+                    {"op": "carve_ramp", "x": -620, "y": 900, "radius": 220},
+                    {"op": "place_scene_preset", "preset": "camp_campfire", "x": -1100, "y": -600},
+                    {"op": "scatter_doodads", "type_id": "LTlt", "x": -1200, "y": 1100, "radius": 520, "count": 12, "min_spacing": 140, "seed": 5},
+                    {"op": "place_units", "formation": "line", "type_id": "hfoo", "player": 0, "x": -950, "y": 0, "count": 3, "spacing": 120},
+                    {"op": "upsert_regions", "items": [{"name": "MidBridge", "left": -320, "bottom": -320, "right": 320, "top": 320, "color": "#22C55E"}]},
+                    {"op": "paint_wpm_pathing", "x": 0, "y": 0, "radius": 180, "flag": "block_all"},
+                    {"op": "auto_fix_pathing", "connect_spawns": True, "bridge_width": 256},
+                ]
+                res_ops = _call_while_pumping(
+                    lambda: call_terrain_ai(cfg, "ops", {"ops": ops_batch, "label": "端到端山谷测试", "auto_save": True}, port=live_port)
+                )
+                self.assertTrue(res_ops["ok"], f"ops failed: {res_ops}")
+                self.assertEqual(res_ops["applied_count"], len(ops_batch))
+                self.assertGreater(len(page._doodads), 5)
+                self.assertGreaterEqual(len(page._units), 5)
+                self.assertTrue(any(r.name == "MidBridge" for r in page._regions))
+
+                # GET /audit：经过 auto_fix_pathing 自动修桥后，两个出生点必须完全连通！
+                aud = _call_while_pumping(lambda: call_terrain_ai(cfg, "audit", port=live_port))
+                self.assertTrue(aud["ok"])
+                self.assertTrue(aud["spawns_all_connected"], f"Spawns should be connected after auto_fix_pathing: {aud}")
+
+                # POST /camera & /snapshot
+                cam_r = _call_while_pumping(
+                    lambda: call_terrain_ai(cfg, "camera", {"x": 0, "y": 0, "distance": 2400, "pitch_deg": 65}, port=live_port)
+                )
+                self.assertTrue(cam_r["ok"])
+                self.assertAlmostEqual(page.gl_view.cam.distance, 2400.0, delta=1.0)
+
+                snap_out = proj / "snap_live.png"
+                page.resize(960, 640)
+                page.show()
+                app.processEvents()
+                sn = _call_while_pumping(
+                    lambda: call_terrain_ai(
+                        cfg,
+                        "snapshot",
+                        {"mode": "both", "pathing_overlay": "basic", "out_path": str(snap_out)},
+                        port=live_port,
+                    )
+                )
+                self.assertTrue(sn["ok"])
+                td_p = Path(sn["topdown_path"])
+                v3_p = Path(sn["viewport_3d_path"])
+                self.assertTrue(td_p.is_file())
+                self.assertTrue(v3_p.is_file())
+                with Image.open(td_p) as im:
+                    self.assertGreaterEqual(im.width, 256)
+                    self.assertGreaterEqual(im.height, 256)
+                with Image.open(v3_p) as im3:
+                    self.assertGreaterEqual(im3.width, 200)
+                    # 回归防黑屏校验：含装饰物批量渲染的 3D 视口不能全黑（防止 glNormalPointer 等 GL 异常中断 paintGL）
+                    ext = im3.convert("RGB").getextrema()
+                    self.assertGreater(max(hi for _lo, hi in ext), 20, f"3D viewport rendered pure black! extrema={ext}")
+
+                # POST /undo & /redo：整批 AI 操作一次撤销回到初始 0 装饰物 / 2 出生点
+                un = _call_while_pumping(lambda: call_terrain_ai(cfg, "undo", port=live_port))
+                self.assertTrue(un["ok"] and un["undone"])
+                self.assertEqual(len(page._doodads), 0)
+                self.assertEqual(len(page._units), 2)
+                self.assertEqual(len(page._regions), 0)
+
+                re_r = _call_while_pumping(lambda: call_terrain_ai(cfg, "redo", port=live_port))
+                self.assertTrue(re_r["ok"] and re_r["redone"])
+                self.assertGreater(len(page._doodads), 5)
+
+                page.stop_ai_bridge()
+                self.assertFalse(page._ai_bridge.is_running)
+            finally:
+                page.stop_ai_bridge()
+                page.close()
+
+            # 2. 标准 MCP JSON-RPC 2.0（桌面端关闭 -> 自动离线改盘模式）
+            dead_port = 15698
+            init_resp = handle_mcp_request(cfg, dead_port, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            self.assertEqual(init_resp["result"]["serverInfo"]["name"], "war3py-terrain-mcp")
+
+            list_resp = handle_mcp_request(cfg, dead_port, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tools = list_resp["result"]["tools"]
+            self.assertEqual(len(tools), 10)
+
+            call_scene = handle_mcp_request(
+                cfg,
+                dead_port,
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "terrain_inspect_scene", "arguments": {"grid": 8}}},
+            )
+            self.assertFalse(call_scene["result"]["isError"])
+            scene_json = json.loads(call_scene["result"]["content"][0]["text"])
+            self.assertEqual(scene_json["mode"], "offline_disk")
+
+            call_ops = handle_mcp_request(
+                cfg,
+                dead_port,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "terrain_apply_ops",
+                        "arguments": {
+                            "ops": [
+                                {"op": "place_doodads", "items": [{"type_id": "LTlt", "x": 200, "y": 200}]},
+                                {"op": "mirror_scene", "mode": "rot_180", "include_terrain": False, "include_doodads": True, "include_units": False},
+                            ],
+                            "label": "离线 MCP 镜像",
+                        },
+                    },
+                },
+            )
+            self.assertFalse(call_ops["result"]["isError"])
+            ops_json = json.loads(call_ops["result"]["content"][0]["text"])
+            self.assertEqual(ops_json["mode"], "offline_disk")
+            self.assertTrue(ops_json["saved"])
+
+            # 3. MCP 配置生成 & CLI 解析检查
+            snippet = json.loads(build_mcp_config_snippet(15680, str(proj), "ai_demo"))
+            self.assertIn("war3py-terrain", snippet["mcpServers"])
+            self.assertIn("15680", build_ai_prompt_guide(15680, str(proj), "ai_demo"))
+
+            parser = build_parser()
+            a1 = parser.parse_args(["--project", str(proj), "--map", "ai_demo", "terrain-mcp", "--port", "15680"])
+            self.assertEqual(a1.command, "terrain-mcp")
+            self.assertEqual(a1.port, 15680)
+            a2 = parser.parse_args(["terrain-ai", "snapshot", "--mode", "topdown", "--pathing", "basic", "--offline"])
+            self.assertEqual(a2.command, "terrain-ai")
+            self.assertEqual(a2.action, "snapshot")
+            self.assertTrue(a2.offline)
 
 
 if __name__ == "__main__":

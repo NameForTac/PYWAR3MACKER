@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QFileSystemWatcher, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -19,6 +20,7 @@ from PySide6.QtGui import (
     QTextFormat,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -258,6 +260,19 @@ class QtCodeStructurePage(QWidget):
         self._current_line: int = 1
         self._md_render_mode: bool = True
         self._tree_item_by_rel: Dict[str, QTreeWidgetItem] = {}
+
+        self._disk_snapshot: Dict[str, Tuple[int, int]] = {}
+        self._fs_watcher = QFileSystemWatcher(self)
+        self._fs_watcher.fileChanged.connect(self._on_fs_event)
+        self._fs_watcher.directoryChanged.connect(self._on_fs_event)
+        self._ext_debounce_timer = QTimer(self)
+        self._ext_debounce_timer.setSingleShot(True)
+        self._ext_debounce_timer.setInterval(400)
+        self._ext_debounce_timer.timeout.connect(self._check_external_changes)
+        self._ext_poll_timer = QTimer(self)
+        self._ext_poll_timer.setInterval(3000)
+        self._ext_poll_timer.timeout.connect(self._poll_external_changes)
+        self._ext_poll_timer.start()
 
         self._build_ui()
 
@@ -519,8 +534,157 @@ class QtCodeStructurePage(QWidget):
             if top is not None:
                 _walk(top)
 
+    # ── 外部代码/引用变更实时监听 ─────────────────────────────────────────────
+    def _scan_watched_snapshot(self) -> Tuple[Dict[str, Tuple[int, int]], List[str]]:
+        cfg = self.get_cfg()
+        snap: Dict[str, Tuple[int, int]] = {}
+        dirs: List[str] = []
+        if not cfg.project_dir or not cfg.project_path.is_dir():
+            return snap, dirs
+
+        proj = cfg.project_path
+        skip_dirs = {"__pycache__", ".git", ".venv", "venv", "node_modules", "dist", "build", ".mypy_cache", ".pytest_cache"}
+        watch_exts = {".py", ".md", ".json", ".toml", ".yaml", ".yml"}
+        seen_dirs: set[str] = set()
+
+        # 1. 项目根目录下直属脚本/文档
+        dirs.append(str(proj))
+        seen_dirs.add(str(proj))
+        try:
+            with os.scandir(str(proj)) as it:
+                for ent in it:
+                    if ent.is_file(follow_symlinks=False):
+                        _, ext = os.path.splitext(ent.name)
+                        if ext.lower() in watch_exts:
+                            try:
+                                st = ent.stat(follow_symlinks=False)
+                                snap[ent.path] = (st.st_mtime_ns, st.st_size)
+                            except OSError:
+                                pass
+        except OSError:
+            pass
+
+        # 2. 递归扫描 src/（与 docs/）
+        for sub_name in ("src", "docs"):
+            root = proj / sub_name
+            if not root.is_dir():
+                continue
+            stack: List[str] = [str(root)]
+            while stack:
+                cur_d = stack.pop()
+                if cur_d in seen_dirs:
+                    continue
+                seen_dirs.add(cur_d)
+                if len(dirs) < 256:
+                    dirs.append(cur_d)
+                try:
+                    with os.scandir(cur_d) as it:
+                        for ent in it:
+                            name = ent.name
+                            if name.startswith(".") or name in skip_dirs:
+                                continue
+                            if ent.is_dir(follow_symlinks=False):
+                                stack.append(ent.path)
+                            elif ent.is_file(follow_symlinks=False):
+                                _, ext = os.path.splitext(name)
+                                if ext.lower() in watch_exts:
+                                    try:
+                                        st = ent.stat(follow_symlinks=False)
+                                        snap[ent.path] = (st.st_mtime_ns, st.st_size)
+                                    except OSError:
+                                        pass
+                except OSError:
+                    continue
+
+        # 3. 关联的地图物编与区域引用文件（objects/*.json、table/*.ini、map/war3map.w3r）
+        if cfg.map_name and cfg.map_lni_dir.is_dir():
+            for d_rel, exts in (("objects", {".json"}), ("table", {".ini"})):
+                d_path = cfg.map_lni_dir / d_rel
+                if d_path.is_dir():
+                    if str(d_path) not in seen_dirs and len(dirs) < 256:
+                        dirs.append(str(d_path))
+                        seen_dirs.add(str(d_path))
+                    try:
+                        with os.scandir(str(d_path)) as it:
+                            for ent in it:
+                                if ent.is_file(follow_symlinks=False):
+                                    _, ext = os.path.splitext(ent.name)
+                                    if ext.lower() in exts:
+                                        try:
+                                            st = ent.stat(follow_symlinks=False)
+                                            snap[ent.path] = (st.st_mtime_ns, st.st_size)
+                                        except OSError:
+                                            pass
+                    except OSError:
+                        pass
+            w3r = cfg.map_lni_dir / "map" / "war3map.w3r"
+            if w3r.is_file():
+                try:
+                    st = w3r.stat()
+                    snap[str(w3r)] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    pass
+                if str(w3r.parent) not in seen_dirs and len(dirs) < 256:
+                    dirs.append(str(w3r.parent))
+                    seen_dirs.add(str(w3r.parent))
+
+        return snap, dirs
+
+    def _sync_file_watcher(self, watch_dirs: Optional[List[str]] = None) -> None:
+        if watch_dirs is None:
+            _, watch_dirs = self._scan_watched_snapshot()
+        want_dirs = set(watch_dirs)
+        old_dirs = set(self._fs_watcher.directories())
+        rem_dirs = list(old_dirs - want_dirs)
+        add_dirs = list(want_dirs - old_dirs)
+        if rem_dirs:
+            self._fs_watcher.removePaths(rem_dirs)
+        if add_dirs:
+            self._fs_watcher.addPaths(add_dirs)
+
+    def _on_fs_event(self, _path: str) -> None:
+        self._ext_debounce_timer.start()
+
+    def _poll_external_changes(self) -> None:
+        if not self.isVisible():
+            return
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        self._check_external_changes()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._check_external_changes()
+
+    def _check_external_changes(self) -> bool:
+        cfg = self.get_cfg()
+        if not cfg.project_dir or not cfg.project_path.is_dir():
+            return False
+        cur_snap, watch_dirs = self._scan_watched_snapshot()
+        if cur_snap == self._disk_snapshot:
+            return False
+        changed = [
+            k for k in (set(cur_snap.keys()) | set(self._disk_snapshot.keys()))
+            if cur_snap.get(k) != self._disk_snapshot.get(k)
+        ]
+        prev_scroll = self.code_view.verticalScrollBar().value()
+        prev_line = self._current_line
+        self._disk_snapshot = cur_snap
+        self.reload(force=True, _prescanned=(cur_snap, watch_dirs))
+        self._current_line = prev_line
+        self.code_view.verticalScrollBar().setValue(prev_scroll)
+        names = sorted({Path(p).name for p in changed})
+        if names:
+            preview = ", ".join(names[:4]) + ("..." if len(names) > 4 else "")
+            self.on_log("INFO", f"检测到代码/引用文件变更（{preview}），已自动刷新代码结构与源码预览。")
+        return True
+
     # ── 数据加载与刷新 ────────────────────────────────────────────────────────
-    def reload(self, force: bool = False) -> None:
+    def reload(
+        self,
+        force: bool = False,
+        _prescanned: Optional[Tuple[Dict[str, Tuple[int, int]], List[str]]] = None,
+    ) -> None:
         cfg = self.get_cfg()
         if not cfg.project_dir or not cfg.project_path.is_dir():
             self._report = None
@@ -531,6 +695,8 @@ class QtCodeStructurePage(QWidget):
             self.ref_tree.clear()
             self.code_view.setPlainText("")
             self.lbl_stats.setText("未选择项目")
+            self._disk_snapshot.clear()
+            self._sync_file_watcher([])
             return
 
         self._report = scan_project_structure(
@@ -541,6 +707,11 @@ class QtCodeStructurePage(QWidget):
         self._file_map = {f.rel_path: f for f in self._report.files}
         self._update_stats_badge()
         self._apply_filters()
+        if _prescanned is not None:
+            self._disk_snapshot, wdirs = _prescanned
+        else:
+            self._disk_snapshot, wdirs = self._scan_watched_snapshot()
+        self._sync_file_watcher(wdirs)
 
     def _update_stats_badge(self) -> None:
         rep = self._report
