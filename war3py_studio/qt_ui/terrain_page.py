@@ -183,17 +183,25 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._selected_region_idx: Optional[int] = None
         self._dragging_unit = False
         self._dragging_doodad = False
+        self._drag_moved = False
+        self._drag_undo_pushed = False
         self._drag_last_world: Optional[Tuple[float, float]] = None
         self._clipboard_scene: Tuple[List[PlacedUnit], List[PlacedDoodad]] = ([], [])
         self._keep_height_on_copy: bool = True
         self._dirty = False
+        self._dirty_parts: set[str] = set()
 
         # 场景对象文件夹与整理状态（持久化于 <project>/.war3py_scene_folders.json）
         self._scene_folders: List[str] = []
         self._scene_item_folder: Dict[str, str] = {}  # "unit:<cid>" | "doodad:<cid>" -> folder_name
         self._hidden_folders: set[str] = set()
+        self._expanded_full_folders: set[str] = set()
         self._scene_group_mode: str = "folder"        # "folder" | "type" | "player"
         self._scene_type_filter: str = "all"          # "all" | "unit" | "doodad"
+        self._scene_search_timer = QTimer(self)
+        self._scene_search_timer.setSingleShot(True)
+        self._scene_search_timer.setInterval(160)
+        self._scene_search_timer.timeout.connect(self._refresh_unit_tree)
 
         # 装饰物摆放默认配置
         self._place_did = "LTlt"
@@ -760,7 +768,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         flt_row.setSpacing(4)
         self.ed_scene_search = QLineEdit()
         self.ed_scene_search.setPlaceholderText("🔍 搜索对象/文件夹...")
-        self.ed_scene_search.textChanged.connect(lambda _s: self._refresh_unit_tree())
+        self.ed_scene_search.textChanged.connect(lambda _s: self._scene_search_timer.start())
         self.cmb_scene_filter = QComboBox()
         self.cmb_scene_filter.addItem("全部", "all")
         self.cmb_scene_filter.addItem("单位", "unit")
@@ -2396,7 +2404,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.gl_view.set_scene(
             self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader
         )
-        self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+        self.gl_view.set_doodads(self._doodads, self._doodad_meta_map, reset_pose_cache=True)
         new_size = (self._w3e.grid_w, self._w3e.grid_h, self._w3e.center_x, self._w3e.center_y)
         if not (preserve_camera and old_size == new_size):
             self.gl_view.reset_camera()
@@ -2823,8 +2831,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._selected_doodad_idx = None
             self._dragging_unit = True
             self._dragging_doodad = False
+            self._drag_moved = False
+            self._drag_undo_pushed = False
             self._drag_last_world = None
-            self._push_undo()
         else:
             self._selected_unit_idx = None
             self._selected_doodad_idx = None
@@ -2832,6 +2841,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._selected_doodad_idxs.clear()
             self._dragging_unit = False
             self._dragging_doodad = False
+            self._drag_moved = False
+            self._drag_undo_pushed = False
             self._drag_last_world = None
         self._sync_selected_unit_fields()
         self.gl_view.set_selection(
@@ -2849,12 +2860,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._selected_unit_idx = None
             self._dragging_doodad = True
             self._dragging_unit = False
+            self._drag_moved = False
+            self._drag_undo_pushed = False
             self._drag_last_world = None
-            self._push_undo()
         else:
             self._selected_doodad_idx = None
             self._selected_doodad_idxs.clear()
             self._dragging_doodad = False
+            self._drag_moved = False
+            self._drag_undo_pushed = False
             self._drag_last_world = None
         self._sync_selected_unit_fields()
         self.gl_view.set_selection(
@@ -3296,19 +3310,19 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._sync_terrain_copy_overlay()
             return
         if self._tool == "pathing":
-            self._push_undo()
+            self._push_undo(include_units=False, include_regions=False, include_doodads=False)
             self._stroke_pushed = True
             self._last_stroke_grid = (gx, gy)
             if self._apply_pathing_brush(gx, gy):
-                self._set_dirty(True)
-                self.gl_view.mark_terrain_dirty()
+                self._set_dirty(True, parts={"wpm"})
+                self.gl_view.mark_terrain_dirty(rebuild_minimap=False, mesh_dirty=False, doodads_dirty=False)
             return
         if self._tool in ("tex", "cliff", "height", "water", "flags"):
             if self._tool == "tex" and self._tex_brush_mode == "fill":
-                self._push_undo()
+                self._push_undo(include_units=False, include_regions=False, include_doodads=False)
                 if self._flood_fill_tex(gx, gy):
-                    self._set_dirty(True)
-                    self.gl_view.mark_terrain_dirty()
+                    self._set_dirty(True, parts={"terrain"})
+                    self.gl_view.mark_terrain_dirty(rebuild_minimap=True, doodads_dirty=False)
                     self._schedule_autosync()
                 return
             if (self._tool == "tex" and self._tex_brush_mode == "line") or (
@@ -3322,7 +3336,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 lbl = "🛣 直线铺路: 拖动到终点" if self._tool == "tex" else "📐 线性坡道: 拖动到终点"
                 self.gl_view.set_placement_overlay(guide=[w0, w0], label=lbl)
                 return
-            self._push_undo()
+            self._push_undo(include_units=False, include_regions=False, include_doodads=False)
             self._stroke_pushed = True
             self._last_stroke_grid = (gx, gy)
             self._stroke_base_layers = bytearray(self._w3e.cliff_and_layers) if self._tool == "cliff" else None
@@ -3333,8 +3347,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._plateau_target_h = None
             self._last_ramp_reason = ""
             if self._apply_terrain_brush(gx, gy):
-                self._set_dirty(True)
-                self.gl_view.mark_terrain_dirty()
+                self._set_dirty(True, parts={"terrain", "wpm"})
+                z_changed = self._tool in ("cliff", "height") or (self._tool == "flags" and self._flag_mode in ("ramp_on", "ramp_off"))
+                self.gl_view.mark_terrain_dirty(rebuild_minimap=False, doodads_dirty=z_changed)
                 if self._tool == "flags" and self._flag_mode == "ramp_on":
                     self.gl_view.set_placement_overlay(label="✅ 已铺设魔兽3 标准 2 格斜坡")
                     self._hud_hint_timer.start()
@@ -3566,7 +3581,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 sc = 1.0
             owner = self._owner_label_to_id(self._place_owner)
             next_cid = max((u.creation_id for u in self._units), default=0) + 1
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False, include_doodads=False)
             self._units.append(
                 PlacedUnit(
                     type_id=uid, x=round(wx, 1), y=round(wy, 1), z=round(wz, 1),
@@ -3578,11 +3593,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._selected_unit_idxs = {self._selected_unit_idx}
             self._selected_doodad_idx = None
             self._selected_doodad_idxs.clear()
-            self._set_dirty(True)
+            self._set_dirty(True, parts={"units"})
             self._refresh_unit_tree()
             self._sync_selected_unit_fields()
             self.gl_view._units = self._units
-            self.gl_view._minimap_dirty = True
             self.gl_view.set_selection(
                 self._selected_unit_idx, self._selected_region_idx,
                 doodad_idx=None, unit_idxs=self._selected_unit_idxs, doodad_idxs=set(),
@@ -3593,10 +3607,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 return
             mode = self._doodad_place_mode
             if mode == "erase":
-                self._push_undo()
+                self._push_undo(include_terrain=False, include_units=False, include_regions=False)
                 self._stroke_pushed = True
                 if self._erase_doodads_at(gx, gy):
-                    self._set_dirty(True)
+                    self._set_dirty(True, parts={"doodads"})
                     self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
                 return
             did = self._place_did.strip()[:4]
@@ -3604,10 +3618,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 QMessageBox.warning(self, "装饰物 ID 无效", "请输入合法的 4 字符装饰物/可破坏物 ID（如 LTlt、LRrk、LOtz）。")
                 return
             if mode == "brush":
-                self._push_undo()
+                self._push_undo(include_terrain=False, include_units=False, include_regions=False)
                 self._stroke_pushed = True
                 if self._scatter_doodads_at(gx, gy):
-                    self._set_dirty(True)
+                    self._set_dirty(True, parts={"doodads"})
                     self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
                 return
             if mode in ("line", "ring", "grid"):
@@ -3624,16 +3638,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if self._place_d_rand:
                 self._place_dvar = str(nd.variation)
                 self._sync_place_preview()
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_units=False, include_regions=False)
             self._doodads.append(nd)
             self._selected_doodad_idx = len(self._doodads) - 1
             self._selected_doodad_idxs = {self._selected_doodad_idx}
             self._selected_unit_idx = None
             self._selected_unit_idxs.clear()
-            self._set_dirty(True)
+            self._set_dirty(True, parts={"doodads"})
             self._refresh_unit_tree()
             self._sync_selected_unit_fields()
-            self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+            self.gl_view.mark_doodad_indices_dirty([self._selected_doodad_idx])
             self.gl_view.set_selection(None, self._selected_region_idx, doodad_idx=self._selected_doodad_idx)
             self._schedule_autosync()
 
@@ -3691,8 +3705,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 ch = self._apply_pathing_brush(gx, gy) if self._tool == "pathing" else self._apply_terrain_brush(gx, gy)
             self._last_stroke_grid = (gx, gy)
             if ch:
-                self._set_dirty(True)
-                self.gl_view.mark_terrain_dirty(rebuild_minimap=False)
+                if self._tool == "pathing":
+                    self._set_dirty(True, parts={"wpm"})
+                    self.gl_view.mark_terrain_dirty(rebuild_minimap=False, mesh_dirty=False, doodads_dirty=False)
+                else:
+                    self._set_dirty(True, parts={"terrain", "wpm"})
+                    self.gl_view.mark_terrain_dirty(rebuild_minimap=False, doodads_dirty=False)
         elif self._tool == "region" and self._region_drag_start is not None:
             self._region_drag_cur = (max(0.0, min(self._w3e.grid_w - 1.0, gx)), max(0.0, min(self._w3e.grid_h - 1.0, gy)))
             self.gl_view.set_selection(self._selected_unit_idx, self._selected_region_idx, (self._region_drag_start, self._region_drag_cur))
@@ -3705,8 +3723,23 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 return
             dx = wx - self._drag_last_world[0]
             dy = wy - self._drag_last_world[1]
+            if abs(dx) < 1e-3 and abs(dy) < 1e-3:
+                return
             self._drag_last_world = (wx, wy)
             u_idxs = self._selected_unit_idxs or ({self._selected_unit_idx} if self._selected_unit_idx is not None else set())
+            d_idxs = self._selected_doodad_idxs or ({self._selected_doodad_idx} if self._selected_doodad_idx is not None else set())
+            # 仅在首次产生实际拖动位移时才压撤销栈并临时移出被拖拽装饰物所在分块（纯点击选中零开销）
+            if not self._drag_undo_pushed:
+                self._push_undo(
+                    include_terrain=False,
+                    include_regions=False,
+                    include_units=bool(u_idxs),
+                    include_doodads=bool(d_idxs),
+                )
+                self._drag_undo_pushed = True
+                if d_idxs:
+                    self.gl_view.set_dragging_doodads(set(d_idxs))
+            self._drag_moved = True
             for ui in u_idxs:
                 if 0 <= ui < len(self._units):
                     u = self._units[ui]
@@ -3715,7 +3748,6 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     if not self._keep_height_on_copy:
                         ugx, ugy = self._w3e.world_to_grid(u.x, u.y)
                         u.z = round(self.gl_view.sample_ground_z(ugx, ugy), 1)
-            d_idxs = self._selected_doodad_idxs or ({self._selected_doodad_idx} if self._selected_doodad_idx is not None else set())
             for di in d_idxs:
                 if 0 <= di < len(self._doodads):
                     d = self._doodads[di]
@@ -3724,9 +3756,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     if not self._keep_height_on_copy:
                         dgx, dgy = self._w3e.world_to_grid(d.x, d.y)
                         d.z = round(self.gl_view.sample_ground_z(dgx, dgy), 1)
-            self._set_dirty(True)
+            dirty_p = set()
+            if u_idxs:
+                dirty_p.add("units")
+            if d_idxs:
+                dirty_p.add("doodads")
+            self._set_dirty(True, parts=dirty_p or {"units", "doodads"})
             self._sync_selected_unit_fields()
-            self.gl_view._minimap_dirty = True
             self.gl_view.update()
 
     def _on_left_up(self) -> None:
@@ -3816,18 +3852,26 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         if self._dragging_unit or self._dragging_doodad:
             was_dood = self._dragging_doodad
+            moved = self._drag_moved
+            d_idxs = set(self._selected_doodad_idxs) or ({self._selected_doodad_idx} if self._selected_doodad_idx is not None else set())
             self._dragging_unit = False
             self._dragging_doodad = False
+            self._drag_moved = False
+            self._drag_undo_pushed = False
             self._drag_last_world = None
-            if was_dood:
-                self.gl_view.mark_doodads_dirty()
-                self.gl_view.update()
-            self._refresh_unit_tree()
-            need_sync = True
+            if moved:
+                if was_dood:
+                    self.gl_view.set_dragging_doodads(None)
+                    self.gl_view.mark_doodad_indices_dirty(d_idxs)
+                    self.gl_view.update()
+                self._refresh_unit_tree()
+                need_sync = True
         if self._stroke_pushed:
             self._stroke_pushed = False
-            self.gl_view._minimap_dirty = True
-            self.gl_view.mark_doodads_dirty()
+            if self._tool in ("tex", "cliff", "height", "water", "flags"):
+                self.gl_view._minimap_dirty = True
+            if self._tool in ("cliff", "height") or (self._tool == "flags" and self._flag_mode in ("ramp_on", "ramp_off")):
+                self.gl_view.mark_doodads_dirty()
             self.gl_view.update()
             if self._tool == "place_doodad":
                 self._refresh_unit_tree()
@@ -4058,6 +4102,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         if not isinstance(meta, tuple) or len(meta) != 2:
             return
         kind, val = meta
+        if kind == "folder_expand_all":
+            self._expanded_full_folders.add(str(val))
+            self._refresh_unit_tree()
+            return
         if kind == "unit" and 0 <= val < len(self._units):
             u = self._units[val]
             self.gl_view.cam.target_x = u.x
@@ -4430,6 +4478,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.on_log("OK", desc)
 
     def _refresh_unit_tree(self) -> None:
+        # 保留用户当前已展开的文件夹/分组节点状态，避免刷新后折叠回初始状态
+        prev_expanded: set[str] = set()
+        for ti in range(self.unit_tree.topLevelItemCount()):
+            top_it = self.unit_tree.topLevelItem(ti)
+            if top_it is not None and top_it.isExpanded():
+                tmeta = top_it.data(0, Qt.ItemDataRole.UserRole)
+                if isinstance(tmeta, tuple) and len(tmeta) == 2 and tmeta[0] in ("folder", "group"):
+                    prev_expanded.add(str(tmeta[1]))
+
         self.unit_tree.setUpdatesEnabled(False)
         self.unit_tree.blockSignals(True)
         try:
@@ -4439,7 +4496,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             mode = self._scene_group_mode
 
             entries: List[Tuple[str, int, str, str, str, str, str]] = []
-            # (kind, idx, disp, owner_col, coord_col, group_key, ikey)
+            # 统计每个文件夹/分组的真实总数（即使子项折叠也显示精确数量）
+            group_total_counts: Dict[str, int] = {}
+            group_shown_counts: Dict[str, int] = {}
+            group_omitted_counts: Dict[str, int] = {}
+
             if flt in ("all", "unit"):
                 for idx, u in enumerate(self._units):
                     disp = f"★ P{u.player + 1} 出生点" if u.type_id == "sloc" else f"🧍 {u.type_id} {self._unit_name_map.get(u.type_id, u.type_id)}"
@@ -4453,36 +4514,64 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                         gkey = self._scene_item_folder.get(ikey, "")
                     if q and (q not in disp.lower()) and (q not in p_str.lower()) and (q not in gkey.lower()):
                         continue
+                    if gkey:
+                        group_total_counts[gkey] = group_total_counts.get(gkey, 0) + 1
+                        group_shown_counts[gkey] = group_shown_counts.get(gkey, 0) + 1
                     entries.append(("unit", idx, disp, p_str, f"{u.x:.0f},{u.y:.0f}", gkey, ikey))
 
             omitted_doodads = 0
-            doodad_limit = 500 if q else 300
-            doodad_added = 0
+            # 单文件夹默认最多建 60 个子项、全局默认最多建 400 个装饰物项（搜索时上限 500），彻底消除上万装饰物建树卡顿
+            per_folder_cap = 60
+            root_doodad_limit = 300 if not q else 500
+            total_doodad_limit = 600 if not q else 500
+            root_doodad_added = 0
+            total_doodad_added = 0
             if flt in ("all", "doodad"):
+                sel_d = self._selected_doodad_idx
+                full_exp = self._expanded_full_folders
+                dname_map = self._doodad_name_map
+                item_folder = self._scene_item_folder
                 for idx, d in enumerate(self._doodads):
-                    dname = self._doodad_name_map.get(d.type_id, d.type_id)
-                    disp = f"🌲 {d.type_id} {dname}"
-                    ikey = self._scene_item_key("doodad", d.creation_id, idx)
+                    dname = dname_map.get(d.type_id, d.type_id)
+                    ikey = f"doodad:{d.creation_id if d.creation_id > 0 else idx + 1}"
                     if mode == "type":
                         gkey = f"装饰·{dname}"
                     elif mode == "player":
                         gkey = "装饰物"
                     else:
-                        gkey = self._scene_item_folder.get(ikey, "")
-                    if q and (q not in disp.lower()) and (q not in gkey.lower()):
-                        continue
-                    # 归入自定义文件夹或当前选中的装饰物始终展示；海量散落装饰物限量建树防卡顿
-                    is_pinned = (mode == "folder" and bool(gkey)) or (idx == self._selected_doodad_idx)
-                    if not is_pinned and doodad_added >= doodad_limit:
-                        omitted_doodads += 1
-                        continue
+                        gkey = item_folder.get(ikey, "")
+                    if q:
+                        if (q not in d.type_id.lower()) and (q not in dname.lower()) and (q not in gkey.lower()):
+                            continue
+                    if gkey:
+                        group_total_counts[gkey] = group_total_counts.get(gkey, 0) + 1
+                    is_selected_item = (idx == sel_d)
+                    if gkey:
+                        in_full = (mode == "folder" and gkey in full_exp)
+                        cur_g = group_shown_counts.get(gkey, 0)
+                        if not is_selected_item and not in_full:
+                            if q:
+                                if total_doodad_added >= total_doodad_limit:
+                                    group_omitted_counts[gkey] = group_omitted_counts.get(gkey, 0) + 1
+                                    continue
+                            else:
+                                if cur_g >= per_folder_cap or total_doodad_added >= total_doodad_limit:
+                                    group_omitted_counts[gkey] = group_omitted_counts.get(gkey, 0) + 1
+                                    continue
+                        group_shown_counts[gkey] = cur_g + 1
+                    else:
+                        if not is_selected_item and (root_doodad_added >= root_doodad_limit or total_doodad_added >= total_doodad_limit):
+                            omitted_doodads += 1
+                            continue
+                        root_doodad_added += 1
+                    disp = f"🌲 {d.type_id} {dname}"
                     entries.append(("doodad", idx, disp, "装饰", f"{d.x:.0f},{d.y:.0f}", gkey, ikey))
-                    doodad_added += 1
+                    total_doodad_added += 1
 
             folder_nodes: Dict[str, QTreeWidgetItem] = {}
             if mode == "folder":
                 for fname in self._scene_folders:
-                    if q and q not in fname.lower():
+                    if q and q not in fname.lower() and fname not in group_total_counts:
                         continue
                     fnode = QTreeWidgetItem([f"📁 {fname}", "", ""])
                     fnode.setData(0, Qt.ItemDataRole.UserRole, ("folder", fname))
@@ -4510,13 +4599,24 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self.unit_tree.addTopLevelItem(hint_it)
 
             for gname, fnode in folder_nodes.items():
-                cnt = fnode.childCount()
+                omitted_g = group_omitted_counts.get(gname, 0)
+                if omitted_g > 0:
+                    if mode == "folder":
+                        more_txt = f"⋯ 其余 {omitted_g} 个已折叠防卡顿（双击展开本文件夹 / 搜索全部）"
+                        more_it = QTreeWidgetItem([more_txt, "", ""])
+                        more_it.setData(0, Qt.ItemDataRole.UserRole, ("folder_expand_all", gname))
+                    else:
+                        more_it = QTreeWidgetItem([f"⋯ 其余 {omitted_g} 个已折叠防卡顿（输入关键词可搜全部）", "", ""])
+                        more_it.setFlags(Qt.ItemFlag.NoItemFlags)
+                    fnode.addChild(more_it)
+                cnt = group_total_counts.get(gname, fnode.childCount())
                 if mode == "folder":
                     prefix = "🚫" if gname in self._hidden_folders else "📁"
                 else:
                     prefix = "🏷" if mode == "type" else "🚩"
                 fnode.setText(0, f"{prefix} {gname} ({cnt})")
-                fnode.setExpanded(cnt <= 40 or bool(q))
+                should_exp = (gname in prev_expanded) or bool(q) or (cnt <= 20 and len(folder_nodes) <= 12)
+                fnode.setExpanded(should_exp)
         finally:
             self.unit_tree.blockSignals(False)
             self.unit_tree.setUpdatesEnabled(True)
@@ -4563,14 +4663,25 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             d_idxs = [self._selected_doodad_idx]
         if not u_idxs and not d_idxs:
             return
-        self._push_undo()
+        self._push_undo(
+            include_terrain=False,
+            include_regions=False,
+            include_units=bool(u_idxs),
+            include_doodads=bool(d_idxs),
+        )
         for ui in u_idxs:
             self._units[ui].z = round(self._units[ui].z + dz, 1)
         for di in d_idxs:
             self._doodads[di].z = round(self._doodads[di].z + dz, 1)
-        self._set_dirty(True)
+        dirty_p = set()
+        if u_idxs:
+            dirty_p.add("units")
+        if d_idxs:
+            dirty_p.add("doodads")
+        self._set_dirty(True, parts=dirty_p)
         self._sync_selected_unit_fields()
-        self.gl_view.mark_doodads_dirty()
+        if d_idxs:
+            self.gl_view.mark_doodad_indices_dirty(d_idxs)
         self.gl_view.update()
         self.gl_view.set_placement_overlay(label=f"⛰ 已调整 {len(u_idxs) + len(d_idxs)} 个对象高度 ({dz:+.0f})")
         self._hud_hint_timer.start()
@@ -4603,7 +4714,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _apply_selected_unit_edit(self) -> None:
         if self._selected_unit_idx is not None and 0 <= self._selected_unit_idx < len(self._units):
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False, include_doodads=False)
             u = self._units[self._selected_unit_idx]
             try:
                 u.x = float(self.ed_ux.text().strip())
@@ -4620,14 +4731,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 QMessageBox.warning(self, "数值无效", "坐标、高度、朝向与缩放必须为有效数字。")
                 return
             u.player = self._owner_label_to_id(self.cmb_uowner.currentText())
-            self._set_dirty(True)
+            self._set_dirty(True, parts={"units"})
             self._refresh_unit_tree()
-            self.gl_view.mark_doodads_dirty()
             self.gl_view.update()
             self._schedule_autosync()
             return
         if self._selected_doodad_idx is not None and 0 <= self._selected_doodad_idx < len(self._doodads):
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False, include_units=False)
             d = self._doodads[self._selected_doodad_idx]
             try:
                 d.x = float(self.ed_ux.text().strip())
@@ -4644,9 +4754,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             except ValueError:
                 QMessageBox.warning(self, "数值无效", "坐标、高度、朝向与缩放必须为有效数字。")
                 return
-            self._set_dirty(True)
+            self._set_dirty(True, parts={"doodads"})
             self._refresh_unit_tree()
-            self.gl_view.mark_doodads_dirty()
+            self.gl_view.mark_doodad_indices_dirty([self._selected_doodad_idx])
             self.gl_view.update()
             self._schedule_autosync()
 
@@ -4692,7 +4802,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         if not d_del and self._selected_doodad_idx is not None and 0 <= self._selected_doodad_idx < len(self._doodads):
             d_del = [self._selected_doodad_idx]
         if u_del or d_del:
-            self._push_undo()
+            self._push_undo(
+                include_terrain=False,
+                include_regions=False,
+                include_units=bool(u_del),
+                include_doodads=bool(d_del),
+            )
             for ui in u_del:
                 self._units.pop(ui)
             for di in d_del:
@@ -4701,10 +4816,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._selected_doodad_idx = None
             self._selected_unit_idxs.clear()
             self._selected_doodad_idxs.clear()
-            self._set_dirty(True)
+            dirty_p = set()
+            if u_del:
+                dirty_p.add("units")
+            if d_del:
+                dirty_p.add("doodads")
+            self._set_dirty(True, parts=dirty_p)
             self._refresh_unit_tree()
             self._sync_selected_unit_fields()
-            self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+            if d_del:
+                self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
             self.gl_view.set_selection(None, self._selected_region_idx, doodad_idx=None, unit_idxs=set(), doodad_idxs=set())
             self._schedule_autosync()
             return
@@ -4722,54 +4843,113 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._refresh_unit_tree()
 
     # ── 撤销 / 重做 / 实时同步 / 保存 ────────────────────────────────────────
-    def _push_undo(self) -> None:
+    @staticmethod
+    def _clone_units(units: List[PlacedUnit]) -> List[PlacedUnit]:
+        return [
+            PlacedUnit(
+                u.type_id, u.x, u.y, u.z, u.angle_deg, u.scale, u.player,
+                u.creation_id, u.variation, u.name_hint,
+            )
+            for u in units
+        ]
+
+    @staticmethod
+    def _clone_regions(regions: List[MapRegion]) -> List[MapRegion]:
+        return [
+            MapRegion(r.name, r.left, r.bottom, r.right, r.top, r.region_id, r.weather_id, r.ambient_sound, r.color_rgb)
+            for r in regions
+        ]
+
+    @staticmethod
+    def _clone_doodads(doodads: List[PlacedDoodad]) -> List[PlacedDoodad]:
+        return [
+            PlacedDoodad(
+                d.type_id, d.variation, d.x, d.y, d.z, d.angle_deg,
+                d.scale_x, d.scale_y, d.scale_z, d.flags, d.life, d.creation_id,
+            )
+            for d in doodads
+        ]
+
+    def _push_undo(
+        self,
+        *,
+        include_terrain: bool = True,
+        include_units: bool = True,
+        include_regions: bool = True,
+        include_doodads: bool = True,
+    ) -> None:
         if self._w3e is None:
             return
-        self._undo_stack.append((self._w3e.snapshot(), copy.deepcopy(self._units), copy.deepcopy(self._regions), copy.deepcopy(self._doodads)))
+        entry = (
+            self._w3e.snapshot() if include_terrain else None,
+            self._clone_units(self._units) if include_units else None,
+            self._clone_regions(self._regions) if include_regions else None,
+            self._clone_doodads(self._doodads) if include_doodads else None,
+        )
+        self._undo_stack.append(entry)
         if len(self._undo_stack) > 30:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
 
+    def _apply_history_entry(self, entry: Tuple, target_opposite_stack: List) -> None:
+        assert self._w3e is not None
+        snap, units, regions, doodads = entry
+        opp_entry = (
+            self._w3e.snapshot() if snap is not None else None,
+            self._clone_units(self._units) if units is not None else None,
+            self._clone_regions(self._regions) if regions is not None else None,
+            self._clone_doodads(self._doodads) if doodads is not None else None,
+        )
+        target_opposite_stack.append(opp_entry)
+        dirty_p: set[str] = set()
+        if snap is not None:
+            self._w3e.restore(snap)
+            dirty_p.update(("terrain", "wpm"))
+        if units is not None:
+            self._units[:] = units
+            dirty_p.add("units")
+        if regions is not None:
+            self._regions[:] = regions
+            dirty_p.add("regions")
+        if doodads is not None:
+            self._doodads[:] = doodads
+            dirty_p.add("doodads")
+        self._selected_unit_idx = self._selected_doodad_idx = self._selected_region_idx = None
+        self._selected_unit_idxs.clear()
+        self._selected_doodad_idxs.clear()
+        self.gl_view.set_dragging_doodads(None)
+        self._set_dirty(True, parts=dirty_p or None)
+        if units is not None or doodads is not None:
+            self._refresh_unit_tree()
+        if doodads is not None:
+            self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
+        if self._tool == "region" and regions is not None:
+            self._rebuild_tool_options()
+        if snap is not None:
+            self.gl_view.mark_terrain_dirty(rebuild_minimap=True, doodads_dirty=(doodads is None))
+        else:
+            self.gl_view.set_selection(None, None, doodad_idx=None, unit_idxs=set(), doodad_idxs=set())
+        self._schedule_autosync()
+
     def undo(self) -> None:
         if self._w3e is None or not self._undo_stack:
             return
-        self._redo_stack.append((self._w3e.snapshot(), copy.deepcopy(self._units), copy.deepcopy(self._regions), copy.deepcopy(self._doodads)))
-        snap, units, regions, doodads = self._undo_stack.pop()
-        if snap is not None:
-            self._w3e.restore(snap)
-        self._units[:] = units
-        self._regions[:] = regions
-        self._doodads[:] = doodads
-        self._selected_unit_idx = self._selected_doodad_idx = self._selected_region_idx = None
-        self._set_dirty(True)
-        self._refresh_unit_tree()
-        self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
-        if self._tool == "region":
-            self._rebuild_tool_options()
-        self.gl_view.mark_terrain_dirty()
-        self._schedule_autosync()
+        self._apply_history_entry(self._undo_stack.pop(), self._redo_stack)
 
     def redo(self) -> None:
         if self._w3e is None or not self._redo_stack:
             return
-        self._undo_stack.append((self._w3e.snapshot(), copy.deepcopy(self._units), copy.deepcopy(self._regions), copy.deepcopy(self._doodads)))
-        snap, units, regions, doodads = self._redo_stack.pop()
-        if snap is not None:
-            self._w3e.restore(snap)
-        self._units[:] = units
-        self._regions[:] = regions
-        self._doodads[:] = doodads
-        self._selected_unit_idx = self._selected_doodad_idx = self._selected_region_idx = None
-        self._set_dirty(True)
-        self._refresh_unit_tree()
-        self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
-        if self._tool == "region":
-            self._rebuild_tool_options()
-        self.gl_view.mark_terrain_dirty()
-        self._schedule_autosync()
+        self._apply_history_entry(self._redo_stack.pop(), self._undo_stack)
 
-    def _set_dirty(self, dirty: bool, synced_text: str = "已同步") -> None:
+    def _set_dirty(self, dirty: bool, synced_text: str = "已同步", parts: Optional[set[str]] = None) -> None:
         self._dirty = dirty
+        if dirty:
+            if parts:
+                self._dirty_parts.update(parts)
+            else:
+                self._dirty_parts.update(("terrain", "wpm", "units", "doodads", "regions", "folders"))
+        else:
+            self._dirty_parts.clear()
         if dirty and self._external_conflict:
             self.lbl_dirty.setText("⚠ 外部已改")
             self.lbl_dirty.setStyleSheet("color:#EF4444; font-weight:700; font-size: 11px;")
@@ -4827,19 +5007,32 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     self._set_dirty(True)
                 return False
         lni_dir = cfg.map_lni_dir
-        save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True)
-        save_units_doo(lni_dir / "map" / "war3mapUnits.doo", self._units)
-        doo_path = lni_dir / "map" / "war3map.doo"
-        if self._doodads or doo_path.is_file():
-            save_doodads_doo(doo_path, self._doodads)
-        w3r_path = lni_dir / "map" / "war3map.w3r"
-        if self._regions or w3r_path.is_file():
-            save_w3r(w3r_path, self._regions)
-        j_ok = sync_war3map_j_units(lni_dir, self._units)
-        json_path = export_placed_units_json(cfg.project_path, cfg.map_name, self._units, self._unit_name_map)
-        if self._regions or (cfg.project_path / "src" / "data" / "regions.json").is_file():
-            export_regions_json(cfg.project_path, cfg.map_name, self._regions)
-        if self._scene_folders or self._scene_item_folder:
+        # 静默自动同步仅按脏模块增量写盘，避免改 1 个点就同步重写数万装饰物与 3MB JSON 并扫描全资源目录
+        parts = set(self._dirty_parts) if (silent and self._dirty_parts) else {"terrain", "wpm", "units", "doodads", "regions", "folders"}
+        if "terrain" in parts:
+            save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True)
+        elif "wpm" in parts:
+            wpm_p = lni_dir / "map" / "war3map.wpm"
+            wpm_p.parent.mkdir(parents=True, exist_ok=True)
+            wpm_p.write_bytes(self._w3e.build_wpm_bytes())
+
+        j_ok = False
+        json_path = cfg.project_path / "src" / "data" / "placed_units.json"
+        if "units" in parts:
+            save_units_doo(lni_dir / "map" / "war3mapUnits.doo", self._units)
+            j_ok = sync_war3map_j_units(lni_dir, self._units)
+            json_path = export_placed_units_json(cfg.project_path, cfg.map_name, self._units, self._unit_name_map)
+        if "doodads" in parts:
+            doo_path = lni_dir / "map" / "war3map.doo"
+            if self._doodads or doo_path.is_file():
+                save_doodads_doo(doo_path, self._doodads)
+        if "regions" in parts:
+            w3r_path = lni_dir / "map" / "war3map.w3r"
+            if self._regions or w3r_path.is_file():
+                save_w3r(w3r_path, self._regions)
+            if self._regions or (cfg.project_path / "src" / "data" / "regions.json").is_file():
+                export_regions_json(cfg.project_path, cfg.map_name, self._regions)
+        if (self._scene_folders or self._scene_item_folder) and ({"folders", "units", "doodads"} & parts):
             export_scene_groups_json(
                 cfg.project_path,
                 cfg.map_name,
@@ -4854,8 +5047,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._external_conflict = False
         self.ext_change_bar.hide()
         self._disk_snapshot = self._compute_disk_snapshot()
-        self._asset_snapshot, _adirs = self._scan_external_assets()
-        self._sync_file_watcher(asset_dirs=_adirs)
+        if not silent:
+            self._asset_snapshot, _adirs = self._scan_external_assets()
+            self._sync_file_watcher(asset_dirs=_adirs)
         self._set_dirty(False, synced_text="✓ 已实时同步" if silent else "已同步")
         if not silent:
             u_cnt = sum(1 for u in self._units if u.type_id != "sloc")
@@ -5201,3 +5395,25 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             return {"ok": bool(saved), "mode": "live_gui", "saved": bool(saved)}
 
         return {"ok": False, "mode": "live_gui", "error": f"未知 AI 动作: {action}"}
+
+    def apply_ai_terrain_preview(self, compiled: Any) -> bool:
+        """从「🧠 AI 地形设计器」无损热推编译结果到 3D 地形视口（不改盘，支持 Ctrl+Z 一键撤销）。"""
+        if compiled is None or getattr(compiled, "w3e", None) is None:
+            return False
+        if self._w3e is not None:
+            self._push_undo()
+        self._w3e = copy.deepcopy(compiled.w3e)
+        self._doodads = copy.deepcopy(list(compiled.doodads))
+        self._units = copy.deepcopy(list(compiled.units))
+        self._regions = copy.deepcopy(list(compiled.regions))
+        self.gl_view.set_scene(
+            self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader
+        )
+        self.gl_view.set_doodads(self._doodads, self._doodad_meta_map, reset_pose_cache=True)
+        self.gl_view.mark_terrain_dirty(rebuild_minimap=True)
+        self._refresh_unit_tree()
+        self._set_dirty(True)
+        self.gl_view.set_placement_overlay(label="🧠 已热推 AI 地形预览（不改盘，Ctrl+Z 可撤回 / Ctrl+S 保存）")
+        self._hud_hint_timer.start()
+        self.on_log("OK", f"[AI地形设计器] 已无损热推 3D 预览：{compiled.doc.get('name', '')} ({compiled.report.grade} {compiled.report.score}分)")
+        return True

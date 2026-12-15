@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from core.m01_platform import in_war3, rand_float
 from core.m02_event import bus
@@ -229,6 +229,38 @@ class Region:
 # 3. TerrainManager 地形查询与安全位移
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class StaticHeightGrid:
+    """从左下角开始按行存储世界高度，沿每格左下至右上的对角线分面。"""
+
+    width: int
+    height: int
+    origin_x: float
+    origin_y: float
+    step: float
+    heights: Sequence[float]
+
+    def __post_init__(self) -> None:
+        if self.width < 1 or self.height < 1 or len(self.heights) != self.width * self.height:
+            raise ValueError("静态地形网格尺寸无效")
+        if self.step <= 0 or not all(map(math.isfinite, (self.step, self.origin_x, self.origin_y))):
+            raise ValueError("静态地形网格原点或步长无效")
+
+    def sample(self, x: float, y: float) -> float:
+        gx = max(0.0, min((x - self.origin_x) / self.step, self.width - 1))
+        gy = max(0.0, min((y - self.origin_y) / self.step, self.height - 1))
+        col, row = int(gx), int(gy)
+        u, v = gx - col, gy - row
+        i = row * self.width + col
+        right = 1 if col + 1 < self.width else 0
+        up = self.width if row + 1 < self.height else 0
+        z00 = self.heights[i]
+        z11 = self.heights[i + right + up]
+        if u >= v:
+            return (1 - u) * z00 + (u - v) * self.heights[i + right] + v * z11
+        return (1 - v) * z00 + (v - u) * self.heights[i + up] + u * z11
+
+
 class TerrainManager:
     """地形通行、悬崖高度与防卡墙安全位移管理器。"""
 
@@ -239,11 +271,16 @@ class TerrainManager:
         self._pathing_checker: Optional[Callable[[float, float, int], bool]] = None
         self._cliff_checker: Optional[Callable[[float, float], int]] = None
         self._z_checker: Optional[Callable[[float, float], float]] = None
+        self._static_z_checker: Optional[Callable[[float, float], float]] = None
+        self._static_grid: Optional[StaticHeightGrid] = None
+        self._grid_loaded = False
+        self._z_functions: Dict[bool, List[Callable[[float, float], float]]] = {}
         self._probe_loc: Any = None
         self._inited: bool = False
 
     def init(self) -> None:
         """开局第 0 帧对称初始化地图边界与探测点句柄，杜绝任意客户端在本地路径懒创建句柄引起异步。"""
+        self.load_static_height_grid()
         if self._inited:
             return
         self._inited = True
@@ -282,10 +319,33 @@ class TerrainManager:
     def set_z_checker(self, checker: Optional[Callable[[float, float], float]]) -> None:
         self._z_checker = checker
 
+    def set_static_z_checker(self, checker: Optional[Callable[[float, float], float]]) -> None:
+        self._static_z_checker = checker
+
+    def set_static_height_grid(self, grid: Optional[StaticHeightGrid]) -> None:
+        """注入网格，传入 None 恢复自动加载。"""
+        self._static_grid = grid
+        self._grid_loaded = grid is not None
+
+    def load_static_height_grid(self) -> Optional[StaticHeightGrid]:
+        if not self._grid_loaded:
+            self._grid_loaded = True
+            try:
+                from data.static_terrain_height import load_height_grid
+
+                self._static_grid = StaticHeightGrid(*load_height_grid())
+            except Exception:
+                # 兼容未导出高度表或数据损坏的旧项目。
+                self._static_grid = None
+        return self._static_grid
+
     def reset_checkers(self) -> None:
         self._pathing_checker = None
         self._cliff_checker = None
         self._z_checker = None
+        self._static_z_checker = None
+        self.set_static_height_grid(None)
+        self._z_functions.clear()
         self._bounds = None
 
     def is_in_bounds(self, x: float, y: float, *, margin: float = 32.0) -> bool:
@@ -330,14 +390,82 @@ class TerrainManager:
                 return 0
         return 0
 
-    def get_terrain_z(self, x: float, y: float) -> float:
+    def _runtime_z_functions(self, static: bool) -> List[Callable[[float, float], float]]:
+        if not in_war3():
+            return []
+        if static in self._z_functions:
+            return self._z_functions[static]
+
+        # 不同运行环境可能只提供其中一套绑定，缺失或初始化失败时继续回退。
+        try:
+            from war3 import japi
+        except Exception:
+            try:
+                from jass import japi
+            except Exception:
+                japi = None
+        try:
+            from war3 import common_jass as cj
+        except Exception:
+            cj = None
+
+        names = ("MMR_GetStaticTerrainZ",) if static else (
+            "MHGame_GetAxisZ", "DzGetTerrainZ", "MMR_GetTerrainZ",
+        )
+        functions = []
+        for module in (japi, cj):
+            for name in names:
+                try:
+                    fn = getattr(module, name, None)
+                except Exception:
+                    continue
+                if callable(fn):
+                    functions.append(fn)
+        self._z_functions[static] = functions
+        return functions
+
+    def _runtime_z(self, x: float, y: float, *, static: bool) -> Optional[float]:
+        for fn in self._runtime_z_functions(static):
+            try:
+                return float(fn(x, y))
+            except Exception:
+                continue
+        return None
+
+    def has_static_terrain_z(self) -> bool:
+        return (
+            self._static_z_checker is not None or self._z_checker is not None
+            or self.load_static_height_grid() is not None or bool(self._runtime_z_functions(True))
+        )
+
+    def get_static_terrain_z(self, x: float, y: float) -> float:
+        x, y = float(x), float(y)
+        if self._static_z_checker is not None:
+            return float(self._static_z_checker(x, y))
         if self._z_checker is not None:
-            return float(self._z_checker(float(x), float(y)))
+            return float(self._z_checker(x, y))
+        grid = self.load_static_height_grid()
+        if grid is not None:
+            return grid.sample(x, y)
+        z = self._runtime_z(x, y, static=True)
+        return z if z is not None else self.get_terrain_z(x, y)
+
+    def get_ground_z(self, x: float, y: float) -> float:
+        """获取地面高度，优先使用确定性静态地形。"""
+        return self.get_static_terrain_z(x, y)
+
+    def get_terrain_z(self, x: float, y: float) -> float:
+        x, y = float(x), float(y)
+        if self._z_checker is not None:
+            return float(self._z_checker(x, y))
+        z = self._runtime_z(x, y, static=False)
+        if z is not None:
+            return z
         if in_war3() and self._probe_loc is not None:
             try:
                 from war3 import common_jass as cj  # type: ignore
 
-                cj.MoveLocation(self._probe_loc, float(x), float(y))
+                cj.MoveLocation(self._probe_loc, x, y)
                 return float(cj.GetLocationZ(self._probe_loc))
             except Exception:
                 return 0.0
@@ -522,6 +650,7 @@ __all__ = [
     "PATHING_WALKABILITY",
     "Rect",
     "Region",
+    "StaticHeightGrid",
     "TerrainManager",
     "terrain",
 ]

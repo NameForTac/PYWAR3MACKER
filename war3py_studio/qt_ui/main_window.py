@@ -20,10 +20,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__
+from .. import __version__, is_ai_terrain_enabled, is_blueprint_enabled
 from ..config import DEFAULT_SHORTCUTS, StudioConfig, load_config
 from ..object_editor.store import load_base_templates
-from .blueprint_page import QtBlueprintEditorPage
 from .code_structure_page import QtCodeStructurePage
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
@@ -101,9 +100,12 @@ class War3PyMainWindow(QMainWindow):
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
             ("ui_designer", "🎨  UI 设计器"),
-            ("blueprint", "🔌  蓝图编辑器"),
             ("code_structure", "🗂  代码结构"),
         ]
+        if is_ai_terrain_enabled():
+            nav_items.insert(3, ("ai_terrain", "🧠  AI 地形设计器"))
+        if is_blueprint_enabled():
+            nav_items.insert(len(nav_items) - 1, ("blueprint", "🔌  蓝图编辑器"))
         for key, text in nav_items:
             b = QPushButton(text)
             b.setObjectName("NavBtn")
@@ -152,16 +154,35 @@ class War3PyMainWindow(QMainWindow):
                 on_request_lni=lambda: self.workbench.convert_map("lni"),
             )
             page.reload(force=True)
+        elif key == "ai_terrain" and is_ai_terrain_enabled():
+            from .ai_terrain_page import QtAITerrainDesignerPage
+
+            page = QtAITerrainDesignerPage(
+                get_cfg=lambda: self.cfg,
+                on_log=self.workbench.log,
+                on_applied_to_map=self._on_ai_terrain_applied,
+                on_open_3d_terrain=lambda: self.switch_page("terrain"),
+                on_push_preview_3d=self._on_push_ai_terrain_preview_3d,
+            )
+            page.reload(force=True)
         elif key == "ui_designer":
+            bp_on = is_blueprint_enabled()
             page = QtUIDesignerPage(
                 get_cfg=lambda: self.cfg,
                 on_log=self.workbench.log,
+                on_jump_to_blueprint_ui_event=self._on_jump_to_blueprint_ui_event if bp_on else None,
+                on_saved=self._on_ui_layout_saved if bp_on else None,
             )
             page.reload(force=True)
-        elif key == "blueprint":
+        elif key == "blueprint" and is_blueprint_enabled():
+            from .blueprint_page import QtBlueprintEditorPage
+
             page = QtBlueprintEditorPage(
                 get_cfg=lambda: self.cfg,
                 on_log=self.workbench.log,
+                on_jump_to_ui_layout=self._on_jump_to_ui_layout,
+                on_jump_to_object=self._on_jump_to_object,
+                on_saved=self._on_blueprint_saved,
             )
             page.reload(force=True)
         elif key == "code_structure":
@@ -190,6 +211,8 @@ class War3PyMainWindow(QMainWindow):
             self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
         if "terrain" in self._pages:
             self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+        if "ai_terrain" in self._pages:
+            self._pages["ai_terrain"].reload(force=True)  # type: ignore[attr-defined]
         if "ui_designer" in self._pages:
             self._pages["ui_designer"].reload(force=True)  # type: ignore[attr-defined]
         if "blueprint" in self._pages:
@@ -203,11 +226,42 @@ class War3PyMainWindow(QMainWindow):
         if "code_structure" in self._pages:
             self._pages["code_structure"].reload(force=True)  # type: ignore[attr-defined]
 
+    def _on_ai_terrain_applied(self) -> None:
+        if "terrain" in self._pages:
+            self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+
+    def _on_push_ai_terrain_preview_3d(self, compiled: object) -> bool:
+        self.switch_page("terrain")
+        tp = self._pages.get("terrain")
+        if tp is not None and hasattr(tp, "apply_ai_terrain_preview"):
+            return bool(tp.apply_ai_terrain_preview(compiled))  # type: ignore[attr-defined]
+        return False
+
     def _on_jump_to_object(self, cat_key: str, obj_id: str) -> None:
         self.switch_page("objects")
         obj_page = self._pages.get("objects")
         if obj_page is not None and hasattr(obj_page, "jump_to_object"):
             obj_page.jump_to_object(cat_key, obj_id)  # type: ignore[attr-defined]
+
+    def _on_jump_to_ui_layout(self, layout_id: str) -> None:
+        self.switch_page("ui_designer")
+        ui_page = self._pages.get("ui_designer")
+        if ui_page is not None and hasattr(ui_page, "open_layout_by_id"):
+            ui_page.open_layout_by_id(layout_id)  # type: ignore[attr-defined]
+
+    def _on_jump_to_blueprint_ui_event(self, event_name: str, mode: str) -> None:
+        self.switch_page("blueprint")
+        bp_page = self._pages.get("blueprint")
+        if bp_page is not None and hasattr(bp_page, "jump_to_or_create_ui_event"):
+            bp_page.jump_to_or_create_ui_event(event_name, mode)  # type: ignore[attr-defined]
+
+    def _on_ui_layout_saved(self) -> None:
+        if "blueprint" in self._pages and hasattr(self._pages["blueprint"], "refresh_ui_catalog"):
+            self._pages["blueprint"].refresh_ui_catalog()  # type: ignore[attr-defined]
+
+    def _on_blueprint_saved(self) -> None:
+        if "ui_designer" in self._pages and hasattr(self._pages["ui_designer"], "invalidate_project_events_cache"):
+            self._pages["ui_designer"].invalidate_project_events_cache()  # type: ignore[attr-defined]
 
     def _apply_theme_and_backdrop(self) -> None:
         theme_key = self.cfg.theme_palette or "dark"
@@ -271,15 +325,17 @@ class War3PyMainWindow(QMainWindow):
             self._pages["terrain"].save_all(silent=False)  # type: ignore[attr-defined]
         elif self._active_page == "ui_designer" and "ui_designer" in self._pages:
             self._pages["ui_designer"].save_now()  # type: ignore[attr-defined]
+        elif self._active_page == "ai_terrain" and "ai_terrain" in self._pages:
+            self._pages["ai_terrain"].save_now()  # type: ignore[attr-defined]
         elif self._active_page == "blueprint" and "blueprint" in self._pages:
             self._pages["blueprint"].save_now()  # type: ignore[attr-defined]
 
     def _sc_undo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].undo()  # type: ignore[attr-defined]
 
     def _sc_redo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].redo()  # type: ignore[attr-defined]
 
     def _sc_global_search(self) -> None:
@@ -287,7 +343,7 @@ class War3PyMainWindow(QMainWindow):
         self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
 
     def _sc_delete(self) -> None:
-        if self._active_page in ("terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
 
     def closeEvent(self, event) -> None:
@@ -299,6 +355,16 @@ class War3PyMainWindow(QMainWindow):
         if "terrain" in self._pages:
             try:
                 self._pages["terrain"].stop_ai_bridge()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if "ai_terrain" in self._pages:
+            try:
+                self._pages["ai_terrain"].stop_watcher()  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        if "blueprint" in self._pages:
+            try:
+                self._pages["blueprint"].stop_watcher()  # type: ignore[attr-defined]
             except Exception:
                 pass
         super().closeEvent(event)

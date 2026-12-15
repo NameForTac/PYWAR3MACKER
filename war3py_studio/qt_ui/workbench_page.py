@@ -100,6 +100,7 @@ class QtWorkbenchPage(QWidget):
         self.cmb_map = QComboBox()
         self.cmb_map.setMinimumWidth(150)
         self.cmb_map.currentTextChanged.connect(self._on_map_changed)
+        self.cmb_map.activated.connect(lambda _idx: self._on_map_changed(self.cmb_map.currentText()))
 
         row1.addWidget(lbl_p)
         row1.addWidget(self.cmb_project, 2)
@@ -279,7 +280,11 @@ class QtWorkbenchPage(QWidget):
         self.cmb_map.blockSignals(True)
         self.cmb_map.clear()
         maps = scan_project_maps(cfg.project_path) if cfg.project_dir else []
-        if cfg.map_name and cfg.map_name not in maps:
+        if not (cfg.map_name or "").strip() and maps:
+            cfg.map_name = maps[0]
+            cfg.record_recent_project(cfg.project_dir, cfg.map_name)
+            save_config(cfg)
+        elif cfg.map_name and cfg.map_name not in maps:
             maps.insert(0, cfg.map_name)
         self.cmb_map.addItems(maps)
         if cfg.map_name:

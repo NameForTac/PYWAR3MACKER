@@ -248,6 +248,20 @@ def get_row(name: str, key: Any, id_field: str = "id") -> Optional[Dict[str, Any
     (data_dir / "__init__.py").write_text(code, encoding="utf-8")
 
 
+def _sync_static_terrain(project_root: Path) -> None:
+    try:
+        if __package__:
+            from .export_static_terrain import export_static_terrain
+        else:
+            from export_static_terrain import export_static_terrain
+
+        status, _, summary = export_static_terrain(project_root)
+        if status == "ok":
+            print(f"[OK] {summary}")
+    except Exception as exc:
+        print(f"[WARN] 静态地形高度表导出失败: {exc}")
+
+
 def main() -> int:
     project_root = Path(__file__).resolve().parent.parent
     tables_dir = project_root / "tables"
@@ -257,6 +271,7 @@ def main() -> int:
     if not tables_dir.is_dir():
         print(f"[WARN] 未找到 tables 目录: {tables_dir}")
         _write_data_loader_init(data_dir, [])
+        _sync_static_terrain(project_root)
         return 0
 
     generated: List[str] = []
@@ -286,6 +301,7 @@ def main() -> int:
                 print(f"[OK] 解析 XLSX: {fp.name}[{sname}] -> {out_path.name} ({len(recs)} 行)")
 
     _write_data_loader_init(data_dir, generated)
+    _sync_static_terrain(project_root)
     print(f"[DONE] 表格解析完成，共生成 {len(generated)} 份数据表到 {data_dir}")
     return 0
 

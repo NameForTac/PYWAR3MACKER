@@ -494,10 +494,537 @@ MCP_TOOLS: List[Dict[str, Any]] = [
         "description": "将实时地形编辑器中的当前地形、单位、装饰物与区域保存到磁盘。",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "terrain_design_schema",
+        "description": "获取声明式「AI 地形设计器 (*.terrain.json)」的高层语义协议：返回可用生态主题、对称模式、分区角色、通道类型、内置模板与项目保存目录。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "terrain_design_create_template",
+        "description": "从 6 套专业多类型模板快速生成一份可编辑的 src/terrain_designs/<id>.terrain.json 设计稿（在 PY作图小助手「🧠 AI 地形设计器」中可直接预览与审批）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "template": {
+                    "type": "string",
+                    "enum": [
+                        "defense_citadel", "moba_3lane_sym", "rpg_world_adventure", "arena_4p_sym",
+                        "tower_defense_maze", "archipelago_islands", "hero_siege_lanes",
+                        "dungeon_raid_boss", "rts_melee_2v2", "blank_semantic",
+                    ],
+                    "default": "defense_citadel",
+                },
+                "design_id": {"type": "string", "default": "ai_terrain_plan"},
+                "name": {"type": "string", "default": "AI 语义地形方案"},
+                "theme": {"type": "string", "description": "可选：覆盖生态主题"},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_compile",
+        "description": "编译声明式 *.terrain.json 设计稿（支持传 design_file 或内联 design 对象），输出 0~100 质检评分报告与高清预览 PNG（默认 dry_run=true 仅预览不覆盖原图，apply_to_map=true 时自动存回滚快照并写入地图）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string", "description": "可选：.terrain.json 文件路径"},
+                "design": {"type": "object", "description": "可选：内联声明式地形 JSON 对象"},
+                "preview_mode": {"type": "string", "enum": ["terrain", "pathing", "elevation", "tactical"], "default": "terrain"},
+                "preview_out": {"type": "string", "description": "可选：预览 PNG 输出路径"},
+                "save_design": {"type": "boolean", "default": True, "description": "是否将内联 design 保存到 src/terrain_designs/"},
+                "apply_to_map": {"type": "boolean", "default": False, "description": "是否正式写入 Lni 地图（自动备份回滚快照）"},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_from_prompt",
+        "description": "根据一句中文或英文自然语言描述秒级生成高分声明式 *.terrain.json 草案，并可立即编译预览或保存到项目 src/terrain_designs/。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "自然语言地形描述，如「对称雪地MOBA，中间河道，四角野区，中央巨石阵」"},
+                "design_id": {"type": "string", "description": "可选：方案 ID"},
+                "seed": {"type": "integer", "description": "可选：随机种子"},
+                "auto_fix": {"type": "boolean", "default": True},
+                "save_design": {"type": "boolean", "default": True},
+                "preview_out": {"type": "string", "description": "可选：预览 PNG 输出路径"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "terrain_design_autofix",
+        "description": "对现有 *.terrain.json 或内联 design 执行智能一键修复：自动为断联分区补全道路/过河浅滩、开启自动铺坡与道路清障、补齐出生点与高差层次。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string", "description": "可选：.terrain.json 文件路径"},
+                "design": {"type": "object", "description": "可选：内联声明式地形 JSON 对象"},
+                "save_design": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_inspect_pack",
+        "description": "一键编译声明式地形并导出多视角视觉质检包（01_terrain.png / 02_pathing.png / 03_elevation.png / quality_report.json / design.terrain.json），供外部多模态 AI 全面审图。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string", "description": "可选：.terrain.json 文件路径"},
+                "design": {"type": "object", "description": "可选：内联声明式地形 JSON 对象"},
+                "out_dir": {"type": "string", "description": "可选：质检包输出目录"},
+                "size": {"type": "integer", "default": 768, "description": "导出 PNG 分辨率（默认 768）"},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_rollback",
+        "description": "查看当前地图 Lni 目录的所有历史地形回滚快照（list_only=true），或一键原子回滚到指定 snapshot_id（空则恢复最近一次）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "list_only": {"type": "boolean", "default": False},
+                "snapshot_id": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_auto_roads",
+        "description": "使用 Kruskal 最小生成树 (MST) + 战略迂回环路，为设计稿中的全部陆地分区一键自动合成连通道路网。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string"},
+                "design": {"type": "object"},
+                "add_loops": {"type": "boolean", "default": True},
+                "replace_existing_roads": {"type": "boolean", "default": False},
+                "save_design": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_variants",
+        "description": "批量生成多套不同种子/地质风貌/生态主题的候选地形变体，按 0~100 质检评分择优排序返回。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string"},
+                "design": {"type": "object"},
+                "count": {"type": "integer", "default": 4},
+                "vary_style": {"type": "boolean", "default": True},
+                "vary_theme": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_extract_from_map",
+        "description": "逆向分析当前项目的真实魔兽3地图（w3e / doo / Units.doo / w3r），自动提取为高层声明式 *.terrain.json 方案。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_id": {"type": "string", "default": "extracted_map"},
+                "save_design": {"type": "boolean", "default": True},
+                "auto_roads": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_patch",
+        "description": "对现有 *.terrain.json 或内联 design 执行自然语言增量微调（如「换成雪地」「东北加个Boss」「开启暴雪」「道路禁造」「自动连路」），不破坏原有布局。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string"},
+                "design": {"type": "object"},
+                "instruction": {"type": "string", "description": "中文或英文增量微调指令"},
+                "auto_fix": {"type": "boolean", "default": True},
+                "save_design": {"type": "boolean", "default": True},
+            },
+            "required": ["instruction"],
+        },
+    },
+    {
+        "name": "terrain_design_diff",
+        "description": "对比两份声明式 *.terrain.json 方案（支持传文件路径或内联对象），输出结构化语义差异报告。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_a_file": {"type": "string"},
+                "design_b_file": {"type": "string"},
+                "design_a": {"type": "object"},
+                "design_b": {"type": "object"},
+            },
+        },
+    },
+    {
+        "name": "terrain_design_export_py",
+        "description": "将声明式地形编译后的所有分区坐标、边界矩形、巡逻路点与出生点导出为可直接 import 的 War3Py 关卡坐标脚手架 (.py)。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "design_file": {"type": "string"},
+                "design": {"type": "object"},
+                "out_py": {"type": "string", "description": "可选：输出 .py 路径，默认写入 src/trigger/terrain_layout_<id>.py"},
+            },
+        },
+    },
 ]
 
 
+def _has_ai_terrain_module() -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("war3py_studio.ai_terrain") is not None
+    except Exception:
+        return False
+
+
+def _handle_semantic_design_tool(cfg: StudioConfig, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        from ..ai_terrain import (
+            BIOME_THEMES,
+            BUILTIN_TERRAIN_TEMPLATES,
+            CORRIDOR_KIND_META,
+            LINING_OPTIONS,
+            PRESET_LABELS,
+            SYMMETRY_MODES,
+            TERRAIN_STYLES,
+            WAR3_WEATHER_PRESETS,
+            ZONE_ROLE_META,
+            apply_compiled_to_map_dir,
+            auto_optimize_terrain_design,
+            compile_terrain_design,
+            create_terrain_template,
+            diff_terrain_designs,
+            export_inspection_package,
+            export_level_logic_scaffold,
+            extract_design_from_map,
+            generate_design_from_prompt,
+            generate_design_variants,
+            list_rollback_snapshots,
+            load_map_base_context,
+            load_terrain_design_file,
+            patch_design_from_instruction,
+            render_design_preview_image,
+            resolve_terrain_designs_dir,
+            rollback_map_snapshot,
+            sanitize_design_id,
+            save_terrain_design_file,
+            synthesize_road_network,
+        )
+    except ImportError:
+        return {"ok": False, "error": "AI 地形设计器模块当前处于静默封存状态，未包含在当前发布包中。"}
+
+    proj = Path(cfg.project_path) if cfg.project_path else None
+    designs_dir = resolve_terrain_designs_dir(proj) if proj is not None else None
+    lni_dir = Path(cfg.map_lni_dir) if (cfg.map_lni_dir and Path(cfg.map_lni_dir).is_dir()) else None
+
+    def _load_doc_from_args(save_if_inline: bool = True) -> Tuple[Optional[Dict[str, Any]], str, Optional[str]]:
+        dfile_str = str(args.get("design_file") or "").strip()
+        if isinstance(args.get("design"), dict):
+            d_obj = args["design"]
+            if save_if_inline and bool(args.get("save_design", True)) and designs_dir is not None:
+                did = sanitize_design_id(str(d_obj.get("id") or "ai_terrain_plan"))
+                out_f = Path(dfile_str) if dfile_str else (designs_dir / f"{did}.terrain.json")
+                d_obj = save_terrain_design_file(out_f, d_obj)
+                dfile_str = str(out_f)
+            return d_obj, dfile_str, None
+        if dfile_str:
+            p = Path(dfile_str)
+            if not p.is_file() and designs_dir is not None:
+                cand = designs_dir / (dfile_str if dfile_str.endswith(".terrain.json") else f"{dfile_str}.terrain.json")
+                if cand.is_file():
+                    p = cand
+            if not p.is_file():
+                return None, dfile_str, f"找不到地形设计文件: {dfile_str}"
+            return load_terrain_design_file(p), str(p), None
+        return None, "", "请提供 design_file 或 design JSON 对象"
+
+    if name == "terrain_design_schema":
+        return {
+            "ok": True,
+            "designs_dir": str(designs_dir) if designs_dir is not None else "",
+            "themes": {k: v["name"] for k, v in BIOME_THEMES.items()},
+            "symmetry_modes": SYMMETRY_MODES,
+            "terrain_styles": TERRAIN_STYLES,
+            "weather_presets": WAR3_WEATHER_PRESETS,
+            "zone_roles": {k: v["label"] for k, v in ZONE_ROLE_META.items()},
+            "corridor_kinds": {k: v["label"] for k, v in CORRIDOR_KIND_META.items()},
+            "presets": PRESET_LABELS,
+            "linings": LINING_OPTIONS,
+            "templates": BUILTIN_TERRAIN_TEMPLATES,
+        }
+
+    if name == "terrain_design_create_template":
+        tpl = str(args.get("template") or "defense_citadel")
+        did = sanitize_design_id(str(args.get("design_id") or "ai_terrain_plan"))
+        dname = str(args.get("name") or did)
+        doc = create_terrain_template(tpl, did, dname)
+        if args.get("theme") in BIOME_THEMES:
+            doc["theme"] = str(args["theme"])
+        saved_path = ""
+        if designs_dir is not None:
+            out_f = designs_dir / f"{did}.terrain.json"
+            doc = save_terrain_design_file(out_f, doc)
+            saved_path = str(out_f)
+        return {"ok": True, "design_file": saved_path, "design": doc}
+
+    if name == "terrain_design_compile":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=True)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        compiled = compile_terrain_design(
+            doc,
+            base_w3e=base_w3e,
+            existing_doodads=ex_d,
+            existing_units=ex_u,
+            existing_regions=ex_r,
+        )
+
+        pmode = str(args.get("preview_mode") or "terrain")
+        out_png_str = str(args.get("preview_out") or "").strip()
+        out_png = Path(out_png_str) if out_png_str else (Path(tempfile.gettempdir()) / f"ai_terrain_{compiled.doc['id']}_{pmode}.png")
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        render_design_preview_image(compiled, mode=pmode, size=640, draw_overlays=True).save(out_png, format="PNG")
+
+        applied = False
+        snap_id = ""
+        if bool(args.get("apply_to_map", False)):
+            if lni_dir is None:
+                return {"ok": False, "error": "未找到 Lni 地图目录，无法写入地图。", "report": compiled.report.to_dict()}
+            res_ap = apply_compiled_to_map_dir(compiled, lni_dir, project_root=proj, backup_for_rollback=True)
+            applied = True
+            snap_id = str(res_ap.get("snapshot_id") or "")
+
+        return {
+            "ok": True,
+            "design_file": dfile_str,
+            "preview_png": str(out_png),
+            "applied_to_map": applied,
+            "snapshot_id": snap_id,
+            "report": compiled.report.to_dict(),
+        }
+
+    if name == "terrain_design_from_prompt":
+        prompt = str(args.get("prompt") or "").strip()
+        if not prompt:
+            return {"ok": False, "error": "prompt 不能为空"}
+        seed_arg = int(args["seed"]) if args.get("seed") is not None else None
+        doc, notes = generate_design_from_prompt(
+            prompt,
+            design_id=str(args.get("design_id") or ""),
+            seed=seed_arg,
+            auto_fix=bool(args.get("auto_fix", True)),
+        )
+        saved_path = ""
+        if bool(args.get("save_design", True)) and designs_dir is not None:
+            out_f = designs_dir / f"{doc['id']}.terrain.json"
+            doc = save_terrain_design_file(out_f, doc)
+            saved_path = str(out_f)
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        compiled = compile_terrain_design(doc, base_w3e=base_w3e, existing_doodads=ex_d, existing_units=ex_u, existing_regions=ex_r)
+        out_png_str = str(args.get("preview_out") or "").strip()
+        out_png = Path(out_png_str) if out_png_str else (Path(tempfile.gettempdir()) / f"ai_terrain_{doc['id']}_terrain.png")
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        render_design_preview_image(compiled, mode="terrain", size=640, draw_overlays=True).save(out_png, format="PNG")
+        return {
+            "ok": True,
+            "design_file": saved_path,
+            "preview_png": str(out_png),
+            "notes": notes,
+            "design": doc,
+            "report": compiled.report.to_dict(),
+        }
+
+    if name == "terrain_design_autofix":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        base_w3e, _ex_d, _ex_u, _ex_r = load_map_base_context(lni_dir)
+        fixed, before_rep, after_rep, actions = auto_optimize_terrain_design(doc, base_w3e=base_w3e)
+        if bool(args.get("save_design", True)):
+            target_p = Path(dfile_str) if dfile_str else ((designs_dir / f"{fixed['id']}.terrain.json") if designs_dir is not None else None)
+            if target_p is not None:
+                fixed = save_terrain_design_file(target_p, fixed)
+                dfile_str = str(target_p)
+        return {
+            "ok": True,
+            "design_file": dfile_str,
+            "before_score": before_rep.score,
+            "before_grade": before_rep.grade,
+            "after_score": after_rep.score,
+            "after_grade": after_rep.grade,
+            "actions": actions,
+            "report": after_rep.to_dict(),
+        }
+
+    if name == "terrain_design_inspect_pack":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        compiled = compile_terrain_design(doc, base_w3e=base_w3e, existing_doodads=ex_d, existing_units=ex_u, existing_regions=ex_r)
+        out_dir_str = str(args.get("out_dir") or "").strip()
+        out_dir = Path(out_dir_str) if out_dir_str else (Path(tempfile.gettempdir()) / f"ai_terrain_pack_{compiled.doc['id']}")
+        sz = max(256, min(2048, int(args.get("size", 768))))
+        files = export_inspection_package(compiled, out_dir, size=sz)
+        return {
+            "ok": True,
+            "design_file": dfile_str,
+            "files": files,
+            "report": compiled.report.to_dict(),
+        }
+
+    if name == "terrain_design_rollback":
+        if lni_dir is None:
+            return {"ok": False, "error": "未找到 Lni 地图目录。"}
+        snaps = list_rollback_snapshots(lni_dir)
+        if bool(args.get("list_only", False)):
+            return {"ok": True, "snapshots": snaps}
+        snap_id = str(args.get("snapshot_id") or "").strip()
+        ok, msg = rollback_map_snapshot(lni_dir, snapshot_id=snap_id, project_root=proj)
+        return {"ok": ok, "message": msg, "snapshots": snaps}
+
+    if name == "terrain_design_auto_roads":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        new_doc, notes = synthesize_road_network(
+            doc,
+            add_loops=bool(args.get("add_loops", True)),
+            replace_existing_roads=bool(args.get("replace_existing_roads", False)),
+        )
+        if bool(args.get("save_design", True)):
+            target_p = Path(dfile_str) if dfile_str else ((designs_dir / f"{new_doc['id']}.terrain.json") if designs_dir is not None else None)
+            if target_p is not None:
+                new_doc = save_terrain_design_file(target_p, new_doc)
+                dfile_str = str(target_p)
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        comp = compile_terrain_design(new_doc, base_w3e=base_w3e, existing_doodads=ex_d, existing_units=ex_u, existing_regions=ex_r)
+        return {"ok": True, "design_file": dfile_str, "notes": notes, "report": comp.report.to_dict()}
+
+    if name == "terrain_design_variants":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        variants = generate_design_variants(
+            doc,
+            count=int(args.get("count", 4)),
+            vary_style=bool(args.get("vary_style", True)),
+            vary_theme=bool(args.get("vary_theme", False)),
+            base_w3e=base_w3e,
+            existing_doodads=ex_d,
+            existing_units=ex_u,
+            existing_regions=ex_r,
+        )
+        return {
+            "ok": True,
+            "design_file": dfile_str,
+            "variants": [
+                {
+                    "rank": idx + 1,
+                    "seed": v.doc["macro"]["seed"],
+                    "theme": v.doc["theme"],
+                    "terrain_style": v.doc["macro"]["terrain_style"],
+                    "score": v.report.score,
+                    "grade": v.report.grade,
+                    "stats": v.report.stats,
+                }
+                for idx, v in enumerate(variants)
+            ],
+        }
+
+    if name == "terrain_design_extract_from_map":
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        if base_w3e is None:
+            return {"ok": False, "error": "未找到可提取的 Lni 地图 war3map.w3e 文件。"}
+        did = sanitize_design_id(str(args.get("design_id") or "extracted_map"))
+        doc, notes = extract_design_from_map(
+            base_w3e,
+            doodads=ex_d,
+            units=ex_u,
+            regions=ex_r,
+            design_id=did,
+            auto_roads=bool(args.get("auto_roads", True)),
+        )
+        saved_path = ""
+        if bool(args.get("save_design", True)) and designs_dir is not None:
+            out_f = designs_dir / f"{did}.terrain.json"
+            doc = save_terrain_design_file(out_f, doc)
+            saved_path = str(out_f)
+        return {"ok": True, "design_file": saved_path, "notes": notes, "design": doc}
+
+    if name == "terrain_design_patch":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        instr = str(args.get("instruction") or "").strip()
+        if not instr:
+            return {"ok": False, "error": "instruction 不能为空"}
+        patched, notes = patch_design_from_instruction(doc, instr, auto_fix=bool(args.get("auto_fix", True)))
+        if bool(args.get("save_design", True)):
+            target_p = Path(dfile_str) if dfile_str else ((designs_dir / f"{patched['id']}.terrain.json") if designs_dir is not None else None)
+            if target_p is not None:
+                patched = save_terrain_design_file(target_p, patched)
+                dfile_str = str(target_p)
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        comp = compile_terrain_design(patched, base_w3e=base_w3e, existing_doodads=ex_d, existing_units=ex_u, existing_regions=ex_r)
+        return {"ok": True, "design_file": dfile_str, "notes": notes, "design": patched, "report": comp.report.to_dict()}
+
+    if name == "terrain_design_diff":
+        doc_a = args.get("design_a") if isinstance(args.get("design_a"), dict) else None
+        doc_b = args.get("design_b") if isinstance(args.get("design_b"), dict) else None
+        if doc_a is None and args.get("design_a_file"):
+            pa = Path(str(args["design_a_file"]))
+            if pa.is_file():
+                doc_a = load_terrain_design_file(pa)
+        if doc_b is None and args.get("design_b_file"):
+            pb = Path(str(args["design_b_file"]))
+            if pb.is_file():
+                doc_b = load_terrain_design_file(pb)
+        if doc_a is None or doc_b is None:
+            return {"ok": False, "error": "请提供两份有效的 design_a / design_b 或对应文件路径"}
+        return {"ok": True, "diff": diff_terrain_designs(doc_a, doc_b)}
+
+    if name == "terrain_design_export_py":
+        doc, dfile_str, err = _load_doc_from_args(save_if_inline=False)
+        if err or doc is None:
+            return {"ok": False, "error": err or "无效设计稿"}
+        base_w3e, ex_d, ex_u, ex_r = load_map_base_context(lni_dir)
+        comp = compile_terrain_design(doc, base_w3e=base_w3e, existing_doodads=ex_d, existing_units=ex_u, existing_regions=ex_r)
+        out_py_str = str(args.get("out_py") or "").strip()
+        if out_py_str:
+            out_py = Path(out_py_str)
+        elif proj is not None:
+            out_py = proj / "src" / "trigger" / f"terrain_layout_{comp.doc['id']}.py"
+        else:
+            out_py = Path(tempfile.gettempdir()) / f"terrain_layout_{comp.doc['id']}.py"
+        code = export_level_logic_scaffold(comp, out_py)
+        return {"ok": True, "design_file": dfile_str, "out_py": str(out_py), "bytes": len(code.encode("utf-8")), "zones": len(comp.expanded_zones)}
+
+    return {"ok": False, "error": f"未知语义设计工具: {name}"}
+
+
 def _dispatch_mcp_tool(cfg: StudioConfig, port: int, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    if name in (
+        "terrain_design_schema",
+        "terrain_design_create_template",
+        "terrain_design_compile",
+        "terrain_design_from_prompt",
+        "terrain_design_autofix",
+        "terrain_design_inspect_pack",
+        "terrain_design_rollback",
+        "terrain_design_auto_roads",
+        "terrain_design_variants",
+        "terrain_design_extract_from_map",
+        "terrain_design_patch",
+        "terrain_design_diff",
+        "terrain_design_export_py",
+    ):
+        return _handle_semantic_design_tool(cfg, name, args or {})
     tool_map = {
         "terrain_get_status": "health",
         "terrain_inspect_scene": "scene",
@@ -576,7 +1103,8 @@ def handle_mcp_request(cfg: StudioConfig, port: int, req: Dict[str, Any]) -> Opt
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+        tools = MCP_TOOLS if _has_ai_terrain_module() else [t for t in MCP_TOOLS if not str(t.get("name", "")).startswith("terrain_design_")]
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
     if method == "tools/call":
         tname = str(params.get("name") or "")
         targs = params.get("arguments") or {}

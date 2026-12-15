@@ -19,6 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from .blank_map import generate_blank_python_map
 from .config import StudioConfig, detect_war3_dir, find_workspace_root
 from .path_sync import sync_jass_console, sync_war3map_file
+from .static_terrain import export_static_terrain
 from .project_meta import (
     ProjectMeta,
     apply_meta_to_lni,
@@ -437,6 +438,84 @@ def _is_tables_newer_than_data(cfg: StudioConfig) -> bool:
     return False
 
 
+def _is_blueprints_newer_than_compiled(cfg: StudioConfig) -> bool:
+    """检测 src/blueprints/*.bp.json 或 custom_nodes.json 是否有新增或更新尚未编译到 trigger/blueprints/*.py。"""
+    from . import is_blueprint_enabled
+
+    if not is_blueprint_enabled():
+        return False
+    from .blueprint import (
+        is_trigger_init_wired,
+        resolve_blueprint_dirs,
+        sanitize_identifier,
+    )
+
+    if not cfg.project_path.is_dir():
+        return False
+    bp_dir, out_dir = resolve_blueprint_dirs(cfg.project_path)
+    if not bp_dir.is_dir():
+        return False
+    bp_files = sorted(bp_dir.glob("*.bp.json"))
+    if not bp_files:
+        return False
+    if not (out_dir / "__init__.py").is_file() or not is_trigger_init_wired(cfg.project_path):
+        return True
+    cn_path = bp_dir / "custom_nodes.json"
+    cn_mtime = cn_path.stat().st_mtime if cn_path.is_file() else 0.0
+    for bp_f in bp_files:
+        try:
+            raw = json.loads(bp_f.read_text(encoding="utf-8"))
+            bp_id = sanitize_identifier(str(raw.get("id") or bp_f.stem.replace(".bp", "")), "bp_trigger")
+            py_f = out_dir / f"{bp_id}.py"
+            if not py_f.is_file():
+                return True
+            src_mt = max(bp_f.stat().st_mtime, cn_mtime)
+            if src_mt > py_f.stat().st_mtime:
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def _auto_compile_blueprints(
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+    *,
+    force: bool = False,
+) -> bool:
+    """若项目包含 .bp.json 蓝图且有变更（或强制发布编译），自动增量编译全部蓝图并接入 trigger/__init__.py。"""
+    from . import is_blueprint_enabled
+
+    if not is_blueprint_enabled():
+        return True
+    from .blueprint import (
+        compile_all_blueprints,
+        ensure_trigger_init_imports_blueprints,
+        ensure_war3_api_loaded,
+        load_custom_nodes_for_project,
+        resolve_blueprint_dirs,
+    )
+
+    bp_dir, _ = resolve_blueprint_dirs(cfg.project_path)
+    if not bp_dir.is_dir() or not any(bp_dir.glob("*.bp.json")):
+        return True
+    if not force and not _is_blueprints_newer_than_compiled(cfg):
+        return True
+
+    on_log("INFO", "检测到蓝图触发器 (blueprints/*.bp.json) 有更新，正在自动编译为独立 Python 代码...")
+    ensure_war3_api_loaded(cfg.project_path, cfg.tools_path)
+    load_custom_nodes_for_project(cfg.project_path)
+    ok_cnt, failed = compile_all_blueprints(cfg.project_path)
+    if failed:
+        for fname, errs in failed:
+            on_log("ERROR", f"蓝图编译失败 [{fname}]: {'; '.join(errs)}")
+        return False
+    if ok_cnt > 0:
+        ensure_trigger_init_imports_blueprints(cfg.project_path)
+        on_log("OK", f"已自动编译 {ok_cnt} 张蓝图触发器并确保接入 trigger/__init__.py")
+    return True
+
+
 MULTIPLAYER_TEST_MIX_NAME = "(璇总的)多人测试插件.mix"
 
 
@@ -616,6 +695,34 @@ def launch_w3x_multiplayer_with_kkwe(
     return launch_staged_map_multiplayer_with_kkwe(staged_map, cfg, player_count=player_count, on_log=on_log)
 
 
+def sync_static_terrain_height(
+    cfg: StudioConfig, on_log: LogCallback = _default_log, *, quiet_if_missing: bool = True,
+) -> bool:
+    """同步当前地图的高度表。已是最新也返回 True，缺失或失败返回 False。"""
+    try:
+        root = cfg.project_path
+        data_dir = root / "src" / "data"
+        if not data_dir.is_dir():
+            data_dir = root / "data"
+        w3e = cfg.map_lni_dir / "map" / "war3map.w3e"
+        if not data_dir.is_dir() or not w3e.is_file():
+            if not quiet_if_missing:
+                on_log("WARN", f"未找到数据目录或地形文件，跳过静态高度表同步: {w3e}")
+            return False
+        status, _, summary = export_static_terrain(
+            root, map_name=cfg.map_name, w3e_path=w3e,
+            out_path=data_dir / "static_terrain_height.py",
+        )
+        if status == "ok":
+            on_log("OK", summary)
+        elif status == "missing" and not quiet_if_missing:
+            on_log("WARN", summary)
+        return status in ("ok", "skip")
+    except Exception as exc:
+        on_log("WARN", f"静态地形高度表同步失败: {exc}")
+        return False
+
+
 def smart_run_map(
     cfg: StudioConfig,
     on_log: LogCallback = _default_log,
@@ -786,6 +893,11 @@ def smart_run_map(
             on_log("ERROR", "配表自动解析失败，已中止启动魔兽。")
             return False
 
+    # 检测蓝图区 (src/blueprints/*.bp.json) 是否有更新，若有则启动前自动编译并接入 trigger/__init__.py
+    if not _auto_compile_blueprints(cfg, on_log=on_log, force=False):
+        on_log("ERROR", "蓝图自动编译失败，已中止启动魔兽。")
+        return False
+
     force_rebuild_obj = False
     # 检测美术资源源目录 (assets/) 是否有新增或更新，若有则在启动测试前自动同步至地图 resource/
     if cfg.auto_obj_before_run and _is_assets_newer_than_resource(cfg):
@@ -794,6 +906,9 @@ def smart_run_map(
             on_log("ERROR", "美术资源同步失败，已中止启动魔兽。")
             return False
         force_rebuild_obj = True
+
+    if (cfg.map_lni_dir / "map" / "war3map.w3e").is_file():
+        sync_static_terrain_height(cfg, on_log=on_log)
 
     # 如果存在 Lni 目录且开启自动编译，联动同步 war3map.py 调试/测试开关
     if is_multiplayer:
@@ -1168,6 +1283,9 @@ def _stage_release_scripts(
             for part in parts_low[:-1]
         ):
             continue
+        # 排除设计期蓝图与 AI 地形设计稿目录，保留已编译的运行时 trigger/blueprints/*.py
+        if len(parts_low) > 1 and parts_low[0] in ("blueprints", "terrain_designs"):
+            continue
         if is_legacy_root and len(parts_low) > 1 and parts_low[0] in _LEGACY_ROOT_EXCLUDED_DIRS:
             continue
         if fp.suffix.lower() in _SCRIPT_EXCLUDED_SUFFIXES:
@@ -1420,6 +1538,9 @@ def run_parse_tables(cfg: StudioConfig, on_log: LogCallback = _default_log) -> i
         if bundled.is_file():
             script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(bundled, script)
+            exporter = bundled.with_name("export_static_terrain.py")
+            if exporter.is_file() and not script.with_name(exporter.name).exists():
+                shutil.copy2(exporter, script.with_name(exporter.name))
             on_log("INFO", f"已为当前项目补齐默认表格解析脚本: {script}")
         else:
             on_log("ERROR", f"找不到表格解析脚本: {script}")
@@ -1866,6 +1987,11 @@ def build_release(
             on_log("ERROR", "发布中止：表格解析失败。")
             return False
 
+    # 步骤 1.2：发布前强制重编全部蓝图触发器（确保 .bp.json 与 trigger/blueprints/*.py 100% 同步）
+    if not _auto_compile_blueprints(cfg, on_log=on_log, force=True):
+        on_log("ERROR", "发布中止：蓝图触发器编译失败。")
+        return False
+
     # 步骤 1.5：同步写入代码区版本号模块（供游戏内 Python 直接读取）
     data_dir = cfg.project_path / "src" / "data"
     if data_dir.is_dir():
@@ -1874,6 +2000,14 @@ def build_release(
             encoding="utf-8",
         )
         on_log("INFO", f"已写入游戏内版本模块: src/data/version.py (MAP_VERSION = \"{ver_tag}\")")
+
+    # 步骤 1.6：先准备 Lni，保证当前地图的高度表随脚本一起打包。
+    if not cfg.map_lni_dir.is_dir():
+        on_log("INFO", "未发现 Lni 目录，先从当前 .w3x 解包 Lni...")
+        if convert_map(cfg, "lni", on_log=on_log) != 0:
+            on_log("ERROR", "发布中止：解包 Lni 失败。")
+            return False
+    sync_static_terrain_height(cfg, on_log=on_log)
 
     # 步骤 2：方案 A 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方依赖 -> 可选 resources.dll）
     from .obfuscation_plugin import load_release_obfuscation_plugin
@@ -1897,13 +2031,7 @@ def build_release(
         on_log("ERROR", "发布中止：PakCrate 双 DLL 打包失败。")
         return False
 
-    # 步骤 3：确保有 Lni 目录，并在发布前同步美术资源
-    if not cfg.map_lni_dir.is_dir():
-        on_log("INFO", "未发现 Lni 目录，先从当前 .w3x 解包 Lni...")
-        if convert_map(cfg, "lni", on_log=on_log) != 0:
-            on_log("ERROR", "发布中止：解包 Lni 失败。")
-            return False
-
+    # 步骤 3：发布前同步美术资源
     if (cfg.project_path / "assets").is_dir() or (cfg.project_path / "scripts" / "sync_assets.py").is_file():
         if run_sync_assets(cfg, on_log=on_log) != 0:
             on_log("ERROR", "发布中止：美术资源同步失败。")
@@ -2135,7 +2263,10 @@ def init_new_project(
                     cand_dir,
                     src_root_out / rel_dir,
                     dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "version.py", "*.json", "*_new.dll"),
+                    ignore=shutil.ignore_patterns(
+                        "__pycache__", "*.pyc", "*.pyo", "version.py", "static_terrain_height.py",
+                        "*.json", "*_new.dll",
+                    ),
                 )
                 break
 
@@ -2211,7 +2342,8 @@ def init_new_project(
         "- **代码区 `src/`**：业务触发器（`src/trigger/`）、核心框架（`src/core/`、`src/combat/`、`src/ui/`、`src/game_ui/`、`src/tools/`）、启动引导（`src/bootstrap.py`）、配表模块（`src/data/`）\n\n"
         "## 其他目录与配置\n"
         "- `project.toml`：地图真实名称、作者、描述及四分区路径配置\n"
-        "- `scripts/`：打包与解析脚本（`parse_tables.py` / `sync_assets.py`，支持自定义扩展）\n"
+        "- `scripts/`：打包与解析脚本（`parse_tables.py` / `sync_assets.py` / `export_static_terrain.py`）\n"
+        "- 手动导出静态地形高度表可运行 `python scripts/export_static_terrain.py [地图名]`，多图项目请指定地图名。\n"
         "- `dist/maps/`：地图 `.w3x` 与 Lni 目录\n"
         "- `.venv-3.14.3/`：32 位虚拟环境（内置 JASS 类型存根）\n",
         encoding="utf-8",
@@ -2339,6 +2471,7 @@ def init_new_project(
             kkwe_dir=cfg.kkwe_dir,
         )
         run_parse_tables(tmp_cfg, on_log=on_log)
+        sync_static_terrain_height(tmp_cfg, on_log=on_log)
 
     on_log("OK", f"新项目骨架已创建完成: {target_dir}")
     return True

@@ -253,6 +253,32 @@ def scan_project_ui_events(project_root: Optional[Path]) -> List[Tuple[str, str]
                 break
     except Exception:
         pass
+    # 同时扫描蓝图源文件 src/blueprints/*.bp.json 中的 UI 事件节点（未编译也能即时发现）
+    try:
+        bp_dir = src_dir / "blueprints"
+        if bp_dir.is_dir():
+            for bp in sorted(bp_dir.glob("*.bp.json")):
+                try:
+                    bdoc = json.loads(bp.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                for n in (bdoc.get("nodes") or []) if isinstance(bdoc, dict) else []:
+                    if not isinstance(n, dict):
+                        continue
+                    nt = str(n.get("type") or "")
+                    vals = n.get("values") if isinstance(n.get("values"), dict) else {}
+                    if nt == "event_ui_sync_click":
+                        ev = str(vals.get("sync_key") or "").strip()
+                        if ev and ev not in found:
+                            found[ev] = "sync"
+                    elif nt == "event_ui_action":
+                        ev = str(vals.get("action") or "").strip()
+                        if ev and ev not in found:
+                            found[ev] = "callback"
+                    if len(found) >= 60:
+                        break
+    except Exception:
+        pass
     return sorted(found.items(), key=lambda kv: kv[0])
 
 COMMON_MODEL3D_PRESETS: List[Tuple[str, str, str, str]] = [

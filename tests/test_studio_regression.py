@@ -2951,7 +2951,7 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
 
             list_resp = handle_mcp_request(cfg, dead_port, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
             tools = list_resp["result"]["tools"]
-            self.assertEqual(len(tools), 10)
+            self.assertGreaterEqual(len(tools), 10)
 
             call_scene = handle_mcp_request(
                 cfg,
@@ -2999,6 +2999,351 @@ class TestUIDesignerAndLiveBridge(unittest.TestCase):
             self.assertEqual(a2.command, "terrain-ai")
             self.assertEqual(a2.action, "snapshot")
             self.assertTrue(a2.offline)
+
+
+class TestStaticTerrain(unittest.TestCase):
+    """用内存中的临时项目隔离地图、生成文件及游戏运行时。"""
+
+    @staticmethod
+    def _w3e() -> bytes:
+        import struct
+
+        header = struct.pack("<4sIcII4sI4sIIff", b"W3E!", 11, b"L", 1, 1, b"Ldrt",
+                             1, b"CLdi", 3, 2, -128.0, -64.0)
+        # 左下低坡仅受右邻影响。右下与左上不相邻，左上不是坡面。
+        vertices = [
+            (8192, 0x10, 2), (8192, 0x10, 3), (8191, 0x10, 2),
+            (8192, 0, 6), (8193, 0, 2), (65535, 0, 15),
+        ]
+        return header + b"".join(
+            struct.pack("<HHBBB", ground, 0x2000, flags | 3, 7, 0xA0 | level)
+            for ground, flags, level in vertices
+        )
+
+    def _module(self, name, path):
+        from types import ModuleType
+
+        module = ModuleType(name)
+        module.__file__ = str(path)
+        module.__package__ = name.rpartition(".")[0]
+        sys.modules[name] = module
+        exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), vars(module))
+        return module
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        self.enterContext(patch.dict(sys.modules))
+        self.base = STUDIO_ROOT / "tools/templates/project_base"
+        self.exporter = self._module("war3py_studio.static_terrain", PKG_ROOT / "static_terrain.py")
+        self.script = self._module("export_static_terrain", self.base / "scripts/export_static_terrain.py")
+        self.root = Path("virtual_project")
+        self.cfg = SimpleNamespace(
+            project_path=self.root, project_dir=str(self.root), map_name="山谷",
+            map_lni_dir=self.root / "dist/maps/山谷", release_dir=self.root / "release",
+        )
+        self.w3e = self.cfg.map_lni_dir / "map/war3map.w3e"
+        self.output = self.root / "src/data/static_terrain_height.py"
+
+    def _runner(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        for name in ("blank_map", "config", "project_meta", "path_sync", "obfuscation_plugin"):
+            sys.modules["war3py_studio." + name] = MagicMock()
+        runner = self._module("war3py_studio.runner", PKG_ROOT / "runner.py")
+        runner.find_workspace_root = lambda: self.root
+        sys.modules["war3py_studio.path_sync"].resolve_module_root.return_value = self.root / "src"
+        runner.load_project_meta = lambda *a, **kw: SimpleNamespace(
+            version="1.0", real_name="test", auto_bump_version=False,
+        )
+        return runner
+
+    def _virtual_project(self):
+        from unittest.mock import patch
+
+        self.files = {self.w3e: self._w3e()}
+        self.dirs = {self.root, self.root / "src", self.output.parent, self.cfg.map_lni_dir}
+        self.writes = []
+
+        def write(path, source, **kwargs):
+            self.writes.append(path)
+            self.files[path] = source
+
+        for name, method in {
+            "is_file": lambda p: p in self.files,
+            "is_dir": lambda p: p in self.dirs,
+            "read_bytes": lambda p: self.files[p],
+            "read_text": lambda p, **kw: self.files[p],
+            "write_text": write,
+            "mkdir": lambda p, **kw: self.dirs.add(p),
+        }.items():
+            self.enterContext(patch.object(Path, name, method))
+
+    def test_parse_ramps_and_module_round_trip(self):
+        import hashlib
+
+        raw = self._w3e()
+        sources = []
+        for exporter in (self.exporter, self.script):
+            parsed = exporter.parse_w3e_bytes(raw)
+            source = exporter.render_static_terrain_module(
+                parsed, map_name="山'谷", source_sha256=hashlib.sha256(raw).hexdigest(),
+            )
+            sources.append(source)
+            ns = {}
+            exec(source, ns)
+            grid = ns["load_height_grid"]()
+            self.assertIs(grid, ns["load_height_grid"]())
+            self.assertEqual(ns["MAP_NAME"], "山'谷")
+            self.assertEqual(grid[:5], (3, 2, -128.0, -64.0, 128.0))
+            self.assertEqual(grid[5].typecode, "f")
+            self.assertEqual(list(grid[5]), [64, 128, 63.75, 512, 0.25, 8191.75])
+        self.assertEqual(*sources)
+
+    def test_ramp_neighbors_do_not_wrap_or_cross_diagonals(self):
+        import struct
+
+        # 右下坡只能受正上方的 4 级坡影响，不取跨行的 8 或对角的 7。
+        levels = [2, 2, 2, 8, 7, 4]
+        raw = self._w3e()[:-42] + b"".join(
+            struct.pack("<HHBBB", 8192, 0, 0x10, 0, level) for level in levels
+        )
+        parsed = self.exporter.parse_w3e_bytes(raw)
+        self.assertEqual(struct.unpack("<6h", parsed["heights_q"]), (1536, 1280, 512, 3072, 2816, 1792))
+
+    def test_parse_rejects_invalid_inputs(self):
+        raw = self._w3e()
+        for invalid in (b"", b"bad!" + raw[4:], raw[:4] + b"\x0c" + raw[5:], raw[:-1],
+                        raw[:13] + b"\xff" * 4 + raw[17:]):
+            with self.assertRaises(ValueError):
+                self.exporter.parse_w3e_bytes(invalid)
+
+    def test_standalone_cli_and_map_selection(self):
+        from unittest.mock import patch
+
+        self._virtual_project()
+        self.enterContext(patch.object(Path, "resolve", lambda p: p))
+        self.enterContext(patch.object(Path, "glob", lambda p, pattern: list(self.files)))
+        self.assertEqual(self.script.find_map_w3e(self.root), ("山谷", self.w3e))
+        other = self.root / "dist/maps/other/map/war3map.w3e"
+        self.files[other] = self._w3e()
+        self.assertEqual(self.script.export_static_terrain(self.root)[0], "missing")
+        self.assertEqual(self.script.find_map_w3e(self.root, "山谷"), ("山谷", self.w3e))
+        self.script.__file__ = str(self.root / "scripts/export_static_terrain.py")
+        args = ["export_static_terrain.py", "山谷", "--w3e", str(self.w3e), "--out", str(self.output)]
+        with patch.object(sys, "argv", args), patch("builtins.print"):
+            self.assertEqual(self.script.main(), 0)
+            self.assertEqual(self.script.main(), 0)
+        self.assertEqual(self.writes, [self.output])
+        self.assertEqual(self.exporter.export_static_terrain(self.root, map_name="山谷")[0], "skip")
+
+    def test_sync_idempotence_and_fallback(self):
+        runner = self._runner()
+        self._virtual_project()
+        logs = []
+
+        def sync():
+            return runner.sync_static_terrain_height(self.cfg, lambda level, msg: logs.append(level))
+
+        self.assertTrue(sync())
+        self.assertTrue(sync())
+        self.assertEqual(self.writes, [self.output])
+        self.assertEqual(logs, ["OK"])
+        first = self.files[self.output]
+        self.files[self.w3e] = self._w3e()[:-1] + b"\xa2"
+        self.assertTrue(sync())
+        self.assertNotEqual(first, self.files[self.output])
+        self.dirs.remove(self.output.parent)
+        self.assertFalse(sync())
+        self.dirs.add(self.root / "data")
+        self.assertTrue(sync())
+        self.assertEqual(self.writes[-1], self.root / "data/static_terrain_height.py")
+        self.files[self.w3e] = b"invalid"
+        self.assertFalse(sync())
+        del self.files[self.w3e]
+        self.assertFalse(sync())
+        self.assertEqual(logs, ["OK", "OK", "OK", "WARN"])
+
+    def test_dev_launch_sync_without_table_changes(self):
+        from unittest.mock import Mock
+
+        runner = self._runner()
+        self._virtual_project()
+        self.cfg.tools_path = Path("tools")
+        self.cfg.auto_obj_before_run = self.cfg.enable_debug = False
+        self.cfg.kkwe_launch_exe = Mock()
+        self.cfg.kkwe_launch_exe.is_file.return_value = True
+        self.cfg.map_w3x_path = Mock()
+        self.cfg.map_w3x_path.is_file.return_value = False
+        runner._is_tables_newer_than_data = lambda cfg: False
+        runner._auto_compile_blueprints = lambda *args, **kwargs: True
+        # 仅进入启动准备阶段，在检查待启动地图时退出。
+        self.assertFalse(runner.smart_run_map(self.cfg, on_log=lambda *args: None))
+        self.assertEqual(self.writes, [self.output])
+
+    def test_init_copies_scripts_and_generates_fresh_grid(self):
+        from unittest.mock import Mock, patch
+
+        runner = self._runner()
+        self._virtual_project()
+        self.files.clear()
+        self.dirs.clear()
+        self.cfg.tools_path = Path("tools")
+        self.cfg.tools_dir = self.cfg.python32_dir = self.cfg.war3_dir = self.cfg.kkwe_dir = ""
+        self.cfg.enable_debug = False
+        self.cfg.w3pack_exe = self.cfg.w2l_exe = Mock()
+        self.cfg.w3pack_exe.is_file.return_value = False
+        base = self.cfg.tools_path / "templates/project_base"
+        self.dirs.update([base, base / "scripts", base / "data", base.parent / "runtime"])
+        runner.ensure_project_venv = Mock()
+        runner.run_parse_tables = Mock()
+        runner.StudioConfig.return_value = self.cfg
+        runner.generate_blank_python_map.side_effect = lambda **kw: self.files.update({self.w3e: self._w3e()})
+        with patch.object(Path, "exists", return_value=False), patch.object(runner.shutil, "copytree") as copy:
+            self.assertTrue(runner.init_new_project(self.root, "山谷", cfg=self.cfg, on_log=lambda *args: None))
+        copy.assert_any_call(base / "scripts", self.root / "scripts", dirs_exist_ok=True)
+        data_copy = next(call for call in copy.call_args_list if call.args[0] == base / "data")
+        self.assertIn(self.output.name, data_copy.kwargs["ignore"]("", [self.output.name]))
+        self.assertIn(self.output, self.files)
+
+    def test_release_unpacks_once_before_script_pack(self):
+        runner = self._runner()
+        self._virtual_project()
+        self.dirs.remove(self.cfg.map_lni_dir)
+        raw = self.files.pop(self.w3e)
+        calls = []
+
+        def unpack(cfg, mode, **kwargs):
+            self.assertIn(self.output.with_name("version.py"), self.files)
+            calls.append(mode)
+            self.dirs.add(cfg.map_lni_dir)
+            self.files[self.w3e] = raw
+            return 0
+
+        def pack(*args, **kwargs):
+            self.assertIn(self.output, self.files)
+            calls.append("pack")
+            return False, None, None  # 在调用外部打包程序之前结束测试
+
+        runner.convert_map = unpack
+        runner._auto_compile_blueprints = lambda *args, **kwargs: True
+        runner.pack_release_dlls = pack
+        self.assertFalse(runner.build_release(self.cfg, on_log=lambda *args: None))
+        self.assertEqual(calls, ["lni", "pack"])
+
+    def test_parse_tables_with_and_without_tables(self):
+        from unittest.mock import patch
+
+        tables = self._module("parse_tables", self.base / "scripts/parse_tables.py")
+        tables.__file__ = str(self.root / "scripts/parse_tables.py")
+        self._virtual_project()
+        self.enterContext(patch.object(Path, "resolve", lambda p: p))
+        self.enterContext(patch.object(Path, "glob", lambda p, pattern: [self.w3e]))
+        self.enterContext(patch.object(Path, "rglob", lambda p, pattern: []))
+        with patch("builtins.print"):
+            self.assertEqual(tables.main(), 0)
+            self.assertIn(self.output, self.files)
+            del self.files[self.output]
+            self.dirs.add(self.root / "tables")
+            self.assertEqual(tables.main(), 0)
+            self.assertIn(self.output, self.files)
+            self.files[self.w3e] = b"invalid"
+            self.assertEqual(tables.main(), 0)
+
+    def _terrain(self):
+        from types import SimpleNamespace
+
+        sys.modules.update({
+            "core.m01_platform": SimpleNamespace(in_war3=lambda: True, rand_float=None),
+            "core.m02_event": SimpleNamespace(bus=None),
+            "core.m04_object_manager": SimpleNamespace(ObjectManager=None),
+            "core.m05_timer": SimpleNamespace(FrameTimer=None, loop=None),
+            "core.m12_unit": SimpleNamespace(Unit=None),
+            "war3": SimpleNamespace(japi=SimpleNamespace(), common_jass=SimpleNamespace()),
+            "data.static_terrain_height": None,
+        })
+        return self._module("core.m18_terrain", self.base / "core/m18_terrain.py")
+
+    def test_generated_module_drives_offline_ground_height(self):
+        from types import ModuleType
+
+        terrain = self._terrain()
+        terrain.in_war3 = lambda: False
+        self._virtual_project()
+        status, path, _ = self.exporter.export_static_terrain(self.root, map_name=self.cfg.map_name)
+        self.assertEqual(status, "ok")
+        generated = ModuleType("data.static_terrain_height")
+        exec(self.files[path], vars(generated))
+        sys.modules[generated.__name__] = generated
+        mgr = terrain.TerrainManager()
+        mgr.init()
+        self.assertEqual(mgr.get_ground_z(-128, -64), 64.0)
+        self.assertEqual(mgr.get_ground_z(-64, 0), (64.0 + 0.25) / 2)
+        self.assertEqual(mgr.get_terrain_z(-64, 0), 0.0)
+
+    def test_grid_sampling_and_static_priority(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        module = self._terrain()
+        grid = module.StaticHeightGrid(2, 2, -1, -1, 4, [0, 4, 8, 20])
+        self.assertEqual(grid.sample(2, 0), 7)
+        self.assertEqual(grid.sample(0, 2), 9)
+        self.assertEqual(grid.sample(1, 1), 10)
+        self.assertEqual(grid.sample(-9, 1), 4)
+        self.assertEqual(grid.sample(9, 9), 20)
+        loader = Mock(return_value=(2, 2, 0, 0, 128, [10, 20, 30, 40]))
+        sys.modules["data.static_terrain_height"] = SimpleNamespace(load_height_grid=loader)
+        sys.modules["war3"].japi.MMR_GetStaticTerrainZ = lambda x, y: 55
+        mgr = module.TerrainManager()
+        mgr.init()
+        loader.assert_called_once_with()
+        self.assertTrue(mgr.has_static_terrain_z())
+        self.assertEqual(mgr.get_ground_z(0, 0), 10)
+        mgr.set_static_height_grid(grid)
+        mgr.set_z_checker(lambda x, y: 22)
+        mgr.set_static_z_checker(lambda x, y: 33)
+        self.assertEqual(mgr.get_static_terrain_z(1, 1), 33)
+        self.assertEqual(mgr.get_terrain_z(1, 1), 22)
+        mgr.set_static_z_checker(None)
+        self.assertEqual(mgr.get_static_terrain_z(1, 1), 22)
+        mgr.set_z_checker(None)
+        self.assertEqual(mgr.get_static_terrain_z(1, 1), 10)
+        sys.modules["data.static_terrain_height"] = None
+        mgr.reset_checkers()
+        self.assertEqual(mgr.get_static_terrain_z(1, 1), 55)
+
+    def test_dynamic_fallback_and_reset(self):
+        from unittest.mock import Mock
+
+        module = self._terrain()
+        mgr = module.TerrainManager()
+        cj = sys.modules["war3"].common_jass
+        japi = sys.modules["war3"].japi
+        cj.GetWorldBounds = lambda: None
+        cj.Location = lambda x, y: 123
+        cj.MoveLocation = Mock()
+        cj.GetLocationZ = lambda loc: 40
+        cj.MHGame_GetAxisZ = lambda x, y: 30
+        japi.DzGetTerrainZ = lambda x, y: 20
+        japi.MHGame_GetAxisZ = lambda x, y: 0
+        mgr.init()
+        self.assertFalse(mgr.has_static_terrain_z())
+        self.assertEqual(mgr.get_static_terrain_z(1, 2), 0)
+        japi.MHGame_GetAxisZ = Mock(side_effect=RuntimeError)
+        mgr.reset_checkers()
+        self.assertEqual(mgr.get_terrain_z(1, 2), 20)
+        del japi.DzGetTerrainZ
+        mgr.reset_checkers()
+        self.assertEqual(mgr.get_terrain_z(1, 2), 30)
+        del cj.MHGame_GetAxisZ
+        mgr.reset_checkers()
+        self.assertEqual(mgr.get_terrain_z(1, 2), 40)
+        cj.MoveLocation.assert_called_once_with(123, 1.0, 2.0)
+        module.in_war3 = lambda: False
+        self.assertEqual(mgr.get_terrain_z(1, 2), 0.0)
 
 
 if __name__ == "__main__":

@@ -88,7 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tai = sub.add_parser("terrain-ai", help="通过 CLI 调用地形 AI 桥接（实时连桌面端或自动离线改盘）")
     p_tai.add_argument(
         "action",
-        choices=("status", "scene", "catalog", "audit", "snapshot", "apply", "camera", "undo", "redo", "save"),
+        choices=(
+            "status", "scene", "catalog", "audit", "snapshot", "apply", "camera", "undo", "redo", "save",
+            "design-schema", "design-compile", "design-prompt", "design-autofix", "design-inspect-pack",
+            "design-rollback", "design-auto-roads", "design-extract", "design-patch", "design-export-py",
+        ),
         help="要执行的地形 AI 动作",
     )
     p_tai.add_argument("--port", type=int, default=15680, help="桌面端 AI 联动端口（默认 15680）")
@@ -106,6 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_tai.add_argument("--ops-json", default="", help="apply: 直接传入 JSON 字符串")
     p_tai.add_argument("--label", default="CLI AI 地形操作", help="apply: 撤销记录标题")
     p_tai.add_argument("--no-save", action="store_true", help="apply: 仅实时预览不自动落盘")
+    p_tai.add_argument("--prompt", default="", help="design-prompt: 自然语言地形描述")
+    p_tai.add_argument("--snapshot-id", default="", help="design-rollback: 指定快照 ID（留空回滚最近一次）")
     p_tai.add_argument("--x", type=float, default=None, help="camera: 目标世界 X")
     p_tai.add_argument("--y", type=float, default=None, help="camera: 目标世界 Y")
     p_tai.add_argument("--distance", type=float, default=None, help="camera: 镜头距离")
@@ -192,7 +198,83 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
         return run_terrain_mcp_stdio(cfg, port=int(args.port))
 
     if cmd == "terrain-ai":
-        from .terrain_editor.ai_bridge import call_terrain_ai
+        from .terrain_editor.ai_bridge import _handle_semantic_design_tool, call_terrain_ai
+
+        if args.action == "design-schema":
+            res = _handle_semantic_design_tool(cfg, "terrain_design_schema", {})
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "design-compile":
+            dp: Dict[str, Any] = {
+                "design_file": args.ops_file,
+                "preview_out": args.out,
+                "apply_to_map": not bool(args.no_save),
+            }
+            if args.ops_json:
+                dp["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_compile", dp)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-prompt":
+            res = _handle_semantic_design_tool(cfg, "terrain_design_from_prompt", {
+                "prompt": args.prompt,
+                "preview_out": args.out,
+                "save_design": not bool(args.no_save),
+            })
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-autofix":
+            dp_fix: Dict[str, Any] = {"design_file": args.ops_file, "save_design": not bool(args.no_save)}
+            if args.ops_json:
+                dp_fix["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_autofix", dp_fix)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-inspect-pack":
+            dp_pk: Dict[str, Any] = {"design_file": args.ops_file, "out_dir": args.out}
+            if args.ops_json:
+                dp_pk["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_inspect_pack", dp_pk)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-rollback":
+            res = _handle_semantic_design_tool(cfg, "terrain_design_rollback", {
+                "list_only": bool(args.no_save),
+                "snapshot_id": args.snapshot_id,
+            })
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-auto-roads":
+            dp_rd: Dict[str, Any] = {"design_file": args.ops_file, "save_design": not bool(args.no_save)}
+            if args.ops_json:
+                dp_rd["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_auto_roads", dp_rd)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-extract":
+            res = _handle_semantic_design_tool(cfg, "terrain_design_extract_from_map", {
+                "save_design": not bool(args.no_save),
+            })
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-patch":
+            dp_pt: Dict[str, Any] = {
+                "design_file": args.ops_file,
+                "instruction": args.prompt,
+                "save_design": not bool(args.no_save),
+            }
+            if args.ops_json:
+                dp_pt["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_patch", dp_pt)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
+        if args.action == "design-export-py":
+            dp_py: Dict[str, Any] = {"design_file": args.ops_file, "out_py": args.out}
+            if args.ops_json:
+                dp_py["design"] = json.loads(args.ops_json)
+            res = _handle_semantic_design_tool(cfg, "terrain_design_export_py", dp_py)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok", True) else 1
 
         act_map = {"status": "health", "apply": "ops"}
         action = act_map.get(args.action, args.action)

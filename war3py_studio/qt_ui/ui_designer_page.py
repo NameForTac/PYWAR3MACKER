@@ -2192,11 +2192,15 @@ class QtUIDesignerPage(QWidget):
         self,
         get_cfg: Optional[Callable[[], StudioConfig]] = None,
         on_log: Optional[Callable[[str, str], None]] = None,
+        on_jump_to_blueprint_ui_event: Optional[Callable[[str, str], None]] = None,
+        on_saved: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._get_cfg = get_cfg
         self._on_log = on_log
+        self._on_jump_to_blueprint_ui_event = on_jump_to_blueprint_ui_event
+        self._on_saved = on_saved
         self._cfg: Optional[StudioConfig] = None
         self._layouts_dir: Optional[Path] = None
         self._current_file: Optional[Path] = None
@@ -3076,6 +3080,11 @@ class QtUIDesignerPage(QWidget):
                     self._rebuilding_ui = False
             self._rewatch_files()
             self._schedule_live_push()
+            if self._on_saved is not None:
+                try:
+                    self._on_saved()
+                except Exception:
+                    pass
             return True
         except Exception as exc:
             QMessageBox.warning(self, "保存失败", f"写入 {self._current_file} 失败:\n{exc}")
@@ -5460,6 +5469,19 @@ class QtUIDesignerPage(QWidget):
                 act_e.editingFinished.connect(_commit_act)
                 bform.addRow("事件:", act_e)
 
+                if self._on_jump_to_blueprint_ui_event is not None and not act_mixed:
+                    btn_bp_bind = QPushButton("🔌 在蓝图中绑定 / 定位此事件")
+                    btn_bp_bind.setToolTip("跳转到「🔌 蓝图编辑器」，自动定位或新建监听该 UI 事件的蓝图触发节点")
+
+                    def _jump_bp(_=False, e=act_e, am=cur_amode, wid=node["id"]) -> None:
+                        ev = e.text().strip() or f"ui:{wid}"
+                        if not e.text().strip():
+                            self._edit_nodes_field(target_ids, "action", ev, rebuild_inspector=False)
+                        self._on_jump_to_blueprint_ui_event(ev, am)
+
+                    btn_bp_bind.clicked.connect(_jump_bp)
+                    bform.addRow("", btn_bp_bind)
+
             if not amode_mixed and cur_amode == "sync":
                 pay_vals = [str(n.get("action_payload") or "") for n in sel_nodes]
                 pay_mixed = _vals_mixed(pay_vals)
@@ -6192,6 +6214,39 @@ class QtUIDesignerPage(QWidget):
             self._schedule_live_push()
 
     # ── JSON & Python 接入代码生成 ────────────────────────────────────────
+
+    def invalidate_project_events_cache(self) -> None:
+        """蓝图保存后清空项目事件扫描缓存，确保下拉立即可见最新蓝图 UI 事件。"""
+        self._proj_events_cache = (0.0, "", [])
+
+    def open_layout_by_id(self, layout_id: str) -> bool:
+        """由蓝图编辑器跳转调用：按 layout_id 在 UI 设计器中打开对应 .ui.json 文件。"""
+        lid = str(layout_id or "").strip()
+        if not lid or self._layouts_dir is None or not self._layouts_dir.is_dir():
+            return False
+        self.reload(force=False)
+        target: Optional[Path] = None
+        direct = self._layouts_dir / f"{lid}.ui.json"
+        if direct.is_file():
+            target = direct
+        else:
+            for p in sorted(self._layouts_dir.glob("*.ui.json")):
+                try:
+                    d = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(d, dict) and str(d.get("id") or "").strip() == lid:
+                        target = p
+                        break
+                except Exception:
+                    continue
+        if target is None:
+            return False
+        for i in range(self.file_combo.count()):
+            if self.file_combo.itemData(i) == str(target):
+                self.file_combo.setCurrentIndex(i)
+                self._load_file(target)
+                return True
+        self._load_file(target)
+        return True
 
     def _get_cached_project_events(self, proj_root: Optional[Path]) -> List[Tuple[str, str]]:
         key = str(proj_root) if proj_root else ""

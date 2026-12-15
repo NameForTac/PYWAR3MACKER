@@ -9,6 +9,10 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 
 from ..terrain_editor.store import OWNER_COLOR_MAP
 
+_HUD_FONT_9B = QFont("Consolas", 9, QFont.Weight.Bold)
+_HUD_FONT_8B = QFont("Consolas", 8, QFont.Weight.Bold)
+_HUD_FONT_10B = QFont("Consolas", 10, QFont.Weight.Bold)
+
 
 class TerrainGLHudMixin:
     """封装 TerrainGLWidget 的 2D HUD、图例与小地图绘制及点击跳转。"""
@@ -20,7 +24,7 @@ class TerrainGLHudMixin:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # 左上角 WE GPU 状态角标
-        p.setFont(QFont("Consolas", 9, QFont.Weight.Bold))
+        p.setFont(_HUD_FONT_9B)
         grid_tag = f"  |  网格 {self._grid_level}" if self._grid_level > 0 else ""
         snap_tag = f"  |  吸附 {self._snap_units}(S)" if self._snap_units > 0 else ""
         pm_names = {
@@ -109,7 +113,7 @@ class TerrainGLHudMixin:
             p.fillRect(lx, ly, lw, lh, QColor(11, 15, 25, 200))
             p.setPen(QPen(QColor("#475569"), 1.0))
             p.drawRect(lx, ly, lw, lh)
-            p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+            p.setFont(_HUD_FONT_8B)
             for ii, (chex, clbl) in enumerate(items):
                 iy = ly + 7 + ii * 17
                 p.fillRect(lx + 8, iy, 10, 10, QColor(chex))
@@ -117,10 +121,7 @@ class TerrainGLHudMixin:
                 p.drawText(lx + 24, iy + 9, clbl)
 
         # 单位与区域名称标签
-        p.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-        # 对齐 WE DNCLordaeronUnit：单位模型使用独立明亮中性光照
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.42, 0.44, 0.48, 1.0))
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.78, 0.78, 0.80, 1.0))
+        p.setFont(_HUD_FONT_8B)
         for idx, u in enumerate(self._units):
             gx, gy = self._w3e.world_to_grid(u.x, u.y)
             gz = self.sample_ground_z(gx, gy)
@@ -181,7 +182,7 @@ class TerrainGLHudMixin:
 
         # 排布 / 直线铺路 / 线性坡道 顶部居中状态提示条
         if self._placement_overlay_label:
-            p.setFont(QFont("Consolas", 10, QFont.Weight.Bold))
+            p.setFont(_HUD_FONT_10B)
             lbl_txt = self._placement_overlay_label
             bw = max(140, len(lbl_txt) * 12 + 28)
             bx = (self.width() - bw) // 2
