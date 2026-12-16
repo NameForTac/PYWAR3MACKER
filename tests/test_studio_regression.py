@@ -3462,6 +3462,34 @@ class TestWar3RenderingAlignment(unittest.TestCase):
         self.assertGreater(len(torch.lights), 0)
         self.assertGreater(len(torch.emitters2), 0)
 
+    def test_unescaped_unit_json_native_mpq_model_path(self) -> None:
+        from war3py_studio.config import load_config
+        from war3py_studio.object_editor.store import load_map_objects, unquote_lni_value
+        from war3py_studio.terrain_editor.mdx_renderer import War3AssetLoader
+
+        with tempfile.TemporaryDirectory(prefix="w3unit_path_") as td:
+            mdir = Path(td)
+            (mdir / "objects").mkdir(parents=True)
+            (mdir / "objects" / "unit.json").write_text(
+                '{"H001": {"_parent": "Hpal", "Name": "破晓圣裁官", "file": "units\\\\human\\\\ArthaswithSword\\\\ArthaswithSword.mdl"}}\n',
+                encoding="utf-8",
+            )
+            entries = load_map_objects(mdir, "unit")
+            self.assertEqual(len(entries), 1)
+            decoded = unquote_lni_value(entries[0].fields["file"])
+            self.assertEqual(decoded, r"units\human\ArthaswithSword\ArthaswithSword.mdl")
+            self.assertEqual(
+                War3AssetLoader._normalize_asset_path(entries[0].fields["file"].strip('"')),
+                r"units\human\ArthaswithSword\ArthaswithSword.mdl",
+            )
+
+        cfg = load_config()
+        if cfg.war3_dir and Path(cfg.war3_dir).is_dir():
+            loader = War3AssetLoader()
+            loader.configure(cfg.war3_dir, None, None)
+            self.assertIsNotNone(loader.load_mdx_textured(r"units\human\ArthaswithSword\ArthaswithSword.mdl"))
+            self.assertIsNotNone(loader.load_mdx_textured(r"units\\human\\ArthaswithSword\\ArthaswithSword.mdl"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

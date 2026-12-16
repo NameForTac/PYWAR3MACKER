@@ -1203,10 +1203,19 @@ class War3AssetLoader:
             self.invalidate_resource_caches()
             self.invalidate_slk_caches()
 
+    @staticmethod
+    def _normalize_asset_path(rel_path: str) -> str:
+        norm = (rel_path or "").strip().replace("/", "\\")
+        while "\\\\" in norm:
+            norm = norm.replace("\\\\", "\\")
+        return norm.lstrip("\\")
+
     def read_asset_bytes(self, rel_path: str) -> Optional[bytes]:
         if not rel_path:
             return None
-        norm = rel_path.strip().replace("/", "\\").lstrip("\\")
+        norm = self._normalize_asset_path(rel_path)
+        if not norm:
+            return None
         # 1. 优先索引项目美术源目录 assets/ 与 src/assets/，其次查地图内 resource/ 与 map/
         for base in (
             self._project_dir / "assets" if self._project_dir else None,
@@ -1232,7 +1241,9 @@ class War3AssetLoader:
         """仅从魔兽客户端 MPQ 读取（用于 War3 1.27a 不允许地图内覆写的全局引擎表，如 TerrainArt\\*.slk）。"""
         if not rel_path:
             return None
-        norm = rel_path.strip().replace("/", "\\").lstrip("\\")
+        norm = self._normalize_asset_path(rel_path)
+        if not norm:
+            return None
         for arc in self._mpqs:
             data = arc.read_file(norm)
             if data is not None:
@@ -1460,7 +1471,7 @@ class War3AssetLoader:
 
     def load_path_tex_grid(self, path_tex: str) -> Optional[np.ndarray]:
         """WPM flags in map order, with row zero at the southern edge."""
-        path = (path_tex or "").strip().replace("/", "\\")
+        path = self._normalize_asset_path(path_tex or "")
         key = path.lower()
         if key in ("", "_", "-", "none"):
             return None
@@ -1559,12 +1570,13 @@ class War3AssetLoader:
         return res
 
     def load_blp(self, rel_path: str) -> Optional[Image.Image]:
-        key = rel_path.strip().lower().replace("/", "\\")
+        norm = self._normalize_asset_path(rel_path)
+        key = norm.lower()
         if not key:
             return None
         if key in self._blp_cache:
             return self._blp_cache[key]
-        raw = self.read_asset_bytes(rel_path)
+        raw = self.read_asset_bytes(norm)
         img = decode_blp1(raw) if raw else None
         self._blp_cache[key] = img
         return img
@@ -1810,7 +1822,9 @@ class War3AssetLoader:
     ) -> Optional[MdxTexturedModel]:
         if not model_path:
             return None
-        norm = model_path.strip().replace("/", "\\")
+        norm = self._normalize_asset_path(model_path)
+        if not norm:
+            return None
         if norm.lower().endswith(".mdl"):
             norm = norm[:-4]
         elif norm.lower().endswith(".mdx"):
@@ -1841,7 +1855,9 @@ class War3AssetLoader:
     def load_mdx(self, model_path: str) -> Optional[MdxMesh]:
         if not model_path:
             return None
-        norm = model_path.strip().replace("/", "\\")
+        norm = self._normalize_asset_path(model_path)
+        if not norm:
+            return None
         if norm.lower().endswith(".mdl"):
             norm = norm[:-4] + ".mdx"
         elif not norm.lower().endswith(".mdx"):

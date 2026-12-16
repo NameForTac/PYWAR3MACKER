@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import StudioConfig
-from ..object_editor.store import load_base_templates, load_map_objects
+from ..object_editor.store import load_base_templates, load_map_objects, unquote_lni_value
 from ..terrain_editor.ai_bridge import DEFAULT_TERRAIN_AI_PORT, TerrainAIBridgeServer
 from ..terrain_editor.ai_ops import (
     _sample_ground_z as _ai_sample_ground_z,
@@ -1974,15 +1974,19 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     dname = ms["name"]
                 catalog.append((e.obj_id, dname, True))
                 name_map[e.obj_id] = dname
+                def _ef(key: str) -> str:
+                    raw_val = e.fields.get(key)
+                    return unquote_lni_value(str(raw_val)) if raw_val is not None else ""
+
                 meta_map[e.obj_id] = {
                     **ms,
-                    "file": (e.fields.get("file") or pb.get("file") or ms.get("file") or "").strip('"'),
-                    "art": (e.fields.get("Art") or e.fields.get("art") or pb.get("art") or ms.get("art") or "").strip('"'),
-                    "model_scale": str(e.fields.get("modelScale") or pb.get("modelscale") or ms.get("model_scale") or "1.0"),
+                    "file": _ef("file") or (pb.get("file") or ms.get("file") or "").strip('"'),
+                    "art": _ef("Art") or _ef("art") or (pb.get("art") or ms.get("art") or "").strip('"'),
+                    "model_scale": _ef("modelScale") or str(pb.get("modelscale") or ms.get("model_scale") or "1.0"),
                     "parent_id": pid,
-                    "anim_props": (e.fields.get("animProps") or pb.get("animprops") or ms.get("anim_props") or "").strip('"').lower(),
-                    "move_height": str(e.fields.get("moveHeight") or ms.get("move_height") or "0"),
-                    "path_tex": (e.fields.get("pathTex") or ms.get("path_tex") or "").strip('"'),
+                    "anim_props": (_ef("animProps") or (pb.get("animprops") or ms.get("anim_props") or "").strip('"')).lower(),
+                    "move_height": _ef("moveHeight") or str(ms.get("move_height") or "0"),
+                    "path_tex": _ef("pathTex") or (ms.get("path_tex") or "").strip('"'),
                 }
                 for field, key in (
                     ("red", "red"), ("green", "green"), ("blue", "blue"),
@@ -1994,7 +1998,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     ("collision", "collision"),
                 ):
                     if field in e.fields:
-                        meta_map[e.obj_id][key] = str(e.fields[field]).strip('"')
+                        meta_map[e.obj_id][key] = _ef(field)
                 seen.add(e.obj_id)
 
         for uid, uname in BUILTIN_QUICK_UNITS:
@@ -2045,25 +2049,29 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 for e in load_map_objects(cfg.map_lni_dir, kind_key):
                     pid = e.parent_id or e.obj_id
                     base_info = dict(slk.get(pid, {}))
-                    nm = (e.fields.get("Name") or e.fields.get("name") or "").strip('"') or base_info.get("name") or e.obj_id
+                    def _df(key: str) -> str:
+                        raw_val = e.fields.get(key)
+                        return unquote_lni_value(str(raw_val)) if raw_val is not None else ""
+
+                    nm = _df("Name") or _df("name") or base_info.get("name") or e.obj_id
                     merged = dict(base_info)
                     merged["name"] = nm
                     merged["kind"] = kind_key
                     if e.fields.get("file"):
-                        merged["file"] = str(e.fields["file"]).strip('"')
+                        merged["file"] = _df("file")
                     if e.fields.get("defScale"):
-                        merged["def_scale"] = str(e.fields["defScale"]).strip('"')
+                        merged["def_scale"] = _df("defScale")
                     if e.fields.get("pathTex"):
-                        merged["path_tex"] = str(e.fields["pathTex"]).strip('"')
+                        merged["path_tex"] = _df("pathTex")
                     for field, key in (("maxPitch", "max_pitch"), ("maxRoll", "max_roll"),
                                        ("walkable", "walkable"), ("shadow", "shadow")):
                         if field in e.fields:
-                            merged[key] = str(e.fields[field]).strip('"')
+                            merged[key] = _df(field)
                     if kind_key == "destructable":
                         for channel in "RGB":
                             key = "color" + channel
                             if key in e.fields:
-                                merged["color_" + channel.lower()] = str(e.fields[key]).strip('"')
+                                merged["color_" + channel.lower()] = _df(key)
                         merged["vert_colors"] = ",".join(merged.get("color_" + c, "255") for c in "rgb")
                     elif any(field.startswith("vert") for field in e.fields):
                         colors = (merged.get("vert_colors") or "255,255,255").split(";")
@@ -2074,18 +2082,18 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                             for j, channel in enumerate("RGB"):
                                 key = f"vert{channel}{i+1:02d}"
                                 if key in e.fields:
-                                    channels[j] = str(e.fields[key]).strip('"')
+                                    channels[j] = _df(key)
                             if i == len(colors):
                                 colors.append(",".join(channels))
                             else:
                                 colors[i] = ",".join(channels)
                         merged["vert_colors"] = ";".join(colors)
                     if e.fields.get("numVar"):
-                        merged["num_var"] = str(e.fields["numVar"]).strip('"')
+                        merged["num_var"] = _df("numVar")
                     if e.fields.get("texID"):
-                        merged["tex_id"] = str(e.fields["texID"]).strip('"')
+                        merged["tex_id"] = _df("texID")
                     if e.fields.get("texFile"):
-                        tf = str(e.fields["texFile"]).strip('"')
+                        tf = _df("texFile")
                         merged["tex_file"] = f"{tf}.blp" if (tf and not tf.lower().endswith(".blp")) else tf
                     slk[e.obj_id] = merged
                     if e.obj_id not in seen:
