@@ -3346,5 +3346,122 @@ class TestStaticTerrain(unittest.TestCase):
         self.assertEqual(mgr.get_terrain_z(1, 2), 0.0)
 
 
+class TestWar3RenderingAlignment(unittest.TestCase):
+    """回归验证魔兽 1.27a 渲染对齐能力：BLP1 1/4-bit Alpha、WPM 装饰物 pathTex 合入、SHD 阴影烘焙与 MDX/DNC 扩展。"""
+
+    def test_blp1_paletted_1bit_and_4bit_alpha(self) -> None:
+        import struct
+        import numpy as np
+        from war3py_studio.terrain_editor.blp_codec import decode_blp1
+
+        def _make_blp(alpha_bits: int, w: int, h: int, idx_bytes: bytes, alpha_bytes: bytes) -> bytes:
+            pal = b"".join(struct.pack("<BBBB", 10, 20, 30, 0) for _ in range(256))
+            mip_off = 156 + 1024
+            blob = idx_bytes + alpha_bytes
+            hdr = struct.pack(
+                "<4sIIIIII16I16I",
+                b"BLP1", 1, alpha_bits, w, h, 5, 0,
+                mip_off, *([0] * 15),
+                len(blob), *([0] * 15),
+            )
+            return hdr + pal + blob
+
+        # 1-bit alpha: 8 pixels, LSB-first 0b10100101 -> [1,0,1,0,0,1,0,1]
+        im1 = decode_blp1(_make_blp(1, 4, 2, bytes([0] * 8), bytes([0b10100101])))
+        self.assertIsNotNone(im1)
+        arr1 = np.array(im1, dtype=np.uint8)
+        self.assertEqual(arr1[:, :, 3].ravel().tolist(), [255, 0, 255, 0, 0, 255, 0, 255])
+
+        # 4-bit alpha: 4 pixels -> nibbles 0xF0, 0x83 -> [0, 15, 3, 8] * 17
+        im4 = decode_blp1(_make_blp(4, 2, 2, bytes([0] * 4), bytes([0xF0, 0x83])))
+        self.assertIsNotNone(im4)
+        arr4 = np.array(im4, dtype=np.uint8)
+        self.assertEqual(arr4[:, :, 3].ravel().tolist(), [0, 255, 51, 136])
+
+    def test_wpm_objects_overlay_and_shd_shadow_baker(self) -> None:
+        import numpy as np
+        from war3py_studio.terrain_editor.store import (
+            PlacedDoodad,
+            PlacedUnit,
+            W3eMap,
+            build_objects_wpm_overlay,
+        )
+        from war3py_studio.terrain_editor.shadow_baker import bake_war3_shadow_map
+
+        gw, gh = 17, 17
+        tot = gw * gh
+        w3e = W3eMap(
+            version=11, tileset=b"L", custom_tileset=0,
+            ground_tiles=["Ldrt"], cliff_tiles=["CLdi"],
+            grid_w=gw, grid_h=gh, center_x=-1024.0, center_y=-1024.0,
+            ground_heights=[0x2000] * tot, water_raws=[0x2000] * tot,
+            flags_and_texs=[0x00] * tot, details=[0] * tot, cliff_and_layers=[0xF2] * tot,
+        )
+        # 中心建一圈高台制造悬崖阴影
+        for gy in range(6, 11):
+            for gx in range(6, 11):
+                w3e.set_layer(gx, gy, 3)
+
+        solid_2x2 = np.full((2, 2), 0x0A, dtype=np.uint8)
+        bridge_2x2 = np.zeros((2, 2), dtype=np.uint8)
+        doods = [
+            PlacedDoodad(type_id="LTlt", variation=0, x=-512.0, y=-512.0, z=0.0, creation_id=1),
+            PlacedDoodad(type_id="BRDG", variation=0, x=0.0, y=-256.0, z=0.0, creation_id=2),
+        ]
+        dmeta = {
+            "LTlt": {"path_tex": "solid", "walkable": "0", "shadow": "1", "radius": "48"},
+            "BRDG": {"path_tex": "bridge", "walkable": "1", "shadow": "0"},
+        }
+        units = [PlacedUnit(type_id="htow", x=512.0, y=512.0, z=0.0, creation_id=1)]
+        umeta = {"htow": {"path_tex": "solid", "is_bldg": "1", "shadow_w": "200", "shadow_h": "200"}}
+
+        block_ov, walk_clr = build_objects_wpm_overlay(
+            w3e, doods, dmeta,
+            lambda pt: solid_2x2 if pt == "solid" else bridge_2x2,
+            units=units, unit_meta_map=umeta,
+        )
+        merged = w3e.build_wpm_grid(apply_override=True, extra_path_overlay=block_ov, walkable_clear_mask=walk_clr)
+        # (-512, -512) 对应 WPM (16, 16) 附近必须被树木 0x0A 阻挡
+        self.assertEqual(merged[16 * w3e.wpm_w + 16], 0x0A)
+        # 手刷覆盖优先级高于装饰物 pathTex
+        w3e.set_wpm_override(16, 16, 0x00)
+        merged2 = w3e.build_wpm_grid(apply_override=True, extra_path_overlay=block_ov, walkable_clear_mask=walk_clr)
+        self.assertEqual(merged2[16 * w3e.wpm_w + 16], 0x00)
+
+        shd = bake_war3_shadow_map(w3e, doods, dmeta, units=units, unit_meta_map=umeta)
+        self.assertEqual(len(shd), w3e.wpm_w * w3e.wpm_h)
+        self.assertGreater(sum(1 for b in shd if b == 0xFF), 0)
+        self.assertLess(sum(1 for b in shd if b == 0xFF), len(shd))
+
+    def test_real_mpq_dnc_heroglow_and_weather(self) -> None:
+        from war3py_studio.config import load_config
+        from war3py_studio.terrain_editor.mdx_renderer import War3AssetLoader
+
+        cfg = load_config()
+        if not cfg.war3_dir or not Path(cfg.war3_dir).is_dir():
+            self.skipTest("local War3 1.27a MPQ not configured")
+        loader = War3AssetLoader()
+        loader.configure(cfg.war3_dir, None, None)
+
+        dnc = loader.load_dnc_lighting("L", is_unit=False, time_01=0.5)
+        self.assertIsNotNone(dnc)
+        self.assertGreater(dnc["sun_dir"][2], 0.3)
+
+        wslk = loader.get_weather_slk()
+        self.assertIn("RAhr", wslk)
+        self.assertTrue(str(wslk["RAhr"].get("tex_path", "")).lower().endswith(".blp"))
+
+        hamg = loader.load_mdx_textured(r"units\human\HeroArchMage\HeroArchMage", variation=0)
+        self.assertIsNotNone(hamg)
+        self.assertTrue(any(g.is_team_glow for g in hamg.geosets))
+        self.assertTrue(any(g.filter_mode >= 3 for g in hamg.geosets))
+        self.assertGreater(len(hamg.emitters2), 0)
+
+        torch = loader.load_mdx_textured(r"Doodads\LordaeronSummer\Props\TorchHuman\TorchHuman", variation=0)
+        self.assertIsNotNone(torch)
+        self.assertGreater(len(torch.lights), 0)
+        self.assertGreater(len(torch.emitters2), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

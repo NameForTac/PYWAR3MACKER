@@ -9,7 +9,7 @@ import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..path_sync import resolve_module_root
 
@@ -480,12 +480,19 @@ class W3eMap:
         header = f"P6\n{w} {h}\n255\n".encode("ascii")
         return header + bytes(pixels)
 
-    def build_wpm_grid(self, apply_override: bool = True) -> bytearray:
-        """返回 (wpm_h * wpm_w) 字节的 32×32 魔兽原生通行网格（自动合并悬崖/水面/边界与手刷 wpm_override）。"""
+    def build_wpm_grid(
+        self,
+        apply_override: bool = True,
+        extra_path_overlay: Optional[bytes | bytearray | object] = None,
+        walkable_clear_mask: Optional[bytes | bytearray | object] = None,
+    ) -> bytearray:
+        """依次合并地形、物件阻挡、桥面通行与手刷覆盖，返回 32×32 子格通行位。"""
         cells_w = self.grid_w - 1
         cells_h = self.grid_h - 1
         pw = cells_w * 4
         ph = cells_h * 4
+        extra = _wpm_buffer(extra_path_overlay, pw * ph, "extra_path_overlay")
+        clear = _wpm_buffer(walkable_clear_mask, pw * ph, "walkable_clear_mask")
         try:
             import numpy as np
         except Exception:
@@ -508,6 +515,10 @@ class W3eMap:
             flag[shallow_mask] = 0x08
 
             grid = np.repeat(np.repeat(flag, 4, axis=0), 4, axis=1).ravel()
+            if extra is not None:
+                grid |= np.frombuffer(extra, dtype=np.uint8)
+            if clear is not None:
+                grid[np.frombuffer(clear, dtype=np.uint8) != 0] &= 0xFD
             if apply_override and self.wpm_override is not None and len(self.wpm_override) == grid.size:
                 ov = np.frombuffer(self.wpm_override, dtype=np.uint8)
                 grid = np.where(ov != 0xFF, ov, grid)
@@ -550,6 +561,13 @@ class W3eMap:
                         row_off = (base_py + dy) * pw + base_px
                         data[row_off : row_off + 4] = bytes((flag,)) * 4
 
+        if extra is not None:
+            for i, bits in enumerate(extra):
+                data[i] |= bits
+        if clear is not None:
+            for i, enabled in enumerate(clear):
+                if enabled:
+                    data[i] &= 0xFD
         if apply_override and self.wpm_override is not None and len(self.wpm_override) == len(data):
             ov = self.wpm_override
             for idx_p, v in enumerate(ov):
@@ -557,10 +575,21 @@ class W3eMap:
                     data[idx_p] = v
         return data
 
-    def build_wpm_bytes(self) -> bytes:
-        """从当前地形层高/水面/坡道/边界 + 手刷 wpm_override 生成完整 war3map.wpm (MP3W)。"""
+    def build_wpm_bytes(
+        self,
+        extra_path_overlay: Optional[bytes | bytearray | object] = None,
+        walkable_clear_mask: Optional[bytes | bytearray | object] = None,
+    ) -> bytes:
+        """生成包含可选物件通行位和手刷覆盖的完整 war3map.wpm (MP3W)。"""
         pw, ph = self.wpm_w, self.wpm_h
-        data = self.build_wpm_grid(apply_override=True)
+        if extra_path_overlay is None and walkable_clear_mask is None:
+            data = self.build_wpm_grid(apply_override=True)
+        else:
+            data = self.build_wpm_grid(
+                apply_override=True,
+                extra_path_overlay=extra_path_overlay,
+                walkable_clear_mask=walkable_clear_mask,
+            )
         header = b"MP3W" + struct.pack("<III", 0, pw, ph)
         return header + bytes(data)
 
@@ -598,6 +627,18 @@ class W3eMap:
                 diff_cnt += 1
         self.wpm_override = ov if diff_cnt > 0 else None
         return diff_cnt
+
+
+def _wpm_buffer(value: object, size: int, name: str) -> Optional[memoryview]:
+    """按南到北的行序读取单字节网格，也支持旋转后的非连续 NumPy 视图。"""
+    if value is None:
+        return None
+    view = memoryview(value)
+    if view.itemsize != 1 or view.nbytes != size:
+        raise ValueError(f"{name} must contain {size} one-byte cells")
+    if not size or not view.c_contiguous:
+        return memoryview(view.tobytes())
+    return view.cast("B")
 
 
 def load_w3e(w3e_path: Path) -> W3eMap:
@@ -668,7 +709,13 @@ def load_w3e(w3e_path: Path) -> W3eMap:
     return w3e_obj
 
 
-def save_w3e(w3e_path: Path, w3e: W3eMap, also_update_wpm: bool = True) -> None:
+def save_w3e(
+    w3e_path: Path,
+    w3e: W3eMap,
+    also_update_wpm: bool = True,
+    extra_path_overlay=None,
+    walkable_clear_mask=None,
+) -> None:
     """写出 war3map.w3e，并可选自动重算同目录 war3map.wpm 通行寻路图。"""
     w3e.sanitize_cliffs()
     w3e.sanitize_ramps()
@@ -711,12 +758,16 @@ def save_w3e(w3e_path: Path, w3e: W3eMap, also_update_wpm: bool = True) -> None:
                     w3e.cliff_and_layers[i] & 0xFF,
                 )
             )
+    # Validate optional overlays before writing either file.
+    wpm_data = None
+    if also_update_wpm and (extra_path_overlay is not None or walkable_clear_mask is not None):
+        wpm_data = w3e.build_wpm_bytes(extra_path_overlay, walkable_clear_mask)
     w3e_path.parent.mkdir(parents=True, exist_ok=True)
     w3e_path.write_bytes(bytes(buf))
 
     if also_update_wpm:
         wpm_path = w3e_path.parent / "war3map.wpm"
-        wpm_path.write_bytes(w3e.build_wpm_bytes())
+        wpm_path.write_bytes(wpm_data if wpm_data is not None else w3e.build_wpm_bytes())
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1098,6 +1149,91 @@ class PlacedDoodad:
     flags: int = 2
     life: int = 100
     creation_id: int = 0
+
+
+def build_objects_wpm_overlay(
+    w3e: W3eMap,
+    doodads: Sequence[PlacedDoodad],
+    doodad_meta_map: Dict[str, Dict[str, str]],
+    load_path_tex_fn: Callable[[str], Optional[object]],
+    units: Optional[Sequence[PlacedUnit]] = None,
+    unit_meta_map: Optional[Dict[str, Dict[str, str]]] = None,
+) -> Tuple[bytearray, bytearray]:
+    """返回物件阻挡位与桥面通行掩码。纹理与输出均以西南角为原点，每格 32 单位。"""
+    import numpy as np
+
+    pw, ph = w3e.wpm_w, w3e.wpm_h
+    block, clear = bytearray(pw * ph), bytearray(pw * ph)
+    blocked = np.frombuffer(block, np.uint8).reshape(ph, pw)
+    deck = np.frombuffer(clear, np.uint8).reshape(ph, pw)
+
+    # 同一路径的不同物件共用位置批次，建筑不随朝向旋转。
+    groups = {}
+    for objects, metadata, buildings in ((doodads, doodad_meta_map, False), (units, unit_meta_map, True)):
+        if objects is None or not metadata:
+            continue
+        by_type = {}
+        for obj in objects:
+            key = obj.type_id
+            if key not in by_type:
+                meta = metadata.get(key, {})
+                path = (meta.get("path_tex") or "").strip()
+                walkable = not buildings and str(meta.get("walkable", "0")).strip() == "1"
+                by_type[key] = groups.setdefault((path, walkable), ([], [], [])) if path else None
+            batch = by_type[key]
+            if batch is not None:
+                batch[0].append(obj.x)
+                batch[1].append(obj.y)
+                batch[2].append(0.0 if buildings else obj.angle_deg)
+
+    textures = {}
+    rotations = {}
+    for (path, walkable), (xs, ys, angles) in groups.items():
+        if path not in textures:
+            raw = load_path_tex_fn(path)
+            textures[path] = None if raw is None else np.asarray(raw, dtype=np.uint8)
+        texture = textures[path]
+        if texture is None or not texture.size:
+            continue
+        if texture.ndim != 2:
+            raise ValueError(f"Expected a 2D pathing texture: {path}")
+        cx = (np.asarray(xs, dtype=float) - float(w3e.center_x)) / 32.0
+        cy = (np.asarray(ys, dtype=float) - float(w3e.center_y)) / 32.0
+        steps = np.rint((np.asarray(angles, dtype=float) % 360.0) / 90.0).astype(np.int8) % 4
+        for k in range(4):
+            selected = steps == k
+            if not selected.any():
+                continue
+            if (path, k) not in rotations:
+                rotations[path, k] = np.rot90(texture, k)
+            grid = rotations[path, k]
+            gh, gw = grid.shape
+            x = np.rint(cx[selected] - gw * 0.5).astype(np.intp)
+            y = np.rint(cy[selected] - gh * 0.5).astype(np.intp)
+            inside = (x >= 0) & (x + gw <= pw) & (y >= 0) & (y + gh <= ph)
+            starts = y[inside] * pw + x[inside]
+            if starts.size:
+                # 分批限制临时索引内存。at 保证同一子格多次命中时所有阻挡位都会保留。
+                row, col = np.indices(grid.shape, dtype=np.intp)
+                offsets = (row * pw + col).ravel()
+                flags = grid.ravel()
+                chunk = max(1, 262144 // grid.size)
+                for i in range(0, starts.size, chunk):
+                    indices = starts[i:i + chunk, None] + offsets
+                    np.bitwise_or.at(blocked.ravel(), indices, flags)
+                    if walkable:
+                        deck.ravel()[indices[:, (flags & 0x02) == 0]] = 1
+
+            # 仅边界物件需要逐个裁切。
+            edge = ~inside & (x < pw) & (y < ph) & (x + gw > 0) & (y + gh > 0)
+            for x0, y0 in zip(x[edge], y[edge]):
+                left, bottom = max(0, x0), max(0, y0)
+                right, top = min(pw, x0 + gw), min(ph, y0 + gh)
+                stamp = grid[bottom - y0:top - y0, left - x0:right - x0]
+                blocked[bottom:top, left:right] |= stamp
+                if walkable:
+                    deck[bottom:top, left:right] |= (stamp & 0x02) == 0
+    return block, clear
 
 
 def load_doodads_doo(doo_path: Path) -> List[PlacedDoodad]:

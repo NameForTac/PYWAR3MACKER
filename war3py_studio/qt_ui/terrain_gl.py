@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import ctypes
 import math
+import struct
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from OpenGL import GL
@@ -21,17 +22,33 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QSurfaceFormat, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
-from ..terrain_editor.mdx_renderer import MdxMesh, MdxTexturedModel, War3AssetLoader
+from ..terrain_editor.mdx_renderer import (
+    MdxMesh, MdxTexturedModel, War3AssetLoader, _eval_mdx_track, _world_matrices,
+)
 from ..terrain_editor.camera import WECamera
 from .terrain_gl_hud import TerrainGLHudMixin
+from ..w3i_binary import W3iData, load_w3i
 from ..terrain_editor.store import (
     OWNER_COLOR_MAP,
     MapRegion,
     PlacedDoodad,
     PlacedUnit,
     W3eMap,
+    build_objects_wpm_overlay,
     tile_label_and_rgb,
 )
+
+
+class _MdxLayerState(NamedTuple):
+    mode: int
+    unlit: bool
+    two_sided: bool
+    no_depth_test: bool
+    no_depth_set: bool
+    sphere_env: bool = False
+    layer_idx: int = 0
+    unfogged: bool = False
+
 
 # 魔兽3 常用地表代码 -> MPQ 原版 BLP1 贴图路径映射
 _TILE_CODE_TO_BLP: Dict[str, str] = {
@@ -148,6 +165,34 @@ def _hex_to_rgb_f(h: str) -> Tuple[float, float, float]:
     return (0.96, 0.62, 0.04)
 
 
+def _number(value, default: float = 0.0) -> float:
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _rgb(values) -> Tuple[float, float, float]:
+    r, g, b = (min(255.0, max(0.0, _number(v, 255.0))) / 255.0 for v in values)
+    return r, g, b
+
+
+def _parse_doodad_vert_color(meta: Dict[str, str], variation: int) -> Tuple[float, float, float]:
+    colors = (meta.get("vert_colors") or "").strip(";").split(";")
+    parts = colors[max(0, min(variation, len(colors) - 1))].split(",")
+    if len(parts) == 3 and all(math.isfinite(_number(v, math.nan)) for v in parts):
+        return _rgb(parts)
+    return _rgb(meta.get(k) for k in ("color_r", "color_g", "color_b"))
+
+
+def _parse_pitch_roll(meta: Dict[str, str]) -> Tuple[float, float]:
+    def angle(key):
+        v = _number(meta.get(key))
+        return math.radians(v) if abs(v) > 3.2 else v
+    return angle("max_pitch"), angle("max_roll")
+
+
 class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     """硬件加速 OpenGL 3D WE 视口。"""
 
@@ -210,6 +255,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         # GPU 地形分纹理批次：基底层(不透明) + 16格四角透明过渡叠加层(按优先级升序)
         self._mesh_dirty = True
+        self._obj_wpm_overlay: Optional[Tuple[bytearray, bytearray]] = None
+        self._obj_wpm_active = False
+        self._wpm_unit_stamp = (0, 0)
+        self._w3i_data_cache: Optional[W3iData] = None
+        self._w3i_loaded = False
+        self._dnc_cache: Dict[Tuple[str, bool, float], Optional[Dict[str, Tuple[float, ...]]]] = {}
+        self._N_grid: Optional[np.ndarray] = None
+        self._water_grid: Optional[np.ndarray] = None
         self._wpm_grid_cache: Optional[bytearray] = None
         self._wpm_vbo_cache: Optional[Tuple[str, np.ndarray, np.ndarray]] = None
         self._wpm_lines_cache: Optional[np.ndarray] = None
@@ -236,6 +289,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._Z_grid: Optional[np.ndarray] = None
         self._terr_batches: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._terr_overlay_batches: List[Tuple[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = []
+        self._shadow_cells: Optional[np.ndarray] = None
         self._shadow_overlay_batch: Optional[Tuple[np.ndarray, np.ndarray]] = None  # (verts_f32, uvs_f32)
         self._shadow_gl_tex: int = 0
         self._shadow_img_rgba: Optional[Tuple[int, int, bytes]] = None
@@ -271,6 +325,21 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._unit_gl_tex_cache: Dict[str, int] = {}
 
         # 装饰物空间分块静态合批缓存（大幅加速数千棵树/装饰物渲染与向量化拾取）
+        self._visible_units: Optional[List[Tuple[int, PlacedUnit, float]]] = None
+        self._frame_emitters: List[tuple] = []
+        self._particle_profiles: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._particle_positions = np.empty((64, 3), np.float32)
+        self._particle_centers = np.empty_like(self._particle_positions)
+        self._particle_values = np.empty((64, 5), np.float32)
+        self._particle_slots = np.random.default_rng(127).random((1024, 6), dtype=np.float32)
+        self._quad_uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], np.float32)
+        self._billboard_uv = np.tile(self._quad_uv, (1024, 1))
+        self._billboard_vertices = np.empty((1024, 4, 3), np.float32)
+        self._billboard_colors = np.empty((1024, 4, 4), np.float32)
+        self._fx_doodad_idxs: List[int] = []
+        self._fx_indices = np.empty(0, np.intp)
+        self._fx_light_mask = np.empty(0, bool)
+        self._fx_chunks: Dict[Tuple[int, int], List[int]] = {}
         self._doodad_batch_dirty: bool = True
         self._doodad_dirty_chunks: Optional[Set[Tuple[int, int]]] = None  # None=全量重建，非空集合=仅重建受影响分块
         self._doodad_xyz_dirty: bool = True
@@ -318,6 +387,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._unit_name_map = unit_name_map
         self._unit_meta_map = unit_meta_map
         self._asset_loader = asset_loader
+        self._w3i_data_cache = None
+        self._w3i_loaded = False
+        self._w3i_bounds_cache = None
+        self._dnc_cache.clear()
+        self._particle_profiles.clear()
         self._mdx_tex_cache.clear()
         self._cliff_mdx_cache.clear()
         self._doodad_rest_pose_cache.clear()
@@ -328,17 +402,17 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_tex_ids.clear()
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
-        self._Z_grid = None
+        self._Z_grid = self._N_grid = self._water_grid = None
         self._release_all_vbos()
         self._grid_512_verts = None
         self._grid_128_verts = None
         self._grid_64_cache = None
         self._grid_32_cache = None
         self._xy_grid_cache = None
-        self._w3i_bounds_cache = None
         self._shd_cache_loaded = False
         self._shd_cached_rgba = None
         self._shadow_img_rgba = None
+        self._shadow_cells = None
         self._shadow_overlay_batch = None
         self._minimap_pm = None
         self._hover_grid = None
@@ -397,6 +471,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _release_all_doodad_vbos(self) -> None:
         for _c8, batches in self._doodad_chunk_map.values():
             self._release_chunk_vbos(batches)
+        self._fx_chunks.clear()
+        self._fx_doodad_idxs.clear()
+        self._fx_indices = np.empty(0, np.intp)
+        self._fx_light_mask = np.empty(0, bool)
         self._doodad_chunk_map.clear()
         self._doodad_idx_chunk.clear()
         self._doodad_chunks = []
@@ -427,11 +505,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if vbo_id <= 0:
             return 0, offsets
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo_id)
-        GL.glBufferData(GL.GL_ARRAY_BUFFER, total_bytes, None, GL.GL_STATIC_DRAW)
-        for ca, off in zip(c_arrays, offsets):
-            if ca is not None and off >= 0:
-                GL.glBufferSubData(GL.GL_ARRAY_BUFFER, off, ca.nbytes, ca)
-        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        try:
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, total_bytes, None, GL.GL_STATIC_DRAW)
+            for ca, off in zip(c_arrays, offsets):
+                if ca is not None and off >= 0:
+                    GL.glBufferSubData(GL.GL_ARRAY_BUFFER, off, ca.nbytes, ca)
+        except Exception:
+            self._queue_vbo_delete(vbo_id)
+            raise
+        finally:
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
         return vbo_id, offsets
 
     def _clear_gl_texture_dict(self, tex_dict: Dict[str, int]) -> None:
@@ -449,6 +532,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def invalidate_asset_caches(self, include_terrain_tex: bool = True) -> None:
         """热重载外部模型与贴图资源缓存（保留当前镜头与未保存地形编辑）。"""
+        self._w3i_data_cache = None
+        self._w3i_loaded = False
+        self._w3i_bounds_cache = None
+        self._dnc_cache.clear()
+        self._particle_profiles.clear()
         self._mdx_tex_cache.clear()
         self._cliff_mdx_cache.clear()
         self._doodad_rest_pose_cache.clear()
@@ -506,10 +594,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return True
         return any(u.type_id != "sloc" for u in self._units)
 
+    def _has_local_fx(self) -> bool:
+        return bool(self._fx_doodad_idxs) or any(r.weather_id and r.weather_id != "none" for r in self._regions)
+
     def _sync_anim_timer(self) -> None:
         need = (
             (self._water_verts is not None)
             or (self._weather_id not in ("none", "FDwh", "FDbl"))
+            or self._has_local_fx()
             or self._has_animated_units()
         )
         if need and self.isVisible():
@@ -523,7 +615,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         has_w = self._water_verts is not None
         has_p = self._weather_id not in ("none", "FDwh", "FDbl")
         has_u = self._has_animated_units()
-        if (has_w or has_p or has_u) and self.isVisible():
+        if (has_w or has_p or has_u or self._has_local_fx()) and self.isVisible():
             if has_w and self._water_anim_tex_ids and (self._anim_tick_count % 2 == 0):
                 self._water_frame_idx = (self._water_frame_idx + 1) % len(self._water_anim_tex_ids)
             if has_p and self._weather_pos is not None:
@@ -607,6 +699,62 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if np.any(below):
             pos[below, 2] = 1100.0 + self._weather_rng.uniform(0.0, 120.0, int(below.sum()))
 
+    def _load_w3i_data(self, w3e: W3eMap) -> Optional[W3iData]:
+        if not self._w3i_loaded:
+            self._w3i_loaded = True
+            base = getattr(self._asset_loader, "_map_lni_dir", None)
+            if base is not None:
+                try:
+                    self._w3i_data_cache = load_w3i(base / "map" / "war3map.w3i")
+                except (OSError, ValueError, IndexError, struct.error):
+                    self._w3i_data_cache = None
+        return self._w3i_data_cache
+
+    def _dnc_lighting(self, is_unit: bool):
+        if self._asset_loader is None or self._w3e is None:
+            return None
+        data = self._load_w3i_data(self._w3e)
+        env = "L"
+        for code in (data.light_env if data else b"", self._w3e.tileset):
+            char = code[:1].decode("ascii", "ignore") if isinstance(code, bytes) else str(code or "")[:1]
+            if char.isascii() and char.isalpha():
+                env = char.upper()
+                break
+        if self._light_preset == "dungeon":
+            env = "D"
+        tod = {"noon": 0.5, "dawn": 0.25, "dusk": 0.75, "night": 0.0, "dungeon": 0.5}.get(self._light_preset, 0.5)
+        key = (env, is_unit, tod)
+        if key not in self._dnc_cache:
+            self._dnc_cache[key] = self._asset_loader.load_dnc_lighting(env, is_unit=is_unit, time_01=tod)
+        return self._dnc_cache[key]
+
+    @staticmethod
+    def _light_rgb(sample, preset, low=0.06, high=1.0) -> Tuple[float, ...]:
+        return (*[min(high, max(low, 0.8 * v + 0.2 * base))
+                  for v, base in zip(sample[:3], preset[:3])], 1.0)
+
+    def _current_unit_lighting(self) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
+        amb, diff = (0.42, 0.44, 0.46, 1.0), (0.78, 0.78, 0.80, 1.0)
+        dnc = self._dnc_lighting(True)
+        if dnc:
+            amb = self._light_rgb(dnc["amb"], amb, 0.32, 0.46)
+            diff = self._light_rgb(dnc["diff"], diff, 0.65, 0.85)
+        return amb, diff
+
+    def _current_fog_params(self):
+        if self._w3e is None or self._weather_id != "none":
+            return None
+        data = self._load_w3i_data(self._w3e)
+        if data is None or not 0 <= data.fog_z_start < data.fog_z_end < math.inf:
+            return None
+        if data.fog_color == (0, 0, 0, 255) and (data.fog_z_start, data.fog_z_end) == (3000, 5000):
+            return None
+        mode = {1: GL.GL_EXP, 2: GL.GL_EXP2}.get(data.fog_style, GL.GL_LINEAR)
+        color = (*[c / 255.0 for c in data.fog_color[:3]], 1.0)
+        # W3I density is normalized. GL exponential fog uses inverse world units.
+        density = max(0.0, data.fog_density) / max(1.0, data.fog_z_end - data.fog_z_start)
+        return color, data.fog_z_start, data.fog_z_end, mode, density
+
     def _current_lighting_params(self) -> Tuple[Tuple[float, ...], Tuple[float, ...], Tuple[float, ...], Tuple[float, ...], Tuple[float, ...], float, float]:
         """返回当前 DNC 时段 + 天气叠加后的 (clear_rgba, amb_rgba, diff_rgba, sun_dir, fog_rgba, fog_start, fog_end)。"""
         # 基础 DNC 时段参数（对齐魔兽3 DNC*Terrain）
@@ -658,6 +806,15 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             ),
         }
         clear_c, amb, diff, sun, fog_c, f0, f1 = presets.get(self._light_preset, presets["noon"])
+        dnc = self._dnc_lighting(False)
+        if dnc:
+            amb = self._light_rgb(dnc["amb"], amb)
+            diff = self._light_rgb(dnc["diff"], diff)
+            x, y, z = dnc["sun_dir"][:3]
+            sun = (x, y, max(0.16, z), 0.0)
+        custom = self._current_fog_params()
+        if custom:
+            fog_c, f0, f1 = custom[:3]
         wid = self._weather_id
         if wid == "RAhr":
             # 暴雨天色压暗 + 偶尔闪电闪白
@@ -675,15 +832,76 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         return clear_c, amb, diff, sun, fog_c, f0, f1
 
     def _draw_weather_particles(self) -> None:
-        wid = self._weather_id
-        pos = self._weather_pos
-        if pos is None or wid in ("none", "FDwh", "FDbl"):
+        if self._weather_pos is None and not any(r.weather_id and r.weather_id != "none" for r in self._regions):
             return
-        cx, cy, cz = self.cam.target_x, self.cam.target_y, self.cam.target_z
-        wx = pos[:, 0] + cx
-        wy = pos[:, 1] + cy
-        wz = pos[:, 2] + cz
+        weather = self._asset_loader.get_weather_slk() if self._asset_loader else {}
+        _, _, right, up = self.cam.basis()
+        try:
+            if self._weather_pos is not None:
+                pos = self._weather_pos + np.array(
+                    [self.cam.target_x, self.cam.target_y, self.cam.target_z], np.float32
+                )
+                self._weather_batch(self._weather_id, weather, pos, right, up)
+            for region in self._regions:
+                wid = (region.weather_id or "").strip()
+                if not wid or wid == "none":
+                    continue
+                w, h = region.right-region.left, region.top-region.bottom
+                if w <= 0 or h <= 0:
+                    continue
+                meta = weather.get(wid, {})
+                density = 600 if wid in ("RAhr", "SNhs") else 240
+                count = min(512, max(4, int(density * w*h / 2800**2)))
+                offset = (int(region.region_id)*43 + sum(map(ord, wid))) % 512
+                seed = self._particle_slots[offset:offset+count]
+                height = _number(meta.get("height")) or 1150.0
+                rain = wid.startswith("RA")
+                velocity = _number(meta.get("veloc")) or (-1150.0 if rain else -145.0)
+                elapsed = time.perf_counter() - self._anim_t0
+                ground = self.sample_ground_z(*self._w3e.world_to_grid(
+                    region.left + w/2, region.bottom + h/2)) if self._w3e else 0.0
+                pos = np.empty((count, 3), np.float32)
+                pos[:, 0] = region.left + (seed[:, 0]*w - elapsed*(120 if rain else 35)) % w
+                pos[:, 1] = region.bottom + (seed[:, 1]*h + 14*np.sin(seed[:, 2]*6 + elapsed)) % h
+                pos[:, 2] = ground + (seed[:, 3]*height + velocity*elapsed) % height
+                self._weather_batch(wid, weather, pos, right, up, region, ground, height)
+        finally:
+            self._reset_mdx_state()
 
+    def _weather_batch(self, wid, weather, pos, right, up, region=None, ground=None, height=1150.0):
+        meta = weather.get(wid, {})
+        path = str(meta.get("tex_path") or "")
+        tid = self._get_unit_gl_tex(path) if path else 0
+        if not tid and region is None:
+            self._procedural_weather(wid, pos)
+            return
+        if ground is None:
+            ground = self.cam.target_z
+        age = np.clip(1.0 - (pos[:, 2]-ground)/max(1.0, height), 0, 1)
+        stages = ("start", "mid", "end")
+        rain = wid.startswith("RA")
+        beam = wid == "LRaa"
+        fog = wid.startswith("FD")
+        fallback = {"WOlw": (0.76, 0.66, 0.24), "LRaa": (1, 0.96, 0.78),
+                    "FDbl": (0.16, 0.28, 0.56)}.get(wid, (0.8, 0.9, 1.0) if rain else (0.95, 0.97, 1.0))
+        values = self._life_values(
+            age, [meta.get("color_" + stage, fallback) for stage in stages],
+            [meta.get("alpha_" + stage, 0.08 if beam or fog else 0.65) for stage in stages],
+            [meta.get("scale_" + stage, 1.0) for stage in stages],
+        )
+        scale = values[:, 4:5]
+        if rain:
+            dx, dy = right*scale, (up*36 + right*5)*scale
+        elif beam:
+            dx, dy = right*78*scale, (up*550 - right*130)*scale
+        else:
+            radius = scale * (90 if fog else 4)
+            dx, dy = right*radius, up*radius
+        mode = 4 if meta.get("alpha_mode", int(beam)) == 1 else 2
+        self._draw_billboards(pos, dx, dy, values[:, :4], tid, mode, region)
+
+    def _procedural_weather(self, wid: str, pos: np.ndarray) -> None:
+        wx, wy, wz = pos.T
         GL.glDisable(GL.GL_LIGHTING)
         GL.glDisable(GL.GL_TEXTURE_2D)
         GL.glDepthMask(GL.GL_FALSE)
@@ -804,14 +1022,54 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     self._shore_gl_tex = tid
         return self._shore_gl_tex
 
+    def _invalidate_obj_wpm_overlay(self) -> None:
+        self._obj_wpm_overlay = None
+        self._obj_wpm_active = False
+        self._wpm_grid_cache = None
+        self._wpm_vbo_cache = None
+        self._release_wpm_vbos()
+        self._wpm_lines_cache = None
+
+    def _get_obj_wpm_overlay(self) -> Tuple[bytearray, bytearray]:
+        # In-place transforms invalidate explicitly. Also detect list replacement and resizing.
+        stamp = (id(self._units), len(self._units))
+        if self._obj_wpm_overlay is not None and self._wpm_unit_stamp != stamp:
+            self._invalidate_obj_wpm_overlay()
+        if self._obj_wpm_overlay is None:
+            if self._w3e is None:
+                return bytearray(), bytearray()
+            load = self._asset_loader.load_path_tex_grid if self._asset_loader else lambda path: None
+            self._obj_wpm_overlay = build_objects_wpm_overlay(
+                self._w3e, self._doodads, self._doodad_meta_map, load, self._units, self._unit_meta_map
+            )
+            self._wpm_unit_stamp = stamp
+            self._obj_wpm_active = any(np.frombuffer(a, np.uint8).any() for a in self._obj_wpm_overlay)
+        return self._obj_wpm_overlay
+
+    def _remove_generated_wpm_overrides(self) -> None:
+        """On reload only, discard disk differences fully explained by pathTex."""
+        w3e = self._w3e
+        if w3e is None or w3e.wpm_override is None:
+            return
+        block, clear = self._get_obj_wpm_overlay()
+        if self._obj_wpm_active:
+            generated = w3e.build_wpm_grid(apply_override=False, extra_path_overlay=block,
+                                           walkable_clear_mask=clear)
+            overrides = np.frombuffer(w3e.wpm_override, np.uint8)
+            overrides[overrides == np.frombuffer(generated, np.uint8)] = 0xFF
+            if not np.any(overrides != 0xFF):
+                w3e.wpm_override = None
+
     def mark_doodads_dirty(self) -> None:
         """标记装饰物静态分块合批与坐标缓存全量失效（在增删/地形高度变化时调用）。"""
+        self._invalidate_obj_wpm_overlay()
         self._doodad_batch_dirty = True
         self._doodad_dirty_chunks = None
         self._doodad_xyz_dirty = True
 
     def mark_doodad_indices_dirty(self, idxs: Iterable[int]) -> None:
         """仅标记指定索引装饰物所属的 1~2 个空间分块脏（平移/改高度/改朝向缩放时避免全量重建上万装饰物）。"""
+        self._invalidate_obj_wpm_overlay()
         idx_list = [int(i) for i in idxs if 0 <= int(i) < len(self._doodads)]
         if not idx_list:
             return
@@ -876,6 +1134,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if reset_pose_cache or doodad_meta_map is not self._doodad_meta_map:
                 self._doodad_meta_map = doodad_meta_map
                 self._doodad_rest_pose_cache.clear()
+                self._particle_profiles.clear()
         self.mark_doodads_dirty()
         self.update()
 
@@ -1132,6 +1391,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         C_grid: np.ndarray,
         N_grid: np.ndarray,
         w3e: W3eMap,
+        has_ramp: Optional[np.ndarray] = None,
     ) -> Tuple[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]], np.ndarray]:
         """按悬崖类型分批构建原版 CliffsXXXX{var}.mdx（支持 CLdi/CLgr 及全部图块集 CliffTypes.slk 贴图与变体）。"""
         fallback_mask = np.zeros_like(cell_cliff, dtype=bool)
@@ -1200,7 +1460,23 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 min(2, l_br - l_min),
             )
             code = "".join(chr(65 + c) for c in used_c)
-            mesh = self._get_cliff_mdx(code, mdir, cvar)
+            mesh = None
+            if has_ramp is not None:
+                ramps = (bool(has_ramp[gy, gx]), bool(has_ramp[gy + 1, gx]),
+                         bool(has_ramp[gy + 1, gx + 1]), bool(has_ramp[gy, gx + 1]))
+                if any(ramps) and not all(ramps):
+                    ramp_dir = cliff_slk.get(cid, {}).get("ramp_dir") or "CliffTrans"
+                    low = "X" if span >= 2 else "L"
+                    trans_code = "".join(("H" if d else low) if ramp else chr(65 + d)
+                                         for d, ramp in zip(used_c, ramps))
+                    for trans in dict.fromkeys((trans_code, trans_code.replace("X", "L"))):
+                        mesh = self._get_cliff_mdx(trans, ramp_dir, cvar)
+                        if mesh is None and cvar:
+                            mesh = self._get_cliff_mdx(trans, ramp_dir, 0)
+                        if mesh is not None:
+                            break
+            if mesh is None:
+                mesh = self._get_cliff_mdx(code, mdir, cvar)
             if mesh is None:
                 used_c = (
                     1 if l_bl > l_min else 0,
@@ -1259,6 +1535,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     np.ascontiguousarray(np.concatenate(cl, axis=0), dtype=np.float32),
                 )
         return out, fallback_mask
+
     def _ensure_terrain_mesh(self) -> None:
         if not self._mesh_dirty or self._w3e is None:
             return
@@ -1313,6 +1590,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         inv_l = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-6)
         N_grid = np.stack([nx * inv_l, ny * inv_l, nz * inv_l], axis=-1).astype(np.float32)
 
+        self._N_grid = N_grid
+        self._water_grid = None
         # 顶点调制色（保持纯白不压黑悬崖，叠加魔兽3 地图边界黑幕平滑渐变：w3i.ini 镜头范围 + 0x4000 边缘位 + 0x80 用户黑幕位）
         C_grid = np.ones((gh, gw, 3), dtype=np.float32)
         wr_all = np.asarray(w3e.water_raws, dtype=np.uint16).reshape(gh, gw)
@@ -1557,7 +1836,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         overlays: List[Tuple[str, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = []
 
         # 1. 按悬崖类型分批绘制原版 CliffsXXXX{var}.mdx（支持 CLdi/CLgr 及全部图块集悬崖贴图）
-        cliff_batches, cliff_fb_mask = self._build_cliff_mdx_batch(cell_cliff, layer, gh_arr, C_grid, N_grid, w3e)
+        cliff_batches, cliff_fb_mask = self._build_cliff_mdx_batch(cell_cliff, layer, gh_arr, C_grid, N_grid, w3e, has_ramp)
         for cb_key, cb_pack in cliff_batches.items():
             batches[cb_key] = cb_pack
         if np.any(cliff_fb_mask):
@@ -1637,42 +1916,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._terr_batches = batches
         self._terr_overlay_batches = overlays
 
+        self._shadow_cells = normal_mask
         # 4. 魔兽原版 4x4 阴影贴图（缓存已加载的 war3map.shd，避免画笔拖拽每帧重读磁盘）
         if not self._show_pathing:
             if not getattr(self, "_shd_cache_loaded", False):
                 self._shd_cached_rgba = self._load_war3_shd_rgba(w3e)
                 self._shd_cache_loaded = True
             self._shadow_img_rgba = self._shd_cached_rgba
-            if self._shadow_img_rgba is not None:
-                ys_n, xs_n = np.nonzero(normal_mask)
-                if len(ys_n) > 0:
-                    p00, p10, p01, p11 = P00[ys_n, xs_n], P10[ys_n, xs_n], P01[ys_n, xs_n], P11[ys_n, xs_n]
-                    sv = np.stack([p00, p10, p11, p00, p11, p01], axis=1).reshape(-1, 3).astype(np.float32)
-                    inv_cw = 1.0 / max(1.0, float(gw - 1))
-                    inv_ch = 1.0 / max(1.0, float(gh - 1))
-                    u0 = xs_n.astype(np.float32) * inv_cw
-                    u1 = (xs_n + 1).astype(np.float32) * inv_cw
-                    v0 = ys_n.astype(np.float32) * inv_ch
-                    v1 = (ys_n + 1).astype(np.float32) * inv_ch
-                    suv = np.stack(
-                        [
-                            np.stack([u0, v0], axis=-1),
-                            np.stack([u1, v0], axis=-1),
-                            np.stack([u1, v1], axis=-1),
-                            np.stack([u0, v0], axis=-1),
-                            np.stack([u1, v1], axis=-1),
-                            np.stack([u0, v1], axis=-1),
-                        ],
-                        axis=1,
-                    ).reshape(-1, 2).astype(np.float32)
-                    self._shadow_overlay_batch = (
-                        np.ascontiguousarray(sv, dtype=np.float32),
-                        np.ascontiguousarray(suv, dtype=np.float32),
-                    )
-                else:
-                    self._shadow_overlay_batch = None
-            else:
-                self._shadow_overlay_batch = None
+            self._shadow_overlay_batch = self._make_shadow_batch() if self._shadow_img_rgba else None
         else:
             self._shadow_overlay_batch = None
 
@@ -1689,6 +1940,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
             wr_raw = np.asarray(w3e.water_raws, dtype=np.uint16).reshape(gh, gw) & 0x3FFF
             Zw_raw = (wr_raw.astype(np.float32) - 8192.0) * 0.25 + w_height_off
+            self._water_grid = np.where(has_water, Zw_raw, -np.inf)
             w_cell = has_water[:-1, :-1] | has_water[:-1, 1:] | has_water[1:, :-1] | has_water[1:, 1:]
             ys_w, xs_w = np.nonzero(w_cell)
             if len(ys_w) > 0:
@@ -1768,6 +2020,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     self._water_verts = np.ascontiguousarray(np.concatenate(wv_list, axis=0), dtype=np.float32)
                     self._water_uvs = np.ascontiguousarray(np.concatenate(wuv_list, axis=0), dtype=np.float32)
                     self._water_cols = np.ascontiguousarray(np.concatenate(wc_list, axis=0), dtype=np.float32)
+                    data = self._load_w3i_data(w3e)
+                    if data and data.water_color != (255, 255, 255, 255):
+                        self._water_cols *= np.asarray(data.water_color, dtype=np.float32) / 255.0
                     self._shore_emitters = shore_em
                 else:
                     self._water_verts = self._water_uvs = self._water_cols = None
@@ -1792,22 +2047,13 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         min_y = w3e.center_y + 4.0 * 128.0
         max_x = w3e.center_x + (w3e.grid_w - 5.0) * 128.0
         max_y = w3e.center_y + (w3e.grid_h - 5.0) * 128.0
-        if self._asset_loader is not None and self._asset_loader._map_lni_dir is not None:
-            base_dir = self._asset_loader._map_lni_dir
-            w3i_bin = base_dir / "map" / "war3map.w3i"
-            if w3i_bin.is_file():
-                try:
-                    from ..w3i_binary import load_w3i
-
-                    cb = load_w3i(w3i_bin).camera_bounds
-                    if len(cb) >= 4:
-                        xs_b = cb[0::2]
-                        ys_b = cb[1::2]
-                        res = (float(min(xs_b)), float(min(ys_b)), float(max(xs_b)), float(max(ys_b)))
-                        self._w3i_bounds_cache = res
-                        return res
-                except Exception:
-                    pass
+        base_dir = getattr(self._asset_loader, "_map_lni_dir", None)
+        if base_dir is not None:
+            data = self._load_w3i_data(w3e)
+            if data and len(data.camera_bounds) >= 4:
+                xs_b, ys_b = data.camera_bounds[0::2], data.camera_bounds[1::2]
+                self._w3i_bounds_cache = (min(xs_b), min(ys_b), max(xs_b), max(ys_b))
+                return self._w3i_bounds_cache
             w3i = base_dir / "table" / "w3i.ini"
             if w3i.is_file():
                 try:
@@ -1845,16 +2091,53 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def _load_war3_shd_rgba(self, w3e: W3eMap) -> Optional[Tuple[int, int, bytes]]:
         """严格读取魔兽原版 war3map.shd（每格 4x4 预计算阴影图）；若不存在或全 0 则返回 None（对齐 WE）。"""
-        if self._asset_loader is None or self._asset_loader._map_lni_dir is None:
+        base_dir = getattr(self._asset_loader, "_map_lni_dir", None)
+        if base_dir is None:
             return None
-        shd_path = self._asset_loader._map_lni_dir / "map" / "war3map.shd"
+        shd_path = base_dir / "map" / "war3map.shd"
         if not shd_path.is_file():
             return None
-        sw, sh = (w3e.grid_w - 1) * 4, (w3e.grid_h - 1) * 4
+        try:
+            return self._shadow_rgba(w3e, shd_path.read_bytes())
+        except OSError:
+            return None
+
+    def _make_shadow_batch(self) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        if self._shadow_cells is None or self._Z_grid is None or self._w3e is None:
+            return None
+        y, x = np.nonzero(self._shadow_cells)
+        if not len(x):
+            return None
+        # Exactly the ground triangles, excluding vertical cliff cells.
+        ix = (x[:, None] + (0, 1, 1, 0, 1, 0)).ravel()
+        iy = (y[:, None] + (0, 0, 1, 0, 1, 1)).ravel()
+        uv = np.column_stack((ix, iy)).astype(np.float32)
+        verts = np.empty((len(ix), 3), np.float32)
+        verts[:, :2] = uv * 128 + (self._w3e.center_x, self._w3e.center_y)
+        verts[:, 2] = self._Z_grid[iy, ix]
+        uv /= (max(1, self._gw - 1), max(1, self._gh - 1))
+        return verts, uv
+
+    def set_shadow_bytes(self, shd_bytes: Optional[bytes]) -> None:
+        rgba = self._shadow_rgba(self._w3e, shd_bytes) if self._w3e and shd_bytes else None
+        self._shd_cached_rgba = self._shadow_img_rgba = rgba
+        self._shd_cache_loaded = True
+        if rgba is None:
+            self._shadow_overlay_batch = None
+            if self._shadow_overlay_vbo is not None:
+                self._queue_vbo_delete(self._shadow_overlay_vbo[0])
+                self._shadow_overlay_vbo = None
+        elif self._shadow_overlay_batch is None and not self._show_pathing:
+            if not self._mesh_dirty:
+                self._shadow_overlay_batch = self._make_shadow_batch()
+        self.update()
+
+    @staticmethod
+    def _shadow_rgba(w3e: W3eMap, raw: bytes) -> Optional[Tuple[int, int, bytes]]:
+        sw, sh = w3e.wpm_w, w3e.wpm_h
         if sw <= 0 or sh <= 0:
             return None
         try:
-            raw = shd_path.read_bytes()
             if len(raw) < sw * sh:
                 return None
             shd = (np.frombuffer(raw[: sw * sh], dtype=np.uint8).reshape(sh, sw) > 127).astype(np.float32)
@@ -2080,6 +2363,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             out[:, :, :3] = comp
             out[:, :, 3] = 255
             rgba = Image.fromarray(out, "RGBA")
+        return self._cache_rgba_texture(key, rgba)
+
+    def _cache_rgba_texture(self, key: str, rgba: Image.Image) -> int:
         tw, th = rgba.size
         tid = int(GL.glGenTextures(1))
         GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
@@ -2091,6 +2377,186 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
         self._unit_gl_tex_cache[key] = tid
         return tid
+
+    def _get_team_glow_gl_tex(self, team_rgb_hex: str, additive: bool = False) -> int:
+        key = ("glow-add|" if additive else "glow|") + team_rgb_hex
+        if key in self._unit_gl_tex_cache:
+            return self._unit_gl_tex_cache[key]
+        path = r"ReplaceableTextures\TeamGlow\TeamGlow00.blp"
+        img = self._asset_loader.load_blp(path) if self._asset_loader else None
+        if img is not None:
+            source = np.asarray(img.convert("RGBA"), np.float32)
+            alpha = source[..., 3] * source[..., :3].max(axis=2) / 255.0
+        else:
+            y, x = np.mgrid[-1:1:64j, -1:1:64j]
+            alpha = 255 * np.maximum(0, 1 - x*x - y*y) ** 3
+        rgba = np.empty((*alpha.shape, 4), np.uint8)
+        # GL_ONE ignores texture alpha, so bake the generated glow falloff into RGB.
+        rgba[..., :3] = np.asarray(_hex_to_rgb_f(team_rgb_hex)) * (alpha[..., None] if additive else 255)
+        rgba[..., 3] = 255 if additive else alpha
+        return self._cache_rgba_texture(key, Image.fromarray(rgba))
+
+    def _apply_mdx_layer_state(
+        self, filter_mode: int, unshaded: bool, two_sided: bool,
+        no_depth_test: bool = False, no_depth_set: bool = False,
+        sphere_env: bool = False, layer_idx: int = 0, unfogged: bool = False,
+        ghost_alpha: float = 1.0, eff_alpha: float = 1.0,
+    ) -> None:
+        if sphere_env:
+            GL.glTexGeni(GL.GL_S, GL.GL_TEXTURE_GEN_MODE, GL.GL_SPHERE_MAP)
+            GL.glTexGeni(GL.GL_T, GL.GL_TEXTURE_GEN_MODE, GL.GL_SPHERE_MAP)
+            GL.glEnable(GL.GL_TEXTURE_GEN_S)
+            GL.glEnable(GL.GL_TEXTURE_GEN_T)
+        else:
+            GL.glDisable(GL.GL_TEXTURE_GEN_S)
+            GL.glDisable(GL.GL_TEXTURE_GEN_T)
+        (GL.glDisable if two_sided else GL.glEnable)(GL.GL_CULL_FACE)
+        if not two_sided:
+            GL.glCullFace(GL.GL_BACK)
+        (GL.glDisable if unshaded else GL.glEnable)(GL.GL_LIGHTING)
+        (GL.glDisable if unfogged else GL.glEnable)(GL.GL_FOG)
+        (GL.glDisable if no_depth_test else GL.glEnable)(GL.GL_DEPTH_TEST)
+        if layer_idx > 0:
+            GL.glDepthFunc(GL.GL_LEQUAL)
+        GL.glDepthMask(GL.GL_TRUE if filter_mode <= 1 and not no_depth_set else GL.GL_FALSE)
+        if filter_mode in (1, 2):
+            GL.glEnable(GL.GL_ALPHA_TEST)
+            # The preview fade also multiplies fragment alpha. Keep its cutout mask unchanged.
+            cutoff = (0.75 if layer_idx > 0 else 0.50) * ghost_alpha
+            GL.glAlphaFunc(GL.GL_GREATER, cutoff if filter_mode == 1 else 0.02)
+        else:
+            GL.glDisable(GL.GL_ALPHA_TEST)
+        if filter_mode <= 1 and ghost_alpha >= 0.99 and (filter_mode == 1 or eff_alpha >= 0.99):
+            GL.glDisable(GL.GL_BLEND)
+            return
+        GL.glEnable(GL.GL_BLEND)
+        if filter_mode == 3:
+            GL.glBlendFunc(GL.GL_ONE, GL.GL_ONE)
+        elif filter_mode == 4:
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE)
+        elif filter_mode == 5:
+            GL.glBlendFunc(GL.GL_ZERO, GL.GL_SRC_COLOR)
+        elif filter_mode == 6:
+            GL.glBlendFunc(GL.GL_DST_COLOR, GL.GL_SRC_COLOR)
+        else:
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+
+    def _reset_mdx_state(self) -> None:
+        if self._vbo_supported:
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        for array in (GL.GL_TEXTURE_COORD_ARRAY, GL.GL_NORMAL_ARRAY, GL.GL_VERTEX_ARRAY, GL.GL_COLOR_ARRAY):
+            GL.glDisableClientState(array)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+        GL.glDisable(GL.GL_TEXTURE_2D)
+        GL.glDisable(GL.GL_TEXTURE_GEN_S)
+        GL.glDisable(GL.GL_TEXTURE_GEN_T)
+        GL.glDisable(GL.GL_CULL_FACE)
+        GL.glDisable(GL.GL_ALPHA_TEST)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glDepthMask(GL.GL_TRUE)
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glEnable(GL.GL_FOG)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+
+    def _model_rotations(self, x, y, yaw, meta) -> np.ndarray:
+        """Batched Rz(yaw) Ry(pitch) Rx(roll) in model-local slope axes."""
+        c, s = np.cos(yaw), np.sin(yaw)
+        pitch, roll = np.zeros_like(c), np.zeros_like(c)
+        mp, mr = _parse_pitch_roll(meta)
+        grid = self._N_grid
+        if (mp > 0 or mr > 0) and grid is not None and self._w3e is not None:
+            h, w = grid.shape[:2]
+            gx = np.clip((x - self._w3e.center_x) / 128, 0, w - 1)
+            gy = np.clip((y - self._w3e.center_y) / 128, 0, h - 1)
+            ix, iy = gx.astype(int), gy.astype(int)
+            jx, jy = np.minimum(ix + 1, w - 1), np.minimum(iy + 1, h - 1)
+            fx, fy = (gx - ix)[:, None], (gy - iy)[:, None]
+            nx, ny, nz = ((grid[iy, ix]*(1-fx) + grid[iy, jx]*fx)*(1-fy)
+                          + (grid[jy, ix]*(1-fx) + grid[jy, jx]*fx)*fy).T
+            forward = nx*c + ny*s
+            if mp > 0:
+                pitch = np.clip(np.arctan2(forward, nz), -mp, mp)
+            if mr > 0:
+                roll = np.clip(np.arctan2(nx*s - ny*c, np.hypot(forward, nz)), -mr, mr)
+        if mp < 0:
+            pitch.fill(mp)
+        if mr < 0:
+            roll.fill(mr)
+        cp, sp, cr, sr = np.cos(pitch), np.sin(pitch), np.cos(roll), np.sin(roll)
+        return np.array([[c*cp, c*sp*sr-s*cr, c*sp*cr+s*sr],
+                         [s*cp, s*sp*sr+c*cr, s*sp*cr-c*sr],
+                         [-sp, cp*sr, cp*cr]], np.float32).transpose(2, 0, 1)
+
+    def _object_rotation(self, obj, meta) -> np.ndarray:
+        if not any(_parse_pitch_roll(meta)):
+            angle = math.radians(obj.angle_deg)
+            c, s = math.cos(angle), math.sin(angle)
+            return np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)), np.float32)
+        return self._model_rotations(np.array([obj.x]), np.array([obj.y]),
+                                     np.radians([obj.angle_deg]), meta)[0]
+
+    def _mdx_layers(self, mdl, geo, owner, ms, alternate):
+        layers = geo.layers or (None,)
+        composite = False
+        if len(layers) == 2:
+            base, main = layers
+            if (base.replaceable_id == 1 and base.filter_mode == 0
+                    and main.replaceable_id == 0 and main.filter_mode == 2
+                    and main.tvertex_anim_id < 0 and main.kmta is None and base.kmta is None):
+                # The cached texture already contains the team color behind the main image.
+                layers = (main,)
+                composite = True
+
+        base_writes_depth = False
+        for layer_idx, layer in enumerate(layers):
+            if layer is None:
+                unlit, two = geo.unshaded, geo.two_sided
+                no_test, no_set = geo.no_depth_test, geo.no_depth_set
+                sphere_env = bool(getattr(geo, "shading_flags", 0) & 0x02)
+                unfogged = bool(getattr(geo, "shading_flags", 0) & 0x20)
+                team, glow = geo.is_team_color, geo.is_team_glow
+                uv_id, alpha = -1, 1.0
+            else:
+                flags = layer.shading_flags
+                unlit, two = bool(flags & 1), bool(flags & 0x10)
+                sphere_env = bool(flags & 0x02)
+                unfogged = bool(flags & 0x20)
+                no_test, no_set = bool(flags & 0x40), bool(flags & 0x80)
+                team = layer.replaceable_id == 1
+                glow = layer.replaceable_id == 2 or (geo.is_team_glow and len(geo.layers) == 1)
+                uv_id, alpha = layer.tvertex_anim_id, 1.0 if composite else layer.alpha
+                if layer.kmta:
+                    alpha = float(_eval_mdx_track(layer.kmta, *mdl._timing(ms, alternate), np.array([alpha]))[0])
+            if alpha <= 0.001:
+                continue
+            source = layer or geo
+            mode = source.filter_mode
+            if composite:
+                tid = self._get_unit_gl_tex(source.tex_path, owner)
+                mode = 0
+            elif glow:
+                mode = mode if mode in (2, 3, 4) else 3
+                tid = self._get_team_glow_gl_tex(owner, additive=mode == 3)
+                unlit = two = True
+            elif team:
+                tid = 0
+            else:
+                tid = self._get_unit_gl_tex(source.tex_path, owner if not layer and geo.has_team_layer else "")
+                if not tid and source.tex_path and mode >= 3:
+                    continue
+            if layer_idx == 0:
+                base_writes_depth = mode <= 1 and not no_test and not no_set
+            elif base_writes_depth:
+                no_set = True
+            rgb = _hex_to_rgb_f(owner) if team else (1.0, 1.0, 1.0)
+            uv = mdl.evaluate_uv(geo.uvs, uv_id, ms, alternate) if uv_id >= 0 else geo.uvs
+            state = _MdxLayerState(mode, unlit, two, no_test, no_set, sphere_env, layer_idx, unfogged)
+            yield tid, state, rgb, alpha, uv
+
+    @staticmethod
+    def _mdx_translucent(opacity, layers) -> bool:
+        return opacity < 0.99 or not any(layer[1].mode <= 1 for layer in layers)
 
     def _get_unit_textured_model(self, model_path: str) -> Optional[MdxTexturedModel]:
         key = model_path.strip().lower()
@@ -2202,36 +2668,72 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._flush_stale_vbos()
         # QPainter 每帧绘制 HUD 会重置 OpenGL 状态（关闭 GL_DEPTH_TEST），必须在每帧开头重新启用 3D 深度、光照与雾效状态
         GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
-        clear_c, amb_c, diff_c, _sun_dir, fog_c, fog_s, fog_e = self._current_lighting_params()
-        GL.glClearColor(*clear_c)
-        GL.glDepthMask(GL.GL_TRUE)
-        GL.glEnable(GL.GL_DEPTH_TEST)
-        GL.glDepthFunc(GL.GL_LEQUAL)
-        GL.glShadeModel(GL.GL_SMOOTH)
-        GL.glEnable(GL.GL_BLEND)
-        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-        GL.glEnable(GL.GL_LIGHTING)
-        GL.glEnable(GL.GL_LIGHT0)
-        GL.glEnable(GL.GL_COLOR_MATERIAL)
-        GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
-        GL.glLightModeli(GL.GL_LIGHT_MODEL_TWO_SIDE, GL.GL_TRUE)
-        GL.glLightModelfv(GL.GL_LIGHT_MODEL_AMBIENT, (0.0, 0.0, 0.0, 1.0))
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
-        # 魔兽3 远景线性大气雾（自动联动昼夜时段与迷雾天气 FDwh/FDbl/RAhr/SNhs）
-        GL.glEnable(GL.GL_FOG)
-        GL.glFogi(GL.GL_FOG_MODE, GL.GL_LINEAR)
-        GL.glFogfv(GL.GL_FOG_COLOR, fog_c)
-        GL.glFogf(GL.GL_FOG_START, fog_s)
-        GL.glFogf(GL.GL_FOG_END, fog_e)
+        try:
+            clear_c, amb_c, diff_c, _sun_dir, fog_c, fog_s, fog_e = self._current_lighting_params()
+            GL.glClearColor(*clear_c[:3], 1.0)
+            GL.glDepthMask(GL.GL_TRUE)
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            GL.glShadeModel(GL.GL_SMOOTH)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glEnable(GL.GL_LIGHTING)
+            GL.glEnable(GL.GL_LIGHT0)
+            GL.glEnable(GL.GL_COLOR_MATERIAL)
+            GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
+            GL.glLightModeli(GL.GL_LIGHT_MODEL_TWO_SIDE, GL.GL_TRUE)
+            GL.glLightModelfv(GL.GL_LIGHT_MODEL_AMBIENT, (0.0, 0.0, 0.0, 1.0))
+            GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
+            GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
+            # 魔兽3 远景大气雾（自动联动昼夜时段与迷雾天气 FDwh/FDbl/RAhr/SNhs）
+            GL.glEnable(GL.GL_FOG)
+            custom_fog = self._current_fog_params()
+            GL.glFogi(GL.GL_FOG_MODE, custom_fog[3] if custom_fog else GL.GL_LINEAR)
+            if custom_fog:
+                GL.glFogf(GL.GL_FOG_DENSITY, custom_fog[4])
+            GL.glFogfv(GL.GL_FOG_COLOR, fog_c)
+            GL.glFogf(GL.GL_FOG_START, fog_s)
+            GL.glFogf(GL.GL_FOG_END, fog_e)
 
-        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
-        if self._w3e is None:
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+            # Keep the Qt framebuffer opaque while blending the 3D scene.
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_FALSE)
+            if self._w3e is None:
+                return
+            self._ensure_terrain_mesh()
+            self._apply_camera_matrices()
+            self._ensure_doodad_batches()
+            GL.glDisable(GL.GL_CULL_FACE)
+            self._disable_dynamic_point_lights()
+            try:
+                self._setup_dynamic_point_lights()
+                self._draw_terrain_passes(amb_c, diff_c)
+                # 4. MDX models and effects
+                self._draw_doodads_gl()
+                self._draw_units_gl()
+                self._draw_mdx_fx_gl()
+            finally:
+                self._disable_dynamic_point_lights()
+                self._reset_mdx_state()
+                self._visible_units = None
+
+            # 5. 3D 区域矩形框 + 地形魔棒选区/粘贴预览 + 贴地笔刷圈 + 实时 GPU 天气粒子
+            self._draw_regions_gl()
+            self._draw_terrain_selection_gl()
+            self._draw_brush_ring_gl()
+            self._draw_weather_particles()
+        finally:
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
             GL.glPopAttrib()
-            return
-        self._ensure_terrain_mesh()
-        self._apply_camera_matrices()
 
+        # 6. Qt 2D HUD 叠加层（相机角标、单位/区域名称标签、右下角交互小地图）
+        self._paint_hud_overlay()
+        dt_ms = (time.perf_counter() - _t_paint0) * 1000.0
+        self._last_paint_ms = dt_ms if self._last_paint_ms <= 0.0 else (self._last_paint_ms * 0.7 + dt_ms * 0.3)
+
+    def _draw_terrain_passes(self, amb_c, diff_c) -> None:
+        assert self._w3e is not None
         # 1. GPU 分批次绘制原版 BLP 贴图 3D 地形基底层与悬崖石壁 + 16 格四角透明过渡叠加层
         if self._terr_batches or self._terr_overlay_batches:
             GL.glEnable(GL.GL_LIGHTING)
@@ -2273,6 +2775,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uv_arr)
                 GL.glColorPointer(3, GL.GL_FLOAT, 0, c_arr)
                 GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
+            if self._vbo_supported:
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
             # 1b. 16 格四角透明过渡叠加层（按 tileset 优先级升序，带多边形偏移杜绝 Z-Fighting）
             if self._terr_overlay_batches:
                 GL.glEnable(GL.GL_BLEND)
@@ -2320,6 +2824,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glDepthMask(GL.GL_TRUE)
             else:
                 GL.glEnable(GL.GL_BLEND)
+            if self._vbo_supported:
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
             # 1c. 魔兽原版 4x4/格 高精度软阴影贴图叠加（仅叠在地表，双线性平滑过渡，绝不压黑悬崖石壁）
             if self._shadow_overlay_batch is not None:
                 if self._shadow_img_rgba is not None:
@@ -2467,14 +2973,20 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if self._pathing_mode != "off" and self._Z_grid is not None:
             w3e = self._w3e
             Z = self._Z_grid
+            block_ov, walk_clr = self._get_obj_wpm_overlay()
             if self._wpm_grid_cache is None or len(self._wpm_grid_cache) != w3e.wpm_w * w3e.wpm_h:
-                self._wpm_grid_cache = w3e.build_wpm_grid(apply_override=True)
+                self._wpm_grid_cache = w3e.build_wpm_grid(
+                    apply_override=True, extra_path_overlay=block_ov, walkable_clear_mask=walk_clr
+                )
                 self._wpm_vbo_cache = None
             wpm = self._wpm_grid_cache
             pw, ph = w3e.wpm_w, w3e.wpm_h
             ov = w3e.wpm_override
             show_all_cells = (self._pathing_mode == "wpm_fine")
-            has_any_ov = (ov is not None)
+            show_objects = self._obj_wpm_active and self._pathing_mode in (
+                "basic", "buildable", "walk_only", "fly_only", "wpm_fine"
+            )
+            has_any_ov = ov is not None or show_objects
             if show_all_cells or has_any_ov:
                 if self._wpm_vbo_cache is None or self._wpm_vbo_cache[0] != self._pathing_mode:
                     wpm_arr = np.frombuffer(wpm, dtype=np.uint8).reshape(ph, pw)
@@ -2483,6 +2995,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     else:
                         is_custom_arr = np.zeros((ph, pw), dtype=bool)
 
+                    if show_objects:
+                        for overlay in (block_ov, walk_clr):
+                            is_custom_arr |= np.frombuffer(overlay, np.uint8).reshape(ph, pw) != 0
                     mask = np.ones((ph, pw), dtype=bool) if show_all_cells else is_custom_arr.copy()
                     mask &= (wpm_arr != 0) | is_custom_arr
                     if self._pathing_mode == "walk_only":
@@ -2718,22 +3233,6 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
 
-        # 4. GPU 渲染所有真实 3D MDX 装饰物/可破坏物、单位模型与出生点
-        self._draw_doodads_gl()
-        self._draw_units_gl()
-
-        # 5. 3D 区域矩形框 + 地形魔棒选区/粘贴预览 + 贴地笔刷圈 + 实时 GPU 天气粒子
-        self._draw_regions_gl()
-        self._draw_terrain_selection_gl()
-        self._draw_brush_ring_gl()
-        self._draw_weather_particles()
-        GL.glPopAttrib()
-
-        # 6. Qt 2D HUD 叠加层（相机角标、单位/区域名称标签、右下角交互小地图）
-        self._paint_hud_overlay()
-        dt_ms = (time.perf_counter() - _t_paint0) * 1000.0
-        self._last_paint_ms = dt_ms if self._last_paint_ms <= 0.0 else (self._last_paint_ms * 0.7 + dt_ms * 0.3)
-
     def _get_doodad_textured_model(self, did: str, variation: int = 0) -> Optional[MdxTexturedModel]:
         if self._asset_loader is None or not did:
             return None
@@ -2821,6 +3320,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         if self._w3e is None or not self._doodads:
             self._release_all_doodad_vbos()
+            self._sync_anim_timer()
             return
 
         full_rebuild = (dirty_chunks is None) or (not self._doodad_chunk_map)
@@ -2828,6 +3328,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._release_all_doodad_vbos()
         else:
             for ck in dirty_chunks:
+                self._fx_chunks.pop(ck, None)
                 old_entry = self._doodad_chunk_map.pop(ck, None)
                 if old_entry is not None:
                     self._release_chunk_vbos(old_entry[1])
@@ -2907,106 +3408,85 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if chunk_groups:
             fb_v, fb_n = self._fallback_box_mesh()
             for ck, tmap in chunk_groups.items():
-                mat_accum: Dict[Tuple[int, int, bool, float], Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]] = {}
+                mat_accum: Dict[tuple, Tuple[List[np.ndarray], ...]] = {}
                 max_rad = 180.0
                 for (did, var), idxs in tmap.items():
                     cached_pose = self._doodad_rest_pose_cache.get((did, var))
                     if cached_pose is None:
                         mdl = self._get_doodad_textured_model(did, var)
-                        posed = mdl.evaluate_pose(0.0, alternate=False) if mdl is not None else []
+                        if mdl is not None and mdl.geoas:
+                            rest, _ = mdl.evaluate_pose_ex(0.0, alternate=False)
+                            posed = [(geo, v, n, alpha) for geo, v, n, alpha, _rgb in rest]
+                        else:
+                            posed = mdl.evaluate_pose(0.0, alternate=False) if mdl is not None else []
                         cached_pose = (mdl, posed)
                         self._doodad_rest_pose_cache[(did, var)] = cached_pose
                     mdl, posed_geos = cached_pose
 
+                    if mdl and (mdl.lights or mdl.emitters2 or mdl.ribbons):
+                        self._fx_chunks.setdefault(ck, []).extend(idxs)
+                    meta = self._doodad_meta_map.get(did, {})
+                    tint = np.asarray(_parse_doodad_vert_color(meta, var), np.float32)
                     k = len(idxs)
                     idx_arr = np.asarray(idxs, dtype=np.int32)
-                    tx = xyz[idx_arr, 0]
-                    ty = xyz[idx_arr, 1]
-                    tz = xyz[idx_arr, 2]
-                    ang_rad = np.fromiter(
-                        (math.radians(float(self._doodads[i].angle_deg)) for i in idxs),
-                        dtype=np.float32,
-                        count=k,
-                    )
-                    ca = np.cos(ang_rad)[:, None]
-                    sa = np.sin(ang_rad)[:, None]
-                    sx = np.fromiter(
-                        (max(0.2, min(4.0, float(self._doodads[i].scale_x or 1.0))) for i in idxs),
-                        dtype=np.float32,
-                        count=k,
-                    )[:, None]
-                    sy = np.fromiter(
-                        (max(0.2, min(4.0, float(self._doodads[i].scale_y or 1.0))) for i in idxs),
-                        dtype=np.float32,
-                        count=k,
-                    )[:, None]
-                    sz = np.fromiter(
-                        (max(0.2, min(4.0, float(self._doodads[i].scale_z or 1.0))) for i in idxs),
-                        dtype=np.float32,
-                        count=k,
-                    )[:, None]
-                    max_sc = float(max(float(sx.max()), float(sy.max()), float(sz.max())))
+                    positions = xyz[idx_arr]
+                    angles = np.fromiter((math.radians(self._doodads[i].angle_deg) for i in idxs),
+                                         dtype=np.float32, count=k)
+                    rotation = self._model_rotations(positions[:, 0], positions[:, 1], angles, meta)
+                    scales = np.array([(self._doodads[i].scale_x or 1, self._doodads[i].scale_y or 1,
+                                        self._doodads[i].scale_z or 1) for i in idxs], np.float32)
+                    np.clip(scales, 0.2, 4.0, out=scales)
                     if mdl is not None:
-                        max_rad = max(max_rad, float(mdl.radius) * max_sc + 80.0)
+                        max_rad = max(max_rad, float(mdl.radius) * float(scales.max()) + 80.0)
 
-                    if mdl is not None and posed_geos:
-                        for geo, v_arr, n_arr, g_alpha in posed_geos:
-                            nv = len(v_arr)
-                            if nv == 0:
+                    # Only missing assets get a box. FX-only models intentionally have no mesh.
+                    entries = posed_geos if mdl else [(None, fb_v, fb_n, 1.0)]
+                    for geo, v_arr, n_arr, g_alpha in entries:
+                        nv = len(v_arr)
+                        if not nv:
+                            continue
+                        rot_t = rotation.transpose(0, 2, 1)
+                        verts = (v_arr * scales[:, None, :]) @ rot_t
+                        verts += positions[:, None, :]
+                        norms = (n_arr / scales[:, None, :]) @ rot_t
+                        norms /= np.maximum(np.linalg.norm(norms, axis=2, keepdims=True), 1e-6)
+                        if geo is not None and mdl is not None:
+                            ga = mdl.geoas.get(geo.geoset_id)
+                            color = tint * np.asarray(ga.default_color, np.float32) if ga else tint
+                            layers = list(self._mdx_layers(mdl, geo, "#FFFFFF", 0.0, False))
+                        else:
+                            color = tint
+                            fallback = _MdxLayerState(0, False, True, False, False)
+                            layers = [(0, fallback, (0.45, 0.62, 0.38), 1.0, None)]
+                        # Only merge matching material sequences, keeping LAYS order within each.
+                        transparent = self._mdx_translucent(g_alpha, layers)
+                        material = tuple((state, tid, round(float(g_alpha * alpha), 2))
+                                         for tid, state, _, alpha, _ in layers)
+                        for index, (tid, state, rgb, alpha, uv) in enumerate(layers):
+                            if material[index][2] <= 0:
                                 continue
-                            tid = self._get_unit_gl_tex(geo.tex_path, "") if geo.tex_path else 0
-                            mkey = (tid, int(geo.filter_mode), bool(geo.unshaded), round(float(g_alpha), 2))
-                            vx = v_arr[:, 0][None, :] * sx
-                            vy = v_arr[:, 1][None, :] * sy
-                            vz = v_arr[:, 2][None, :] * sz
-                            out_v = np.empty((k, nv, 3), dtype=np.float32)
-                            out_v[:, :, 0] = vx * ca - vy * sa + tx[:, None]
-                            out_v[:, :, 1] = vx * sa + vy * ca + ty[:, None]
-                            out_v[:, :, 2] = vz + tz[:, None]
-
-                            nx0 = n_arr[:, 0][None, :]
-                            ny0 = n_arr[:, 1][None, :]
-                            out_n = np.empty((k, nv, 3), dtype=np.float32)
-                            out_n[:, :, 0] = nx0 * ca - ny0 * sa
-                            out_n[:, :, 1] = nx0 * sa + ny0 * ca
-                            out_n[:, :, 2] = n_arr[:, 2][None, :]
-
-                            bucket = mat_accum.setdefault(mkey, ([], [], []))
-                            bucket[0].append(out_v.reshape(-1, 3))
-                            bucket[1].append(out_n.reshape(-1, 3))
+                            key = (transparent, material, index)
+                            bucket = mat_accum.setdefault(key, ([], [], [], []))
+                            bucket[0].append(verts.reshape(-1, 3))
+                            bucket[1].append(norms.reshape(-1, 3))
                             if tid:
-                                bucket[2].append(np.tile(geo.uvs, (k, 1)))
-                    else:
-                        nv = len(fb_v)
-                        vx = fb_v[:, 0][None, :] * sx
-                        vy = fb_v[:, 1][None, :] * sy
-                        vz = fb_v[:, 2][None, :] * sz
-                        out_v = np.empty((k, nv, 3), dtype=np.float32)
-                        out_v[:, :, 0] = vx * ca - vy * sa + tx[:, None]
-                        out_v[:, :, 1] = vx * sa + vy * ca + ty[:, None]
-                        out_v[:, :, 2] = vz + tz[:, None]
-                        nx0 = fb_n[:, 0][None, :]
-                        ny0 = fb_n[:, 1][None, :]
-                        out_n = np.empty((k, nv, 3), dtype=np.float32)
-                        out_n[:, :, 0] = nx0 * ca - ny0 * sa
-                        out_n[:, :, 1] = nx0 * sa + ny0 * ca
-                        out_n[:, :, 2] = fb_n[:, 2][None, :]
-                        mkey = (0, 0, False, 1.0)
-                        bucket = mat_accum.setdefault(mkey, ([], [], []))
-                        bucket[0].append(out_v.reshape(-1, 3))
-                        bucket[1].append(out_n.reshape(-1, 3))
+                                bucket[2].append(np.tile(uv, (k, 1)))
+                            layer_rgb = color * np.asarray(rgb, np.float32)
+                            if state.mode == 3:
+                                layer_rgb *= g_alpha * alpha
+                            bucket[3].append(np.broadcast_to(layer_rgb, (k * nv, 3)))
 
                 batches: List[List] = []
-                for (tid, fmode, unshaded, g_alpha), (v_l, n_l, uv_l) in sorted(
-                    mat_accum.items(), key=lambda kv: (kv[0][2], kv[0][1], kv[0][0], kv[0][3])
-                ):
-                    va = v_l[0] if len(v_l) == 1 else np.concatenate(v_l, axis=0)
-                    na = n_l[0] if len(n_l) == 1 else np.concatenate(n_l, axis=0)
-                    uva: Optional[np.ndarray] = None
-                    if tid and uv_l:
-                        uva = uv_l[0] if len(uv_l) == 1 else np.concatenate(uv_l, axis=0)
-                    # [tid, fmode, unshaded, g_alpha, va, na, uva, vbo_info]
-                    batches.append([tid, fmode, unshaded, g_alpha, va, na, uva, None])
+                for (transparent, material, index), (v_l, n_l, uv_l, c_l) in sorted(mat_accum.items()):
+                    state, tid, opacity = material[index]
+                    if state.mode == 3:
+                        opacity = 1.0  # Already premultiplied into the RGB array.
+                    va = v_l[0] if len(v_l) == 1 else np.concatenate(v_l)
+                    na = n_l[0] if len(n_l) == 1 else np.concatenate(n_l)
+                    uva = np.concatenate(uv_l) if uv_l else None
+                    ca = np.concatenate(c_l)
+                    # Preserve slots 4..7 for the existing VBO lifecycle.
+                    batches.append([tid, state, transparent, opacity, va, na, uva, None, ca])
 
                 if batches:
                     b = chunk_bounds[ck]
@@ -3021,11 +3501,82 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     )
                     self._doodad_chunk_map[ck] = (c8, batches)
 
+        self._fx_doodad_idxs = [i for indices in self._fx_chunks.values() for i in indices]
+        self._fx_indices = np.asarray(self._fx_doodad_idxs, np.intp)
+        light_models = {key for key, (model, _) in self._doodad_rest_pose_cache.items()
+                        if model and any(light.light_type == 0 for light in model.lights)}
+        self._fx_light_mask = np.array([
+            (self._doodads[i].type_id, max(0, self._doodads[i].variation)) in light_models
+            for i in self._fx_doodad_idxs
+        ], dtype=bool)
+        self._sync_anim_timer()
         self._doodad_chunks = list(self._doodad_chunk_map.values())
         if self._doodad_chunks:
             self._doodad_chunk_corners = np.concatenate([c[0] for c in self._doodad_chunks], axis=0)
         else:
             self._doodad_chunk_corners = None
+
+    def _draw_visible_chunks(self, vis_idxs: np.ndarray) -> None:
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+        last_textured = False
+        last_state = None
+        last_tid = -1
+        last_alpha = 1.0
+        visible = [self._doodad_chunks[int(i)][1] for i in vis_idxs]
+        for transparent in (False, True):
+            for batches in visible:
+                for batch in batches:
+                    tid, state, translucent, alpha, va, na, uva, info, ca = batch
+                    if translucent != transparent:
+                        continue
+                    if (state, alpha) != last_state:
+                        self._apply_mdx_layer_state(*state, eff_alpha=alpha)
+                        last_state = (state, alpha)
+                    if self._vbo_supported and info is None:
+                        vid, offsets = self._upload_vbo_arrays(va, na, uva, ca)
+                        if vid:
+                            info = (vid, len(va), offsets[1], offsets[2], offsets[3])
+                            batch[7] = info
+                            batch[4] = batch[5] = batch[6] = batch[8] = None
+                    # RGB color arrays supply alpha=1. Modulate only texture alpha by GEOA.
+                    if alpha != last_alpha:
+                        if alpha < 1:
+                            GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_COMBINE)
+                            GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_COMBINE_ALPHA, GL.GL_MODULATE)
+                            GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_SOURCE1_ALPHA, GL.GL_CONSTANT)
+                            GL.glTexEnvfv(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_COLOR, (1, 1, 1, alpha))
+                        else:
+                            GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
+                        last_alpha = alpha
+                    if not tid and alpha < 1:
+                        tid = self._unit_gl_tex_cache.get("white")
+                        if not tid:
+                            tid = self._cache_rgba_texture("white", Image.new("RGBA", (1, 1), "white"))
+                    if tid != last_tid:
+                        (GL.glEnable if tid else GL.glDisable)(GL.GL_TEXTURE_2D)
+                        GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+                        last_tid = tid
+                    textured = bool(batch[0])
+                    if info is not None:
+                        vid, count, n_off, uv_off, c_off = info
+                        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vid)
+                        va, na, ca = ctypes.c_void_p(0), ctypes.c_void_p(n_off), ctypes.c_void_p(c_off)
+                        uva = ctypes.c_void_p(uv_off) if textured else None
+                    else:
+                        if self._vbo_supported:
+                            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+                        count = len(va)
+                    if textured != last_textured:
+                        (GL.glEnableClientState if textured else GL.glDisableClientState)(GL.GL_TEXTURE_COORD_ARRAY)
+                        last_textured = textured
+                    if textured:
+                        GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uva)
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, va)
+                    GL.glNormalPointer(GL.GL_FLOAT, 0, na)
+                    GL.glColorPointer(3, GL.GL_FLOAT, 0, ca)
+                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, count)
 
     def _draw_doodads_gl(self) -> None:
         if self._w3e is None:
@@ -3041,8 +3592,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return
         vw, vh = max(1, self.width()), max(1, self.height())
         GL.glEnable(GL.GL_LIGHTING)
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.36, 0.39, 0.44, 1.0))
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.76, 0.78, 0.80, 1.0))
+        amb, diff = self._current_unit_lighting()
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb)
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff)
 
         # 1. 高速绘制所有静态装饰物分块（空间视锥裁剪 + 材质合批 + GPU VBO 零拷贝驻留显存）
         self._ensure_doodad_batches()
@@ -3064,114 +3616,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             vis_mask = in_front & (straddle | in_rect)
             vis_idxs = np.flatnonzero(vis_mask)
 
-            if len(vis_idxs) > 0:
-                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-                GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
-                cur_unshaded: Optional[bool] = None
-                cur_filter: Optional[int] = None
-                cur_tid: int = -1
-                cur_uv_on: bool = False
-                vbo_ok = self._vbo_supported
-                cur_vbo: int = -1
-
-                for ci in vis_idxs:
-                    for batch in self._doodad_chunks[int(ci)][1]:
-                        tid, fmode, unshaded, g_alpha, va, na, uva, vbo_info = batch
-                        if vbo_ok and vbo_info is None and va is not None and len(va) > 0:
-                            vid, offs = self._upload_vbo_arrays(va, na, uva if tid else None)
-                            if vid > 0:
-                                vbo_info = (vid, len(va), offs[1], offs[2])
-                                batch[7] = vbo_info
-                                # 顶点已安全驻留 GPU 显存，释放数百 MB CPU 数组
-                                batch[4] = None
-                                batch[5] = None
-                                batch[6] = None
-                                va = na = uva = None
-
-                        if unshaded != cur_unshaded:
-                            if unshaded:
-                                GL.glDisable(GL.GL_LIGHTING)
-                            else:
-                                GL.glEnable(GL.GL_LIGHTING)
-                            cur_unshaded = unshaded
-                        if fmode != cur_filter:
-                            if fmode == 1:
-                                GL.glEnable(GL.GL_ALPHA_TEST)
-                                GL.glAlphaFunc(GL.GL_GREATER, 0.45)
-                                GL.glDisable(GL.GL_BLEND)
-                            elif fmode == 2:
-                                GL.glEnable(GL.GL_ALPHA_TEST)
-                                GL.glAlphaFunc(GL.GL_GREATER, 0.05)
-                                GL.glEnable(GL.GL_BLEND)
-                                GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                            else:
-                                GL.glDisable(GL.GL_ALPHA_TEST)
-                                GL.glDisable(GL.GL_BLEND)
-                            cur_filter = fmode
-
-                        if vbo_info is not None:
-                            vid, n_verts, n_off, uv_off = vbo_info
-                            if vid != cur_vbo:
-                                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vid)
-                                cur_vbo = vid
-                            if tid and uv_off >= 0:
-                                if not cur_uv_on:
-                                    GL.glEnable(GL.GL_TEXTURE_2D)
-                                    GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                                    cur_uv_on = True
-                                if tid != cur_tid:
-                                    GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
-                                    cur_tid = tid
-                                GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, ctypes.c_void_p(uv_off))
-                                GL.glColor4f(1.0, 1.0, 1.0, g_alpha)
-                            else:
-                                if cur_uv_on:
-                                    GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                                    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-                                    GL.glDisable(GL.GL_TEXTURE_2D)
-                                    cur_uv_on = False
-                                    cur_tid = 0
-                                GL.glColor4f(0.45, 0.62, 0.38, g_alpha)
-                            GL.glVertexPointer(3, GL.GL_FLOAT, 0, ctypes.c_void_p(0))
-                            GL.glNormalPointer(GL.GL_FLOAT, 0, ctypes.c_void_p(n_off))
-                            GL.glDrawArrays(GL.GL_TRIANGLES, 0, n_verts)
-                        elif va is not None:
-                            if vbo_ok and cur_vbo != 0:
-                                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-                                cur_vbo = 0
-                            if tid and uva is not None:
-                                if not cur_uv_on:
-                                    GL.glEnable(GL.GL_TEXTURE_2D)
-                                    GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                                    cur_uv_on = True
-                                if tid != cur_tid:
-                                    GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
-                                    cur_tid = tid
-                                GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uva)
-                                GL.glColor4f(1.0, 1.0, 1.0, g_alpha)
-                            else:
-                                if cur_uv_on:
-                                    GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                                    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-                                    GL.glDisable(GL.GL_TEXTURE_2D)
-                                    cur_uv_on = False
-                                    cur_tid = 0
-                                GL.glColor4f(0.45, 0.62, 0.38, g_alpha)
-                            GL.glVertexPointer(3, GL.GL_FLOAT, 0, va)
-                            GL.glNormalPointer(GL.GL_FLOAT, 0, na)
-                            GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(va))
-
-                if vbo_ok and cur_vbo != 0:
-                    GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-                if cur_uv_on:
-                    GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-                    GL.glDisable(GL.GL_TEXTURE_2D)
-                GL.glEnable(GL.GL_LIGHTING)
-                GL.glEnable(GL.GL_BLEND)
-                GL.glDisable(GL.GL_ALPHA_TEST)
-                GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
-                GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            if len(vis_idxs):
+                try:
+                    self._draw_visible_chunks(vis_idxs)
+                finally:
+                    GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
+                    self._reset_mdx_state()
 
         # 2. 动态绘制当前正在拖拽的少量装饰物（带绿色选中光圈）
         anim_time_ms = 0.0
@@ -3249,6 +3699,79 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             )
             self._draw_single_doodad_gl(ghost_d, -1, anim_time_ms, is_sel=False, ghost_alpha=0.55, pose_cache=pose_cache)
 
+    def _draw_posed_model(self, mdl, rotation, ms, bucket, use_alt, owner, tint, ghost_alpha, pose_cache):
+        is_ghost = ghost_alpha < 0.99
+        key = (id(mdl), use_alt, bucket)
+        # Billboards need the camera basis in model space, so cannot share a rotated pose.
+        billboard = any(n.flags & 0x78 for n in mdl.nodes.values())
+        posed = pose_cache.get(key) if pose_cache is not None and not billboard else None
+        if posed is None:
+            _, fwd, right, up = self.cam.basis()
+            if billboard:
+                fwd, right, up = (rotation.T @ v for v in (fwd, right, up))
+            posed, _ = mdl.evaluate_pose_ex(ms + bucket * 165.0, alternate=use_alt,
+                                            cam_forward=fwd, cam_right=right, cam_up=up)
+            if pose_cache is not None and not billboard:
+                pose_cache[key] = posed
+        passes = ([], [])
+        for geo, verts, norms, opacity, geo_rgb in posed:
+            geo_layers = []
+            layers = self._mdx_layers(mdl, geo, owner, ms + bucket * 165.0, use_alt)
+            for tid, state, rgb, alpha, uv in layers:
+                color = tuple(a*b*c for a, b, c in zip(tint, geo_rgb, rgb))
+                geo_layers.append((tid, state, color, opacity * alpha, uv))
+            if geo_layers:
+                transparent = self._mdx_translucent(opacity, geo_layers)
+                passes[int(transparent)].append((verts, norms, geo_layers))
+
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+        GL.glEnable(GL.GL_NORMALIZE)
+        try:
+            # Repeat only solid surfaces for the ghost depth prepass, honoring cutout textures.
+            for depth_only, entries in ((True, passes[0] if is_ghost else ()),
+                                        (False, passes[0]), (False, passes[1])):
+                if not entries:
+                    continue
+                if depth_only:
+                    GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
+                else:
+                    GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_FALSE)
+                fade = 1.0 if depth_only else ghost_alpha
+                for verts, norms, geo_layers in entries:
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
+                    GL.glNormalPointer(GL.GL_FLOAT, 0, norms)
+                    for tid, state, color, opacity, uv in geo_layers:
+                        if depth_only and state.mode > 1:
+                            continue
+                        alpha = opacity * fade
+                        self._apply_mdx_layer_state(*state, ghost_alpha=fade, eff_alpha=alpha)
+                        if tid:
+                            GL.glEnable(GL.GL_TEXTURE_2D)
+                            GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+                            GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+                            GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uv)
+                        else:
+                            GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+                            GL.glDisable(GL.GL_TEXTURE_2D)
+                        if state.mode == 3:
+                            r, g, b = color
+                            GL.glColor4f(r * alpha, g * alpha, b * alpha, 1.0)
+                        else:
+                            GL.glColor4f(*color, alpha)
+                        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(verts))
+        finally:
+            GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_FALSE)
+            GL.glDisable(GL.GL_NORMALIZE)
+            self._reset_mdx_state()
+
+    def _rotate_object_gl(self, obj, meta) -> np.ndarray:
+        rotation = self._object_rotation(obj, meta)
+        matrix = np.eye(4, dtype=np.float32)
+        matrix[:3, :3] = rotation.T
+        GL.glMultMatrixf(matrix)
+        return rotation
+
     def _draw_single_doodad_gl(
         self,
         d: PlacedDoodad,
@@ -3287,78 +3810,13 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         GL.glPushMatrix()
         GL.glTranslatef(d.x, d.y, rz)
-        GL.glRotatef(float(d.angle_deg), 0.0, 0.0, 1.0)
+        meta = self._doodad_meta_map.get(d.type_id, {})
+        rotation = self._rotate_object_gl(d, meta)
         GL.glScalef(sx, sy, sz)
         if mdl is not None:
             bucket = 0 if is_ghost else ((d.creation_id or (idx + 1)) % 8)
-            ckey = (id(mdl), False, bucket)
-            if pose_cache is not None and ckey in pose_cache:
-                posed_geos = pose_cache[ckey]
-            else:
-                posed_geos = mdl.evaluate_pose(anim_time_ms + bucket * 165.0, alternate=False)
-                if pose_cache is not None:
-                    pose_cache[ckey] = posed_geos
-            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
-            if is_ghost:
-                GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
-                GL.glDepthMask(GL.GL_TRUE)
-                GL.glDisable(GL.GL_TEXTURE_2D)
-                for _g, v_arr, n_arr, _ga in posed_geos:
-                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                    GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
-
-            tint_r, tint_g, tint_b = (0.86, 0.98, 0.92) if is_ghost else (1.0, 1.0, 1.0)
-            for geo, v_arr, n_arr, g_alpha in posed_geos:
-                eff_a = g_alpha * ghost_alpha
-                if geo.unshaded:
-                    GL.glDisable(GL.GL_LIGHTING)
-                else:
-                    GL.glEnable(GL.GL_LIGHTING)
-                if is_ghost:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.35)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                elif geo.filter_mode == 1:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.45)
-                    GL.glDisable(GL.GL_BLEND)
-                elif geo.filter_mode == 2:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.05)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                else:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glDisable(GL.GL_BLEND)
-
-                tid = self._get_unit_gl_tex(geo.tex_path, "") if geo.tex_path else 0
-                if tid:
-                    GL.glEnable(GL.GL_TEXTURE_2D)
-                    GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
-                    GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                    GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, geo.uvs)
-                    GL.glColor4f(tint_r, tint_g, tint_b, eff_a)
-                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                    GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-                    GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                    GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-                    GL.glDisable(GL.GL_TEXTURE_2D)
-                else:
-                    GL.glDisable(GL.GL_TEXTURE_2D)
-                    GL.glColor4f(0.45 * tint_r, 0.62 * tint_g, 0.38 * tint_b, eff_a)
-                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                    GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-            GL.glEnable(GL.GL_LIGHTING)
-            GL.glEnable(GL.GL_BLEND)
-            GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
-            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glDisable(GL.GL_ALPHA_TEST)
+            self._draw_posed_model(mdl, rotation, anim_time_ms, bucket, False, "#FFFFFF",
+                                   _parse_doodad_vert_color(meta, d.variation), ghost_alpha, pose_cache)
         else:
             GL.glColor4f(0.28, 0.68, 0.36, ghost_alpha)
             r0, h0 = 28.0, 72.0
@@ -3371,6 +3829,215 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glVertex3f(c1, s1, h0); GL.glVertex3f(c0, s0, h0)
             GL.glEnd()
         GL.glPopMatrix()
+
+    def _collect_visible_units(self) -> List[Tuple[int, PlacedUnit, float]]:
+        visible = []
+        if self._w3e is None:
+            return visible
+        vw, vh = self.width(), self.height()
+        for idx, u in enumerate(self._units):
+            if self._hidden_scene_keys and f"unit:{u.creation_id if u.creation_id > 0 else idx + 1}" in self._hidden_scene_keys:
+                continue
+            gz = self.sample_ground_z(*self._w3e.world_to_grid(u.x, u.y))
+            z = u.z if abs(u.z - gz) > 1.5 and abs(u.z) > 1e-3 else gz
+            proj = self.project_world(u.x, u.y, z + 40)
+            if proj and -220 <= proj[0] <= vw + 220 and -220 <= proj[1] <= vh + 220:
+                visible.append((idx, u, z))
+        return visible
+
+    def _visible_fx_sources(self):
+        if self._fx_doodad_idxs:
+            xyz = self._ensure_doodad_xyz()
+            ids = self._fx_indices
+            pos = xyz[ids]
+            sx, sy, depth = self._project_world_batch(pos)
+            dist2 = (pos[:, 0] - self.cam.target_x)**2 + (pos[:, 1] - self.cam.target_y)**2
+            inside = ((depth > 16) & (sx >= -120) & (sx <= self.width()+120)
+                      & (sy >= -120) & (sy <= self.height()+120) & (dist2 <= 5000**2))
+            # Bound node animation work before evaluating rigs in FX-heavy maps.
+            candidates = np.flatnonzero(inside)
+            if len(candidates) > 48:
+                nearest = candidates[np.argsort(dist2[candidates])[:48]]
+                lamps = np.flatnonzero(inside & self._fx_light_mask)
+                candidates = np.union1d(nearest, lamps[np.argsort(dist2[lamps])[:16]])
+            for idx in ids[candidates]:
+                d = self._doodads[idx]
+                mdl = self._doodad_rest_pose_cache[d.type_id, max(0, d.variation)][0]
+                if mdl:
+                    scale = (d.scale_x, d.scale_y, d.scale_z)
+                    yield idx, d, xyz[idx], mdl, self._doodad_meta_map.get(d.type_id, {}), scale, False
+        props = self._asset_loader.get_unit_anim_props() if self._asset_loader and self._visible_units else {}
+        for idx, u, z in self._visible_units or ():
+            if u.type_id == "sloc":
+                continue
+            meta = self._unit_meta_map.get(u.type_id, {})
+            mdl = self._get_unit_textured_model(meta.get("file", ""))
+            if mdl and (mdl.lights or mdl.emitters2 or mdl.ribbons):
+                yield idx, u, (u.x, u.y, z), mdl, meta, self._unit_scale(u, meta), self._unit_alternate(u, meta, props)
+
+    @staticmethod
+    def _track_scalar(track, timing, value):
+        if track is None:
+            return value
+        return float(_eval_mdx_track(track, *timing, np.array([value]))[0])
+
+    def _setup_dynamic_point_lights(self) -> None:
+        self._visible_units = self._collect_visible_units()
+        self._frame_emitters.clear()
+        lights = []
+        now = (time.perf_counter() - self._anim_t0) * 1000.0
+        cx, cy = self.cam.target_x, self.cam.target_y
+        for idx, obj, pos, mdl, meta, scale, alt in self._visible_fx_sources():
+            seed = int(obj.creation_id or (idx + 1))
+            timing = mdl._timing(now + (seed % 8)*165, alt)
+            world = _world_matrices(mdl.nodes, mdl.node_order or list(mdl.nodes), timing)
+            rotation = self._object_rotation(obj, meta) * np.asarray(scale, np.float32)
+            for effect in (*mdl.lights, *mdl.emitters2, *mdl.ribbons):
+                node = mdl.nodes.get(effect.node_id)
+                matrix = world.get(effect.node_id)
+                origin, axes = np.asarray(pos, np.float32), rotation
+                if matrix is not None and node is not None:
+                    axes = rotation @ matrix[:3, :3]
+                    origin = origin + axes @ node.pivot + rotation @ matrix[:3, 3]
+                distance = (float(origin[0])-cx)**2 + (float(origin[1])-cy)**2
+                if hasattr(effect, "light_type"):
+                    if effect.light_type != 0:
+                        continue
+                    power = self._track_scalar(effect.klai, timing, effect.intensity)
+                    power *= self._track_scalar(effect.klav, timing, 1.0)
+                    if power > 0:
+                        rgb = effect.color_rgb
+                        if effect.klac:
+                            rgb = _eval_mdx_track(effect.klac, *timing, np.array(rgb[::-1]))[::-1]
+                        eff_power = min(0.75, 0.55 * (power / (1.0 + 0.35 * power)))
+                        color = (*[min(0.75, max(0.0, v * eff_power)) for v in rgb], 1.0)
+                        lights.append((distance, origin, color, effect.atten_end))
+                else:
+                    self._frame_emitters.append((distance, origin, axes, seed, effect, timing))
+        self._frame_emitters.sort(key=lambda entry: entry[0])
+        del self._frame_emitters[48:]
+        lights.sort(key=lambda entry: entry[0])
+        for i, (_, origin, color, radius) in enumerate(lights[:4]):
+            slot = GL.GL_LIGHT1 + i
+            GL.glLightfv(slot, GL.GL_POSITION, (*origin, 1.0))
+            GL.glLightfv(slot, GL.GL_AMBIENT, (0.0, 0.0, 0.0, 1.0))
+            GL.glLightfv(slot, GL.GL_DIFFUSE, color)
+            GL.glLightfv(slot, GL.GL_SPECULAR, (0.0, 0.0, 0.0, 1.0))
+            GL.glLightf(slot, GL.GL_CONSTANT_ATTENUATION, 1.0)
+            GL.glLightf(slot, GL.GL_LINEAR_ATTENUATION, 0.0)
+            GL.glLightf(slot, GL.GL_QUADRATIC_ATTENUATION, 15.0 / max(32.0, radius)**2)
+            GL.glEnable(slot)
+
+    def _disable_dynamic_point_lights(self) -> None:
+        for slot in (GL.GL_LIGHT1, GL.GL_LIGHT2, GL.GL_LIGHT3, GL.GL_LIGHT4):
+            GL.glDisable(slot)
+
+    @staticmethod
+    def _life_values(age, colors, alphas, scales):
+        stages = np.empty((3, 5), np.float32)
+        stages[:, :3], stages[:, 3], stages[:, 4] = colors, alphas, scales
+        i = (age >= 0.5).astype(np.intp)
+        t = (2 * age - i)[:, None]
+        return (stages[i] + t * (stages[i+1] - stages[i])).astype(np.float32)
+
+    def _draw_billboards(self, centers, right, up, rgba, tid, mode, region=None, uv=None):
+        # All slots of an emitter share a single draw. Clip corners too, including long streaks.
+        verts = self._billboard_vertices[:len(centers)]
+        verts[:, 0], verts[:, 1] = centers-right-up, centers+right-up
+        verts[:, 2], verts[:, 3] = centers+right+up, centers-right+up
+        if region is not None:
+            np.clip(verts[:, :, 0], region.left, region.right, out=verts[:, :, 0])
+            np.clip(verts[:, :, 1], region.bottom, region.top, out=verts[:, :, 1])
+        colors = self._billboard_colors[:len(centers)]
+        colors[:] = np.asarray(rgba, np.float32)[:, None, :]
+        if mode == 3:
+            colors[..., :3] *= colors[..., 3:4]
+            colors[..., 3] = 1.0
+        self._apply_mdx_layer_state(mode, True, True, no_depth_set=True)
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+        # Keep client arrays alive through glDrawArrays.
+        verts_arr = verts.reshape(-1, 3)
+        cols_arr = colors.reshape(-1, 4)
+        GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts_arr)
+        GL.glColorPointer(4, GL.GL_FLOAT, 0, cols_arr)
+        if tid:
+            GL.glEnable(GL.GL_TEXTURE_2D)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+            GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+            coords = self._billboard_uv[:len(centers)*4] if uv is None else uv
+            coords_arr = np.ascontiguousarray(coords, np.float32).reshape(-1, 2)
+            GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, coords_arr)
+        else:
+            GL.glDisable(GL.GL_TEXTURE_2D)
+            GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+        GL.glDrawArrays(GL.GL_QUADS, 0, len(centers)*4)
+
+    def _particle_profile(self, fx) -> Tuple[np.ndarray, np.ndarray]:
+        # Reuse launch velocities and the color/scale curve across instances and frames.
+        key = id(fx)
+        if key not in self._particle_profiles:
+            slots = self._particle_slots
+            theta = slots[:, 1] * math.tau
+            phi = slots[:, 2] * math.radians(fx.latitude)
+            speed = fx.speed * (1 + (2*slots[:, 3]-1) * fx.variation)
+            radial = speed * np.sin(phi)
+            velocity = np.column_stack((radial*np.cos(theta), radial*np.sin(theta), speed*np.cos(phi)))
+            profile = self._life_values(np.linspace(0, 1, 257, dtype=np.float32),
+                                        fx.segment_colors, fx.segment_alphas, fx.segment_scales)
+            self._particle_profiles[key] = velocity, profile
+        return self._particle_profiles[key]
+
+    def _draw_mdx_fx_gl(self) -> None:
+        if not self._frame_emitters:
+            return
+        now = time.perf_counter() - self._anim_t0
+        _, _, right, up = self.cam.basis()
+        for _, origin, axes, seed, fx, timing in self._frame_emitters:
+            size = float(np.linalg.norm(axes[:, 0]))
+            life = max(0.01, fx.lifespan)
+            start = (seed * 37 + fx.node_id * 13) % 960
+            tid = self._get_unit_gl_tex(fx.tex_path) if fx.tex_path else 0
+            if hasattr(fx, "height_above"):
+                # Short trailing strip in the emitter frame, pulsing over the ribbon lifetime.
+                axis = axes[:, 2]
+                half = 0.5 * (fx.height_above + fx.height_below)
+                tail = axes[:, 0] * min(80.0, 35.0*life)
+                center = origin + axis * (fx.height_above - half) - tail
+                alpha = fx.alpha * (0.5 + 0.12*math.sin(now * math.tau/life + seed))
+                self._draw_billboards(center[None], tail, axis*half, [[*fx.color_rgb, alpha]],
+                                      tid, fx.filter_mode if fx.filter_mode >= 2 else 3)
+                continue
+            rate = self._track_scalar(fx.kp2e, timing, fx.emission_rate)
+            visibility = self._track_scalar(fx.kp2v, timing, 1.0)
+            if rate <= 0 or visibility <= 0:
+                continue
+            count = min(64, max(1, math.ceil(rate * life)))
+            slots = self._particle_slots[start:start+count]
+            age = (slots[:, 0] + now/life) % 1.0
+            dt = age * life
+            velocity, profile = self._particle_profile(fx)
+            local = self._particle_positions[:count]
+            np.multiply(velocity[start:start+count], dt[:, None], out=local)
+            local[:, 0] += (slots[:, 4] - 0.5) * fx.width
+            local[:, 1] += (slots[:, 5] - 0.5) * fx.length
+            local[:, 2] -= 0.5 * fx.gravity * dt * dt
+            centers = self._particle_centers[:count]
+            np.matmul(local, axes.T, out=centers)
+            centers += origin
+            values = self._particle_values[:count]
+            np.take(profile, (age*256).astype(np.intp), axis=0, out=values)
+            values[:, 3] *= visibility
+            radius = values[:, 4:5] * (0.5 * size)
+            rows, cols = max(1, fx.rows), max(1, fx.cols)
+            uv = None
+            if rows*cols > 1:
+                frame = (age * (rows*cols)).astype(int)
+                cell = np.column_stack((frame % cols, frame // cols))
+                uv = (self._quad_uv + cell[:, None, :]) / (cols, rows)
+            # PRE2 additive sprites retain their texture alpha (SRC_ALPHA, ONE).
+            mode = {0: 2, 1: 4, 2: 5, 3: 6, 4: 1}.get(fx.filter_mode, 2)
+            self._draw_billboards(centers, right*radius, up*radius, values[:, :4], tid, mode, uv=uv)
 
     def _draw_units_gl(self) -> None:
         if self._w3e is None:
@@ -3388,21 +4055,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         anim_time_ms = (time.perf_counter() - self._anim_t0) * 1000.0
         anim_props_map = self._asset_loader.get_unit_anim_props() if self._asset_loader is not None else {}
         pose_cache: Dict[Tuple[int, bool, int], List] = {}
-        vw, vh = max(1, self.width()), max(1, self.height())
 
         GL.glEnable(GL.GL_LIGHTING)
         # 对齐 WE DNCLordaeronUnit：单位模型使用独立明亮中性光照
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.42, 0.44, 0.48, 1.0))
-        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.78, 0.78, 0.80, 1.0))
-        for idx, u in enumerate(self._units):
-            ukey = f"unit:{u.creation_id if u.creation_id > 0 else idx + 1}"
-            if ukey in self._hidden_scene_keys:
-                continue
-            gx, gy = self._w3e.world_to_grid(u.x, u.y)
-            gz = self.sample_ground_z(gx, gy)
-            proj = self.project_world(u.x, u.y, gz + 40.0)
-            if proj is None or not (-220.0 <= proj[0] <= vw + 220.0 and -220.0 <= proj[1] <= vh + 220.0):
-                continue
+        amb, diff = self._current_unit_lighting()
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb)
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff)
+        visible = self._visible_units if self._visible_units is not None else self._collect_visible_units()
+        for idx, u, _ in visible:
             is_sel = (idx == self._selected_unit_idx) or (idx in self._selected_unit_idxs)
             self._draw_single_unit_gl(
                 u, idx, anim_time_ms, anim_props_map, is_sel=is_sel, ghost_alpha=1.0, pose_cache=pose_cache
@@ -3417,6 +4077,68 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._draw_single_unit_gl(
                 ghost_u, -1, anim_time_ms, anim_props_map, is_sel=False, ghost_alpha=0.55, pose_cache=pose_cache
             )
+
+    def _unit_shadow(self, meta, gx, gy, gz, radius, opacity) -> None:
+        level = gz
+        if self._water_grid is not None:
+            h, w = self._water_grid.shape
+            water = self._water_grid[min(h-1, max(0, round(gy))), min(w-1, max(0, round(gx)))]
+            if water > gz:
+                if not _number(meta.get("shadow_on_water")):
+                    return
+                level = float(water)
+        names = ("unit_shadow", "building_shadow")
+        if meta.get("is_bldg") == "1":
+            names = names[::-1]
+        tid = 0
+        for key in names:
+            name = (meta.get(key) or "").strip().replace("/", "\\")
+            if name.lower() in ("", "-", "_", "none"):
+                continue
+            if "\\" not in name:
+                name = "ReplaceableTextures\\Shadows\\" + name
+            tid = self._get_unit_gl_tex(name if name.lower().endswith(".blp") else name + ".blp")
+            if tid:
+                break
+        GL.glDepthMask(GL.GL_FALSE)
+        z = level - gz
+        if tid:
+            w = max(0.0, _number(meta.get("shadow_w"))) or 2 * radius
+            h = max(0.0, _number(meta.get("shadow_h"))) or 2 * radius
+            x, y = -_number(meta.get("shadow_x"), w/2), -_number(meta.get("shadow_y"), h/2)
+            GL.glEnable(GL.GL_TEXTURE_2D)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glColor4f(0.0, 0.0, 0.0, opacity)
+            GL.glBegin(GL.GL_QUADS)
+            for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                GL.glTexCoord2f(u, 1-v)
+                GL.glVertex3f(x + u*w, y + v*h, z)
+            GL.glEnd()
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glDisable(GL.GL_TEXTURE_2D)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        else:
+            GL.glBegin(GL.GL_TRIANGLE_FAN)
+            GL.glColor4f(0.03, 0.05, 0.08, 0.55 * opacity)
+            GL.glVertex3f(0, 0, z)
+            GL.glColor4f(0.03, 0.05, 0.08, 0)
+            for s in range(17):
+                angle = 2 * math.pi * s / 16
+                GL.glVertex3f(math.cos(angle) * radius, math.sin(angle) * radius * 0.85, z)
+            GL.glEnd()
+        GL.glDepthMask(GL.GL_TRUE)
+
+    @staticmethod
+    def _unit_scale(u, meta):
+        base = max(0.35, min(3.0, _number(meta.get("model_scale"), 1.0)))
+        return max(0.3, min(3.5, float(u.scale or 1.0))) * base
+
+    @staticmethod
+    def _unit_alternate(u, meta, anim_props):
+        pid = meta.get("parent_id") or u.type_id
+        props = meta.get("anim_props") or anim_props.get(u.type_id) or anim_props.get(pid, "")
+        return "alternate" in props.lower()
 
     def _draw_single_unit_gl(
         self,
@@ -3458,12 +4180,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         meta = self._unit_meta_map.get(u.type_id, {})
         model_path = meta.get("file", "")
-        try:
-            base_sc = max(0.35, min(3.0, float(meta.get("model_scale", "1.0") or 1.0)))
-        except ValueError:
-            base_sc = 1.0
-        sc = max(0.3, min(3.5, float(u.scale or 1.0))) * base_sc
-
+        sc = self._unit_scale(u, meta)
         mdl = self._get_unit_textured_model(model_path)
         rad = mdl.radius * sc if mdl is not None else 42.0 * sc
 
@@ -3473,13 +4190,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
         GL.glPushMatrix()
         GL.glTranslatef(u.x, u.y, gz + 2.5)
-        GL.glColor4f(0.03, 0.05, 0.08, 0.45 * ghost_alpha)
-        GL.glBegin(GL.GL_TRIANGLE_FAN)
-        GL.glVertex3f(0, 0, 0)
-        for s in range(17):
-            a = 2.0 * math.pi * s / 16
-            GL.glVertex3f(math.cos(a) * rad * 0.9, math.sin(a) * rad * 0.9, 0)
-        GL.glEnd()
+        self._unit_shadow(meta, gx, gy, gz, rad, ghost_alpha)
         if is_sel or is_ghost:
             GL.glLineWidth(2.4)
             if is_ghost:
@@ -3503,97 +4214,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         # 3D 单位主体（优先 GPU 绘制真实 MDX 骨骼蒙皮 Stand 动画网格；虚影使用双遍深度预写避免内部重影）
         GL.glPushMatrix()
         GL.glTranslatef(u.x, u.y, rz)
-        GL.glRotatef(float(u.angle_deg), 0.0, 0.0, 1.0)
+        rotation = self._rotate_object_gl(u, meta)
         GL.glScalef(sc, sc, sc)
         if mdl is not None:
-            aprops = meta.get("anim_props", "")
-            if not aprops:
-                pid = meta.get("parent_id", "") or u.type_id
-                aprops = anim_props_map.get(u.type_id, "") or anim_props_map.get(pid, "")
-            use_alt = "alternate" in aprops
+            use_alt = self._unit_alternate(u, meta, anim_props_map)
             bucket = 0 if is_ghost else ((u.creation_id or (idx + 1)) % 8)
-            ckey = (id(mdl), use_alt, bucket)
-            if pose_cache is not None and ckey in pose_cache:
-                posed_geos = pose_cache[ckey]
-            else:
-                posed_geos = mdl.evaluate_pose(anim_time_ms + bucket * 165.0, alternate=use_alt)
-                if pose_cache is not None:
-                    pose_cache[ckey] = posed_geos
-
-            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
-
-            if is_ghost:
-                # 虚影第一遍：仅写深度缓冲（避免半透明模型内部自叠重影，呈现干净的 WE 半透明虚影）
-                GL.glColorMask(GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE, GL.GL_FALSE)
-                GL.glDepthMask(GL.GL_TRUE)
-                GL.glDisable(GL.GL_TEXTURE_2D)
-                for _geo, v_arr, n_arr, _ga in posed_geos:
-                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                    GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-                GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
-
-            tint_r, tint_g, tint_b = (0.88, 0.96, 1.0) if is_ghost else (1.0, 1.0, 1.0)
-            for geo, v_arr, n_arr, g_alpha in posed_geos:
-                eff_a = g_alpha * ghost_alpha
-                if geo.unshaded:
-                    GL.glDisable(GL.GL_LIGHTING)
-                else:
-                    GL.glEnable(GL.GL_LIGHTING)
-
-                if is_ghost:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                elif geo.filter_mode == 1:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.50)
-                    GL.glDisable(GL.GL_BLEND)
-                elif geo.filter_mode == 2 and not geo.has_team_layer:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.05)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                else:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    if eff_a < 0.99:
-                        GL.glEnable(GL.GL_BLEND)
-                        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                    else:
-                        GL.glDisable(GL.GL_BLEND)
-
-                if geo.is_team_color:
-                    GL.glDisable(GL.GL_TEXTURE_2D)
-                    GL.glColor4f(or_r * tint_r, or_g * tint_g, or_b * tint_b, eff_a)
-                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                    GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                    GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-                else:
-                    tid = self._get_unit_gl_tex(geo.tex_path, owner_hex if geo.has_team_layer else "")
-                    if tid:
-                        GL.glEnable(GL.GL_TEXTURE_2D)
-                        GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
-                        GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                        GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, geo.uvs)
-                        GL.glColor4f(tint_r, tint_g, tint_b, eff_a)
-                        GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                        GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-                        GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-                        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-                        GL.glDisable(GL.GL_TEXTURE_2D)
-                    else:
-                        GL.glDisable(GL.GL_TEXTURE_2D)
-                        GL.glColor4f(0.72 * tint_r, 0.72 * tint_g, 0.72 * tint_b, eff_a)
-                        GL.glVertexPointer(3, GL.GL_FLOAT, 0, v_arr)
-                        GL.glNormalPointer(GL.GL_FLOAT, 0, n_arr)
-                        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(v_arr))
-            GL.glEnable(GL.GL_LIGHTING)
-            GL.glEnable(GL.GL_BLEND)
-            GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
-            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glDisable(GL.GL_ALPHA_TEST)
+            tint = _rgb(meta.get(k) for k in ("red", "green", "blue"))
+            self._draw_posed_model(mdl, rotation, anim_time_ms, bucket, use_alt, owner_hex,
+                                   tint, ghost_alpha, pose_cache)
         else:
             # 无模型兜底：立体队伍色棱柱
             if is_ghost:

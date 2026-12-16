@@ -59,6 +59,7 @@ from ..terrain_editor.ai_ops import (
     render_topdown_map_png,
 )
 from ..terrain_editor.mdx_renderer import War3AssetLoader
+from ..terrain_editor.shadow_baker import bake_war3_shadow_map, save_shd
 from ..terrain_editor.scene_transforms import (
     align_or_distribute as _tr_align_dist,
     arrange_formation as _tr_formation,
@@ -334,7 +335,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             sep = QFrame()
             sep.setFrameShape(QFrame.Shape.VLine)
             sep.setStyleSheet("color: rgba(148, 163, 184, 0.28);")
-            sep.setFixedHeight(18)
+            sep.setFixedSize(2, 18)
             return sep
 
         def _hsep() -> QFrame:
@@ -348,11 +349,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         bar_card.setObjectName("Card")
         bar_card.setFixedHeight(42)
         bar_card.setStyleSheet(
-            "QComboBox { padding: 2px 6px; min-height: 22px; }"
+            "QComboBox { padding: 2px 2px; min-height: 22px; font-size: 11px; }"
         )
         top = QHBoxLayout(bar_card)
-        top.setContentsMargins(6, 3, 8, 3)
-        top.setSpacing(4)
+        top.setContentsMargins(4, 3, 4, 3)
+        top.setSpacing(2)
 
         btn_undo = QPushButton("↶")
         btn_undo.setFixedSize(28, 26)
@@ -396,14 +397,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         mid_host = QWidget()
         mid_lay = QHBoxLayout(mid_host)
         mid_lay.setContentsMargins(0, 1, 2, 1)
-        mid_lay.setSpacing(4)
+        mid_lay.setSpacing(2)
 
         # Blender Top Tool Settings Header：固定宽度占位防抖动（非笔刷工具时自动置灰）
         self._brush_bar = QWidget()
-        self._brush_bar.setFixedWidth(264)
+        self._brush_bar.setFixedWidth(216)
         bb_r1 = QHBoxLayout(self._brush_bar)
         bb_r1.setContentsMargins(0, 0, 0, 0)
-        bb_r1.setSpacing(4)
+        bb_r1.setSpacing(2)
         lbl_r = QLabel("半径")
         lbl_r.setObjectName("Muted")
         lbl_r.setFixedWidth(28)
@@ -411,7 +412,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.cmb_radius = QComboBox()
         self.cmb_radius.addItems(["1", "2", "3", "4", "6", "8", "12"])
         self.cmb_radius.setCurrentText("2")
-        self.cmb_radius.setFixedWidth(50)
+        self.cmb_radius.setFixedWidth(44)
         self.cmb_radius.currentTextChanged.connect(self._on_radius_changed)
         bb_r1.addWidget(self.cmb_radius)
         self.cmb_shape = QComboBox()
@@ -423,14 +424,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             ("spray", "✨ 喷枪"),
         ):
             self.cmb_shape.addItem(slbl, skey)
-        self.cmb_shape.setFixedWidth(88)
+        self.cmb_shape.setFixedWidth(72)
         self.cmb_shape.currentIndexChanged.connect(self._on_brush_shape_changed)
         bb_r1.addWidget(self.cmb_shape)
         self.cmb_strength = QComboBox()
         for sval, slbl in ((0.25, "25%"), (0.50, "50%"), (0.75, "75%"), (1.0, "100%")):
             self.cmb_strength.addItem(slbl, sval)
         self.cmb_strength.setCurrentIndex(2)
-        self.cmb_strength.setFixedWidth(64)
+        self.cmb_strength.setFixedWidth(60)
         self.cmb_strength.setToolTip("笔刷强度 / 柔边与喷枪密度")
         self.cmb_strength.currentIndexChanged.connect(self._on_brush_strength_changed)
         bb_r1.addWidget(self.cmb_strength)
@@ -447,7 +448,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             (512, "🌐 512大区"),
         ):
             self.cmb_grid.addItem(glbl, glvl)
-        self.cmb_grid.setFixedWidth(108)
+        self.cmb_grid.setFixedWidth(88)
         self.cmb_grid.setToolTip("切换地形网格细分精度 (快捷键 G 循环：关 / 32微格 / 64建筑 / 128地形 / 512大区)")
         self.cmb_grid.currentIndexChanged.connect(self._on_grid_level_changed)
         mid_lay.addWidget(self.cmb_grid)
@@ -461,7 +462,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             (512, "🧲 512大区"),
         ):
             self.cmb_snap.addItem(slbl, su)
-        self.cmb_snap.setFixedWidth(108)
+        self.cmb_snap.setFixedWidth(88)
         self.cmb_snap.setToolTip("网格吸附模式 (快捷键 S 循环：关 / 32微格 / 64建筑 / 128地形 / 512大区)")
         self.cmb_snap.currentIndexChanged.connect(self._on_snap_units_changed)
         mid_lay.addWidget(self.cmb_snap)
@@ -493,7 +494,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             elif ptip:
                 self.cmb_pathing.setItemData(_pidx, ptip, Qt.ItemDataRole.ToolTipRole)
         self.cmb_pathing.setMaxVisibleItems(len(_pathing_entries) + 1)
-        self.cmb_pathing.setFixedWidth(122)
+        self.cmb_pathing.setFixedWidth(102)
         self.cmb_pathing.view().setMinimumWidth(176)
         self.cmb_pathing.setToolTip(
             "切换通行与地形分析视图 (快捷键 P 循环)\n"
@@ -509,8 +510,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         btn_zm.setToolTip("拉远镜头")
         btn_zm.clicked.connect(lambda: self._zoom_step(-1))
         btn_we = QPushButton("🎯 视角")
-        btn_we.setFixedSize(64, 26)
-        btn_we.setStyleSheet("QPushButton { padding: 2px 6px; font-size: 11px; }")
+        btn_we.setFixedSize(50, 26)
+        btn_we.setStyleSheet("QPushButton { padding: 2px 2px; font-size: 11px; }")
         btn_we.setToolTip("重置为魔兽 WE 默认视角")
         btn_we.clicked.connect(lambda: self.gl_view.reset_camera())
         btn_zp = QPushButton("＋")
@@ -533,7 +534,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             ("dungeon", "🕯 地下城"),
         ):
             self.cmb_light.addItem(lbl, key)
-        self.cmb_light.setFixedWidth(92)
+        self.cmb_light.setFixedWidth(80)
         self.cmb_light.setToolTip("切换魔兽3 DNC 昼夜光照时段（同步远景雾效）")
         self.cmb_light.currentIndexChanged.connect(
             lambda _i: self.gl_view.set_lighting_preset(str(self.cmb_light.currentData() or "noon"))
@@ -553,17 +554,23 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             ("FDbl", "🌫 蓝雾"),
         ):
             self.cmb_weather.addItem(lbl, key)
-        self.cmb_weather.setFixedWidth(98)
+        self.cmb_weather.setFixedWidth(80)
         self.cmb_weather.setToolTip("实时预览魔兽3 原版天气效果（TerrainArt\\Weather.slk）")
         self.cmb_weather.currentIndexChanged.connect(
             lambda _i: self.gl_view.set_weather(str(self.cmb_weather.currentData() or "none"))
         )
         mid_lay.addWidget(self.cmb_weather)
+        self.btn_bake_shadow = QPushButton("☀ 烘焙阴影")
+        self.btn_bake_shadow.setFixedSize(76, 26)
+        self.btn_bake_shadow.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
+        self.btn_bake_shadow.setToolTip("按当前光照方向烘焙地形与物件阴影，立即写入 war3map.shd")
+        self.btn_bake_shadow.clicked.connect(self._bake_shadow_map)
+        mid_lay.addWidget(self.btn_bake_shadow)
         mid_lay.addWidget(_vsep())
         self.btn_ai_bridge = QPushButton("🤖 AI联动")
         self.btn_ai_bridge.setFixedHeight(26)
-        self.btn_ai_bridge.setMinimumWidth(84)
-        self.btn_ai_bridge.setStyleSheet("QPushButton { padding: 2px 8px; font-size: 11px; }")
+        self.btn_ai_bridge.setFixedWidth(66)
+        self.btn_ai_bridge.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
         self.btn_ai_bridge.setToolTip(
             "开启/配置地形编辑器外部 AI 联动桥接（默认 127.0.0.1:15680 + MCP Server，与 15679 魔兽调试端口完全独立）"
         )
@@ -575,6 +582,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         top.addWidget(_vsep())
         self.chk_autosync = QCheckBox("⚡自动")
+        self.chk_autosync.setFixedWidth(66)
+        self.chk_autosync.setStyleSheet("QCheckBox { font-size: 11px; spacing: 2px; }")
         self.chk_autosync.setChecked(True)
         self.chk_autosync.setToolTip("600ms 实时自动同步至地图文件")
         top.addWidget(self.chk_autosync)
@@ -585,12 +594,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         btn_reload.setToolTip("重新加载地图地形与单位")
         btn_reload.clicked.connect(lambda: self.reload(force=True))
         btn_save = QPushButton("💾 保存")
-        btn_save.setFixedHeight(26)
+        btn_save.setFixedSize(56, 26)
         btn_save.setProperty("accent", "green")
-        btn_save.setStyleSheet("QPushButton { padding: 2px 10px; font-size: 11px; }")
+        btn_save.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
         btn_save.clicked.connect(lambda: self.save_all(silent=False))
         self.lbl_dirty = QLabel("已同步")
-        self.lbl_dirty.setFixedWidth(74)
+        self.lbl_dirty.setFixedWidth(66)
         self.lbl_dirty.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.lbl_dirty.setStyleSheet("color:#10B981; font-weight:700; font-size: 11px;")
 
@@ -1966,6 +1975,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 catalog.append((e.obj_id, dname, True))
                 name_map[e.obj_id] = dname
                 meta_map[e.obj_id] = {
+                    **ms,
                     "file": (e.fields.get("file") or pb.get("file") or ms.get("file") or "").strip('"'),
                     "art": (e.fields.get("Art") or e.fields.get("art") or pb.get("art") or ms.get("art") or "").strip('"'),
                     "model_scale": str(e.fields.get("modelScale") or pb.get("modelscale") or ms.get("model_scale") or "1.0"),
@@ -1974,6 +1984,17 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     "move_height": str(e.fields.get("moveHeight") or ms.get("move_height") or "0"),
                     "path_tex": (e.fields.get("pathTex") or ms.get("path_tex") or "").strip('"'),
                 }
+                for field, key in (
+                    ("red", "red"), ("green", "green"), ("blue", "blue"),
+                    ("maxPitch", "max_pitch"), ("maxRoll", "max_roll"),
+                    ("unitShadow", "unit_shadow"), ("buildingShadow", "building_shadow"),
+                    ("shadowW", "shadow_w"), ("shadowH", "shadow_h"),
+                    ("shadowX", "shadow_x"), ("shadowY", "shadow_y"),
+                    ("shadowOnWater", "shadow_on_water"), ("isbldg", "is_bldg"),
+                    ("collision", "collision"),
+                ):
+                    if field in e.fields:
+                        meta_map[e.obj_id][key] = str(e.fields[field]).strip('"')
                 seen.add(e.obj_id)
 
         for uid, uname in BUILTIN_QUICK_UNITS:
@@ -1991,6 +2012,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 name_map[uid] = bmap.get("name") or ms.get("name") or uid
             if uid not in meta_map:
                 meta_map[uid] = {
+                    **ms,
                     "file": (bmap.get("file") or ms.get("file") or "").strip('"'),
                     "art": (bmap.get("art") or ms.get("art") or "").strip('"'),
                     "model_scale": str(bmap.get("modelscale") or ms.get("model_scale") or "1.0"),
@@ -2006,6 +2028,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         if hasattr(self, "gl_view"):
             self.gl_view._unit_name_map = name_map
             self.gl_view._unit_meta_map = meta_map
+            self.gl_view._invalidate_obj_wpm_overlay()
         if self._tool in ("place_unit", "select_unit"):
             self._fill_unit_catalog_list()
 
@@ -2032,6 +2055,31 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                         merged["def_scale"] = str(e.fields["defScale"]).strip('"')
                     if e.fields.get("pathTex"):
                         merged["path_tex"] = str(e.fields["pathTex"]).strip('"')
+                    for field, key in (("maxPitch", "max_pitch"), ("maxRoll", "max_roll"),
+                                       ("walkable", "walkable"), ("shadow", "shadow")):
+                        if field in e.fields:
+                            merged[key] = str(e.fields[field]).strip('"')
+                    if kind_key == "destructable":
+                        for channel in "RGB":
+                            key = "color" + channel
+                            if key in e.fields:
+                                merged["color_" + channel.lower()] = str(e.fields[key]).strip('"')
+                        merged["vert_colors"] = ",".join(merged.get("color_" + c, "255") for c in "rgb")
+                    elif any(field.startswith("vert") for field in e.fields):
+                        colors = (merged.get("vert_colors") or "255,255,255").split(";")
+                        for i in range(10):
+                            channels = colors[min(i, len(colors)-1)].split(",")
+                            if len(channels) != 3:
+                                channels = ["255"] * 3
+                            for j, channel in enumerate("RGB"):
+                                key = f"vert{channel}{i+1:02d}"
+                                if key in e.fields:
+                                    channels[j] = str(e.fields[key]).strip('"')
+                            if i == len(colors):
+                                colors.append(",".join(channels))
+                            else:
+                                colors[i] = ",".join(channels)
+                        merged["vert_colors"] = ";".join(colors)
                     if e.fields.get("numVar"):
                         merged["num_var"] = str(e.fields["numVar"]).strip('"')
                     if e.fields.get("texID"):
@@ -2060,7 +2108,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._doodad_name_map = nmap
         self._doodad_meta_map = slk
         if hasattr(self, "gl_view"):
-            self.gl_view._doodad_meta_map = slk
+            self.gl_view.set_doodads(self._doodads, slk, reset_pose_cache=True)
         if self._tool == "place_doodad":
             self._fill_doodad_catalog_list()
 
@@ -2336,6 +2384,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._selected_doodad_idxs.clear()
         self.gl_view._units = self._units
         self.gl_view._regions = self._regions
+        self.gl_view._sync_anim_timer()
         self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
         self.gl_view.set_selection(None, None, doodad_idx=None, unit_idxs=set(), doodad_idxs=set())
         self.gl_view._minimap_dirty = True
@@ -2373,9 +2422,6 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.warn_bar.hide()
         try:
             self._w3e = load_w3e(w3e_path)
-            wpm_path = lni_dir / "map" / "war3map.wpm"
-            if wpm_path.is_file():
-                self._w3e.load_wpm_overrides(wpm_path)
         except Exception as exc:
             self.on_log("ERROR", f"读取 war3map.w3e 失败: {exc}")
             self._w3e = None
@@ -2405,6 +2451,18 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader
         )
         self.gl_view.set_doodads(self._doodads, self._doodad_meta_map, reset_pose_cache=True)
+        self.gl_view._remove_generated_wpm_overrides()
+        data = self.gl_view._load_w3i_data(self._w3e)
+        weather = data.global_weather.decode("ascii", "ignore") if data else ""
+        index = self.cmb_weather.findData(weather) if len(weather) == 4 else -1
+        if index < 0:
+            index = self.cmb_weather.findData("none")
+        previous = self.cmb_weather.blockSignals(True)
+        try:
+            self.cmb_weather.setCurrentIndex(index)
+        finally:
+            self.cmb_weather.blockSignals(previous)
+        self.gl_view.set_weather(str(self.cmb_weather.currentData() or "none"))
         new_size = (self._w3e.grid_w, self._w3e.grid_h, self._w3e.center_x, self._w3e.center_y)
         if not (preserve_camera and old_size == new_size):
             self.gl_view.reset_camera()
@@ -3367,195 +3425,6 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self.gl_view.set_placement_overlay(label=msg)
                 self._hud_hint_timer.start()
                 self.on_log("INFO", msg)
-        elif self._tool == "pathing":
-            lbl = QLabel("🚧 魔兽原生通行路径画笔 (32×32 WPM)")
-            lbl.setObjectName("SectionTitle")
-            lay.addWidget(lbl)
-            hint_p = QLabel("直接写入 war3map.wpm，零装饰物开销；半径 1=32 单位微格，4=128 地形格")
-            hint_p.setObjectName("Muted")
-            hint_p.setWordWrap(True)
-            lay.addWidget(hint_p)
-            for fval, txt in (
-                (0x0A, "🚫 禁走+禁建 (0x0A 地面空气墙)"),
-                (0x0E, "🧱 全阻挡 (0x0E 禁走+禁飞+禁建)"),
-                (0x08, "🚧 仅禁建造 (0x08 塔防/禁建带)"),
-                (0x04, "✈ 仅禁飞行 (0x04 防空空气墙)"),
-                (0x02, "🚶 仅禁行走 (0x02 可建不可走)"),
-                (0x00, "✅ 强制完全可通行 (0x00)"),
-                (-1, "🧹 还原地形默认 (清除手刷)"),
-            ):
-                rb = QRadioButton(txt)
-                rb.setChecked(self._pathing_brush_flag == fval)
-                rb.toggled.connect(lambda chk, v=fval: setattr(self, "_pathing_brush_flag", v) if chk else None)
-                lay.addWidget(rb)
-            b_clr_p = QPushButton("🧹 清空全图手刷通行")
-            b_clr_p.setToolTip("清空全图手刷通行（恢复地形自动计算）")
-            b_clr_p.setProperty("accent", "red")
-            b_clr_p.clicked.connect(self._on_clear_all_custom_pathing)
-            lay.addWidget(b_clr_p)
-
-        elif self._tool == "terrain_copy":
-            lbl = QLabel("🪄 地形魔棒 / 框选复制粘贴")
-            lbl.setObjectName("SectionTitle")
-            lay.addWidget(lbl)
-
-            hint_tc = QLabel(
-                "支持矩形框选、魔棒泛洪、钢笔套索（选起点自由画线松手自动闭合，或逐点画折线点回起点/按 Enter 闭合）；Shift 加选 / Ctrl 减选。"
-            )
-            hint_tc.setObjectName("Muted")
-            hint_tc.setWordWrap(True)
-            lay.addWidget(hint_tc)
-
-            # 1. 选区方式
-            mode_row = QHBoxLayout()
-            mode_row.setSpacing(4)
-            for mk, mlbl in (("rect", "⬜ 框选"), ("wand", "🪄 魔棒"), ("lasso", "✒ 钢笔套索")):
-                rb = QRadioButton(mlbl)
-                rb.setChecked(self._tcopy_select_mode == mk and not self._tcopy_paste_mode)
-                rb.clicked.connect(lambda _=False, v=mk: self._set_tcopy_select_mode(v))
-                mode_row.addWidget(rb)
-            lay.addLayout(mode_row)
-
-            # 钢笔路径控制条（仅在钢笔模式或存在未闭合锚点时显示）
-            if self._tcopy_select_mode == "lasso" or self._tcopy_lasso_pts:
-                lasso_row = QHBoxLayout()
-                lasso_row.setSpacing(4)
-                b_close = QPushButton(f"✅ 闭合选区 ({len(self._tcopy_lasso_pts)}点)")
-                b_close.setToolTip("闭合当前钢笔路径并选中内部地形 (Enter)")
-                b_close.setEnabled(len(self._tcopy_lasso_pts) >= 3)
-                b_close.clicked.connect(self._finish_terrain_lasso)
-                b_back = QPushButton("↩ 退一点")
-                b_back.setToolTip("撤销上一个钢笔锚点 (Backspace)")
-                b_back.setEnabled(len(self._tcopy_lasso_pts) > 0)
-                b_back.clicked.connect(self._on_shortcut_undo_lasso_point)
-                lasso_row.addWidget(b_close, 1)
-                lasso_row.addWidget(b_back)
-                lay.addLayout(lasso_row)
-
-            # 2. 魔棒匹配规则 + 高度容差
-            wand_row = QHBoxLayout()
-            wand_row.setSpacing(4)
-            wand_row.addWidget(QLabel("魔棒规则:"))
-            cmb_wand = QComboBox()
-            for wk, wlbl in (
-                ("tex_and_layer", "贴图 + 悬崖层高 (推荐)"),
-                ("tex", "仅相同地表贴图"),
-                ("layer", "仅相同悬崖层高"),
-                ("height", "相近地形高度"),
-            ):
-                cmb_wand.addItem(wlbl, wk)
-            widx = cmb_wand.findData(self._tcopy_wand_mode)
-            if widx >= 0:
-                cmb_wand.setCurrentIndex(widx)
-            cmb_wand.currentIndexChanged.connect(
-                lambda _=0, c=cmb_wand: setattr(self, "_tcopy_wand_mode", str(c.currentData() or "tex_and_layer"))
-            )
-            wand_row.addWidget(cmb_wand, 1)
-            lay.addLayout(wand_row)
-
-            tol_row = QHBoxLayout()
-            tol_row.setSpacing(4)
-            tol_row.addWidget(QLabel("高度容差:"))
-            cmb_tol = QComboBox()
-            for tv in (32, 64, 128, 256, 512):
-                cmb_tol.addItem(f"±{tv} (约 {tv // 4} 高度)", tv)
-            tidx = cmb_tol.findData(self._tcopy_height_tol)
-            if tidx >= 0:
-                cmb_tol.setCurrentIndex(tidx)
-            cmb_tol.currentIndexChanged.connect(
-                lambda _=0, c=cmb_tol: setattr(self, "_tcopy_height_tol", int(c.currentData() or 128))
-            )
-            tol_row.addWidget(cmb_tol, 1)
-            lay.addLayout(tol_row)
-
-            # 3. 选区与剪贴板状态
-            sel_cnt = len(self._tcopy_selected_verts)
-            clip_txt = (
-                f"剪贴板: {self._tcopy_patch.width}×{self._tcopy_patch.height} ({self._tcopy_patch.vertex_count} 点)"
-                if self._tcopy_patch is not None
-                else "剪贴板: 空"
-            )
-            status_lbl = QLabel(f"当前已选: {sel_cnt} 格点  |  {clip_txt}")
-            status_lbl.setStyleSheet("color:#38BDF8; font-weight:700;" if sel_cnt or self._tcopy_patch else "")
-            status_lbl.setWordWrap(True)
-            lay.addWidget(status_lbl)
-
-            # 4. 核心操作按钮
-            act_row = QHBoxLayout()
-            act_row.setSpacing(4)
-            b_copy = QPushButton("📋 复制选区")
-            b_copy.setToolTip("复制当前地形选区并自动进入粘贴预览模式 (Ctrl+C)")
-            b_copy.setProperty("accent", "primary")
-            b_copy.setEnabled(sel_cnt > 0)
-            b_copy.clicked.connect(self._copy_terrain_selection)
-            b_paste = QPushButton("📌 粘贴中..." if self._tcopy_paste_mode else "📌 进入粘贴")
-            b_paste.setCheckable(True)
-            b_paste.setChecked(self._tcopy_paste_mode)
-            b_paste.setEnabled(self._tcopy_patch is not None)
-            b_paste.setToolTip("开启后左键点击地图目标位置即可粘贴，可连续粘贴 (Ctrl+V / Esc 退出)")
-            b_paste.clicked.connect(self._toggle_terrain_paste_mode)
-            b_clr = QPushButton("🧹 清空")
-            b_clr.setToolTip("清空当前选区并退出粘贴模式 (Esc)")
-            b_clr.clicked.connect(self._clear_terrain_selection)
-            act_row.addWidget(b_copy, 1)
-            act_row.addWidget(b_paste, 1)
-            act_row.addWidget(b_clr)
-            lay.addLayout(act_row)
-
-            # 5. 旋转与镜像变换（对称图神器）
-            xf_lbl = QLabel(
-                f"粘贴变换（旋转 {self._tcopy_rot_steps * 90}°"
-                f"{' · 水平镜像' if self._tcopy_flip_x else ''}"
-                f"{' · 垂直镜像' if self._tcopy_flip_y else ''}）："
-            )
-            xf_lbl.setObjectName("Muted")
-            lay.addWidget(xf_lbl)
-            xf_row = QHBoxLayout()
-            xf_row.setSpacing(4)
-            b_rot = QPushButton("↻ 旋转90°")
-            b_rot.setToolTip("顺时针旋转 90° (快捷键 R)")
-            b_rot.setEnabled(self._tcopy_raw_patch is not None)
-            b_rot.clicked.connect(self._rotate_terrain_patch_cw)
-            b_fx = QPushButton("⇄ 水平镜像")
-            b_fx.setEnabled(self._tcopy_raw_patch is not None)
-            b_fx.clicked.connect(self._flip_terrain_patch_x)
-            b_fy = QPushButton("⇅ 垂直镜像")
-            b_fy.setEnabled(self._tcopy_raw_patch is not None)
-            b_fy.clicked.connect(self._flip_terrain_patch_y)
-            b_rst = QPushButton("↺")
-            b_rst.setToolTip("重置旋转与镜像")
-            b_rst.setFixedWidth(28)
-            b_rst.setEnabled(self._tcopy_raw_patch is not None)
-            b_rst.clicked.connect(self._reset_terrain_patch_transform)
-            xf_row.addWidget(b_rot, 1)
-            xf_row.addWidget(b_fx, 1)
-            xf_row.addWidget(b_fy, 1)
-            xf_row.addWidget(b_rst)
-            lay.addLayout(xf_row)
-
-            # 6. 粘贴图层过滤
-            ly_lbl = QLabel("复制/粘贴包含内容：")
-            ly_lbl.setObjectName("Muted")
-            lay.addWidget(ly_lbl)
-            ly_grid = QGridLayout()
-            ly_grid.setSpacing(4)
-            layer_items = [
-                ("height", "高度起伏"),
-                ("cliff", "悬崖层高"),
-                ("tex", "地表贴图"),
-                ("water", "水面"),
-                ("flags", "坡道/荒芜/边界"),
-                ("wpm", "WPM 通行"),
-                ("units", "区域内单位"),
-                ("doodads", "区域内装饰物"),
-            ]
-            for idx_l, (lk, ltxt) in enumerate(layer_items):
-                cb = QCheckBox(ltxt)
-                cb.setChecked(bool(self._tcopy_layers.get(lk, True)))
-                cb.toggled.connect(lambda chk, key=lk: self._tcopy_layers.__setitem__(key, bool(chk)))
-                ly_grid.addWidget(cb, idx_l // 2, idx_l % 2)
-            lay.addLayout(ly_grid)
-
         elif self._tool == "region":
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
             gyc = max(0.0, min(self._w3e.grid_h - 1.0, gy))
@@ -4944,10 +4813,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _set_dirty(self, dirty: bool, synced_text: str = "已同步", parts: Optional[set[str]] = None) -> None:
         self._dirty = dirty
         if dirty:
-            if parts:
-                self._dirty_parts.update(parts)
-            else:
-                self._dirty_parts.update(("terrain", "wpm", "units", "doodads", "regions", "folders"))
+            changed = parts or {"terrain", "wpm", "units", "doodads", "regions", "folders"}
+            self._dirty_parts.update(changed)
+            if changed & {"doodads", "units"}:
+                self._dirty_parts.add("wpm")
+                self.gl_view._invalidate_obj_wpm_overlay()
+            if "regions" in changed:
+                self.gl_view._sync_anim_timer()
         else:
             self._dirty_parts.clear()
         if dirty and self._external_conflict:
@@ -4974,6 +4846,43 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.save_all(silent=True)
         except Exception as exc:
             self.on_log("WARN", f"实时同步失败: {exc}")
+
+    def _bake_shadow_map(self) -> None:
+        if self._w3e is None:
+            self.on_log("WARN", "请先加载地图地形。")
+            return
+        started = time.perf_counter()
+        lni_dir = self.get_cfg().map_lni_dir
+        view = self.gl_view
+        bounds: Dict[Tuple[str, int], Optional[Tuple[float, float]]] = {}
+
+        def model_bounds(did: str, variation: int) -> Optional[Tuple[float, float]]:
+            key = (did, variation)
+            if key not in bounds:
+                cached = view._doodad_rest_pose_cache.get(key)
+                mdl = cached[0] if cached else view._get_doodad_textured_model(did, variation)
+                bounds[key] = (mdl.radius, mdl.height) if mdl else None
+            return bounds[key]
+
+        try:
+            sun = view._current_lighting_params()[3]
+            shd_bytes = bake_war3_shadow_map(
+                self._w3e, self._doodads, self._doodad_meta_map,
+                sun_dir=(sun[0], sun[1], sun[2]), model_bounds_fn=model_bounds,
+                units=self._units, unit_meta_map=self._unit_meta_map,
+            )
+            # Don't acknowledge unrelated external edits when refreshing the snapshot.
+            if self._external_conflict or self._compute_disk_snapshot() != self._disk_snapshot:
+                self.on_log("WARN", "地图已被外部修改，请先同步外部修改后再烘焙阴影。")
+                return
+            save_shd(lni_dir / "map" / "war3map.shd", shd_bytes)
+            view.set_shadow_bytes(shd_bytes)
+            self._disk_snapshot = self._compute_disk_snapshot()
+            coverage = 100.0 * shd_bytes.count(255) / max(1, len(shd_bytes))
+            elapsed = (time.perf_counter() - started) * 1000
+            self.on_log("OK", f"已烘焙 war3map.shd，耗时 {elapsed:.0f} ms，阴影覆盖率 {coverage:.1f}%")
+        except Exception as exc:
+            self.on_log("ERROR", f"烘焙阴影失败：{exc}")
 
     def save_all(self, silent: bool = False) -> bool:
         if self._w3e is None:
@@ -5009,12 +4918,19 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         lni_dir = cfg.map_lni_dir
         # 静默自动同步仅按脏模块增量写盘，避免改 1 个点就同步重写数万装饰物与 3MB JSON 并扫描全资源目录
         parts = set(self._dirty_parts) if (silent and self._dirty_parts) else {"terrain", "wpm", "units", "doodads", "regions", "folders"}
+        if parts & {"units", "doodads"}:
+            parts.add("wpm")
         if "terrain" in parts:
-            save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True)
+            block_ov, walk_clr = self.gl_view._get_obj_wpm_overlay()
+            save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True,
+                     extra_path_overlay=block_ov, walkable_clear_mask=walk_clr)
         elif "wpm" in parts:
+            block_ov, walk_clr = self.gl_view._get_obj_wpm_overlay()
             wpm_p = lni_dir / "map" / "war3map.wpm"
             wpm_p.parent.mkdir(parents=True, exist_ok=True)
-            wpm_p.write_bytes(self._w3e.build_wpm_bytes())
+            wpm_p.write_bytes(self._w3e.build_wpm_bytes(
+                extra_path_overlay=block_ov, walkable_clear_mask=walk_clr
+            ))
 
         j_ok = False
         json_path = cfg.project_path / "src" / "data" / "placed_units.json"

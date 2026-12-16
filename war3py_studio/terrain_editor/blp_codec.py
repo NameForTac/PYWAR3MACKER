@@ -47,8 +47,20 @@ def decode_blp1(raw: bytes) -> Optional[Image.Image]:
             rgba[:, :, 0] = pal[idx, 2]
             rgba[:, :, 1] = pal[idx, 1]
             rgba[:, :, 2] = pal[idx, 0]
-            if _alpha_bits == 8 and mip_offs[0] + n_px * 2 <= len(raw):
-                rgba[:, :, 3] = np.frombuffer(raw[mip_offs[0] + n_px : mip_offs[0] + n_px * 2], dtype=np.uint8).reshape(h, w)
+            # Limit alpha to mip 0 so a short plane cannot consume the next mip.
+            start = mip_offs[0] + n_px
+            end = min(len(raw), mip_offs[0] + mip_lens[0]) if mip_lens[0] else len(raw)
+            size = (n_px * _alpha_bits + 7) // 8
+            if _alpha_bits in (1, 4, 8) and start + size <= end:
+                packed = np.frombuffer(raw, dtype=np.uint8, count=size, offset=start)
+                alpha = rgba.reshape(-1, 4)[:, 3]
+                if _alpha_bits == 8:
+                    alpha[:] = packed
+                elif _alpha_bits == 4:
+                    alpha[::2] = (packed & 0x0F) * 17
+                    alpha[1::2] = (packed[: n_px // 2] >> 4) * 17
+                else:
+                    alpha[:] = np.unpackbits(packed, bitorder="little", count=n_px) * 255
             else:
                 rgba[:, :, 3] = 255
             return Image.fromarray(rgba, "RGBA")

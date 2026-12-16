@@ -11,9 +11,9 @@ import io
 import math
 import struct
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -32,7 +32,7 @@ from .mpq_archive import MpqArchive
 # 3. 魔兽3 MDX v800 模型网格解析
 # ════════════════════════════════════════════════════════════════════════════
 
-_SKIP_TEX_KEYWORDS = ("gutz", "glow", "ribbon", "scream", "shadow", "cloud", "flare", "beam", "shockwave", "smoke")
+_SKIP_TEX_KEYWORDS = ("gutz", "ribbon", "scream", "shadow", "cloud", "flare", "beam", "shockwave", "smoke")
 
 
 @dataclass
@@ -42,7 +42,7 @@ class MdxTrack:
     line_type: int           # 0=DontInterp, 1=Linear, 2=Hermite, 3=Bezier
     global_seq_id: int       # -1 表示普通序列轨道，>=0 表示全局序列索引
     times: np.ndarray        # (K,) int32
-    vals: np.ndarray         # (K, D) float32
+    vals: np.ndarray         # (K, D) float32, or uint32 for KMTF
 
 
 @dataclass
@@ -75,6 +75,81 @@ class MdxGeosetAnim:
     geoset_id: int
     default_alpha: float
     kgao: Optional[MdxTrack] = None
+    default_color: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+    kgac: Optional[MdxTrack] = None
+
+
+@dataclass
+class MdxMaterialLayer:
+    tex_path: str
+    replaceable_id: int = 0
+    filter_mode: int = 0  # Opaque, Transparent, Blend, Additive, AddAlpha, Modulate, Modulate2x
+    shading_flags: int = 0
+    alpha: float = 1.0
+    kmta: Optional[MdxTrack] = None
+    tvertex_anim_id: int = -1
+    kmtf: Optional[MdxTrack] = None
+    texture_id: int = 0
+    coord_id: int = 0
+
+
+@dataclass
+class MdxTexAnim:
+    ktat: Optional[MdxTrack] = None
+    ktar: Optional[MdxTrack] = None
+    ktas: Optional[MdxTrack] = None
+
+
+@dataclass
+class MdxLight:
+    node_id: int
+    light_type: int
+    atten_start: float
+    atten_end: float
+    color_rgb: Tuple[float, float, float]
+    intensity: float
+    amb_color_rgb: Tuple[float, float, float]
+    amb_intensity: float
+    klai: Optional[MdxTrack] = None
+    klac: Optional[MdxTrack] = None
+    klbi: Optional[MdxTrack] = None
+    klbc: Optional[MdxTrack] = None
+    klav: Optional[MdxTrack] = None
+
+
+@dataclass
+class MdxParticleEmitter2:
+    node_id: int
+    speed: float
+    variation: float
+    latitude: float
+    gravity: float
+    lifespan: float
+    emission_rate: float
+    length: float
+    width: float
+    filter_mode: int
+    rows: int
+    cols: int
+    tex_path: str
+    replaceable_id: int
+    segment_colors: Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]
+    segment_alphas: Tuple[float, float, float]
+    segment_scales: Tuple[float, float, float]
+    kp2e: Optional[MdxTrack] = None
+    kp2v: Optional[MdxTrack] = None
+
+
+@dataclass
+class MdxRibbonEmitter:
+    node_id: int
+    height_above: float
+    height_below: float
+    alpha: float
+    color_rgb: Tuple[float, float, float]
+    lifespan: float
+    tex_path: str
+    filter_mode: int
 
 
 @dataclass
@@ -88,7 +163,7 @@ class MdxTexturedGeoset:
     is_team_color: bool      # 是否为纯队伍色层
     has_team_layer: bool = False  # 材质底层是否含 TeamColor（Alpha 透明区域透出队伍色）
     geoset_id: int = 0
-    filter_mode: int = 0     # 0=None, 1=Transparent, 2=Blend
+    filter_mode: int = 0
     two_sided: bool = False
     unshaded: bool = False
     bind_verts: Optional[np.ndarray] = None  # (V, 3) float32 绑定姿势顶点
@@ -96,12 +171,17 @@ class MdxTexturedGeoset:
     indices: Optional[np.ndarray] = None     # (I,) int32 展开索引
     gndx: Optional[np.ndarray] = None        # (V,) int32 每顶点所属矩阵组
     matrix_groups: Optional[List[List[int]]] = None  # 每矩阵组对应的骨骼 obj_id 列表
+    is_team_glow: bool = False
+    no_depth_test: bool = False
+    no_depth_set: bool = False
+    layers: List[MdxMaterialLayer] = field(default_factory=list)
 
 
 def _parse_mdx_track(buf: bytes, pos: int, dim: int) -> Tuple[Optional[MdxTrack], int]:
     """解析单个 MDX 关键帧轨道（pos 指向 4 字节 tag 之后的 count 字段）。"""
     if pos + 12 > len(buf):
         return None, len(buf)
+    is_texture = buf[pos - 4 : pos] == b"KMTF"
     kcnt, ltype, gsid = struct.unpack_from("<IIi", buf, pos)
     pos += 12
     tan_mult = 3 if ltype >= 2 else 1
@@ -109,13 +189,82 @@ def _parse_mdx_track(buf: bytes, pos: int, dim: int) -> Tuple[Optional[MdxTrack]
     if kcnt == 0 or pos + kcnt * stride > len(buf):
         return None, min(len(buf), pos + kcnt * stride)
     times = np.empty(kcnt, dtype=np.int32)
-    vals = np.empty((kcnt, dim), dtype=np.float32)
-    fmt_val = f"<{dim}f"
+    vals = np.empty((kcnt, dim), dtype=np.uint32 if is_texture else np.float32)
+    fmt_val = f"<{dim}I" if is_texture else f"<{dim}f"
     for i in range(kcnt):
         times[i] = struct.unpack_from("<i", buf, pos)[0]
         vals[i] = struct.unpack_from(fmt_val, buf, pos + 4)
         pos += stride
     return MdxTrack(line_type=int(ltype), global_seq_id=int(gsid), times=times, vals=vals), pos
+
+
+def _sized_blocks(buf: bytes, pos: int = 0, count: Optional[int] = None) -> Iterator[bytes]:
+    """Yield complete inclusive-size blocks, bounded by the enclosing record."""
+    while pos + 4 <= len(buf) and (count is None or count > 0):
+        size = struct.unpack_from("<I", buf, pos)[0]
+        if size < 4 or pos + size > len(buf):
+            break
+        yield buf[pos : pos + size]
+        pos += size
+        if count is not None:
+            count -= 1
+
+
+def _tracks(block: bytes, pos: int, dimensions: Dict[bytes, int]) -> Dict[bytes, MdxTrack]:
+    result = {}
+    while pos + 16 <= len(block):
+        tag = bytes(block[pos : pos + 4])
+        if tag not in dimensions:
+            break
+        track, pos = _parse_mdx_track(block, pos + 4, dimensions[tag])
+        if track is not None:
+            result[tag] = track
+    return result
+
+
+def _parse_materials(chunk: bytes, texs: List[Tuple[int, str]]) -> List[List[MdxMaterialLayer]]:
+    materials = []
+    for material in _sized_blocks(chunk):
+        layers: List[MdxMaterialLayer] = []
+        materials.append(layers)
+        pos = material.find(b"LAYS")
+        if pos < 0 or pos + 8 > len(material):
+            continue
+        count = struct.unpack_from("<I", material, pos + 4)[0]
+        for layer in _sized_blocks(material, pos + 8, count):
+            if len(layer) < 28:
+                continue
+            mode, flags, tid, anim, coord, alpha = struct.unpack_from("<IIIiIf", layer, 4)
+            rep, path = texs[tid] if tid < len(texs) else (0, "")
+            tracks = _tracks(layer, 28, {b"KMTA": 1, b"KMTF": 1})
+            layers.append(MdxMaterialLayer(
+                path, rep, mode, flags, alpha, tracks.get(b"KMTA"), anim,
+                tracks.get(b"KMTF"), tid, coord,
+            ))
+    return materials
+
+
+def _primary_layer(layers: List[MdxMaterialLayer], texs: List[Tuple[int, str]]) -> MdxMaterialLayer:
+    if not layers:
+        rep, path = texs[0] if texs else (0, "")
+        return MdxMaterialLayer(path, rep)
+    # A diffuse texture over a TeamColor base remains the legacy primary.
+    if layers[0].replaceable_id == 1:
+        return next((layer for layer in layers if layer.replaceable_id == 0), layers[0])
+    return layers[0]
+
+
+def _skip_plane(layer: MdxMaterialLayer) -> bool:
+    if layer.replaceable_id == 2:
+        return False
+    path = layer.tex_path.lower()
+    # A generic "blood" substring also matches BloodElf and BloodMage skins.
+    stem = path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    return (
+        any(kw in path for kw in _SKIP_TEX_KEYWORDS)
+        or "splat" in stem or "guts" in stem
+        or stem.rstrip("0123456789_-").endswith("blood")
+    )
 
 
 def _eval_mdx_track(
@@ -242,6 +391,66 @@ def _pick_stand_sequence(seqs: Sequence[MdxSequence], alternate: bool = False) -
     return seqs[0]
 
 
+_TrackTime = Tuple[float, int, int, Sequence[int], float]
+
+
+def _billboard(world: np.ndarray, node: MdxNode, camera: np.ndarray) -> None:
+    """Face the camera in world space, keeping the transformed pivot and axis lengths."""
+    axes = world[:3, :3]
+    scales = np.linalg.norm(axes, axis=0)
+    basis = camera.copy()
+    lengths = np.linalg.norm(basis, axis=0)
+    if not np.all(np.isfinite(lengths)) or np.any(lengths < 1e-6):
+        return
+    basis /= lengths
+    locks = [axis for axis in range(3) if node.flags & (0x10 << axis)]
+    if len(locks) > 1:
+        return  # Two fixed axes leave no rotational freedom.
+    if locks:
+        fixed = locks[0]
+        if scales[fixed] < 1e-6:
+            return
+        basis[:, fixed] = axes[:, fixed] / scales[fixed]
+        # Prefer camera-facing X, or camera right if X itself is locked.
+        target = 0 if fixed else 1
+        other = 3 - fixed - target
+        for i, j in ((target, other), (other, target)):
+            cross = np.cross(basis[:, fixed], basis[:, i])
+            length = np.linalg.norm(cross)
+            if length > 1e-6:
+                sign = 1 if (fixed + 1) % 3 == i else -1
+                basis[:, j] = sign * cross / length
+                basis[:, i] = sign * np.cross(basis[:, j], basis[:, fixed])
+                break
+        else:
+            return
+    new_axes = basis * scales
+    world[:3, 3] += (axes - new_axes) @ node.pivot
+    axes[:] = new_axes
+
+
+def _world_matrices(
+    nodes: Dict[int, MdxNode], order: List[int], timing: _TrackTime,
+    camera: Optional[np.ndarray] = None,
+) -> Dict[int, np.ndarray]:
+    world: Dict[int, np.ndarray] = {}
+    for oid in order:
+        node = nodes[oid]
+        translation = _eval_mdx_track(node.kgtr, *timing, _IDENT_T)
+        rotation = _eval_mdx_track(node.kgrt, *timing, _IDENT_Q, True)
+        scale = _eval_mdx_track(node.kgsc, *timing, _IDENT_S)
+        axes = _quat_to_rot3(rotation) * scale
+        matrix = _IDENT_M4.copy()
+        matrix[:3, :3] = axes
+        matrix[:3, 3] = node.pivot + translation - axes @ node.pivot
+        if node.parent_id in world:
+            matrix = world[node.parent_id] @ matrix
+        if camera is not None and node.flags & 0x78:
+            _billboard(matrix, node, camera)
+        world[oid] = matrix
+    return world
+
+
 @dataclass
 class MdxTexturedModel:
     geosets: List[MdxTexturedGeoset]
@@ -254,6 +463,10 @@ class MdxTexturedModel:
     geoas: Dict[int, MdxGeosetAnim] = None  # type: ignore[assignment]
     stand_seq: Optional[MdxSequence] = None
     stand_alt_seq: Optional[MdxSequence] = None
+    tex_anims: List[MdxTexAnim] = field(default_factory=list)
+    lights: List[MdxLight] = field(default_factory=list)
+    emitters2: List[MdxParticleEmitter2] = field(default_factory=list)
+    ribbons: List[MdxRibbonEmitter] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.sequences is None:
@@ -268,7 +481,37 @@ class MdxTexturedModel:
             self.geoas = {}
 
     def has_animation(self) -> bool:
-        return bool(self.nodes and (self.stand_seq is not None or self.stand_alt_seq is not None))
+        return bool(
+            (self.nodes and (self.stand_seq or self.stand_alt_seq or self.global_seqs))
+            or self.tex_anims
+            or any(a.kgao or a.kgac for a in self.geoas.values())
+            or any(layer.kmta or layer.kmtf for g in self.geosets for layer in g.layers)
+        )
+
+    def _timing(self, time_ms: float, alternate: bool) -> _TrackTime:
+        seq = (self.stand_alt_seq or self.stand_seq) if alternate else (self.stand_seq or self.stand_alt_seq)
+        if seq is None:
+            seq = _pick_stand_sequence(self.sequences, alternate)
+        if seq is None:
+            return time_ms, 0, 0x7FFFFFFF, self.global_seqs, time_ms
+        t = seq.start_ms + time_ms % max(1, seq.end_ms - seq.start_ms)
+        return t, seq.start_ms, seq.end_ms, self.global_seqs, time_ms
+
+    def evaluate_uv(
+        self, base_uvs: np.ndarray, tvertex_anim_id: int, time_ms: float, alternate: bool = False,
+    ) -> np.ndarray:
+        if not 0 <= tvertex_anim_id < len(self.tex_anims):
+            return base_uvs
+        anim = self.tex_anims[tvertex_anim_id]
+        if not (anim.ktat or anim.ktar or anim.ktas):
+            return base_uvs
+        timing = self._timing(time_ms, alternate)
+        translation = _eval_mdx_track(anim.ktat, *timing, _IDENT_T)
+        rotation = _eval_mdx_track(anim.ktar, *timing, _IDENT_Q, True)
+        scale = _eval_mdx_track(anim.ktas, *timing, _IDENT_S)
+        centered = (np.asarray(base_uvs, dtype=np.float32) - 0.5) * scale[:2]
+        transformed = centered @ _quat_to_rot3(rotation)[:2, :2].T
+        return np.ascontiguousarray(transformed + 0.5 + translation[:2], dtype=np.float32)
 
     def evaluate_pose(
         self,
@@ -276,42 +519,35 @@ class MdxTexturedModel:
         alternate: bool = False,
     ) -> List[Tuple[MdxTexturedGeoset, np.ndarray, np.ndarray, float]]:
         """在给定时间（毫秒）求值 Stand 骨骼姿势与 GEOA 可见度，返回可见几何组列表。"""
-        seq = (self.stand_alt_seq or self.stand_seq) if alternate else (self.stand_seq or self.stand_alt_seq)
-        if seq is None or not self.nodes:
+        if not self.nodes or (self.stand_seq is None and self.stand_alt_seq is None):
             return [(g, g.verts, g.norms, 1.0) for g in self.geosets]
+        entries, _ = self.evaluate_pose_ex(time_ms, alternate)
+        return [(g, verts, norms, alpha) for g, verts, norms, alpha, _ in entries]
 
-        dur = max(1, seq.end_ms - seq.start_ms)
-        t_ms = float(seq.start_ms) + (float(time_ms) % float(dur))
-        g_time = float(time_ms)
-
-        # 1. 按拓扑顺序求值每个骨骼/辅助节点的世界变换矩阵 M_world[obj_id]
-        world_mats: Dict[int, np.ndarray] = {}
-        for oid in self.node_order:
-            nd = self.nodes[oid]
-            t_vec = _eval_mdx_track(nd.kgtr, t_ms, seq.start_ms, seq.end_ms, self.global_seqs, g_time, _IDENT_T, False)
-            q_vec = _eval_mdx_track(nd.kgrt, t_ms, seq.start_ms, seq.end_ms, self.global_seqs, g_time, _IDENT_Q, True)
-            s_vec = _eval_mdx_track(nd.kgsc, t_ms, seq.start_ms, seq.end_ms, self.global_seqs, g_time, _IDENT_S, False)
-
-            rot = _quat_to_rot3(q_vec)
-            a_mat = rot * s_vec[None, :]
-            piv = nd.pivot
-            m_loc = np.eye(4, dtype=np.float32)
-            m_loc[:3, :3] = a_mat
-            m_loc[:3, 3] = piv + t_vec - a_mat @ piv
-
-            p_mat = world_mats.get(nd.parent_id)
-            world_mats[oid] = (p_mat @ m_loc) if p_mat is not None else m_loc
-
-        # 2. 对每个可见几何组执行向量化骨骼蒙皮
-        out: List[Tuple[MdxTexturedGeoset, np.ndarray, np.ndarray, float]] = []
+    def evaluate_pose_ex(
+        self, time_ms: float, alternate: bool = False, cam_forward=None, cam_right=None, cam_up=None,
+    ) -> Tuple[
+        List[Tuple[MdxTexturedGeoset, np.ndarray, np.ndarray, float, Tuple[float, float, float]]],
+        Dict[int, np.ndarray],
+    ]:
+        """Evaluate skinned geometry, GEOA opacity/RGB and all world transforms."""
+        timing = self._timing(time_ms, alternate)
+        camera = None
+        if cam_forward is not None and cam_right is not None and cam_up is not None:
+            camera = np.column_stack((-np.asarray(cam_forward), cam_right, cam_up)).astype(np.float32)
+        world_mats = _world_matrices(self.nodes, self.node_order or _topo_sort_nodes(self.nodes), timing, camera)
+        out = []
         for geo in self.geosets:
             ga = self.geoas.get(geo.geoset_id)
             alpha = 1.0
+            tint = (1.0, 1.0, 1.0)
             if ga is not None:
                 def_a = np.array([ga.default_alpha], dtype=np.float32)
-                alpha = float(
-                    _eval_mdx_track(ga.kgao, t_ms, seq.start_ms, seq.end_ms, self.global_seqs, g_time, def_a, False)[0]
-                )
+                alpha = float(_eval_mdx_track(ga.kgao, *timing, def_a)[0])
+                tint = ga.default_color
+                if ga.kgac is not None:
+                    b, g, r = _eval_mdx_track(ga.kgac, *timing, np.array(tint[::-1], dtype=np.float32))
+                    tint = (float(r), float(g), float(b))
             if alpha < 0.05:
                 continue
 
@@ -322,7 +558,7 @@ class MdxTexturedModel:
                 or geo.gndx is None
                 or not geo.matrix_groups
             ):
-                out.append((geo, geo.verts, geo.norms, alpha))
+                out.append((geo, geo.verts, geo.norms, alpha, tint))
                 continue
 
             ng = len(geo.matrix_groups)
@@ -351,87 +587,126 @@ class MdxTexturedModel:
                     np.ascontiguousarray(v_p[geo.indices], dtype=np.float32),
                     np.ascontiguousarray(n_p[geo.indices], dtype=np.float32),
                     alpha,
+                    tint,
                 )
             )
-        return out
+        return out, world_mats
+
+
+def _parse_node(block: bytes, pivts: np.ndarray) -> MdxNode:
+    oid, parent, flags = struct.unpack_from("<IiI", block, 84)
+    pivot = pivts[oid].copy() if oid < len(pivts) else _IDENT_T.copy()
+    tracks = _tracks(block, 96, {b"KGTR": 3, b"KGRT": 4, b"KGSC": 3})
+    return MdxNode(oid, parent, pivot, flags, tracks.get(b"KGTR"), tracks.get(b"KGRT"), tracks.get(b"KGSC"))
 
 
 def _parse_mdx_nodes_chunk(chunk: bytes, is_bone: bool, pivts: np.ndarray, nodes_out: Dict[int, MdxNode]) -> None:
-    """解析 BONE 或 HELP 块中的所有骨骼/辅助节点及其 KGTR/KGRT/KGSC 关键帧轨道。"""
-    p = 0
-    total = len(chunk)
-    while p + 4 <= total:
-        nsz = struct.unpack_from("<I", chunk, p)[0]
-        if nsz < 96 or p + nsz > total:
+    pos = 0
+    while pos + 4 <= len(chunk):
+        size = struct.unpack_from("<I", chunk, pos)[0]
+        if size < 96 or pos + size > len(chunk):
             break
-        oid, pid, flags = struct.unpack_from("<IiI", chunk, p + 84)
-        piv = pivts[oid].copy() if 0 <= oid < len(pivts) else np.zeros(3, dtype=np.float32)
-        kgtr = kgrt = kgsc = None
-        tp = p + 96
-        tend = p + nsz
-        while tp + 16 <= tend:
-            ttag = chunk[tp : tp + 4]
-            if ttag == b"KGTR":
-                kgtr, tp = _parse_mdx_track(chunk, tp + 4, 3)
-            elif ttag == b"KGRT":
-                kgrt, tp = _parse_mdx_track(chunk, tp + 4, 4)
-            elif ttag == b"KGSC":
-                kgsc, tp = _parse_mdx_track(chunk, tp + 4, 3)
-            else:
-                break
-        nodes_out[int(oid)] = MdxNode(
-            obj_id=int(oid),
-            parent_id=int(pid),
-            pivot=piv,
-            flags=int(flags),
-            kgtr=kgtr,
-            kgrt=kgrt,
-            kgsc=kgsc,
-        )
-        p += nsz + (8 if is_bone else 0)
+        node = _parse_node(chunk[pos : pos + size], pivts)
+        nodes_out[node.obj_id] = node
+        pos += size + (8 if is_bone else 0)
 
 
 def _topo_sort_nodes(nodes: Dict[int, MdxNode]) -> List[int]:
-    """对骨骼节点按父子依赖做拓扑排序（确保父节点总在子节点前求值）。"""
+    """Parent-first ordering without recursion, even for long or cyclic chains."""
     order: List[int] = []
-    state: Dict[int, int] = {}  # 0=unvisited, 1=visiting, 2=done
-
-    def _visit(oid: int) -> None:
-        st = state.get(oid, 0)
-        if st != 0:
-            return
-        state[oid] = 1
-        pid = nodes[oid].parent_id
-        if pid in nodes:
-            _visit(pid)
-        state[oid] = 2
-        order.append(oid)
-
+    seen = set()
     for oid in nodes:
-        _visit(oid)
+        chain = []
+        while oid in nodes and oid not in seen:
+            chain.append(oid)
+            seen.add(oid)
+            oid = nodes[oid].parent_id
+        order.extend(reversed(chain))
     return order
 
 
-def _parse_mdx_textured(
-    raw: bytes,
-    replaceable_tex: Optional[Dict[int, str]] = None,
-) -> Optional[MdxTexturedModel]:
-    """完整解析 MDX v800（两遍式 TEXS->MTLS->GEOS、SEQS、GLBS、PIVT、BONE/HELP 骨骼与 GEOA 可见度）。"""
-    if len(raw) < 16 or raw[:4] != b"MDLX":
-        return None
+def _embedded_nodes(
+    chunk: bytes, fixed_size: int, pivts: np.ndarray, nodes: Dict[int, MdxNode],
+) -> Iterator[Tuple[int, bytes]]:
+    for record in _sized_blocks(chunk):
+        if len(record) < 8:
+            continue
+        size = struct.unpack_from("<I", record, 4)[0]
+        if size < 96 or 4 + size + fixed_size > len(record):
+            continue
+        node = _parse_node(record[4 : 4 + size], pivts)
+        nodes[node.obj_id] = node
+        yield node.obj_id, record[4 + size :]
 
-    # 第一遍：收集所有顶级块（解决 MTLS 在 TEXS 之前导致贴图/队伍色误判的问题）
+
+def _parse_lights(chunk: bytes, pivts: np.ndarray, nodes: Dict[int, MdxNode]) -> List[MdxLight]:
+    lights = []
+    dims = {b"KLAS": 1, b"KLAE": 1, b"KLAI": 1, b"KLAC": 3, b"KLBI": 1, b"KLBC": 3, b"KLAV": 1}
+    for oid, data in _embedded_nodes(chunk, 44, pivts, nodes):
+        kind, start, end, b, g, r, intensity, ab, ag, ar, ambient = struct.unpack_from("<I10f", data)
+        tracks = _tracks(data, 44, dims)
+        lights.append(MdxLight(
+            oid, kind, start, end, (r, g, b), intensity, (ar, ag, ab), ambient,
+            tracks.get(b"KLAI"), tracks.get(b"KLAC"), tracks.get(b"KLBI"),
+            tracks.get(b"KLBC"), tracks.get(b"KLAV"),
+        ))
+    return lights
+
+
+def _parse_emitters2(
+    chunk: bytes, pivts: np.ndarray, nodes: Dict[int, MdxNode], texs: List[Tuple[int, str]],
+) -> List[MdxParticleEmitter2]:
+    emitters = []
+    dims = {tag: 1 for tag in (b"KP2S", b"KP2R", b"KP2L", b"KP2G", b"KP2E", b"KP2N", b"KP2W", b"KP2V")}
+    for oid, data in _embedded_nodes(chunk, 171, pivts, nodes):
+        speed, var, lat, gravity, life, rate, length, width, mode, rows, cols = struct.unpack_from("<8f3I", data)
+        # Head/tail mode, tail length and time precede the three BGR segments.
+        colors = tuple(struct.unpack_from("<3f", data, i)[::-1] for i in (56, 68, 80))
+        # The three alpha bytes have no padding. Four UV interval triples follow the scales.
+        alphas = tuple(a / 255.0 for a in data[92:95])
+        scales = struct.unpack_from("<3f", data, 95)
+        tid, _, _, rep = struct.unpack_from("<4I", data, 155)
+        tex_rep, path = texs[tid] if tid < len(texs) else (0, "")
+        tracks = _tracks(data, 171, dims)
+        emitters.append(MdxParticleEmitter2(
+            oid, speed, var, lat, gravity, life, rate, length, width, mode, rows, cols,
+            path, rep or tex_rep, colors, alphas, scales, tracks.get(b"KP2E"), tracks.get(b"KP2V"),
+        ))
+    return emitters
+
+
+def _parse_ribbons(
+    chunk: bytes, pivts: np.ndarray, nodes: Dict[int, MdxNode],
+    materials: List[List[MdxMaterialLayer]], texs: List[Tuple[int, str]],
+) -> List[MdxRibbonEmitter]:
+    ribbons = []
+    for oid, data in _embedded_nodes(chunk, 52, pivts, nodes):
+        above, below, alpha, b, g, r, life = struct.unpack_from("<7f", data)
+        mid = struct.unpack_from("<I", data, 44)[0]
+        layers = materials[mid] if mid < len(materials) else []
+        layer = _primary_layer(layers, texs if layers else [])
+        ribbons.append(MdxRibbonEmitter(oid, above, below, alpha, (r, g, b), life, layer.tex_path, layer.filter_mode))
+    return ribbons
+
+
+def _mdx_chunks(raw: bytes) -> Dict[bytes, bytes]:
     chunks: Dict[bytes, bytes] = {}
-    off = 4
-    total = len(raw)
-    while off + 8 <= total:
-        tag = raw[off : off + 4]
-        sz = struct.unpack_from("<I", raw, off + 4)[0]
-        if off + 8 + sz > total:
+    if raw[:4] != b"MDLX":
+        return chunks
+    pos = 4
+    while pos + 8 <= len(raw):
+        tag, size = struct.unpack_from("<4sI", raw, pos)
+        pos += 8
+        if pos + size > len(raw):
             break
-        chunks[tag] = raw[off + 8 : off + 8 + sz]
-        off += 8 + sz
+        chunks[tag] = raw[pos : pos + size]
+        pos += size
+    return chunks
 
+
+def _mdx_textures(
+    chunks: Dict[bytes, bytes], replaceable_tex: Optional[Dict[int, str]] = None,
+) -> List[Tuple[int, str]]:
     # 1. TEXS（支持树木/可破坏物 ReplaceableId 31/32/33 等自动替换为 DestructableData.slk 的 texFile）
     texs: List[Tuple[int, str]] = []
     if b"TEXS" in chunks:
@@ -441,48 +716,16 @@ def _parse_mdx_textured(
             fname = c[i + 4 : i + 264].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
             if replaceable_tex and rep_id in replaceable_tex:
                 fname = replaceable_tex[rep_id]
-                rep_id = 0
+                if rep_id != 2:
+                    rep_id = 0
             texs.append((rep_id, fname))
 
-    # 2. MTLS（在 TEXS 之后解析，准确识别 TeamColor 底层 + 主贴图双层材质与 FilterMode/ShadingFlags）
-    mtls: List[Tuple[int, int, bool, bool, bool]] = []  # (tex_id, filter_mode, has_team, two_sided, unshaded)
-    if b"MTLS" in chunks:
-        c = chunks[b"MTLS"]
-        p = 0
-        while p + 4 <= len(c):
-            msz = struct.unpack_from("<I", c, p)[0]
-            if msz <= 4 or p + msz > len(c):
-                break
-            mc = c[p : p + msz]
-            p += msz
-            lpos = mc.find(b"LAYS")
-            tex_id, fmode, has_team, two_sided, unshaded = 0, 0, False, False, False
-            if lpos >= 0 and lpos + 8 <= len(mc):
-                lcnt = struct.unpack_from("<I", mc, lpos + 4)[0]
-                lp = lpos + 8
-                picked = False
-                for _ in range(lcnt):
-                    if lp + 16 > len(mc):
-                        break
-                    lsz = struct.unpack_from("<I", mc, lp)[0]
-                    if lsz < 16 or lp + lsz > len(mc):
-                        break
-                    fm, sflags, tid = struct.unpack_from("<III", mc, lp + 4)
-                    rep = texs[tid][0] if tid < len(texs) else 0
-                    if rep == 1:
-                        has_team = True
-                    if sflags & 0x10:
-                        two_sided = True
-                    if sflags & 0x01:
-                        unshaded = True
-                    if not picked:
-                        tex_id, fmode, picked = int(tid), int(fm), True
-                    elif (tex_id < len(texs) and texs[tex_id][0] == 1) and rep == 0:
-                        # 底层为 TeamColor、顶层为带 Alpha 的主贴图：优先绑定主贴图并保留 has_team=True
-                        tex_id, fmode = int(tid), int(fm)
-                    lp += lsz
-            mtls.append((tex_id, fmode, has_team, two_sided, unshaded))
+    return texs
 
+
+def _parse_skeleton(chunks: Dict[bytes, bytes]) -> Tuple[
+    List[MdxSequence], List[int], Dict[int, MdxNode], np.ndarray,
+]:
     # 3. GLBS（全局序列时长）
     global_seqs: List[int] = []
     if b"GLBS" in chunks:
@@ -512,25 +755,112 @@ def _parse_mdx_textured(
         _parse_mdx_nodes_chunk(chunks[b"BONE"], True, pivts, nodes)
     if b"HELP" in chunks:
         _parse_mdx_nodes_chunk(chunks[b"HELP"], False, pivts, nodes)
+    return sequences, global_seqs, nodes, pivts
+
+
+def parse_mdx_lights(raw: bytes) -> Tuple[List[MdxSequence], List[int], Dict[int, MdxNode], List[int], List[MdxLight]]:
+    """Read a lighting rig independently of meshes or materials."""
+    chunks = _mdx_chunks(raw)
+    sequences, global_seqs, nodes, pivts = _parse_skeleton(chunks)
+    lights = _parse_lights(chunks.get(b"LITE", b""), pivts, nodes)
+    # A light may be parented to another embedded object.
+    for tag, size in ((b"PRE2", 171), (b"RIBB", 52)):
+        for _ in _embedded_nodes(chunks.get(tag, b""), size, pivts, nodes):
+            pass
+    return sequences, global_seqs, nodes, _topo_sort_nodes(nodes), lights
+
+
+def evaluate_dnc_light(raw: bytes, time_01: float) -> Optional[Dict[str, Tuple[float, ...]]]:
+    """Sample the DNC cycle. sun_dir points toward the light along its world +Z axis (War3 LITE emits along -Z)."""
+    sequences, globals_ms, nodes, order, lights = parse_mdx_lights(raw)
+    sources = [light for light in lights if light.light_type in (1, 2)]
+    if not sources:
+        return None
+    seq = next((s for s in sequences if s.end_ms > s.start_ms), None)
+    start, end = (seq.start_ms, seq.end_ms) if seq else (0, max(globals_ms, default=0))
+    if end <= start:
+        tracks = [node.kgrt for node in nodes.values()]
+        for light in sources:
+            tracks.extend((light.klac, light.klai, light.klbc, light.klbi, light.klav))
+        end = max((int(tr.times[-1]) for tr in tracks if tr is not None), default=1)
+    phase = time_01 % 1.0 if math.isfinite(time_01) else 0.0
+    elapsed = phase * max(1, end - start)
+    timing = (start + elapsed, start, end, globals_ms, elapsed)
+
+    def scalar(track: Optional[MdxTrack], default: float) -> float:
+        value = float(_eval_mdx_track(track, *timing, np.array([default]))[0])
+        return max(0.0, value) if math.isfinite(value) else 0.0
+
+    def rgb(track: Optional[MdxTrack], default: Tuple[float, float, float]) -> np.ndarray:
+        bgr = _eval_mdx_track(track, *timing, np.array(default[::-1]))
+        return np.clip(np.nan_to_num(bgr[::-1].astype(float)), 0.0, 1.0)
+
+    ambient = np.zeros(3)
+    diffuse = np.zeros(3)
+    direction = np.array([0.0, 0.0, 1.0])
+    strongest = -1.0
+    with np.errstate(invalid="ignore", over="ignore"):
+        world = _world_matrices(nodes, order, timing)
+        for light in sources:
+            visibility = min(1.0, scalar(light.klav, 1.0))
+            if not visibility:
+                continue
+            power = scalar(light.klai, light.intensity) * visibility
+            color = rgb(light.klac, light.color_rgb) * power
+            amb_power = scalar(light.klbi, light.amb_intensity) * visibility
+            ambient += rgb(light.klbc, light.amb_color_rgb) * amb_power
+            if light.light_type == 2:
+                ambient += color
+                continue
+            diffuse += color
+            axis = world[light.node_id][:3, 2].astype(float)
+            length = np.linalg.norm(axis)
+            if power > strongest and math.isfinite(length) and length > 1e-6:
+                direction = axis / length
+                if direction[2] < 0.0:
+                    direction = -direction
+                strongest = power
+
+    def rgba(values: np.ndarray, floor: float) -> Tuple[float, ...]:
+        return (*map(float, np.clip(values, floor, 1.0)), 1.0)
+
+    return {
+        "amb": rgba(ambient, 0.08),
+        "diff": rgba(diffuse, 0.05),
+        "sun_dir": (*map(float, direction), 0.0),
+    }
+
+
+
+def _parse_mdx_textured(
+    raw: bytes,
+    replaceable_tex: Optional[Dict[int, str]] = None,
+) -> Optional[MdxTexturedModel]:
+    """Parse MDX v800 in dependency order, independent of top-level chunk order."""
+    chunks = _mdx_chunks(raw)
+    texs = _mdx_textures(chunks, replaceable_tex)
+    mtls = _parse_materials(chunks.get(b"MTLS", b""), texs)
+    sequences, global_seqs, nodes, pivts = _parse_skeleton(chunks)
+    lights = _parse_lights(chunks.get(b"LITE", b""), pivts, nodes)
+    emitters2 = _parse_emitters2(chunks.get(b"PRE2", b""), pivts, nodes, texs)
+    ribbons = _parse_ribbons(chunks.get(b"RIBB", b""), pivts, nodes, mtls, texs)
     node_order = _topo_sort_nodes(nodes)
 
-    # 6. GEOA（几何组可见度动画，保留完整 KGAO 轨道按当前 Stand 时间求值）
+    tex_anims = []
+    for block in _sized_blocks(chunks.get(b"TXAN", b"")):
+        tracks = _tracks(block, 4, {b"KTAT": 3, b"KTAR": 4, b"KTAS": 3})
+        tex_anims.append(MdxTexAnim(tracks.get(b"KTAT"), tracks.get(b"KTAR"), tracks.get(b"KTAS")))
+
     geoas: Dict[int, MdxGeosetAnim] = {}
-    if b"GEOA" in chunks:
-        c = chunks[b"GEOA"]
-        p = 0
-        while p + 4 <= len(c):
-            asz = struct.unpack_from("<I", c, p)[0]
-            if asz < 28 or p + asz > len(c):
-                break
-            ac = c[p : p + asz]
-            p += asz
-            alpha, _flags, _b, _g, _r, gid = struct.unpack_from("<fIfffI", ac, 4)
-            kgao = None
-            kpos = ac.find(b"KGAO")
-            if kpos >= 0:
-                kgao, _ = _parse_mdx_track(ac, kpos + 4, 1)
-            geoas[int(gid)] = MdxGeosetAnim(geoset_id=int(gid), default_alpha=float(alpha), kgao=kgao)
+    for block in _sized_blocks(chunks.get(b"GEOA", b"")):
+        if len(block) < 28:
+            continue
+        alpha, flags, b, g, r, gid = struct.unpack_from("<fIfffI", block, 4)
+        color = (r, g, b)
+        if not all(math.isfinite(v) for v in color) or not (flags & 3 or any(color)):
+            color = (1.0, 1.0, 1.0)
+        tracks = _tracks(block, 28, {b"KGAO": 1, b"KGAC": 3})
+        geoas[gid] = MdxGeosetAnim(gid, alpha, tracks.get(b"KGAO"), color, tracks.get(b"KGAC"))
 
     # 7. GEOS（解析完整顶点、法线、UV 与 GNDX/MTGC/MATS 骨骼蒙皮绑定）
     geos_out: List[MdxTexturedGeoset] = []
@@ -601,13 +931,18 @@ def _parse_mdx_textured(
                         uc = struct.unpack_from("<I", gc, pos + 4)[0]
                         uvs = np.frombuffer(gc, dtype="<f4", count=uc * 2, offset=pos + 8).reshape(uc, 2).copy()
 
-                tex_id, fmode, has_team, two_sided, unshaded = (
-                    mtls[mat_id] if mat_id < len(mtls) else (0, 0, False, False, False)
-                )
-                rep_id, tname = texs[tex_id] if tex_id < len(texs) else (0, "")
-                # 过滤特效光片（Additive/AddAlpha/Modulate）、HeroGlow (ReplaceableId==2) 与血肉/阴影平面
-                if fmode >= 3 or rep_id == 2 or any(kw in tname.lower() for kw in _SKIP_TEX_KEYWORDS):
+                layers = mtls[mat_id] if mat_id < len(mtls) else []
+                primary = _primary_layer(layers, texs)
+                rep_id, tname = primary.replaceable_id, primary.tex_path
+                if _skip_plane(primary):
                     continue
+                flags = 0
+                for layer in layers:
+                    flags |= layer.shading_flags
+                glow = rep_id == 2 or any(layer.replaceable_id == 2 for layer in layers)
+                fmode = primary.filter_mode
+                if glow and fmode not in (2, 3, 4):
+                    fmode = 3
                 if norms is None or len(norms) != vc:
                     norms = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (vc, 1))
                 if uvs is None or len(uvs) != vc:
@@ -620,11 +955,15 @@ def _parse_mdx_textured(
                         uvs=np.ascontiguousarray(uvs[idx], dtype=np.float32),
                         tex_path="" if rep_id == 1 else tname,
                         is_team_color=(rep_id == 1),
-                        has_team_layer=has_team,
+                        has_team_layer=any(layer.replaceable_id == 1 for layer in layers),
                         geoset_id=gid,
                         filter_mode=fmode,
-                        two_sided=two_sided,
-                        unshaded=unshaded,
+                        two_sided=bool(flags & 0x10),
+                        unshaded=bool(flags & 0x01),
+                        no_depth_test=bool(flags & 0x40),
+                        no_depth_set=bool(flags & 0x80),
+                        is_team_glow=glow,
+                        layers=list(layers),
                         bind_verts=verts,
                         bind_norms=norms,
                         indices=idx,
@@ -635,7 +974,7 @@ def _parse_mdx_textured(
             except Exception:
                 continue
 
-    if not geos_out:
+    if not (geos_out or lights or emitters2 or ribbons):
         return None
 
     stand_seq = _pick_stand_sequence(sequences, alternate=False)
@@ -651,6 +990,10 @@ def _parse_mdx_textured(
         geoas=geoas,
         stand_seq=stand_seq,
         stand_alt_seq=stand_alt_seq,
+        tex_anims=tex_anims,
+        lights=lights,
+        emitters2=emitters2,
+        ribbons=ribbons,
     )
 
     # 用 Stand 首帧实际可见蒙皮网格计算包围半径与高度（避开尸体/变身未隐藏顶点的干扰）
@@ -683,112 +1026,56 @@ class MdxMesh:
 
 
 def _parse_mdx_bytes(raw: bytes, load_tex_fn) -> Optional[MdxMesh]:
-    if len(raw) < 16 or raw[:4] != b"MDLX":
-        return None
-
-    texs: List[Tuple[int, str]] = []
-    mtls: List[Tuple[int, int, bool]] = []  # (tex_id, filter_mode, has_team_layer)
+    chunks = _mdx_chunks(raw)
+    texs = _mdx_textures(chunks)
+    mtls = _parse_materials(chunks.get(b"MTLS", b""), texs)
     geos_raw: List[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], int]] = []
 
-    off = 4
-    total = len(raw)
-    while off + 8 <= total:
-        tag = raw[off : off + 4]
-        sz = struct.unpack_from("<I", raw, off + 4)[0]
-        chunk = raw[off + 8 : off + 8 + sz]
-        off += 8 + sz
+    for gc in _sized_blocks(chunks.get(b"GEOS", b"")):
+        try:
+            pos = 4
+            if gc[pos : pos + 4] != b"VRTX":
+                continue
+            vc = struct.unpack_from("<I", gc, pos + 4)[0]
+            verts = np.frombuffer(gc, dtype="<f4", count=vc * 3, offset=pos + 8).reshape(vc, 3).copy()
+            pos += 8 + vc * 12
 
-        if tag == b"TEXS":
-            for i in range(0, len(chunk) - 267, 268):
-                rep_id = struct.unpack_from("<I", chunk, i)[0]
-                fname = chunk[i + 4 : i + 264].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
-                texs.append((rep_id, fname))
-
-        elif tag == b"MTLS":
-            p = 0
-            while p + 4 <= len(chunk):
-                msz = struct.unpack_from("<I", chunk, p)[0]
-                if msz <= 4 or p + msz > len(chunk):
-                    break
-                mc = chunk[p : p + msz]
-                p += msz
-                lpos = mc.find(b"LAYS")
-                tex_id = 0
-                fmode = 0
-                has_team = False
-                if lpos >= 0 and lpos + 8 <= len(mc):
-                    lcnt = struct.unpack_from("<I", mc, lpos + 4)[0]
-                    lp = lpos + 8
-                    picked = False
-                    for _ in range(lcnt):
-                        if lp + 16 > len(mc):
-                            break
-                        lsz = struct.unpack_from("<I", mc, lp)[0]
-                        if lsz < 16 or lp + lsz > len(mc):
-                            break
-                        fm, _sflags, tid = struct.unpack_from("<III", mc, lp + 4)
-                        if tid < len(texs) and texs[tid][0] == 1:
-                            has_team = True
-                        if not picked:
-                            tex_id, fmode, picked = tid, fm, True
-                        elif tex_id < len(texs) and texs[tex_id][0] == 1 and tid < len(texs) and texs[tid][0] == 0:
-                            # 第一层是 TeamColor 底图、第二层是带 Alpha 的主贴图：优先用主贴图
-                            tex_id, fmode = tid, fm
-                        lp += lsz
-                mtls.append((tex_id, fmode, has_team))
-
-        elif tag == b"GEOS":
-            p = 0
-            while p + 4 <= len(chunk):
-                gsz = struct.unpack_from("<I", chunk, p)[0]
-                if gsz <= 8 or p + gsz > len(chunk):
-                    break
-                gc = chunk[p : p + gsz]
-                p += gsz
-                try:
-                    pos = 4
-                    if gc[pos : pos + 4] != b"VRTX":
-                        continue
-                    vc = struct.unpack_from("<I", gc, pos + 4)[0]
-                    verts = np.frombuffer(gc, dtype="<f4", count=vc * 3, offset=pos + 8).reshape(vc, 3).copy()
-                    pos += 8 + vc * 12
-
-                    if gc[pos : pos + 4] == b"NRMS":
-                        nc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + nc * 12
-                    if gc[pos : pos + 4] == b"PTYP":
-                        pc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + pc * 4
-                    if gc[pos : pos + 4] == b"PCNT":
-                        pcc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + pcc * 4
-                    if gc[pos : pos + 4] != b"PVTX":
-                        continue
-                    ic = struct.unpack_from("<I", gc, pos + 4)[0]
-                    tris = np.frombuffer(gc, dtype="<u2", count=ic, offset=pos + 8).reshape(-1, 3).astype(np.int32)
-                    pos += 8 + ic * 2
-                    if gc[pos : pos + 4] == b"GNDX":
-                        gnc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + gnc
-                    if gc[pos : pos + 4] == b"MTGC":
-                        mgc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + mgc * 4
-                    if gc[pos : pos + 4] == b"MATS":
-                        msc = struct.unpack_from("<I", gc, pos + 4)[0]
-                        pos += 8 + msc * 4
-                    mat_id = struct.unpack_from("<I", gc, pos)[0]
-                    pos += 12 + 28  # mat_id, sel_grp, sel_flags + bounds
-                    ext_cnt = struct.unpack_from("<I", gc, pos)[0]
-                    pos += 4 + ext_cnt * 28
-                    uvs = None
-                    if pos + 8 <= len(gc) and gc[pos : pos + 4] == b"UVAS":
-                        pos += 8
-                        if pos + 8 <= len(gc) and gc[pos : pos + 4] == b"UVBS":
-                            uc = struct.unpack_from("<I", gc, pos + 4)[0]
-                            uvs = np.frombuffer(gc, dtype="<f4", count=uc * 2, offset=pos + 8).reshape(uc, 2).copy()
-                    geos_raw.append((verts, tris, uvs, mat_id))
-                except Exception:
-                    continue
+            if gc[pos : pos + 4] == b"NRMS":
+                nc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + nc * 12
+            if gc[pos : pos + 4] == b"PTYP":
+                pc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + pc * 4
+            if gc[pos : pos + 4] == b"PCNT":
+                pcc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + pcc * 4
+            if gc[pos : pos + 4] != b"PVTX":
+                continue
+            ic = struct.unpack_from("<I", gc, pos + 4)[0]
+            tris = np.frombuffer(gc, dtype="<u2", count=ic, offset=pos + 8).reshape(-1, 3).astype(np.int32)
+            pos += 8 + ic * 2
+            if gc[pos : pos + 4] == b"GNDX":
+                gnc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + gnc
+            if gc[pos : pos + 4] == b"MTGC":
+                mgc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + mgc * 4
+            if gc[pos : pos + 4] == b"MATS":
+                msc = struct.unpack_from("<I", gc, pos + 4)[0]
+                pos += 8 + msc * 4
+            mat_id = struct.unpack_from("<I", gc, pos)[0]
+            pos += 12 + 28  # mat_id, sel_grp, sel_flags + bounds
+            ext_cnt = struct.unpack_from("<I", gc, pos)[0]
+            pos += 4 + ext_cnt * 28
+            uvs = None
+            if pos + 8 <= len(gc) and gc[pos : pos + 4] == b"UVAS":
+                pos += 8
+                if pos + 8 <= len(gc) and gc[pos : pos + 4] == b"UVBS":
+                    uc = struct.unpack_from("<I", gc, pos + 4)[0]
+                    uvs = np.frombuffer(gc, dtype="<f4", count=uc * 2, offset=pos + 8).reshape(uc, 2).copy()
+            geos_raw.append((verts, tris, uvs, mat_id))
+        except Exception:
+            continue
 
     if not geos_raw:
         return None
@@ -813,11 +1100,9 @@ def _parse_mdx_bytes(raw: bytes, load_tex_fn) -> Optional[MdxMesh]:
     for verts, tris, uvs, mat_id in geos_raw:
         if len(verts) == 0 or len(tris) == 0:
             continue
-        tex_id, fmode, has_team = mtls[mat_id] if mat_id < len(mtls) else (0, 0, False)
-        rep_id, tname = texs[tex_id] if tex_id < len(texs) else (0, "")
-        tl = tname.lower()
-        # 过滤特效光片、尸体血肉与阴影平面，避免遮挡主体模型
-        if fmode >= 3 or any(kw in tl for kw in _SKIP_TEX_KEYWORDS):
+        layer = _primary_layer(mtls[mat_id] if mat_id < len(mtls) else [], texs)
+        rep_id, tname = layer.replaceable_id, layer.tex_path
+        if _skip_plane(layer):
             continue
 
         nt = len(tris)
@@ -886,6 +1171,9 @@ class War3AssetLoader:
         self._mesh_cache: Dict[str, Optional[MdxMesh]] = {}
         self._tex_model_cache: Dict[str, Optional[MdxTexturedModel]] = {}
         self._blp_cache: Dict[str, Optional[Image.Image]] = {}
+        self._dnc_cache: Dict[str, Optional[bytes]] = {}
+        self._path_tex_cache: Dict[str, Optional[np.ndarray]] = {}
+        self._slk_weather: Optional[Dict[str, Dict[str, object]]] = None
         self._slk_terrain: Optional[Dict[str, str]] = None
         self._slk_terrain_catalog: Optional[List[Dict[str, str]]] = None
         self._slk_cliffs: Optional[Dict[str, Dict[str, str]]] = None
@@ -907,31 +1195,13 @@ class War3AssetLoader:
                         arc = MpqArchive(p)
                         if arc._valid:
                             self._mpqs.append(arc)
-            self._mesh_cache.clear()
-            self._tex_model_cache.clear()
-            self._blp_cache.clear()
-            self._slk_terrain = None
-            self._slk_terrain_catalog = None
-            self._slk_cliffs = None
-            self._slk_water = None
-            self._slk_units = None
-            self._we_strings = None
-            self._unit_anim_props = None
-            self._doodad_catalog = None
+            self.invalidate_resource_caches()
+            self.invalidate_slk_caches()
         if map_lni_dir != self._map_lni_dir or project_dir != self._project_dir:
             self._map_lni_dir = map_lni_dir
             self._project_dir = project_dir
-            self._mesh_cache.clear()
-            self._tex_model_cache.clear()
-            self._blp_cache.clear()
-            self._slk_terrain = None
-            self._slk_terrain_catalog = None
-            self._slk_cliffs = None
-            self._slk_water = None
-            self._slk_units = None
-            self._we_strings = None
-            self._unit_anim_props = None
-            self._doodad_catalog = None
+            self.invalidate_resource_caches()
+            self.invalidate_slk_caches()
 
     def read_asset_bytes(self, rel_path: str) -> Optional[bytes]:
         if not rel_path:
@@ -1103,6 +1373,8 @@ class War3AssetLoader:
         self._mesh_cache.clear()
         self._tex_model_cache.clear()
         self._blp_cache.clear()
+        self._dnc_cache.clear()
+        self._path_tex_cache.clear()
 
     def invalidate_slk_caches(self) -> None:
         """清空所有 SLK 与贴图缓存。"""
@@ -1110,11 +1382,111 @@ class War3AssetLoader:
         self._slk_terrain = None
         self._slk_terrain_catalog = None
         self._slk_water = None
+        self._slk_weather = None
         self._slk_units = None
         self._we_strings = None
         self._unit_anim_props = None
         self._doodad_catalog = None
         self._blp_cache.clear()
+
+    def get_weather_slk(self) -> Dict[str, Dict[str, object]]:
+        """Read weather effects with normalized RGB and alpha at each life stage."""
+        if self._slk_weather is not None:
+            return self._slk_weather
+        result: Dict[str, Dict[str, object]] = {}
+        for source in self._parse_slk_rows(r"TerrainArt\Weather.slk"):
+            row = {k.lower(): v.strip() for k, v in source.items()}
+            effect = row.get("effectid", "")
+            if not effect:
+                continue
+
+            def number(*keys: str, default: float = 0.0) -> float:
+                for key in keys:
+                    try:
+                        value = float(row[key])
+                    except (KeyError, ValueError):
+                        continue
+                    if math.isfinite(value):
+                        return value
+                return default
+
+            directory = row.get("texdir", "").rstrip("\\/")
+            name = row.get("texfile", "")
+            if name and not name.lower().endswith(".blp"):
+                name += ".blp"
+            entry: Dict[str, object] = {
+                "tex_path": f"{directory}\\{name}" if directory and name else name,
+                "alpha_mode": int(number("alphamode")),
+                "height": number("height"),
+                "angx": number("angx"),
+                "angy": number("angy"),
+                "particles": int(number("particles")),
+                "veloc": number("veloc"),
+                "lifespan": number("lifespan"),
+            }
+            for stage in ("start", "mid", "end"):
+                rgba = []
+                for channel in ("red", "green", "blue", "alpha"):
+                    value = number(stage + channel[0], channel[0] + stage, channel + stage,
+                                   stage + channel, default=255.0)
+                    rgba.append(min(255.0, max(0.0, value)) / 255.0)
+                entry[f"color_{stage}"] = tuple(rgba[:3])
+                entry[f"alpha_{stage}"] = rgba[3]
+                entry[f"scale_{stage}"] = number("scale" + stage, stage + "scale", default=1.0)
+            result[effect] = entry
+        self._slk_weather = result
+        return result
+
+    def load_dnc_lighting(
+        self, light_env: str, is_unit: bool, time_01: float,
+    ) -> Optional[Dict[str, Tuple[float, ...]]]:
+        code = (light_env or "").strip().upper()
+        name = {
+            "A": "Ashenvale", "B": "Ashenvale", "Q": "Ashenvale", "G": "Ashenvale",
+            "X": "Dalaran", "O": "Dalaran", "D": "Dungeon", "N": "Felwood", "U": "Underground",
+        }.get(code, "Lordaeron")
+        for environment in dict.fromkeys((name, "Lordaeron")):
+            base = f"DNC{environment}"
+            stem = base + ("Unit" if is_unit else "Terrain")
+            path = rf"Environment\DNC\{base}\{stem}\{stem}.mdx"
+            if path not in self._dnc_cache:
+                self._dnc_cache[path] = self.read_asset_bytes(path)
+            raw = self._dnc_cache[path]
+            if raw:
+                lighting = evaluate_dnc_light(raw, time_01)
+                if lighting is not None:
+                    return lighting
+        return None
+
+    def load_path_tex_grid(self, path_tex: str) -> Optional[np.ndarray]:
+        """WPM flags in map order, with row zero at the southern edge."""
+        path = (path_tex or "").strip().replace("/", "\\")
+        key = path.lower()
+        if key in ("", "_", "-", "none"):
+            return None
+        if key in self._path_tex_cache:
+            return self._path_tex_cache[key]
+        grid = None
+        candidates = [path] if Path(path).suffix else [path, path + ".tga", path + ".blp"]
+        for candidate in candidates:
+            data = self.read_asset_bytes(candidate)
+            if not data:
+                continue
+            try:
+                image = decode_blp1(data) if data.startswith(b"BLP1") else Image.open(io.BytesIO(data))
+                if image is None:
+                    continue
+                with image:
+                    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+            red, green, blue = np.moveaxis(rgb >> 7, -1, 0)
+            flags = (red << 1) | (green << 2) | (blue << 3)
+            grid = np.ascontiguousarray(flags[::-1, :], dtype=np.uint8)
+            break
+        self._path_tex_cache[key] = grid
+        return grid
+
 
     def get_water_slk(self) -> Dict[str, Dict[str, object]]:
         """解析 TerrainArt\\Water.slk -> {tileset_char: {height_off, tex_file, num_tex, cells, smin, smax, dmax}}。"""
@@ -1222,6 +1594,11 @@ class War3AssetLoader:
         """基于魔兽真实 MPQ 合并解析 UnitUI.slk / UnitData.slk / UnitBalance.slk 与 *UnitStrings.txt / *UnitFunc.txt（全部 836 单位）。"""
         if self._slk_units is not None:
             return self._slk_units
+
+        def shadow_name(value: str) -> str:
+            value = value.strip()
+            return "" if value.lower() in ("_", "-", "none") else value
+
         res: Dict[str, Dict[str, str]] = {}
         for row in self._parse_slk_rows(r"Units\UnitUI.slk"):
             uid = row.get("unitUIID", "").strip()
@@ -1235,6 +1612,15 @@ class War3AssetLoader:
                 "red": row.get("red", "255").strip() or "255",
                 "green": row.get("green", "255").strip() or "255",
                 "blue": row.get("blue", "255").strip() or "255",
+                "unit_shadow": shadow_name(row.get("unitShadow", "")),
+                "building_shadow": shadow_name(row.get("buildingShadow", "")),
+                "shadow_w": row.get("shadowW", "0").strip() or "0",
+                "shadow_h": row.get("shadowH", "0").strip() or "0",
+                "shadow_x": row.get("shadowX", "0").strip() or "0",
+                "shadow_y": row.get("shadowY", "0").strip() or "0",
+                "shadow_on_water": row.get("shadowOnWater", "0").strip() or "0",
+                "max_pitch": row.get("maxPitch", "0").strip() or "0",
+                "max_roll": row.get("maxRoll", "0").strip() or "0",
                 "move_height": "0",
                 "move_type": "",
                 "path_tex": "",
@@ -1348,6 +1734,13 @@ class War3AssetLoader:
                 "name": name,
                 "num_var": row.get("numVar", "1").strip() or "1",
                 "def_scale": row.get("defScale", "1.0").strip() or "1.0",
+                "max_pitch": row.get("maxPitch", "0"),
+                "max_roll": row.get("maxRoll", "0"),
+                "shadow": row.get("shadow", "1"),
+                "vert_colors": ";".join(
+                    ",".join(row.get(f"vert{c}{i:02d}", "255").strip() or "255" for c in "RGB")
+                    for i in range(1, 11)
+                ),
                 "min_scale": row.get("minScale", "0.8").strip() or "0.8",
                 "max_scale": row.get("maxScale", "1.2").strip() or "1.2",
                 "fixed_rot": row.get("fixedRot", "-1").strip() or "-1",
@@ -1380,6 +1773,7 @@ class War3AssetLoader:
             tfile = _clean(row.get("texFile", ""))
             min_s = row.get("minScale", "0.8").strip() or "0.8"
             max_s = row.get("maxScale", "1.2").strip() or "1.2"
+            cr, cg, cb = (row.get("color" + c, "255").strip() or "255" for c in "RGB")
             res[did] = {
                 "file": fpath,
                 "name": name,
@@ -1393,9 +1787,14 @@ class War3AssetLoader:
                 "floats": "0",
                 "category": row.get("category", "").strip(),
                 "tilesets": row.get("tilesets", "").strip(),
-                "color_r": row.get("colorR", "255").strip() or "255",
-                "color_g": row.get("colorG", "255").strip() or "255",
-                "color_b": row.get("colorB", "255").strip() or "255",
+                "color_r": cr,
+                "color_g": cg,
+                "color_b": cb,
+                "max_pitch": row.get("maxPitch", "0"),
+                "max_roll": row.get("maxRoll", "0"),
+                "shadow": row.get("shadow", "1"),
+                "radius": row.get("radius", "0"),
+                "vert_colors": f"{cr},{cg},{cb}",
                 "tex_id": tid,
                 "tex_file": f"{tfile}.blp" if (tfile and not tfile.lower().endswith(".blp")) else tfile,
                 "kind": "destructable",
