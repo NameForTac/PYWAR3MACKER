@@ -1151,6 +1151,7 @@ _SCRIPT_EXCLUDED_DIRS = {
     "jass",
     "tables",
     "assets",
+    "native",
     "design",
     "scripts",
     "stubs",
@@ -1170,7 +1171,7 @@ _SCRIPT_EXCLUDED_FILES = {
     "obfuscate_plugin.py",
     ".tables_manifest.json",
 }
-_SCRIPT_EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".bak"}
+_SCRIPT_EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".bak", ".pdb", ".lib", ".exp", ".obj", ".c", ".cpp", ".h", ".pyx"}
 _LEGACY_ROOT_ALLOWED_SUFFIXES = {".py", ".json", ".toml", ".yaml", ".yml"}
 
 
@@ -1364,34 +1365,20 @@ def _make_ascii_temp_dir(anchor_path: Path, prefix: str = "war3py_pak_") -> Path
     return Path(tempfile.mkdtemp(prefix=prefix))
 
 
-def pack_release_dlls(
+def pack_release_mpak(
     cfg: StudioConfig,
     out_dir: Path,
     src_root: Path,
     on_log: LogCallback = _default_log,
     obf_plugin: Any = None,
 ) -> Tuple[bool, Optional[Path], Optional[Path]]:
-    """方案 A（双 DLL 分离）：打包 scripts.dll（框架+业务+配表，编译 .pyc）与可选 resources.dll（第三方库）。
-
-    Returns:
-        (ok, scripts_dll_path, resources_dll_path_or_none)
-    """
-    if not cfg.pakcrate_exe.is_file() or not cfg.pakcrate_deps_dll.is_file():
-        on_log("ERROR", "缺少 pakcrate-runner.exe 或 packer_deps.dll")
-        return False, None, None
-    if not cfg.venv_path.is_dir():
-        if not ensure_project_venv(cfg.project_path, cfg, on_log=on_log):
-            return False, None, None
+    """零 LGPL 自研 MPAK v1 发布打包：将框架/业务/配表/.ui.json 编译打包为 scripts.mpak（可选第三方库 resources.mpak）。"""
+    from .core.mpak_builder import build_mpak
 
     out_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = out_dir / "_tmp_scripts_stage"
-    scripts_dll = out_dir / "scripts.dll"
-    resources_dll = out_dir / "resources.dll"
-    # LIEF 底层 C++ 写盘在 Windows 上不支持中文路径：先输出到纯 ASCII 临时目录，再由 Python 搬回 out_dir
-    ascii_tmp_dir = _make_ascii_temp_dir(out_dir, prefix="war3py_pak_")
-    toml_path = ascii_tmp_dir / "_tmp_pakcrate.toml"
-    tmp_scripts_dll = ascii_tmp_dir / "scripts.dll"
-    tmp_resources_dll = ascii_tmp_dir / "resources.dll"
+    scripts_mpak = out_dir / "scripts.mpak"
+    resources_mpak = out_dir / "resources.mpak"
 
     try:
         file_count = _stage_release_scripts(
@@ -1405,70 +1392,70 @@ def pack_release_dlls(
             on_log("ERROR", f"未在代码区找到可打包的业务脚本: {src_root}")
             return False, None, None
 
-        has_third_party = _has_runtime_third_party_packages(cfg.venv_path)
-        exclude_pkgs_literal = ", ".join(_toml_str(p) for p in RELEASE_EXCLUDE_PACKAGES)
-        exclude_scripts_literal = ", ".join(
-            _toml_str(p) for p in ("__pycache__", "*.pyc", "*.pyo", "debug.py", "test.py", "studio_bridge.py")
+        on_log("INFO", "开始零 LGPL MPAK v1 内存包编译（框架/业务/配表/ui_layouts -> scripts.mpak）...")
+        build_mpak(
+            staging_dir,
+            output=scripts_mpak,
+            optimize=1,
+            compress=True,
+            include_source=False,
+            compile_py=True,
+            exclude_files=("debug.py", "test.py", "studio_bridge.py"),
         )
-        toml_text = "\n".join(
-            [
-                "[pack]",
-                f"env = {_toml_str(str(cfg.venv_path.resolve()))}",
-                f"output = {_toml_str(str(tmp_resources_dll.resolve()))}",
-                "",
-                "[pack.exclude]",
-                f"packages = [{exclude_pkgs_literal}]",
-                "",
-                "[scripts]",
-                f"source_dir = {_toml_str(str(staging_dir.resolve()))}",
-                f"output = {_toml_str(str(tmp_scripts_dll.resolve()))}",
-                "compile = true",
-                f"exclude = [{exclude_scripts_literal}]",
-                'mode = "separate"',
-                "",
-            ]
-        )
-        toml_path.write_text(toml_text, encoding="utf-8")
-
-        cmd = [
-            str(cfg.pakcrate_exe),
-            "--dll",
-            str(cfg.pakcrate_deps_dll),
-            "-m",
-            "pakcrate_pack",
-            "pack",
-            "--config",
-            str(toml_path),
-            "--env",
-            str(cfg.venv_path.resolve()),
-            "--output",
-            str(tmp_resources_dll.resolve()),
-            "--scripts-dir",
-            str(staging_dir.resolve()),
-            "--scripts-output",
-            str(tmp_scripts_dll.resolve()),
-            "--verbose",
-        ]
-        on_log("INFO", "开始 PakCrate 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方库 -> resources.dll）...")
-        rc = run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
-        if rc != 0 or not tmp_scripts_dll.is_file():
-            on_log("ERROR", f"PakCrate 双 DLL 打包失败 (exit={rc})")
+        if not scripts_mpak.is_file():
+            on_log("ERROR", "MPAK v1 打包失败：未生成 scripts.mpak")
             return False, None, None
 
-        shutil.copy2(tmp_scripts_dll, scripts_dll)
         final_resources: Optional[Path] = None
-        if has_third_party and tmp_resources_dll.is_file():
-            shutil.copy2(tmp_resources_dll, resources_dll)
-            final_resources = resources_dll
-            on_log("OK", f"已生成双 DLL: scripts.dll ({scripts_dll.stat().st_size // 1024} KB) + resources.dll ({resources_dll.stat().st_size // 1024} KB)")
+        if cfg.venv_path.is_dir() and _has_runtime_third_party_packages(cfg.venv_path):
+            site_dir = cfg.venv_path / "Lib" / "site-packages"
+            if site_dir.is_dir():
+                res_stage = out_dir / "_tmp_resources_stage"
+                shutil.rmtree(res_stage, ignore_errors=True)
+                res_stage.mkdir(parents=True, exist_ok=True)
+                excl_lower = {p.lower() for p in RELEASE_EXCLUDE_PACKAGES}
+                copied = 0
+                try:
+                    for item in sorted(site_dir.iterdir()):
+                        nm = item.name.lower()
+                        if nm.endswith((".dist-info", ".egg-info", ".pth")) or nm in excl_lower or nm == "__pycache__":
+                            continue
+                        if item.is_dir():
+                            shutil.copytree(item, res_stage / item.name, dirs_exist_ok=True)
+                            copied += 1
+                        elif item.is_file() and item.suffix.lower() in {".py", ".pyd"}:
+                            shutil.copy2(item, res_stage / item.name)
+                            copied += 1
+                    if copied > 0:
+                        build_mpak(res_stage, output=resources_mpak, optimize=1, compress=True, include_source=False)
+                        final_resources = resources_mpak
+                finally:
+                    shutil.rmtree(res_stage, ignore_errors=True)
+        if final_resources is None and resources_mpak.is_file():
+            resources_mpak.unlink(missing_ok=True)
+
+        if final_resources is not None:
+            on_log(
+                "OK",
+                f"已生成 MPAK 内存包: scripts.mpak ({scripts_mpak.stat().st_size // 1024} KB) + "
+                f"resources.mpak ({final_resources.stat().st_size // 1024} KB)",
+            )
         else:
-            if resources_dll.is_file():
-                resources_dll.unlink(missing_ok=True)
-            on_log("OK", f"已生成 scripts.dll ({scripts_dll.stat().st_size // 1024} KB)；当前项目无运行时第三方依赖，已省略 resources.dll")
-        return True, scripts_dll, final_resources
+            on_log("OK", f"已生成 scripts.mpak ({scripts_mpak.stat().st_size // 1024} KB)；当前项目无运行时第三方依赖，已省略 resources.mpak")
+        return True, scripts_mpak, final_resources
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
-        shutil.rmtree(ascii_tmp_dir, ignore_errors=True)
+
+
+def pack_release_dlls(
+    cfg: StudioConfig,
+    out_dir: Path,
+    src_root: Path,
+    on_log: LogCallback = _default_log,
+    obf_plugin: Any = None,
+) -> Tuple[bool, Optional[Path], Optional[Path]]:
+    """兼容入口：转发至零 LGPL 自研 pack_release_mpak（不再依赖 pakcrate-runner.exe）。"""
+    return pack_release_mpak(cfg, out_dir=out_dir, src_root=src_root, on_log=on_log, obf_plugin=obf_plugin)
 
 
 def pack_venv_dll(
@@ -1476,50 +1463,35 @@ def pack_venv_dll(
     output_dll: Optional[Path] = None,
     on_log: LogCallback = _default_log,
 ) -> int:
-    """使用 PakCrate 自举打包虚拟环境为 resources.dll（自动排除开发期包与存根）。"""
-    if not cfg.pakcrate_exe.is_file() or not cfg.pakcrate_deps_dll.is_file():
-        on_log("ERROR", "缺少 pakcrate-runner.exe 或 packer_deps.dll")
-        return 1
+    """将项目虚拟环境第三方库打包为 MPAK v1（已移除 LGPL PakCrate 依赖）。"""
+    from .core.mpak_builder import build_mpak
+
     if not cfg.venv_path.is_dir():
         if not ensure_project_venv(cfg.project_path, cfg, on_log=on_log):
             return 1
-
-    target = output_dll or cfg.resources_dll_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    toml_path = target.parent / "_tmp_venv_pakcrate.toml"
-    exclude_pkgs_literal = ", ".join(_toml_str(p) for p in RELEASE_EXCLUDE_PACKAGES)
-    toml_text = "\n".join(
-        [
-            "[pack]",
-            f"env = {_toml_str(str(cfg.venv_path.resolve()))}",
-            f"output = {_toml_str(str(target.resolve()))}",
-            "",
-            "[pack.exclude]",
-            f"packages = [{exclude_pkgs_literal}]",
-            "",
-        ]
-    )
+    target = output_dll or (cfg.resources_dll_path.with_suffix(".mpak"))
+    site_dir = cfg.venv_path / "Lib" / "site-packages"
+    if not site_dir.is_dir():
+        on_log("ERROR", f"找不到 site-packages: {site_dir}")
+        return 1
+    res_stage = target.parent / "_tmp_venv_mpak_stage"
+    shutil.rmtree(res_stage, ignore_errors=True)
+    res_stage.mkdir(parents=True, exist_ok=True)
+    excl_lower = {p.lower() for p in RELEASE_EXCLUDE_PACKAGES}
     try:
-        toml_path.write_text(toml_text, encoding="utf-8")
-        cmd = [
-            str(cfg.pakcrate_exe),
-            "--dll",
-            str(cfg.pakcrate_deps_dll),
-            "-m",
-            "pakcrate_pack",
-            "pack",
-            "--config",
-            str(toml_path),
-            "--env",
-            str(cfg.venv_path.resolve()),
-            "--output",
-            str(target.resolve()),
-            "--verbose",
-        ]
-        on_log("INFO", f"开始打包虚拟环境 -> {target}")
-        return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+        for item in sorted(site_dir.iterdir()):
+            nm = item.name.lower()
+            if nm.endswith((".dist-info", ".egg-info", ".pth")) or nm in excl_lower or nm == "__pycache__":
+                continue
+            if item.is_dir():
+                shutil.copytree(item, res_stage / item.name, dirs_exist_ok=True)
+            elif item.is_file() and item.suffix.lower() in {".py", ".pyd"}:
+                shutil.copy2(item, res_stage / item.name)
+        build_mpak(res_stage, output=target, optimize=1, compress=True, include_source=False)
     finally:
-        toml_path.unlink(missing_ok=True)
+        shutil.rmtree(res_stage, ignore_errors=True)
+    on_log("OK", f"已生成 MPAK 依赖包: {target}")
+    return 0
 
 
 def _resolve_script_python(cfg: StudioConfig) -> str:
@@ -1712,41 +1684,182 @@ def _extract_atomic_once(mpq_name: str, dst: str) -> bool:
                 pass
 
 
-def _mount_internal_dlls() -> None:
-    """从当前地图 MPQ 内部释放 PakCrate DLL，并通过 _pakcrate.CrateFinder 纯内存挂载。"""
+def _mount_internal_packages() -> None:
+    """从当前地图 MPQ 内部以零 LGPL MPAK v1 纯内存挂载脚本与资源包。"""
+    import importlib.abc as _iabc
+    import importlib.machinery as _imach
+    import importlib.util as _iutil
+    import io as _io
+    import json as _json
+    import marshal as _marshal
+    import shutil as _shutil
+    import struct as _struct
+    import zlib as _zlib
+    from importlib.resources.abc import ResourceReader as _RR, Traversable as _Trav
+
     runtime_root = _pick_ascii_runtime_root("{safe_tag}")
-    cache_root = os.path.join(runtime_root, f"cache_{{os.getpid()}}")
-    os.makedirs(cache_root, exist_ok=True)
+    pyd_cache = os.path.join(runtime_root, "pyd_cache")
+    os.makedirs(pyd_cache, exist_ok=True)
 
-    try:
-        import _pakcrate
-    except ImportError:
-        pyd_dst = os.path.join(runtime_root, "_pakcrate.pyd")
-        if not _extract_atomic_once("_pakcrate.pyd", pyd_dst):
-            raise RuntimeError("无法从地图 MPQ 内提取 _pakcrate.pyd")
-        if runtime_root not in sys.path:
-            sys.path.insert(0, runtime_root)
-        import _pakcrate
+    def _safe_mpak_path(path: str) -> str:
+        raw_p = path.encode("utf-8")
+        if not path or len(raw_p) > 512 or "\\" in path or ":" in path or path.startswith("/") or path.endswith("/"):
+            raise ValueError(f"unsafe MPAK path: {{path!r}}")
+        if any(b < 0x20 or b == 0x7F for b in raw_p):
+            raise ValueError(f"control char in MPAK path: {{path!r}}")
+        for seg in path.split("/"):
+            if not seg or seg in (".", ".."):
+                raise ValueError(f"unsafe MPAK segment: {{path!r}}")
+        return path
 
-    # 业务/框架/配表 scripts.dll 优先于第三方库 resources.dll
-    dll_specs = [("scripts.dll", True)]
+    def _parse_mpak_bytes(buf: bytes) -> dict:
+        hdr = _struct.Struct("<4sIIIII")
+        toc_s = _struct.Struct("<HBBIIII")
+        if len(buf) < hdr.size:
+            raise ValueError("truncated MPAK")
+        magic, ver, flags, cnt, toc_off, toc_sz = hdr.unpack_from(buf)
+        if magic != b"MPAK" or ver != 1 or flags != 0 or cnt > 65536 or toc_off < hdr.size or toc_off + toc_sz > len(buf):
+            raise ValueError("invalid MPAK")
+        pos, end, out = toc_off, toc_off + toc_sz, {{}}
+        for _ in range(cnt):
+            if end - pos < toc_s.size:
+                raise ValueError("truncated TOC")
+            plen, method, kind, off, csz, rsz, crc = toc_s.unpack_from(buf, pos)
+            pos += toc_s.size
+            if plen == 0 or plen > 512 or end - pos < plen:
+                raise ValueError("invalid path len")
+            name = _safe_mpak_path(buf[pos : pos + plen].decode("utf-8"))
+            pos += plen
+            if name in out or method not in (0, 1) or kind > 3 or off < hdr.size or off > toc_off or csz > toc_off - off:
+                raise ValueError(f"invalid MPAK entry: {{name}}")
+            if method == 0 and csz != rsz:
+                raise ValueError(f"RAW size mismatch: {{name}}")
+            if rsz > 64 * 1024 * 1024:
+                raise ValueError(f"entry exceeds 64 MiB: {{name}}")
+            chunk = buf[off : off + csz]
+            if method == 1:
+                dec = _zlib.decompressobj()
+                raw = dec.decompress(chunk, rsz + 1)
+                if not dec.eof or dec.unconsumed_tail or len(raw) != rsz:
+                    raise ValueError(f"zlib size mismatch: {{name}}")
+            else:
+                raw = chunk
+            if len(raw) != rsz or (_zlib.crc32(raw) & 0xFFFFFFFF) != crc:
+                raise ValueError(f"MPAK CRC mismatch: {{name}}")
+            out[name] = raw
+        if pos != end:
+            raise ValueError("TOC size mismatch")
+        return out
+
+    class _TravNode(_Trav):
+        def __init__(self, entries: dict, path: str = ""):
+            self._e, self._p = entries, path.strip("/")
+        @property
+        def name(self): return self._p.rsplit("/", 1)[-1] if self._p else ""
+        def _full(self, n=""): return "/".join(x for x in (self._p, str(n).strip("/")) if x)
+        def iterdir(self):
+            pref, seen = (self._p + "/" if self._p else ""), set()
+            for k in sorted(self._e):
+                if k.startswith(pref):
+                    h = k[len(pref):].split("/", 1)[0]
+                    if h and h not in seen:
+                        seen.add(h); yield _TravNode(self._e, f"{{pref}}{{h}}" if pref else h)
+        def is_dir(self): return True if not self._p else any(k.startswith(self._p + "/") for k in self._e)
+        def is_file(self): return self._p in self._e
+        def open(self, mode="r", *a, **kw):
+            raw = self._e[self._p]
+            return _io.BytesIO(raw) if "b" in mode else _io.StringIO(raw.decode(kw.get("encoding") or "utf-8"))
+        def read_bytes(self): return self._e[self._p]
+        def read_text(self, encoding="utf-8", errors="strict"): return self._e[self._p].decode(encoding, errors)
+        def joinpath(self, *desc):
+            cur = self
+            for d in desc: cur = _TravNode(self._e, cur._full(str(d)))
+            return cur
+        def __truediv__(self, c): return self.joinpath(c)
+
+    class _ResReader(_RR):
+        def __init__(self, entries: dict, pkg: str): self._r = _TravNode(entries, pkg.replace(".", "/"))
+        def files(self): return self._r
+        def open_resource(self, res): return self._r.joinpath(res).open("rb")
+        def resource_path(self, res): raise FileNotFoundError(res)
+        def is_resource(self, name): return self._r.joinpath(name).is_file()
+        def contents(self): return (x.name for x in self._r.iterdir())
+
+    class _MpakLoader(_iabc.InspectLoader):
+        def __init__(self, entries: dict, fullname: str, path: str, is_pkg: bool):
+            self._e, self._fn, self._p, self._pkg = entries, fullname, path, is_pkg
+        def create_module(self, spec): return None
+        def exec_module(self, mod):
+            mod.__file__ = f"<mpak>/{{self._p}}" if self._p else f"<mpak>/{{self._fn.replace('.', '/')}}"
+            if self._pkg:
+                mod.__path__ = [f"<mpak>/{{self._fn.replace('.', '/')}}"]
+            if self._p:
+                exec(self.get_code(self._fn), mod.__dict__)
+        def get_code(self, fn):
+            raw = self._e[self._p]
+            return _marshal.loads(raw[16:]) if self._p.endswith(".pyc") else compile(raw.decode("utf-8"), f"<mpak>/{{self._p}}", "exec")
+        def get_source(self, fn): return None
+        def is_package(self, fn): return self._pkg
+        def get_resource_reader(self, fn): return _ResReader(self._e, fn) if self._pkg else None
+
+    class _MpakFinder(_iabc.MetaPathFinder):
+        def __init__(self, entries: dict):
+            self._e = entries
+            self._pyds = {{}}
+            for k, v in entries.items():
+                if k.startswith("pyd_") and k.endswith(".pyd.meta.json"):
+                    try:
+                        m = _json.loads(v.decode("utf-8"))
+                        expected_tgt = k[:-10]
+                        if m.get("module") and m.get("target") == expected_tgt and expected_tgt in entries:
+                            self._pyds[m["module"]] = expected_tgt
+                    except Exception:
+                        pass
+        def find_spec(self, fullname, path=None, target=None):
+            rel = fullname.replace(".", "/")
+            for cand, pkg in ((rel + "/__init__.pyc", True), (rel + "/__init__.py", True), (rel + ".pyc", False), (rel + ".py", False)):
+                if cand in self._e:
+                    return _iutil.spec_from_loader(fullname, _MpakLoader(self._e, fullname, cand, pkg), is_package=pkg)
+            if fullname in self._pyds:
+                tgt = _safe_mpak_path(self._pyds[fullname])
+                raw_pyd = self._e[tgt]
+                dst = os.path.join(pyd_cache, tgt.replace("/", os.sep))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if not (os.path.isfile(dst) and os.path.getsize(dst) == len(raw_pyd)):
+                    tmp = f"{{dst}}.tmp.{{os.getpid()}}"
+                    try:
+                        with open(tmp, "wb") as wf: wf.write(raw_pyd)
+                        try:
+                            os.replace(tmp, dst)
+                        except OSError:
+                            if not (os.path.isfile(dst) and os.path.getsize(dst) == len(raw_pyd)):
+                                raise
+                    finally:
+                        if os.path.isfile(tmp):
+                            try: os.remove(tmp)
+                            except OSError: pass
+                return _iutil.spec_from_file_location(fullname, dst, loader=_imach.ExtensionFileLoader(fullname, dst))
+            if any(k.startswith(rel + "/") for k in self._e) or any(m.startswith(fullname + ".") for m in self._pyds):
+                return _iutil.spec_from_loader(fullname, _MpakLoader(self._e, fullname, "", True), is_package=True)
+            return None
+
+    pak_specs = [("scripts.mpak", True)]
     if _HAS_RESOURCES_DLL:
-        dll_specs.append(("resources.dll", False))
+        pak_specs.append(("resources.mpak", False))
 
     insert_pos = 0
-    for dll_name, required in dll_specs:
-        dll_dst = os.path.join(runtime_root, dll_name)
-        if not _extract_atomic_once(dll_name, dll_dst):
+    for pak_name, required in pak_specs:
+        pak_dst = os.path.join(runtime_root, pak_name)
+        if not _extract_atomic_once(pak_name, pak_dst):
             if required:
-                raise RuntimeError(f"无法从地图 MPQ 内提取 {{dll_name}}")
+                raise RuntimeError(f"无法从地图 MPQ 内提取 {{pak_name}}")
             continue
-        sub_cache = os.path.join(cache_root, os.path.splitext(dll_name)[0])
-        os.makedirs(sub_cache, exist_ok=True)
-        finder = _pakcrate.CrateFinder(dll_dst, sub_cache)
-        sys.meta_path.insert(insert_pos, finder)
+        with open(pak_dst, "rb") as rf:
+            entries = _parse_mpak_bytes(rf.read())
+        sys.meta_path.insert(insert_pos, _MpakFinder(entries))
         insert_pos += 1
 
-    # 释放地图内置的 32 位原生扩展 DLL（如 war3_imgui.dll / mmr_engine.dll）到不可变纯 ASCII 目录
+    # 释放地图内置的 32 位原生扩展 DLL（如 mmr_engine.dll）到不可变纯 ASCII 目录
     if _NATIVE_DLLS:
         native_dir = os.path.join(runtime_root, "native")
         os.makedirs(native_dir, exist_ok=True)
@@ -1755,7 +1868,7 @@ def _mount_internal_dlls() -> None:
             ndst = os.path.join(native_dir, ndll)
             _extract_atomic_once(ndll, ndst)
 
-    # 释放地图内置的 UI 皮肤、光标与 .ui.json 布局资源包 (src_assets.zip -> runtime_root/assets)
+    # 仅在存在非脚本美术素材时释放 src_assets.zip（ui_layouts/*.ui.json 已直读自 scripts.mpak，零冗余解压）
     if _HAS_SRC_ASSETS:
         assets_dir = os.path.join(runtime_root, "assets")
         os.environ["WAR3PY_ASSETS_DIR"] = assets_dir
@@ -1766,28 +1879,31 @@ def _mount_internal_dlls() -> None:
                 import zipfile as _zf
 
                 stage_dir = f"{{assets_dir}}.tmp.{{os.getpid()}}"
-                os.makedirs(stage_dir, exist_ok=True)
-                with _zf.ZipFile(azip, "r") as zf:
-                    zf.extractall(stage_dir)
                 try:
+                    os.makedirs(stage_dir, exist_ok=True)
+                    with _zf.ZipFile(azip, "r") as zf:
+                        zf.extractall(stage_dir)
                     with open(os.path.join(stage_dir, ".extracted_ok"), "w", encoding="utf-8") as mf:
                         mf.write("1")
-                except OSError:
-                    pass
-                try:
-                    os.replace(stage_dir, assets_dir)
-                except OSError:
-                    if not os.path.isfile(marker):
-                        os.makedirs(assets_dir, exist_ok=True)
-                        with _zf.ZipFile(azip, "r") as zf:
-                            zf.extractall(assets_dir)
+                    try:
+                        os.replace(stage_dir, assets_dir)
+                    except OSError:
+                        if not os.path.isfile(marker):
+                            os.makedirs(assets_dir, exist_ok=True)
+                            with _zf.ZipFile(azip, "r") as zf:
+                                zf.extractall(assets_dir)
+                            with open(marker, "w", encoding="utf-8") as mf:
+                                mf.write("1")
+                finally:
+                    if os.path.isdir(stage_dir):
+                        _shutil.rmtree(stage_dir, ignore_errors=True)
         ui_layouts_extracted = os.path.join(assets_dir, "__ui_layouts__")
         if os.path.isdir(ui_layouts_extracted):
             os.environ["WAR3PY_UI_LAYOUTS_DIR"] = ui_layouts_extracted
 
 
 try:
-    _mount_internal_dlls()
+    _mount_internal_packages()
     from async_engine import engine
 
     engine.start()
@@ -2093,22 +2209,20 @@ def build_release(
     release_meta = dc_replace(meta, version=release_version)
     on_log("INFO", apply_meta_to_lni(release_meta, temp_lni, include_version=True))
 
-    # 将新版 _pakcrate.pyd（支持 .pyc 字节码加载）、scripts.dll、可选 resources.dll 打入地图内部
+    # 将零 LGPL 自研 scripts.mpak（含编译后 .pyc 与 ui_layouts/*.ui.json）及可选 resources.mpak 打入地图内部
     map_dir = temp_lni / "map"
-    imp_additions = ["_pakcrate.pyd", "scripts.dll"]
-    runtime_pyd = cfg.tools_path / "templates" / "runtime" / "_pakcrate.pyd"
-    if runtime_pyd.is_file():
-        shutil.copy2(runtime_pyd, map_dir / "_pakcrate.pyd")
-        on_log("INFO", "已同步地图内置加载器: _pakcrate.pyd")
-    elif not (map_dir / "_pakcrate.pyd").is_file():
-        on_log("ERROR", f"发布中止：地图与工具模板均缺少 _pakcrate.pyd ({runtime_pyd})")
-        shutil.rmtree(temp_lni, ignore_errors=True)
-        return False
+    for legacy_name in ("_pakcrate.pyd", "scripts.dll", "resources.dll"):
+        legacy_f = map_dir / legacy_name
+        if legacy_f.is_file():
+            legacy_f.unlink(missing_ok=True)
 
-    shutil.copy2(scripts_dll, map_dir / "scripts.dll")
+    scripts_pkg_name = scripts_dll.name
+    imp_additions = [scripts_pkg_name]
+    shutil.copy2(scripts_dll, map_dir / scripts_pkg_name)
     if resources_dll is not None and resources_dll.is_file():
-        shutil.copy2(resources_dll, map_dir / "resources.dll")
-        imp_additions.append("resources.dll")
+        res_pkg_name = resources_dll.name
+        shutil.copy2(resources_dll, map_dir / res_pkg_name)
+        imp_additions.append(res_pkg_name)
 
     # 自动扫描并打入 src/native/*.dll（如 32 位 war3_imgui.dll）
     native_dll_names: List[str] = []
@@ -2142,10 +2256,9 @@ def build_release(
     # 发布前 UI 资产预检（校验 .ui.json 缺图 + 提示 src/assets/ 下疑似未被任何 .py/.ui.json 引用的孤儿贴图）
     preflight_check_ui_assets(cfg.project_path, src_root, on_log=on_log)
 
-    # 自动打包 src/assets/（全部子目录，如 ui_skin/ui_skin_v2/ui_icons/cursors）及 src/ui_layouts/*.ui.json 为 src_assets.zip
+    # 仅在存在二进制美术素材（src/assets/）时打包 src_assets.zip；ui_layouts/*.ui.json 已直接内置在 scripts.mpak，消除冗余解压
     has_src_assets = False
     src_assets_dir = src_root / "assets"
-    ui_layouts_dir = src_root / "ui_layouts"
     asset_files = (
         [
             p for p in sorted(src_assets_dir.rglob("*"))
@@ -2154,35 +2267,25 @@ def build_release(
         if src_assets_dir.is_dir()
         else []
     )
-    ui_layout_files = sorted(ui_layouts_dir.glob("*.ui.json")) if ui_layouts_dir.is_dir() else []
-    if asset_files or ui_layout_files:
+    if asset_files:
         azip_path = map_dir / "src_assets.zip"
         with zipfile.ZipFile(azip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for af in asset_files:
                 zf.write(af, arcname=str(af.relative_to(src_assets_dir)).replace("\\", "/"))
-            for lf in ui_layout_files:
-                try:
-                    raw_obj = json.loads(lf.read_text(encoding="utf-8"))
-                    out_txt = json.dumps(raw_obj, ensure_ascii=False, separators=(",", ":"))
-                except Exception:
-                    out_txt = lf.read_text(encoding="utf-8", errors="replace")
-                if obf_plugin is not None:
-                    out_txt = obf_plugin.transform_json(f"ui_layouts/{lf.name}", out_txt)
-                zf.writestr(f"__ui_layouts__/{lf.name}", out_txt.encode("utf-8"))
         imp_additions.append("src_assets.zip")
         has_src_assets = True
         on_log(
             "OK",
-            f"已打入内置 UI/布局/光标资源包: src_assets.zip ({len(asset_files)} 个素材 + {len(ui_layout_files)} 套 .ui.json, {azip_path.stat().st_size // 1024} KB)",
+            f"已打入内置 UI 贴图/光标资源包: src_assets.zip ({len(asset_files)} 个素材, {azip_path.stat().st_size // 1024} KB；.ui.json 已由 scripts.mpak 直读)",
         )
 
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
-    # 计算本次发布载荷内容短哈希（scripts/resources/native/assets），确保不可变运行目录精准防双开锁与旧缓存滞留
+    # 计算本次发布载荷内容短哈希（scripts.mpak/resources.mpak/native/assets），确保不可变运行目录精准防双开锁与旧缓存滞留
     _fp_hasher = hashlib.sha256()
     for _fp_file in [
-        map_dir / "scripts.dll",
-        *( [map_dir / "resources.dll"] if resources_dll is not None and (map_dir / "resources.dll").is_file() else [] ),
+        map_dir / scripts_pkg_name,
+        *( [map_dir / resources_dll.name] if resources_dll is not None and (map_dir / resources_dll.name).is_file() else [] ),
         *[map_dir / n for n in native_dll_names],
         *( [map_dir / "src_assets.zip"] if has_src_assets and (map_dir / "src_assets.zip").is_file() else [] ),
     ]:
