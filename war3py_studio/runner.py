@@ -2120,6 +2120,24 @@ def build_release(
                 imp_additions.append(ndll.name)
                 native_dll_names.append(ndll.name)
                 on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
+    if not any(n.lower() == "mmr_engine.dll" for n in native_dll_names):
+        env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+        sdk_candidates = []
+        if env_sdk:
+            sdk_candidates.append(Path(env_sdk) / "bin" / "mmr_engine.dll")
+            sdk_candidates.append(Path(env_sdk) / "mmr_engine.dll")
+        sdk_candidates.extend(
+            (
+                Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin" / "mmr_engine.dll",
+                Path.cwd() / "tools" / "runtime_sdk" / "bin" / "mmr_engine.dll",
+            )
+        )
+        sdk_engine = next((c for c in sdk_candidates if c.is_file()), None)
+        if sdk_engine is not None:
+            shutil.copy2(sdk_engine, map_dir / "mmr_engine.dll")
+            imp_additions.append("mmr_engine.dll")
+            native_dll_names.append("mmr_engine.dll")
+            on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
 
     # 发布前 UI 资产预检（校验 .ui.json 缺图 + 提示 src/assets/ 下疑似未被任何 .py/.ui.json 引用的孤儿贴图）
     preflight_check_ui_assets(cfg.project_path, src_root, on_log=on_log)

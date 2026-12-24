@@ -3,8 +3,9 @@
     "sdk_version":  "0.1.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T10:29:25.9653098Z",
+    "generated_at_utc":  "2026-12-24T10:53:34.0693619Z",
     "capabilities":  [
+                         "anim_hook",
                          "d3d9_hub",
                          "jass_vm_bridge",
                          "process_mutex"
@@ -12,8 +13,8 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "c9a8818c5107cb06cc945bae5fbc9db839fb0d15ae5cbc9bc3fd57d3e9a358ca",
-                          "size_bytes":  129104,
+                          "sha256":  "6be3be8cacae34788b84cf3b0c247cea301c5b21c4837b7178dff037c0ac7b2c",
+                          "size_bytes":  139856,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       }
@@ -207,6 +208,178 @@
 
                                        ],
                         "doc":  "Reset match-scoped JASS callback generation."
+                    },
+                    {
+                        "name":  "anim_hook_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize animation hook runtime and TLS state."
+                    },
+                    {
+                        "name":  "anim_hook_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Uninstall animation hooks and clear managed sprites."
+                    },
+                    {
+                        "name":  "anim_hook_install_127a",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Install verified 1.27a animation suppression hooks."
+                    },
+                    {
+                        "name":  "anim_hook_install_rvas",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "rva_set_anim_idx",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rva_set_anim_tag",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rva_handle_to_unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "sprite_offset",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Install animation suppression hooks with explicit RVAs."
+                    },
+                    {
+                        "name":  "anim_hook_is_active",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when animation suppression hooks are active."
+                    },
+                    {
+                        "name":  "anim_hook_get_game_base",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return base address of Game.dll if loaded."
+                    },
+                    {
+                        "name":  "anim_hook_get_blocked_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return number of blocked engine animation calls."
+                    },
+                    {
+                        "name":  "anim_hook_get_passed_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return number of passed engine animation calls."
+                    },
+                    {
+                        "name":  "anim_hook_begin_bypass",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Increment thread-local animation hook bypass depth."
+                    },
+                    {
+                        "name":  "anim_hook_end_bypass",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Decrement thread-local animation hook bypass depth."
+                    },
+                    {
+                        "name":  "anim_hook_set_managed_handle",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "managed",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable animation suppression for a unit handle."
+                    },
+                    {
+                        "name":  "anim_hook_set_managed_sprite",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "sprite_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "managed",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable animation suppression for a sprite pointer."
+                    },
+                    {
+                        "name":  "anim_hook_bind_handle_sprite",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "sprite_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Bind a unit handle directly to a sprite pointer."
+                    },
+                    {
+                        "name":  "anim_hook_clear_all",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all managed unit handles and sprite pointers."
                     }
                 ]
 }

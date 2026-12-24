@@ -15,7 +15,7 @@ import ctypes
 import os
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.m01_platform import in_war3, log_warn
 
@@ -32,12 +32,21 @@ def get_native_search_dirs() -> List[Path]:
         p = Path(env_dir)
         if p.is_dir():
             dirs.append(p)
+    sdk_dir = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    if sdk_dir:
+        sdk = Path(sdk_dir)
+        for cand in (sdk / "bin", sdk):
+            if cand.is_dir() and cand not in dirs:
+                dirs.append(cand)
     here = Path(__file__).resolve()
-    for cand in (
+    candidates = [
         here.parents[1] / "native",
         here.parents[2] / "src" / "native",
         Path.cwd() / "native",
-    ):
+    ]
+    for base in (here.parent, *here.parents, Path.cwd(), *Path.cwd().parents):
+        candidates.append(base / "tools" / "runtime_sdk" / "bin")
+    for cand in candidates:
         if cand.is_dir() and cand not in dirs:
             dirs.append(cand)
     return dirs
@@ -85,7 +94,7 @@ def load_native_dll(
     calling_convention: str = "stdcall",
     force: bool = False,
 ) -> Optional[Any]:
-    """加载并缓存 32 位原生扩展 DLL（支持 `stdcall`/`WinDLL` 与 `cdecl`/`CDLL`，离线 64 位单测静默返回 None）。"""
+    """Load and cache a native DLL."""
     if (not force) and (not in_war3() or sys.maxsize > 2**32):
         return None
     fp = find_native_dll(filename)
@@ -101,8 +110,31 @@ def load_native_dll(
         _LOADED_CACHE[cache_key] = dll
         return dll
     except Exception as exc:
-        log_warn(f"[NativeDLL] 加载 {fp.name} 失败: {exc}")
+        log_warn(f"[NativeDLL] failed to load {fp.name}: {exc}")
         return None
+
+
+def load_first_native_dll(
+    filenames: Sequence[str],
+    *,
+    calling_convention: str = "stdcall",
+    force: bool = False,
+    required_exports: Sequence[str] = (),
+) -> Tuple[Optional[Any], Optional[Path]]:
+    """Load the first available DLL in priority order that provides required exports."""
+    if (not force) and (not in_war3() or sys.maxsize > 2**32):
+        return None, None
+    for filename in filenames:
+        path = find_native_dll(filename)
+        if path is None:
+            continue
+        dll = load_native_dll(filename, calling_convention=calling_convention, force=force)
+        if dll is None:
+            continue
+        if required_exports and any(not hasattr(dll, name) for name in required_exports):
+            continue
+        return dll, path
+    return None, None
 
 
 __all__ = [
@@ -110,4 +142,5 @@ __all__ = [
     "get_native_search_dirs",
     "list_native_dlls",
     "load_native_dll",
+    "load_first_native_dll",
 ]

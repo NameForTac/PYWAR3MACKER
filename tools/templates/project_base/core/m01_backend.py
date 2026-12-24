@@ -338,35 +338,76 @@ class War3Backend(EngineBackend):
         if dll is not None:
             return dll
         try:
-            from core.m22_native_dll import load_native_dll
+            from core.m22_native_dll import load_first_native_dll
 
-            loaded = load_native_dll("war3_anim_hook.dll", calling_convention="cdecl")
-            if loaded is not None:
-                from core.m01_platform import log_info, log_warn
+            loaded, loaded_path = load_first_native_dll(
+                ("mmr_engine.dll", "war3_anim_hook.dll"),
+                calling_convention="cdecl",
+                required_exports=(
+                    "anim_hook_init",
+                    "anim_hook_install_127a",
+                    "anim_hook_install_rvas",
+                    "anim_hook_is_active",
+                    "anim_hook_get_game_base",
+                    "anim_hook_get_blocked_count",
+                    "anim_hook_get_passed_count",
+                    "anim_hook_begin_bypass",
+                    "anim_hook_end_bypass",
+                    "anim_hook_set_managed_handle",
+                ),
+            )
+            if loaded is None or loaded_path is None:
+                raise RuntimeError("no compatible animation hook DLL")
+            import ctypes
+            loaded.anim_hook_init.argtypes = []
+            loaded.anim_hook_init.restype = ctypes.c_int
+            loaded.anim_hook_install_127a.argtypes = []
+            loaded.anim_hook_install_127a.restype = ctypes.c_int
+            loaded.anim_hook_install_rvas.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
+            loaded.anim_hook_install_rvas.restype = ctypes.c_int
+            loaded.anim_hook_is_active.argtypes = []
+            loaded.anim_hook_is_active.restype = ctypes.c_int
+            loaded.anim_hook_get_game_base.argtypes = []
+            loaded.anim_hook_get_game_base.restype = ctypes.c_uint32
+            loaded.anim_hook_get_blocked_count.argtypes = []
+            loaded.anim_hook_get_blocked_count.restype = ctypes.c_uint32
+            loaded.anim_hook_get_passed_count.argtypes = []
+            loaded.anim_hook_get_passed_count.restype = ctypes.c_uint32
+            loaded.anim_hook_begin_bypass.argtypes = []
+            loaded.anim_hook_begin_bypass.restype = None
+            loaded.anim_hook_end_bypass.argtypes = []
+            loaded.anim_hook_end_bypass.restype = None
+            loaded.anim_hook_set_managed_handle.argtypes = [ctypes.c_uint32, ctypes.c_int]
+            loaded.anim_hook_set_managed_handle.restype = ctypes.c_int
+            from core.m01_platform import log_info, log_warn
 
-                installed = 0
-                try:
-                    loaded.anim_hook_init()
-                    # 自动校验 1.27a 序言特征码并挂载两大 CSprite 总闸门（不匹配自动安全跳过）
-                    installed = int(loaded.anim_hook_install_127a())
-                except Exception as exc:
-                    log_warn(f"[AnimHook] war3_anim_hook.dll 安装异常: {exc}")
-                self._anim_hook_installed = installed
-                if installed > 0:
-                    gbase = int(loaded.anim_hook_get_game_base())
-                    log_info(
-                        f"[AnimHook] war3_anim_hook.dll 已激活 "
-                        f"(Game.dll=0x{gbase:08X}, hooks={installed}/2, 1.27a 特征码校验通过)"
-                    )
-                else:
-                    log_warn(
-                        "[AnimHook] war3_anim_hook.dll 已加载但未挂载 Hook "
-                        "(非 1.27a Game.dll 或特征码不匹配，自动降级为 SoftLock)"
-                    )
-                self._anim_hook_dll = loaded
-                return loaded
-        except Exception:
-            pass
+            dll_name = loaded_path.name
+            installed = 0
+            try:
+                loaded.anim_hook_init()
+                installed = int(loaded.anim_hook_install_127a())
+            except Exception as exc:
+                log_warn(f"[AnimHook] {dll_name} 安装异常: {exc}")
+            self._anim_hook_installed = installed
+            if installed > 0:
+                gbase = int(loaded.anim_hook_get_game_base())
+                log_info(
+                    f"[AnimHook] {dll_name} 已激活 "
+                    f"(Game.dll=0x{gbase:08X}, hooks={installed}/2, 1.27a 特征码校验通过)"
+                )
+            else:
+                log_warn(
+                    f"[AnimHook] {dll_name} 已加载但未挂载 Hook "
+                    "(非 1.27a Game.dll 或特征码不匹配，自动降级为 SoftLock)"
+                )
+            self._anim_hook_dll = loaded
+            return loaded
+        except Exception as exc:
+            try:
+                from core.m01_platform import log_warn
+                log_warn(f"[AnimHook] 加载失败: {exc}")
+            except Exception:
+                pass
         self._anim_hook_installed = 0
         self._anim_hook_dll = False
         return None
@@ -399,18 +440,20 @@ class War3Backend(EngineBackend):
         rva_handle_to_unit: int = 0,
         sprite_offset: int = 0x28,
     ) -> int:
-        """为 war3_anim_hook.dll 绑定自定义 Game.dll RVA 偏移（返回成功挂载的 Hook 数）。"""
+        """为 mmr_engine.dll 绑定自定义 Game.dll RVA 偏移（返回成功挂载的 Hook 数）。"""
         dll = self._get_anim_hook_dll()
         if dll is None:
             return 0
-        return int(
+        installed = int(
             dll.anim_hook_install_rvas(
-                int(rva_set_anim_idx),
-                int(rva_set_anim_tag),
-                int(rva_handle_to_unit),
-                int(sprite_offset),
+                int(rva_set_anim_idx) & 0xFFFFFFFF,
+                int(rva_set_anim_tag) & 0xFFFFFFFF,
+                int(rva_handle_to_unit) & 0xFFFFFFFF,
+                int(sprite_offset) & 0xFFFFFFFF,
             )
         )
+        self._anim_hook_installed = installed
+        return installed
 
     def _with_anim_bypass(self, fn: Any) -> None:
         dll = self._get_anim_hook_dll()
@@ -464,8 +507,10 @@ class War3Backend(EngineBackend):
         if dll is None:
             return False
         try:
+            if not dll.anim_hook_is_active():
+                return False
             hid = int(cj.GetHandleId(uref)) if not isinstance(uref, int) else int(uref)
-            return bool(dll.anim_hook_set_managed_handle(hid, 1 if managed else 0))
+            return bool(dll.anim_hook_set_managed_handle(hid & 0xFFFFFFFF, 1 if managed else 0))
         except Exception:
             return False
 
