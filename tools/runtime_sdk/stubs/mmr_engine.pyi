@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'mpak_v1', 'process_mutex', 'py_host']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -178,6 +178,82 @@ def mmr_engine_reset_match_full() -> int:
 
 def mmr_engine_shutdown() -> None:
     """Release resources and process ownership."""
+    ...
+
+def mmr_fx_add_decal(desc: int) -> int:
+    """Register or update a terrain-conforming GPU skill warning decal."""
+    ...
+
+def mmr_fx_add_text(desc: int) -> int:
+    """Spawn a batched floating combat text entry (up to 1024 concurrent)."""
+    ...
+
+def mmr_fx_apply_unit_shader_d3d9(device: int, unit: int, time_sec: float) -> int:
+    """Apply unit HLSL material shader state to active D3D9 device."""
+    ...
+
+def mmr_fx_bind_shader(state: int) -> int:
+    """Bind a full 6-channel unit HLSL material state."""
+    ...
+
+def mmr_fx_get_param(key: str, out_value: int) -> int:
+    """Read a live world post-process tuning parameter."""
+    ...
+
+def mmr_fx_get_stats_json(buf: int, cap: int) -> int:
+    """Query modern FX telemetry counters as JSON."""
+    ...
+
+def mmr_fx_init(height: int, height_ctx: int, draw: int, draw_ctx: int) -> int:
+    """Initialize terrain decal, combat HUD and post-processing subsystem."""
+    ...
+
+def mmr_fx_install_127a() -> int:
+    """Install verified 1.27a world-end post-process and terrain-height hooks."""
+    ...
+
+def mmr_fx_remove_bar(unit: int) -> int:
+    """Remove a unit combat bar."""
+    ...
+
+def mmr_fx_remove_decal(id: int) -> int:
+    """Remove an active decal by identifier."""
+    ...
+
+def mmr_fx_remove_shader(unit: int) -> int:
+    """Remove unit HLSL material effects."""
+    ...
+
+def mmr_fx_reset_match() -> None:
+    """Clear all active decals, floating texts, combat bars and unit shader effects."""
+    ...
+
+def mmr_fx_restore_unit_shader_d3d9(device: int) -> None:
+    """Restore prior D3D9 pixel shader and constants after unit draw."""
+    ...
+
+def mmr_fx_set_bar(desc: int) -> int:
+    """Upsert a multi-segment HP/delayed-HP/shield/MP combat bar."""
+    ...
+
+def mmr_fx_set_param(key: str, value: float) -> int:
+    """Set a live world post-process tuning parameter."""
+    ...
+
+def mmr_fx_set_shader_effect(unit: int, effect: int, intensity: float, duration: float) -> int:
+    """Set one unit HLSL material effect channel (hit flash/frost/petrify/dissolve/rim/sheen)."""
+    ...
+
+def mmr_fx_shutdown() -> None:
+    """Shut down modern FX subsystem and release all GPU resources."""
+    ...
+
+def mmr_fx_step_bars(dt: float, out: int, cap: int) -> int:
+    """Advance delayed-HP combat bars and emit normalized bar ratios."""
+    ...
+
+def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
+    """Advance batched floating combat text pool and emit active glyph transforms."""
     ...
 
 def w3ui_clear_textures() -> None:

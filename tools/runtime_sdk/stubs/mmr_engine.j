@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, mpak_v1, process_mutex, py_host
+// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -47,6 +47,25 @@ native mmr_engine_py_shutdown takes nothing returns nothing
 native mmr_engine_py_unmount_all_mpaks takes nothing returns nothing
 native mmr_engine_reset_match_full takes nothing returns integer
 native mmr_engine_shutdown takes nothing returns nothing
+native mmr_fx_add_decal takes integer desc returns integer
+native mmr_fx_add_text takes integer desc returns integer
+native mmr_fx_apply_unit_shader_d3d9 takes integer device, integer unit, real time_sec returns integer
+native mmr_fx_bind_shader takes integer state returns integer
+native mmr_fx_get_param takes string key, integer out_value returns integer
+native mmr_fx_get_stats_json takes integer buf, integer cap returns integer
+native mmr_fx_init takes integer height, integer height_ctx, integer draw, integer draw_ctx returns integer
+native mmr_fx_install_127a takes nothing returns integer
+native mmr_fx_remove_bar takes integer unit returns integer
+native mmr_fx_remove_decal takes integer id returns integer
+native mmr_fx_remove_shader takes integer unit returns integer
+native mmr_fx_reset_match takes nothing returns nothing
+native mmr_fx_restore_unit_shader_d3d9 takes integer device returns nothing
+native mmr_fx_set_bar takes integer desc returns integer
+native mmr_fx_set_param takes string key, real value returns integer
+native mmr_fx_set_shader_effect takes integer unit, integer effect, real intensity, real duration returns integer
+native mmr_fx_shutdown takes nothing returns nothing
+native mmr_fx_step_bars takes real dt, integer out, integer cap returns integer
+native mmr_fx_step_texts takes real dt, integer out, integer cap returns integer
 native w3ui_clear_textures takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 native w3ui_get_backend takes nothing returns integer

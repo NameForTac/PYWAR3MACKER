@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T14:17:49.3517712Z",
+    "generated_at_utc":  "2026-12-24T15:15:04.7345908Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
@@ -13,6 +13,8 @@
                          "jass_vm_bridge",
                          "mh_compat",
                          "modern_assets_zstd",
+                         "modern_fx_decal_hud",
+                         "modern_fx_post_process",
                          "mpak_v1",
                          "process_mutex",
                          "py_host"
@@ -20,15 +22,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "ae8e2e2527329d521c5292fa80edc873539755ec690696a159fc4dc7473ed7ec",
-                          "size_bytes":  1159760,
+                          "sha256":  "17f9efc2ecee642649d189870931c13acf0a91b57d41be30417602825ad626a9",
+                          "size_bytes":  1185360,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "ae8e2e2527329d521c5292fa80edc873539755ec690696a159fc4dc7473ed7ec",
-                          "size_bytes":  1159760,
+                          "sha256":  "17f9efc2ecee642649d189870931c13acf0a91b57d41be30417602825ad626a9",
+                          "size_bytes":  1185360,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -1177,6 +1179,335 @@
                                            }
                                        ],
                         "doc":  "Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "height",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "height_ctx",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "draw",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "draw_ctx",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Initialize terrain decal, combat HUD and post-processing subsystem.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down modern FX subsystem and release all GPU resources.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all active decals, floating texts, combat bars and unit shader effects.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_add_decal",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register or update a terrain-conforming GPU skill warning decal.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_remove_decal",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove an active decal by identifier.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_add_text",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn a batched floating combat text entry (up to 1024 concurrent).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_set_bar",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Upsert a multi-segment HP/delayed-HP/shield/MP combat bar.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_remove_bar",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove a unit combat bar.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_bind_shader",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "state",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Bind a full 6-channel unit HLSL material state.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_remove_shader",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove unit HLSL material effects.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_set_shader_effect",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "effect",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "intensity",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "duration",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Set one unit HLSL material effect channel (hit flash/frost/petrify/dissolve/rim/sheen).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_set_param",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "key",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "value",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Set a live world post-process tuning parameter.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_get_param",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "key",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "out_value",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Read a live world post-process tuning parameter.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query modern FX telemetry counters as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_install_127a",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Install verified 1.27a world-end post-process and terrain-height hooks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_step_texts",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "dt",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Advance batched floating combat text pool and emit active glyph transforms.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_step_bars",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "dt",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Advance delayed-HP combat bars and emit normalized bar ratios.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_apply_unit_shader_d3d9",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "time_sec",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Apply unit HLSL material shader state to active D3D9 device.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_restore_unit_shader_d3d9",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Restore prior D3D9 pixel shader and constants after unit draw.",
                         "calling_convention":  "cdecl"
                     }
                 ]

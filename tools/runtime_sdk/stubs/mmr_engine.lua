@@ -172,6 +172,94 @@ function mmr_engine.mmr_engine_reset_match_full() end
 ---@return nil
 function mmr_engine.mmr_engine_shutdown() end
 
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_fx_add_decal(desc) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_fx_add_text(desc) end
+
+---@return integer
+---@param device integer
+---@param unit integer
+---@param time_sec number
+function mmr_engine.mmr_fx_apply_unit_shader_d3d9(device, unit, time_sec) end
+
+---@return integer
+---@param state integer
+function mmr_engine.mmr_fx_bind_shader(state) end
+
+---@return integer
+---@param key string
+---@param out_value integer
+function mmr_engine.mmr_fx_get_param(key, out_value) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_fx_get_stats_json(buf, cap) end
+
+---@return integer
+---@param height integer
+---@param height_ctx integer
+---@param draw integer
+---@param draw_ctx integer
+function mmr_engine.mmr_fx_init(height, height_ctx, draw, draw_ctx) end
+
+---@return integer
+function mmr_engine.mmr_fx_install_127a() end
+
+---@return integer
+---@param unit integer
+function mmr_engine.mmr_fx_remove_bar(unit) end
+
+---@return integer
+---@param id integer
+function mmr_engine.mmr_fx_remove_decal(id) end
+
+---@return integer
+---@param unit integer
+function mmr_engine.mmr_fx_remove_shader(unit) end
+
+---@return nil
+function mmr_engine.mmr_fx_reset_match() end
+
+---@return nil
+---@param device integer
+function mmr_engine.mmr_fx_restore_unit_shader_d3d9(device) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_fx_set_bar(desc) end
+
+---@return integer
+---@param key string
+---@param value number
+function mmr_engine.mmr_fx_set_param(key, value) end
+
+---@return integer
+---@param unit integer
+---@param effect integer
+---@param intensity number
+---@param duration number
+function mmr_engine.mmr_fx_set_shader_effect(unit, effect, intensity, duration) end
+
+---@return nil
+function mmr_engine.mmr_fx_shutdown() end
+
+---@return integer
+---@param dt number
+---@param out integer
+---@param cap integer
+function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
+
+---@return integer
+---@param dt number
+---@param out integer
+---@param cap integer
+function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
+
 ---@return nil
 function mmr_engine.w3ui_clear_textures() end
 
