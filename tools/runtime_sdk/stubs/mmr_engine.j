@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1
+// CAPABILITIES: anim_hook, d3d9_hub, d3d9_instancing_vat, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -80,6 +80,21 @@ native mmr_fx_set_shader_effect takes integer unit, integer effect, real intensi
 native mmr_fx_shutdown takes nothing returns nothing
 native mmr_fx_step_bars takes real dt, integer out, integer cap returns integer
 native mmr_fx_step_texts takes real dt, integer out, integer cap returns integer
+native mmr_inst_can_short_circuit_native takes nothing returns integer
+native mmr_inst_get_stats_json takes integer buf, integer cap returns integer
+native mmr_inst_init takes nothing returns integer
+native mmr_inst_probe_vtf_support takes integer device returns integer
+native mmr_inst_register_crowd_archetype takes integer archetype_id, integer desc returns integer
+native mmr_inst_render_crowd_d3d9 takes integer device, integer view_proj_4x4 returns integer
+native mmr_inst_render_projectiles_d3d9 takes integer device, integer view_proj_4x4 returns integer
+native mmr_inst_reset_match takes nothing returns nothing
+native mmr_inst_set_force_legacy_fallback takes integer enabled returns nothing
+native mmr_inst_set_takeover_policy takes integer policy returns nothing
+native mmr_inst_shutdown takes nothing returns nothing
+native mmr_inst_submit_crowd takes integer archetype_id, integer instances, integer count returns integer
+native mmr_inst_submit_projectiles takes integer items, integer count returns integer
+native mmr_skin_chunk_free takes integer result returns nothing
+native mmr_skin_chunk_mesh takes integer verts, integer vcount, integer indices, integer icount, integer max_bones_per_chunk, integer out_result returns integer
 native mmr_spatial_bulk_sync_units takes integer units, integer count returns integer
 native mmr_spatial_destroy_projectile takes integer id returns integer
 native mmr_spatial_get_api_table takes nothing returns integer

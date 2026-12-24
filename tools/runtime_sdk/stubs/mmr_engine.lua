@@ -344,6 +344,74 @@ function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
 function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
 
 ---@return integer
+function mmr_engine.mmr_inst_can_short_circuit_native() end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_inst_get_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_inst_init() end
+
+---@return integer
+---@param device integer
+function mmr_engine.mmr_inst_probe_vtf_support(device) end
+
+---@return integer
+---@param archetype_id integer
+---@param desc integer
+function mmr_engine.mmr_inst_register_crowd_archetype(archetype_id, desc) end
+
+---@return integer
+---@param device integer
+---@param view_proj_4x4 integer
+function mmr_engine.mmr_inst_render_crowd_d3d9(device, view_proj_4x4) end
+
+---@return integer
+---@param device integer
+---@param view_proj_4x4 integer
+function mmr_engine.mmr_inst_render_projectiles_d3d9(device, view_proj_4x4) end
+
+---@return nil
+function mmr_engine.mmr_inst_reset_match() end
+
+---@return nil
+---@param enabled integer
+function mmr_engine.mmr_inst_set_force_legacy_fallback(enabled) end
+
+---@return nil
+---@param policy integer
+function mmr_engine.mmr_inst_set_takeover_policy(policy) end
+
+---@return nil
+function mmr_engine.mmr_inst_shutdown() end
+
+---@return integer
+---@param archetype_id integer
+---@param instances integer
+---@param count integer
+function mmr_engine.mmr_inst_submit_crowd(archetype_id, instances, count) end
+
+---@return integer
+---@param items integer
+---@param count integer
+function mmr_engine.mmr_inst_submit_projectiles(items, count) end
+
+---@return nil
+---@param result integer
+function mmr_engine.mmr_skin_chunk_free(result) end
+
+---@return integer
+---@param verts integer
+---@param vcount integer
+---@param indices integer
+---@param icount integer
+---@param max_bones_per_chunk integer
+---@param out_result integer
+function mmr_engine.mmr_skin_chunk_mesh(verts, vcount, indices, icount, max_bones_per_chunk, out_result) end
+
+---@return integer
 ---@param units integer
 ---@param count integer
 function mmr_engine.mmr_spatial_bulk_sync_units(units, count) end

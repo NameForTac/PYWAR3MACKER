@@ -3,10 +3,11 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T16:04:19.0011861Z",
+    "generated_at_utc":  "2026-12-24T16:16:15.9493661Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
+                         "d3d9_instancing_vat",
                          "dual_runtime",
                          "hostless_boot",
                          "imgui_overlay",
@@ -24,15 +25,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "b5b6ecd6ff49323a551bc31b2aa7b3b8165805e07718108a26321fe320745eec",
-                          "size_bytes":  1584720,
+                          "sha256":  "a8cc580eb4e13339104447097659aa79fd8946d0b688f735efd659fcb45d76de",
+                          "size_bytes":  1613392,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "b5b6ecd6ff49323a551bc31b2aa7b3b8165805e07718108a26321fe320745eec",
-                          "size_bytes":  1584720,
+                          "sha256":  "a8cc580eb4e13339104447097659aa79fd8946d0b688f735efd659fcb45d76de",
+                          "size_bytes":  1613392,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -2272,6 +2273,260 @@
                                            }
                                        ],
                         "doc":  "Query spatial engine telemetry and sync checksum as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize D3D9Ex SM 3.0 hardware instancing and VAT subsystem.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down D3D9 hardware instancing subsystem and release GPU resources.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear submitted projectile and crowd instance buffers on match reset.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_skin_chunk_mesh",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "verts",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "vcount",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "indices",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "icount",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_bones_per_chunk",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_result",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Partition a skinned mesh into \u003c=72-bone hardware skinning chunks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_skin_chunk_free",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "result",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Free a mesh chunking result allocated by mmr_skin_chunk_mesh.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_submit_projectiles",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "items",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit up to 2048 hardware-instanced projectiles/particles for batch draw.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_render_projectiles_d3d9",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "view_proj_4x4",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Render submitted projectiles in a single SetStreamSourceFreq instanced DrawCall.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_probe_vtf_support",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Probe D3D9 device for SM 3.0 A32B32G32R32F Vertex Texture Fetch support.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_set_force_legacy_fallback",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "enabled",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Force Tier B legacy shared-pose constant-table fallback mode (\u003c=16 buckets).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_register_crowd_archetype",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register a skinned crowd archetype mesh and VAT bone matrix table.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_submit_crowd",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "instances",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit up to 4096 crowd instances for a registered archetype.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_render_crowd_d3d9",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "view_proj_4x4",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Render submitted crowd archetypes via Tier A VAT VTF or Tier B legacy fallback.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_set_takeover_policy",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "policy",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure native scene takeover safety policy (shadow \u0026 picking consumer gate).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_can_short_circuit_native",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query hardware instancing and VAT telemetry counters as JSON.",
                         "calling_convention":  "cdecl"
                     }
                 ]

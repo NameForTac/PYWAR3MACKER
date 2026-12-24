@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'd3d9_instancing_vat', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -310,6 +310,66 @@ def mmr_fx_step_bars(dt: float, out: int, cap: int) -> int:
 
 def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
     """Advance batched floating combat text pool and emit active glyph transforms."""
+    ...
+
+def mmr_inst_can_short_circuit_native() -> int:
+    """Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed."""
+    ...
+
+def mmr_inst_get_stats_json(buf: int, cap: int) -> int:
+    """Query hardware instancing and VAT telemetry counters as JSON."""
+    ...
+
+def mmr_inst_init() -> int:
+    """Initialize D3D9Ex SM 3.0 hardware instancing and VAT subsystem."""
+    ...
+
+def mmr_inst_probe_vtf_support(device: int) -> int:
+    """Probe D3D9 device for SM 3.0 A32B32G32R32F Vertex Texture Fetch support."""
+    ...
+
+def mmr_inst_register_crowd_archetype(archetype_id: int, desc: int) -> int:
+    """Register a skinned crowd archetype mesh and VAT bone matrix table."""
+    ...
+
+def mmr_inst_render_crowd_d3d9(device: int, view_proj_4x4: int) -> int:
+    """Render submitted crowd archetypes via Tier A VAT VTF or Tier B legacy fallback."""
+    ...
+
+def mmr_inst_render_projectiles_d3d9(device: int, view_proj_4x4: int) -> int:
+    """Render submitted projectiles in a single SetStreamSourceFreq instanced DrawCall."""
+    ...
+
+def mmr_inst_reset_match() -> None:
+    """Clear submitted projectile and crowd instance buffers on match reset."""
+    ...
+
+def mmr_inst_set_force_legacy_fallback(enabled: int) -> None:
+    """Force Tier B legacy shared-pose constant-table fallback mode (<=16 buckets)."""
+    ...
+
+def mmr_inst_set_takeover_policy(policy: int) -> None:
+    """Configure native scene takeover safety policy (shadow & picking consumer gate)."""
+    ...
+
+def mmr_inst_shutdown() -> None:
+    """Shut down D3D9 hardware instancing subsystem and release GPU resources."""
+    ...
+
+def mmr_inst_submit_crowd(archetype_id: int, instances: int, count: int) -> int:
+    """Submit up to 4096 crowd instances for a registered archetype."""
+    ...
+
+def mmr_inst_submit_projectiles(items: int, count: int) -> int:
+    """Submit up to 2048 hardware-instanced projectiles/particles for batch draw."""
+    ...
+
+def mmr_skin_chunk_free(result: int) -> None:
+    """Free a mesh chunking result allocated by mmr_skin_chunk_mesh."""
+    ...
+
+def mmr_skin_chunk_mesh(verts: int, vcount: int, indices: int, icount: int, max_bones_per_chunk: int, out_result: int) -> int:
+    """Partition a skinned mesh into <=72-bone hardware skinning chunks."""
     ...
 
 def mmr_spatial_bulk_sync_units(units: int, count: int) -> int:
