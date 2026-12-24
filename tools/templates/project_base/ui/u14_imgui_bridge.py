@@ -3,7 +3,7 @@
 ui/u14_imgui_bridge.py — 32 位 Dear ImGui (DX9 + OpenGL2) 原生 DLL 桥接层（通用引擎框架层）
 
 特性：
-1. 纯通用引擎层（零游戏业务耦合），自动定位 `src/native/war3_imgui.dll`；
+1. 纯通用引擎层（零游戏业务耦合），优先定位统一引擎 `mmr_engine.dll`（兼容回退 `war3_imgui.dll`）；
 2. 32 位魔兽实机环境自动挂载 DX9 / OpenGL 双后端 + Win32 `WndProc` 源头输入拦截（0 穿透、0 丢选区）；
 3. 离线 64 位 Python 单测环境自动静默降级，不报错、不影响现有单测；
 4. 双缓冲声明式场景提交（`set_window` / `remove_window` / `set_overlay_bars`）+ 20ms 事件轮询回传，绝不在渲染线程回调 Python（零 GIL 死锁风险）。
@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.m01_platform import cj, in_war3, log_info, log_warn
 from core.m05_timer import FrameTimer, loop as timer_loop
-from core.m22_native_dll import find_native_dll, load_native_dll
+from core.m22_native_dll import find_native_dll, load_first_native_dll
 
 ActionHandler = Callable[[str], None]
 
@@ -80,7 +80,7 @@ def hex_to_abgr_u32(hex_color: str, fallback: int = 0xFF3333EE) -> int:
 
 
 class ImGuiOverlayBridge:
-    """war3_imgui.dll 的 Python 权威桥接单例。"""
+    """mmr_engine.dll (w3ui_*) 的 Python 权威桥接单例。"""
 
     def __init__(self) -> None:
         self._dll: Any = None
@@ -161,16 +161,22 @@ class ImGuiOverlayBridge:
 
     @staticmethod
     def find_dll_path() -> Optional[Path]:
-        return find_native_dll("war3_imgui.dll")
+        return find_native_dll("mmr_engine.dll") or find_native_dll("war3_imgui.dll")
 
     def init(self, *, force: bool = False) -> bool:
-        if self._inited:
+        if self._inited and (self._dll is not None or not force):
             return self._dll is not None
         self._inited = True
 
-        dll_path = self.find_dll_path()
-        dll = load_native_dll("war3_imgui.dll", calling_convention="stdcall", force=force)
+        dll, dll_path = load_first_native_dll(
+            ("mmr_engine.dll", "war3_imgui.dll"),
+            calling_convention="stdcall",
+            force=force,
+            required_exports=("w3ui_init",),
+        )
         if dll is None or dll_path is None:
+            if force:
+                self._inited = False
             return False
 
         try:
@@ -274,7 +280,7 @@ class ImGuiOverlayBridge:
             )
             self._poll_timer = timer_loop(20, self._on_poll_tick)
             log_info(
-                f"[ImGuiBridge] war3_imgui.dll 加载成功 (mask={mask}, native_unit_reader={self._has_native_unit_reader}, 路径={dll_path.name})"
+                f"[ImGuiBridge] {dll_path.name} 加载成功 (mask={mask}, native_unit_reader={self._has_native_unit_reader}, 路径={dll_path.name})"
             )
             # 第 0 毫秒提前隐藏魔兽原生控制台与上下黑边，根治进图第一帧闪一下原生石雕
             try:
@@ -305,7 +311,7 @@ class ImGuiOverlayBridge:
                     if not self.is_loaded:
                         return
                     st = self.get_perf_stats()
-                    if not st or int(st.get("backend", 0)) == 0 or int(st.get("vtx_count", 0)) == 0:
+                    if not st or int(st.get("backend", self._backend_mask)) == 0 or int(st.get("vtx_count", 0)) == 0:
                         log_warn(f"[ImGuiBridge] 1.5s 渲染诊断: {st}")
 
                 timer_wait(1500, _diag_1500ms)
@@ -313,7 +319,7 @@ class ImGuiOverlayBridge:
                 pass
             return True
         except Exception as exc:
-            log_warn(f"[ImGuiBridge] 加载 war3_imgui.dll 失败（已降级 DzUI）: {exc}")
+            log_warn(f"[ImGuiBridge] 加载 {dll_path.name if dll_path else 'mmr_engine.dll'} 失败（已降级 DzUI）: {exc}")
             self._dll = None
             return False
 
@@ -321,6 +327,12 @@ class ImGuiOverlayBridge:
         if self._poll_timer is not None:
             self._poll_timer.remove()
             self._poll_timer = None
+        if self._modal_select_blocked and in_war3() and cj is not None:
+            try:
+                if hasattr(cj, "EnableDragSelect"):
+                    cj.EnableDragSelect(True, True)
+            except Exception:
+                pass
         if self._dll is not None:
             try:
                 self._dll.w3ui_shutdown()
@@ -328,6 +340,13 @@ class ImGuiOverlayBridge:
                 pass
             self._dll = None
         self._inited = False
+        self._backend_mask = 0
+        self._has_native_unit_reader = False
+        self._modal_select_blocked = False
+        self._dirty = False
+        self._cursor_dirty = True
+        self._full_dirty = False
+        self._cursor = {"enabled": True, "state": "normal", "size": 34.0}
         self._windows.clear()
         self._overlay_bars.clear()
         self._world_bars.clear()

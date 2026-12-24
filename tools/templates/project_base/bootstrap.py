@@ -40,7 +40,7 @@ def start(
     if drive_async_engine and not async_engine.running:
         async_engine.start()
 
-    # 阶段 1：初始化底层基座（m01_platform -> m08_game）
+    # 阶段 1：初始化底层基座（m01_platform -> m08_game），并在魔兽实机前置挂载 mmr_engine ImGui 覆盖层
     runtime.init(
         async_engine=async_engine if drive_async_engine else None,
         drive_ac_timer_by_tick=True,
@@ -52,6 +52,13 @@ def start(
         disable_auto_pause=disable_auto_pause,
         unlock_blp_limit=unlock_blp_limit,
     )
+    if in_war3():
+        try:
+            from ui.u14_imgui_bridge import imgui_overlay
+
+            imgui_overlay.init()
+        except Exception:
+            pass
 
     # 阶段 2：预热静态配表数据
     import data

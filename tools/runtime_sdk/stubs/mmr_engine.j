@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.1.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, jass_vm_bridge, process_mutex
+// CAPABILITIES: anim_hook, d3d9_hub, imgui_overlay, jass_vm_bridge, process_mutex
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -32,3 +32,31 @@ native mmr_engine_is_initialized takes nothing returns integer
 native mmr_engine_jass_parse_signature takes string sig, integer out_info returns integer
 native mmr_engine_jass_reset_match takes nothing returns nothing
 native mmr_engine_shutdown takes nothing returns nothing
+native w3ui_clear_textures takes nothing returns nothing
+native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
+native w3ui_get_backend takes nothing returns integer
+native w3ui_get_perf_stats takes integer out_buf, integer buf_size returns integer
+native w3ui_has_native_unit_reader takes nothing returns integer
+native w3ui_init takes nothing returns integer
+native w3ui_is_ready takes nothing returns integer
+native w3ui_poll_event takes integer out_buf, integer buf_size returns integer
+native w3ui_remove_window takes string win_id returns integer
+native w3ui_screen_flash takes integer color_abgr, real duration, integer mode returns integer
+native w3ui_set_cursor_json takes string cursor_json returns integer
+native w3ui_set_cursor_pack_json takes string pack_json returns integer
+native w3ui_set_font takes string font_path, real base_size returns integer
+native w3ui_set_input_rects takes integer rects_xywh, integer count returns integer
+native w3ui_set_minimap_camera takes real nx, real ny, real nw, real nh returns nothing
+native w3ui_set_style_rounding takes real win_rounding, real frame_rounding returns nothing
+native w3ui_set_theme_json takes string theme_json returns integer
+native w3ui_set_tracked_units takes integer units, integer count returns integer
+native w3ui_set_world_bar_style takes real hero_w, real hero_h, real unit_w, real unit_h, real mp_h, real trail_speed, integer hero_border_abgr returns nothing
+native w3ui_shutdown takes nothing returns nothing
+native w3ui_spawn_floating_text takes real wx, real wy, real wz, string text, integer color_abgr, real duration, integer crit returns integer
+native w3ui_spawn_ui_particles takes real x, real y, integer count, integer color_abgr, real speed, real duration, integer style returns integer
+native w3ui_submit_minimap_dots takes integer dots, integer count returns integer
+native w3ui_submit_scene takes string scene_json returns integer
+native w3ui_submit_world_bars takes integer bars, integer count returns integer
+native w3ui_trigger_shake takes string win_id, real amplitude_px, real duration returns integer
+native w3ui_upsert_window takes string win_id, string win_json returns integer
+native w3ui_wants_mouse takes nothing returns integer

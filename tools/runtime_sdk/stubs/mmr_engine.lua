@@ -115,4 +115,145 @@ function mmr_engine.mmr_engine_jass_reset_match() end
 ---@return nil
 function mmr_engine.mmr_engine_shutdown() end
 
+---@return nil
+function mmr_engine.w3ui_clear_textures() end
+
+---@return integer
+---@param path string
+---@param out_w integer
+---@param out_h integer
+function mmr_engine.w3ui_decode_image_test(path, out_w, out_h) end
+
+---@return integer
+function mmr_engine.w3ui_get_backend() end
+
+---@return integer
+---@param out_buf integer
+---@param buf_size integer
+function mmr_engine.w3ui_get_perf_stats(out_buf, buf_size) end
+
+---@return integer
+function mmr_engine.w3ui_has_native_unit_reader() end
+
+---@return integer
+function mmr_engine.w3ui_init() end
+
+---@return integer
+function mmr_engine.w3ui_is_ready() end
+
+---@return integer
+---@param out_buf integer
+---@param buf_size integer
+function mmr_engine.w3ui_poll_event(out_buf, buf_size) end
+
+---@return integer
+---@param win_id string
+function mmr_engine.w3ui_remove_window(win_id) end
+
+---@return integer
+---@param color_abgr integer
+---@param duration number
+---@param mode integer
+function mmr_engine.w3ui_screen_flash(color_abgr, duration, mode) end
+
+---@return integer
+---@param cursor_json string
+function mmr_engine.w3ui_set_cursor_json(cursor_json) end
+
+---@return integer
+---@param pack_json string
+function mmr_engine.w3ui_set_cursor_pack_json(pack_json) end
+
+---@return integer
+---@param font_path string
+---@param base_size number
+function mmr_engine.w3ui_set_font(font_path, base_size) end
+
+---@return integer
+---@param rects_xywh integer
+---@param count integer
+function mmr_engine.w3ui_set_input_rects(rects_xywh, count) end
+
+---@return nil
+---@param nx number
+---@param ny number
+---@param nw number
+---@param nh number
+function mmr_engine.w3ui_set_minimap_camera(nx, ny, nw, nh) end
+
+---@return nil
+---@param win_rounding number
+---@param frame_rounding number
+function mmr_engine.w3ui_set_style_rounding(win_rounding, frame_rounding) end
+
+---@return integer
+---@param theme_json string
+function mmr_engine.w3ui_set_theme_json(theme_json) end
+
+---@return integer
+---@param units integer
+---@param count integer
+function mmr_engine.w3ui_set_tracked_units(units, count) end
+
+---@return nil
+---@param hero_w number
+---@param hero_h number
+---@param unit_w number
+---@param unit_h number
+---@param mp_h number
+---@param trail_speed number
+---@param hero_border_abgr integer
+function mmr_engine.w3ui_set_world_bar_style(hero_w, hero_h, unit_w, unit_h, mp_h, trail_speed, hero_border_abgr) end
+
+---@return nil
+function mmr_engine.w3ui_shutdown() end
+
+---@return integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param text string
+---@param color_abgr integer
+---@param duration number
+---@param crit integer
+function mmr_engine.w3ui_spawn_floating_text(wx, wy, wz, text, color_abgr, duration, crit) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param count integer
+---@param color_abgr integer
+---@param speed number
+---@param duration number
+---@param style integer
+function mmr_engine.w3ui_spawn_ui_particles(x, y, count, color_abgr, speed, duration, style) end
+
+---@return integer
+---@param dots integer
+---@param count integer
+function mmr_engine.w3ui_submit_minimap_dots(dots, count) end
+
+---@return integer
+---@param scene_json string
+function mmr_engine.w3ui_submit_scene(scene_json) end
+
+---@return integer
+---@param bars integer
+---@param count integer
+function mmr_engine.w3ui_submit_world_bars(bars, count) end
+
+---@return integer
+---@param win_id string
+---@param amplitude_px number
+---@param duration number
+function mmr_engine.w3ui_trigger_shake(win_id, amplitude_px, duration) end
+
+---@return integer
+---@param win_id string
+---@param win_json string
+function mmr_engine.w3ui_upsert_window(win_id, win_json) end
+
+---@return integer
+function mmr_engine.w3ui_wants_mouse() end
+
 return mmr_engine

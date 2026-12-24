@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.1.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'jass_vm_bridge', 'process_mutex']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'imgui_overlay', 'jass_vm_bridge', 'process_mutex']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -118,4 +118,116 @@ def mmr_engine_jass_reset_match() -> None:
 
 def mmr_engine_shutdown() -> None:
     """Release resources and process ownership."""
+    ...
+
+def w3ui_clear_textures() -> None:
+    """Schedule render-thread release of cached UI textures."""
+    ...
+
+def w3ui_decode_image_test(path: str, out_w: int, out_h: int) -> int:
+    """Decode an image file to test RGBA support and dimensions."""
+    ...
+
+def w3ui_get_backend() -> int:
+    """Return active overlay graphics backend (1=DX9)."""
+    ...
+
+def w3ui_get_perf_stats(out_buf: int, buf_size: int) -> int:
+    """Query overlay draw-call and vertex telemetry JSON."""
+    ...
+
+def w3ui_has_native_unit_reader() -> int:
+    """Return 1 when native 1.27a CUnit reader is attached."""
+    ...
+
+def w3ui_init() -> int:
+    """Initialize built-in MIT Dear ImGui D3D9 overlay runtime."""
+    ...
+
+def w3ui_is_ready() -> int:
+    """Return 1 when ImGui overlay is initialized."""
+    ...
+
+def w3ui_poll_event(out_buf: int, buf_size: int) -> int:
+    """Pop one queued UI action event string."""
+    ...
+
+def w3ui_remove_window(win_id: str) -> int:
+    """Remove a UI window by identifier."""
+    ...
+
+def w3ui_screen_flash(color_abgr: int, duration: float, mode: int) -> int:
+    """Trigger full-screen flash overlay effect."""
+    ...
+
+def w3ui_set_cursor_json(cursor_json: str) -> int:
+    """Update active custom cursor state JSON."""
+    ...
+
+def w3ui_set_cursor_pack_json(pack_json: str) -> int:
+    """Configure 8-state custom cursor pack JSON."""
+    ...
+
+def w3ui_set_font(font_path: str, base_size: float) -> int:
+    """Hot-reload overlay font path and base size."""
+    ...
+
+def w3ui_set_input_rects(rects_xywh: int, count: int) -> int:
+    """Register explicit screen hit rectangles."""
+    ...
+
+def w3ui_set_minimap_camera(nx: float, ny: float, nw: float, nh: float) -> None:
+    """Update normalized camera viewport box on the minimap."""
+    ...
+
+def w3ui_set_style_rounding(win_rounding: float, frame_rounding: float) -> None:
+    """Set ImGui window and frame corner rounding."""
+    ...
+
+def w3ui_set_theme_json(theme_json: str) -> int:
+    """Apply declarative UI theme color palette JSON."""
+    ...
+
+def w3ui_set_tracked_units(units: int, count: int) -> int:
+    """Set tracked unit handle list for native HP/MP bar rendering."""
+    ...
+
+def w3ui_set_world_bar_style(hero_w: float, hero_h: float, unit_w: float, unit_h: float, mp_h: float, trail_speed: float, hero_border_abgr: int) -> None:
+    """Configure world-space health and mana bar dimensions and colors."""
+    ...
+
+def w3ui_shutdown() -> None:
+    """Shut down ImGui overlay and release GPU textures."""
+    ...
+
+def w3ui_spawn_floating_text(wx: float, wy: float, wz: float, text: str, color_abgr: int, duration: float, crit: int) -> int:
+    """Spawn a world-space floating combat text entry."""
+    ...
+
+def w3ui_spawn_ui_particles(x: float, y: float, count: int, color_abgr: int, speed: float, duration: float, style: int) -> int:
+    """Spawn 2D UI particle burst."""
+    ...
+
+def w3ui_submit_minimap_dots(dots: int, count: int) -> int:
+    """Submit normalized minimap marker dots."""
+    ...
+
+def w3ui_submit_scene(scene_json: str) -> int:
+    """Submit complete declarative UI scene JSON."""
+    ...
+
+def w3ui_submit_world_bars(bars: int, count: int) -> int:
+    """Submit binary world-space health/mana bar array."""
+    ...
+
+def w3ui_trigger_shake(win_id: str, amplitude_px: float, duration: float) -> int:
+    """Trigger damped screen shake on a UI window."""
+    ...
+
+def w3ui_upsert_window(win_id: str, win_json: str) -> int:
+    """Insert or update one declarative UI window."""
+    ...
+
+def w3ui_wants_mouse() -> int:
+    """Return 1 when overlay captures mouse or modal input."""
     ...

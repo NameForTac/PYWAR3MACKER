@@ -3,18 +3,19 @@
     "sdk_version":  "0.1.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T10:53:34.0693619Z",
+    "generated_at_utc":  "2026-12-24T11:17:55.9008236Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
+                         "imgui_overlay",
                          "jass_vm_bridge",
                          "process_mutex"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "6be3be8cacae34788b84cf3b0c247cea301c5b21c4837b7178dff037c0ac7b2c",
-                          "size_bytes":  139856,
+                          "sha256":  "ce120a76299bb87b642116235e8d8dffb6e09cc60636923a0ca7bef06ffa605e",
+                          "size_bytes":  863312,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       }
@@ -27,7 +28,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return engine ABI version."
+                        "doc":  "Return engine ABI version.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_get_sdk_version",
@@ -36,7 +38,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return engine SDK semantic version."
+                        "doc":  "Return engine SDK semantic version.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_get_capabilities",
@@ -45,7 +48,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return comma-separated runtime capabilities."
+                        "doc":  "Return comma-separated runtime capabilities.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_init",
@@ -54,7 +58,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Claim process ownership and initialize mmr_engine runtime."
+                        "doc":  "Claim process ownership and initialize mmr_engine runtime.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_shutdown",
@@ -63,7 +68,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Release resources and process ownership."
+                        "doc":  "Release resources and process ownership.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_is_initialized",
@@ -72,7 +78,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return 1 when mmr_engine holds active ownership."
+                        "doc":  "Return 1 when mmr_engine holds active ownership.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_get_owner_info",
@@ -95,7 +102,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Query active process owner metadata."
+                        "doc":  "Query active process owner metadata.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_get_device",
@@ -104,7 +112,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return active D3D9 device pointer address."
+                        "doc":  "Return active D3D9 device pointer address.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_is_ex",
@@ -113,7 +122,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return 1 when D3D9Ex device mode is active."
+                        "doc":  "Return 1 when D3D9Ex device mode is active.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_register_observer",
@@ -141,7 +151,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Register a D3D9 frame lifecycle observer."
+                        "doc":  "Register a D3D9 frame lifecycle observer.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_unregister_observer",
@@ -154,7 +165,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Unregister a D3D9 frame lifecycle observer."
+                        "doc":  "Unregister a D3D9 frame lifecycle observer.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_register_resource",
@@ -167,7 +179,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Register a D3DPOOL_DEFAULT resource lifecycle descriptor."
+                        "doc":  "Register a D3DPOOL_DEFAULT resource lifecycle descriptor.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_d3d9_unregister_resource",
@@ -180,7 +193,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Unregister a managed D3D9 resource."
+                        "doc":  "Unregister a managed D3D9 resource.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_jass_parse_signature",
@@ -198,7 +212,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Parse a JASS native signature descriptor."
+                        "doc":  "Parse a JASS native signature descriptor.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "mmr_engine_jass_reset_match",
@@ -207,7 +222,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Reset match-scoped JASS callback generation."
+                        "doc":  "Reset match-scoped JASS callback generation.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_init",
@@ -216,7 +232,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Initialize animation hook runtime and TLS state."
+                        "doc":  "Initialize animation hook runtime and TLS state.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_shutdown",
@@ -225,7 +242,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Uninstall animation hooks and clear managed sprites."
+                        "doc":  "Uninstall animation hooks and clear managed sprites.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_install_127a",
@@ -234,7 +252,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Install verified 1.27a animation suppression hooks."
+                        "doc":  "Install verified 1.27a animation suppression hooks.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_install_rvas",
@@ -262,7 +281,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Install animation suppression hooks with explicit RVAs."
+                        "doc":  "Install animation suppression hooks with explicit RVAs.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_is_active",
@@ -271,7 +291,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return 1 when animation suppression hooks are active."
+                        "doc":  "Return 1 when animation suppression hooks are active.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_get_game_base",
@@ -280,7 +301,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return base address of Game.dll if loaded."
+                        "doc":  "Return base address of Game.dll if loaded.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_get_blocked_count",
@@ -289,7 +311,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return number of blocked engine animation calls."
+                        "doc":  "Return number of blocked engine animation calls.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_get_passed_count",
@@ -298,7 +321,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Return number of passed engine animation calls."
+                        "doc":  "Return number of passed engine animation calls.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_begin_bypass",
@@ -307,7 +331,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Increment thread-local animation hook bypass depth."
+                        "doc":  "Increment thread-local animation hook bypass depth.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_end_bypass",
@@ -316,7 +341,8 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Decrement thread-local animation hook bypass depth."
+                        "doc":  "Decrement thread-local animation hook bypass depth.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_set_managed_handle",
@@ -334,7 +360,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Enable or disable animation suppression for a unit handle."
+                        "doc":  "Enable or disable animation suppression for a unit handle.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_set_managed_sprite",
@@ -352,7 +379,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Enable or disable animation suppression for a sprite pointer."
+                        "doc":  "Enable or disable animation suppression for a sprite pointer.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_bind_handle_sprite",
@@ -370,7 +398,8 @@
                                                "jass_type":  "integer"
                                            }
                                        ],
-                        "doc":  "Bind a unit handle directly to a sprite pointer."
+                        "doc":  "Bind a unit handle directly to a sprite pointer.",
+                        "calling_convention":  "cdecl"
                     },
                     {
                         "name":  "anim_hook_clear_all",
@@ -379,7 +408,552 @@
                         "parameters":  [
 
                                        ],
-                        "doc":  "Clear all managed unit handles and sprite pointers."
+                        "doc":  "Clear all managed unit handles and sprite pointers.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "w3ui_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize built-in MIT Dear ImGui D3D9 overlay runtime.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down ImGui overlay and release GPU textures.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_is_ready",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when ImGui overlay is initialized.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_get_backend",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return active overlay graphics backend (1=DX9).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_wants_mouse",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when overlay captures mouse or modal input.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_submit_scene",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "scene_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Submit complete declarative UI scene JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_poll_event",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "buf_size",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Pop one queued UI action event string.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_input_rects",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "rects_xywh",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register explicit screen hit rectangles.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_textures",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Schedule render-thread release of cached UI textures.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_get_perf_stats",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "buf_size",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query overlay draw-call and vertex telemetry JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_decode_image_test",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "path",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "out_w",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_h",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Decode an image file to test RGBA support and dimensions.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_submit_world_bars",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bars",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit binary world-space health/mana bar array.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_has_native_unit_reader",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when native 1.27a CUnit reader is attached.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_tracked_units",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "units",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Set tracked unit handle list for native HP/MP bar rendering.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_submit_minimap_dots",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "dots",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit normalized minimap marker dots.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_upsert_window",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "win_id",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "win_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Insert or update one declarative UI window.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_remove_window",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "win_id",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Remove a UI window by identifier.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_cursor_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "cursor_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Update active custom cursor state JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_cursor_pack_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pack_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Configure 8-state custom cursor pack JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_spawn_floating_text",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "wx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "text",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "color_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "duration",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "crit",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn a world-space floating combat text entry.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_trigger_shake",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "win_id",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "amplitude_px",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "duration",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Trigger damped screen shake on a UI window.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_spawn_ui_particles",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "color_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "speed",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "duration",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "style",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn 2D UI particle burst.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_style_rounding",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "win_rounding",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "frame_rounding",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Set ImGui window and frame corner rounding.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_theme_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "theme_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Apply declarative UI theme color palette JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_font",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "font_path",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "base_size",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Hot-reload overlay font path and base size.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_bar_style",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "hero_w",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "hero_h",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "unit_w",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "unit_h",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "mp_h",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "trail_speed",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "hero_border_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure world-space health and mana bar dimensions and colors.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_screen_flash",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "color_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "duration",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "mode",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Trigger full-screen flash overlay effect.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_minimap_camera",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "nx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "ny",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "nw",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "nh",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Update normalized camera viewport box on the minimap.",
+                        "calling_convention":  "stdcall"
                     }
                 ]
 }
