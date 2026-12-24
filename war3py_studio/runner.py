@@ -667,11 +667,14 @@ def launch_staged_map_multiplayer_with_kkwe(
     except ValueError:
         rel_map = str(staged_map)
 
-    host_cmd = [str(kkwe_launcher), "-launchwar3", f"-host {n} {rel_map}", "-opengl"]
-    on_log("INFO", f"正在通过 KKWE 启动本机 {n} 人联机测试（主机 -host {n} {rel_map} + {n - 1} 个 -join）...")
+    use_opengl = os.environ.get("WAR3PY_MP_RENDERER", "").strip().lower() != "d3d9"
+    gfx_flags = ["-opengl"] if use_opengl else []
+
+    host_cmd = [str(kkwe_launcher), "-launchwar3", f"-host {n} {rel_map}", *gfx_flags]
+    on_log("INFO", f"正在通过 KKWE 启动本机 {n} 人联机测试（主机 -host {n} {rel_map} + {n - 1} 个 -join，图形={'OpenGL' if use_opengl else 'D3D9'}）...")
     launch_detached(host_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
 
-    join_cmd = [str(kkwe_launcher), "-launchwar3", "-join", "-opengl"]
+    join_cmd = [str(kkwe_launcher), "-launchwar3", "-join", *gfx_flags]
     for _ in range(1, n):
         launch_detached(join_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
 
@@ -1619,11 +1622,14 @@ def _build_release_war3map_py(
     has_resources_dll: bool = False,
     native_dlls: Optional[List[str]] = None,
     has_src_assets: bool = False,
+    build_fingerprint: str = "",
 ) -> str:
-    """生成正式发布版 war3map.py：关闭控制台与调试，无本机路径，纯内存挂载 PakCrate DLL 并释放可选原生扩展与 UI 资源包。"""
+    """生成正式发布版 war3map.py：内容寻址不可变目录防双开锁，纯内存挂载 PakCrate DLL 并原子释放原生扩展与 UI 资源包。"""
     ascii_name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(map_name)).strip("_")
-    name_hash = hashlib.md5(f"{map_name}_{ver_tag}".encode("utf-8")).hexdigest()[:8]
-    safe_tag = f"{ascii_name or 'map'}_{name_hash}_{ver_tag}".replace("\\", "_").replace("/", "_").replace('"', "")
+    fp_clean = "".join(ch for ch in str(build_fingerprint or "") if ch.isalnum())[:8]
+    name_hash = hashlib.md5(f"{map_name}_{ver_tag}_{fp_clean}".encode("utf-8")).hexdigest()[:8]
+    fp_suffix = f"_{fp_clean}" if fp_clean else ""
+    safe_tag = f"{ascii_name or 'map'}_{name_hash}_{ver_tag}{fp_suffix}".replace("\\", "_").replace("/", "_").replace('"', "")
     has_res_literal = "True" if has_resources_dll else "False"
     has_assets_literal = "True" if has_src_assets else "False"
     native_list_literal = repr(list(native_dlls or []))
@@ -1679,19 +1685,45 @@ def _pick_ascii_runtime_root(tag: str) -> str:
     return root
 
 
+def _extract_atomic_once(mpq_name: str, dst: str) -> bool:
+    """内容寻址不可变目录原子释放：同哈希已存在则只读复用，绝不原地覆写已映射 PE（根治双开 PermissionError）。"""
+    if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+        return True
+    tmp = f"{{dst}}.tmp.{{os.getpid()}}"
+    try:
+        if not utils.extract_file(mpq_name, tmp):
+            return False
+        try:
+            os.replace(tmp, dst)
+        except OSError:
+            if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return True
+            raise
+        return True
+    finally:
+        if os.path.isfile(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def _mount_internal_dlls() -> None:
     """从当前地图 MPQ 内部释放 PakCrate DLL，并通过 _pakcrate.CrateFinder 纯内存挂载。"""
     runtime_root = _pick_ascii_runtime_root("{safe_tag}")
-    cache_root = os.path.join(runtime_root, "cache")
+    cache_root = os.path.join(runtime_root, f"cache_{{os.getpid()}}")
     os.makedirs(cache_root, exist_ok=True)
 
     try:
         import _pakcrate
     except ImportError:
         pyd_dst = os.path.join(runtime_root, "_pakcrate.pyd")
-        if not os.path.isfile(pyd_dst):
-            if not utils.extract_file("_pakcrate.pyd", pyd_dst):
-                raise RuntimeError("无法从地图 MPQ 内提取 _pakcrate.pyd")
+        if not _extract_atomic_once("_pakcrate.pyd", pyd_dst):
+            raise RuntimeError("无法从地图 MPQ 内提取 _pakcrate.pyd")
         if runtime_root not in sys.path:
             sys.path.insert(0, runtime_root)
         import _pakcrate
@@ -1704,7 +1736,7 @@ def _mount_internal_dlls() -> None:
     insert_pos = 0
     for dll_name, required in dll_specs:
         dll_dst = os.path.join(runtime_root, dll_name)
-        if not utils.extract_file(dll_name, dll_dst):
+        if not _extract_atomic_once(dll_name, dll_dst):
             if required:
                 raise RuntimeError(f"无法从地图 MPQ 内提取 {{dll_name}}")
             continue
@@ -1714,27 +1746,41 @@ def _mount_internal_dlls() -> None:
         sys.meta_path.insert(insert_pos, finder)
         insert_pos += 1
 
-    # 释放地图内置的 32 位原生扩展 DLL（如 war3_imgui.dll）到纯 ASCII 运行目录
+    # 释放地图内置的 32 位原生扩展 DLL（如 war3_imgui.dll / mmr_engine.dll）到不可变纯 ASCII 目录
     if _NATIVE_DLLS:
         native_dir = os.path.join(runtime_root, "native")
         os.makedirs(native_dir, exist_ok=True)
         os.environ["WAR3PY_NATIVE_DIR"] = native_dir
         for ndll in _NATIVE_DLLS:
             ndst = os.path.join(native_dir, ndll)
-            if not os.path.isfile(ndst):
-                utils.extract_file(ndll, ndst)
+            _extract_atomic_once(ndll, ndst)
 
     # 释放地图内置的 UI 皮肤、光标与 .ui.json 布局资源包 (src_assets.zip -> runtime_root/assets)
     if _HAS_SRC_ASSETS:
         assets_dir = os.path.join(runtime_root, "assets")
-        os.makedirs(assets_dir, exist_ok=True)
         os.environ["WAR3PY_ASSETS_DIR"] = assets_dir
-        azip = os.path.join(runtime_root, "src_assets.zip")
-        if utils.extract_file("src_assets.zip", azip):
-            import zipfile as _zf
+        marker = os.path.join(assets_dir, ".extracted_ok")
+        if not os.path.isfile(marker):
+            azip = os.path.join(runtime_root, "src_assets.zip")
+            if _extract_atomic_once("src_assets.zip", azip):
+                import zipfile as _zf
 
-            with _zf.ZipFile(azip, "r") as zf:
-                zf.extractall(assets_dir)
+                stage_dir = f"{{assets_dir}}.tmp.{{os.getpid()}}"
+                os.makedirs(stage_dir, exist_ok=True)
+                with _zf.ZipFile(azip, "r") as zf:
+                    zf.extractall(stage_dir)
+                try:
+                    with open(os.path.join(stage_dir, ".extracted_ok"), "w", encoding="utf-8") as mf:
+                        mf.write("1")
+                except OSError:
+                    pass
+                try:
+                    os.replace(stage_dir, assets_dir)
+                except OSError:
+                    if not os.path.isfile(marker):
+                        os.makedirs(assets_dir, exist_ok=True)
+                        with _zf.ZipFile(azip, "r") as zf:
+                            zf.extractall(assets_dir)
         ui_layouts_extracted = os.path.join(assets_dir, "__ui_layouts__")
         if os.path.isdir(ui_layouts_extracted):
             os.environ["WAR3PY_UI_LAYOUTS_DIR"] = ui_layouts_extracted
@@ -2114,6 +2160,19 @@ def build_release(
 
     _ensure_imp_entries(temp_lni / "table" / "imp.ini", imp_additions)
 
+    # 计算本次发布载荷内容短哈希（scripts/resources/native/assets），确保不可变运行目录精准防双开锁与旧缓存滞留
+    _fp_hasher = hashlib.sha256()
+    for _fp_file in [
+        map_dir / "scripts.dll",
+        *( [map_dir / "resources.dll"] if resources_dll is not None and (map_dir / "resources.dll").is_file() else [] ),
+        *[map_dir / n for n in native_dll_names],
+        *( [map_dir / "src_assets.zip"] if has_src_assets and (map_dir / "src_assets.zip").is_file() else [] ),
+    ]:
+        if _fp_file.is_file():
+            _fp_hasher.update(_fp_file.name.encode("utf-8"))
+            _fp_hasher.update(_fp_file.read_bytes())
+    build_fp = _fp_hasher.hexdigest()[:8]
+
     # 将发布版临时副本中的 war3map.py 切换为「全量 DLL 内存加载模式」（开发目录 war3map.py 保持不变）
     temp_war3map = map_dir / "war3map.py"
     temp_war3map.write_text(
@@ -2123,6 +2182,7 @@ def build_release(
             has_resources_dll=(resources_dll is not None),
             native_dlls=native_dll_names,
             has_src_assets=has_src_assets,
+            build_fingerprint=build_fp,
         ),
         encoding="utf-8",
     )

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import importlib
 import io
@@ -18,17 +19,27 @@ import queue
 import socket
 import sys
 import threading
+import time
 import traceback
 import types
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 15679
 MAX_PORT_SCAN = 12
+MAX_SEND_QUEUE = 256
 
 _cmd_queue: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+_send_cond = threading.Condition()
+_send_queue: "Deque[bytes]" = collections.deque(maxlen=MAX_SEND_QUEUE)
 _clients_lock = threading.Lock()
 _clients: List[socket.socket] = []
+_stop_event = threading.Event()
+_server_sock: Optional[socket.socket] = None
+_server_thread: Optional[threading.Thread] = None
+_sender_thread: Optional[threading.Thread] = None
+_orig_stdout: Any = None
+_orig_stderr: Any = None
 _started = False
 _bound_port: int = DEFAULT_PORT
 _instance_role: str = "单人"
@@ -53,20 +64,44 @@ def _detect_instance_role() -> str:
 
 
 def _broadcast(payload: Dict[str, Any]) -> None:
+    """非阻塞入队广播：由独立发送线程异步写出，防止 TCP 阻塞拖死魔兽主线程。"""
     raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
-    dead: List[socket.socket] = []
-    with _clients_lock:
-        for sock in _clients:
+    with _send_cond:
+        _send_queue.append(raw)  # deque(maxlen=MAX_SEND_QUEUE) 自动丢弃最旧日志保活
+        _send_cond.notify()
+
+
+def _sender_loop() -> None:
+    while not _stop_event.is_set():
+        batch: List[bytes] = []
+        with _send_cond:
+            if not _send_queue and not _stop_event.is_set():
+                _send_cond.wait(timeout=0.2)
+            while _send_queue:
+                batch.append(_send_queue.popleft())
+        if not batch:
+            continue
+        blob = b"".join(batch)
+        with _clients_lock:
+            targets = list(_clients)
+        if not targets:
+            continue
+        dead: List[socket.socket] = []
+        for sock in targets:
             try:
-                sock.sendall(raw)
+                sock.settimeout(0.5)
+                sock.sendall(blob)
             except Exception:
                 dead.append(sock)
-        for sock in dead:
-            try:
-                _clients.remove(sock)
-                sock.close()
-            except Exception:
-                pass
+        if dead:
+            with _clients_lock:
+                for sock in dead:
+                    if sock in _clients:
+                        _clients.remove(sock)
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
 
 
 class _TeeStream(io.TextIOBase):
@@ -116,9 +151,13 @@ def _handle_client(conn: socket.socket) -> None:
         }
     )
     buf = b""
+    conn.settimeout(0.5)
     try:
-        while True:
-            chunk = conn.recv(4096)
+        while not _stop_event.is_set():
+            try:
+                chunk = conn.recv(4096)
+            except socket.timeout:
+                continue
             if not chunk:
                 break
             buf += chunk
@@ -146,7 +185,7 @@ def _handle_client(conn: socket.socket) -> None:
 
 
 def _server_loop(host: str, port: int) -> None:
-    global _bound_port, _instance_role
+    global _bound_port, _instance_role, _server_sock
     _instance_role = _detect_instance_role()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -156,6 +195,7 @@ def _server_loop(host: str, port: int) -> None:
             srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((host, port))
         srv.listen(4)
+        srv.settimeout(0.25)
     except OSError as exc:
         try:
             srv.close()
@@ -163,36 +203,97 @@ def _server_loop(host: str, port: int) -> None:
             pass
         print(f"[StudioBridge] 监听 {host}:{port} 失败（已有实例占用）: {exc}")
         return
+    _server_sock = srv
     _bound_port = port
     print(f"[StudioBridge] 实时调试桥已就绪 [{_instance_role} PID={os.getpid()}] ({host}:{_bound_port})，可在 PY作图小助手 中直连。")
-    while True:
+    try:
+        while not _stop_event.is_set():
+            try:
+                conn, _addr = srv.accept()
+                threading.Thread(target=_handle_client, args=(conn,), daemon=True).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            except Exception:
+                break
+    finally:
         try:
-            conn, _addr = srv.accept()
-            threading.Thread(target=_handle_client, args=(conn,), daemon=True).start()
+            srv.close()
         except Exception:
-            break
+            pass
+        if _server_sock is srv:
+            _server_sock = None
 
 
 def start(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, repl_globals: Optional[Dict[str, Any]] = None) -> bool:
     """启动调试桥监听线程与 stdout/stderr 实时镜像（多开加入端 -join 自动跳过）。"""
-    global _started, _instance_role
+    global _started, _instance_role, _orig_stdout, _orig_stderr, _server_thread, _sender_thread
     if _started:
         return True
     _instance_role = _detect_instance_role()
     if _instance_role == "加入端":
         print("[StudioBridge] 加入端 (-join) 自动跳过调试桥监听（仅主机开启 15679）。")
         return False
+    _stop_event.clear()
     _started = True
     if repl_globals is not None:
         _repl_globals.update(repl_globals)
 
     if not isinstance(sys.stdout, _TeeStream):
-        sys.stdout = _TeeStream(sys.stdout, "stdout")  # type: ignore[assignment]
+        _orig_stdout = sys.stdout
+        sys.stdout = _TeeStream(_orig_stdout, "stdout")  # type: ignore[assignment]
     if not isinstance(sys.stderr, _TeeStream):
-        sys.stderr = _TeeStream(sys.stderr, "stderr")  # type: ignore[assignment]
+        _orig_stderr = sys.stderr
+        sys.stderr = _TeeStream(_orig_stderr, "stderr")  # type: ignore[assignment]
 
-    threading.Thread(target=_server_loop, args=(host, port), daemon=True).start()
+    _sender_thread = threading.Thread(target=_sender_loop, daemon=True)
+    _sender_thread.start()
+    _server_thread = threading.Thread(target=_server_loop, args=(host, port), daemon=True)
+    _server_thread.start()
     return True
+
+
+def shutdown() -> None:
+    """优雅停服：释放 15679 端口、断开客户端、恢复 stdout/stderr 并清空跨局残留状态。"""
+    global _started, _server_sock, _server_thread, _sender_thread, _orig_stdout, _orig_stderr
+    _stop_event.set()
+    with _send_cond:
+        _send_queue.clear()
+        _send_cond.notify_all()
+    srv = _server_sock
+    _server_sock = None
+    if srv is not None:
+        try:
+            srv.close()
+        except Exception:
+            pass
+    with _clients_lock:
+        for sock in list(_clients):
+            try:
+                sock.close()
+            except Exception:
+                pass
+        _clients.clear()
+    if _server_thread is not None and _server_thread.is_alive():
+        _server_thread.join(timeout=0.6)
+    if _sender_thread is not None and _sender_thread.is_alive():
+        _sender_thread.join(timeout=0.6)
+    _server_thread = None
+    _sender_thread = None
+    if isinstance(sys.stdout, _TeeStream) and _orig_stdout is not None:
+        sys.stdout = _orig_stdout
+    if isinstance(sys.stderr, _TeeStream) and _orig_stderr is not None:
+        sys.stderr = _orig_stderr
+    _orig_stdout = None
+    _orig_stderr = None
+    while True:
+        try:
+            _cmd_queue.get_nowait()
+        except queue.Empty:
+            break
+    _repl_globals.clear()
+    _started = False
 
 
 def _list_project_modules() -> List[str]:
@@ -495,14 +596,35 @@ def _handle_ui_pull_live_scene() -> None:
 
 
 def poll(max_per_tick: int = 8) -> None:
-    """在魔兽主线程 Tick 中调用，安全消费并执行待处理调试指令。"""
+    """在魔兽主线程 Tick 中调用，按同类键合并高频更新并按单帧耗时预算消费指令。"""
     if _cmd_queue.empty():
         return
-    for _ in range(max_per_tick):
+    # 先抽取并按同类键合并高频覆写指令（last-write-wins），防止高频拖拽积压阻塞
+    pending: List[Dict[str, Any]] = []
+    coalesce_idx: Dict[Tuple[str, str], int] = {}
+    drain_limit = max(32, max_per_tick * 8)
+    for _ in range(drain_limit):
         try:
             msg = _cmd_queue.get_nowait()
         except queue.Empty:
             break
+        mtype = str(msg.get("type", ""))
+        if mtype in ("ui_live_update", "render_param_set"):
+            ckey = (mtype, str(msg.get("win_id") or msg.get("layout_id") or msg.get("key") or msg.get("preset_id") or ""))
+            if ckey in coalesce_idx:
+                pending[coalesce_idx[ckey]] = msg
+                continue
+            coalesce_idx[ckey] = len(pending)
+        pending.append(msg)
+
+    t0 = time.perf_counter()
+    executed = 0
+    for idx, msg in enumerate(pending):
+        if executed >= max_per_tick or (executed > 0 and (time.perf_counter() - t0) > 0.004):
+            for rest in pending[idx:]:
+                _cmd_queue.put(rest)
+            break
+        executed += 1
         mtype = msg.get("type", "")
         if mtype == "ping":
             _broadcast({"type": "pong"})

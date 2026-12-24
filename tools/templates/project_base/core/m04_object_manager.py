@@ -142,12 +142,19 @@ class ObjectManager:
 
     @classmethod
     def clear(cls) -> None:
-        """清空全部托管对象（主要用于测试重置）。"""
+        """清空全部托管对象（主要用于测试或退局重置）。"""
         for obj in tuple(cls._instances.values()):
             obj._destroyed = True
             obj._cleanup_attachments()
         cls._instances.clear()
         cls._by_type.clear()
+
+    @classmethod
+    def reset_all(cls) -> None:
+        """退局级完整重置：清空对象表并复位自动回收事件挂接标志。"""
+        cls.clear()
+        cls._cleanup_triggers.clear()
+        cls._cleanup_installed = False
 
     @classmethod
     def install_auto_cleanup(cls) -> bool:

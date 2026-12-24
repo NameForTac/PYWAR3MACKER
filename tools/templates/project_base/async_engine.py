@@ -448,6 +448,11 @@ class GameAsyncEngine:
 
     # ── 创建任务 ──
 
+    @property
+    def running(self) -> bool:
+        """协程调度引擎当前是否处于运行状态（供 bootstrap.py 等统一查询）。"""
+        return bool(self._running)
+
     def create_task(self, coro, name: Optional[str] = None, priority: int = 0) -> TaskHandle:
         """创建并调度一个协程任务。
 

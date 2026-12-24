@@ -76,6 +76,67 @@ def start(
         bus.emit(Events.GAME_START)
 
 
+def reset_runtime() -> None:
+    """退局级全框架幂等复位：优雅停服 15679 桥、清空 UI/对象/定时器/事件与引导锁。"""
+    global _BOOTSTRAPPED
+    import sys
+
+    # 1. 优雅关闭 15679 实时调试桥（若已加载）
+    sb = sys.modules.get("utils.studio_bridge")
+    if sb is not None and hasattr(sb, "shutdown"):
+        try:
+            sb.shutdown()
+        except Exception:
+            pass
+
+    # 2. 清理 ImGui 覆盖层与布局缓存（若已加载）
+    ib = sys.modules.get("ui.u14_imgui_bridge")
+    if ib is not None and hasattr(ib, "imgui_overlay"):
+        try:
+            ib.imgui_overlay.shutdown()
+        except Exception:
+            pass
+    ll = sys.modules.get("ui.u16_layout_loader")
+    if ll is not None:
+        for attr in ("_ACTIVE_VIEWS", "_WINDOW_BINDINGS", "_LIVE_PREVIEW_WINS"):
+            obj = getattr(ll, attr, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+    u3 = sys.modules.get("ui.u03_backend")
+    if u3 is not None:
+        for attr in ("_kept_handlers", "_callbacks", "_event_triggers", "_registered_pairs"):
+            obj = getattr(u3, attr, None)
+            if hasattr(obj, "clear"):
+                obj.clear()
+    ui_mod = sys.modules.get("ui")
+    if ui_mod is not None and hasattr(ui_mod, "Widget"):
+        all_w = getattr(ui_mod.Widget, "_all_widgets", None)
+        if hasattr(all_w, "clear"):
+            all_w.clear()
+
+    # 3. 复位核心基座、事件总线与异步引擎
+    try:
+        runtime.reset()
+    except Exception:
+        runtime.reset_for_test()
+    if hasattr(bus, "clear"):
+        try:
+            bus.clear()
+        except Exception:
+            pass
+    if hasattr(async_engine, "shutdown"):
+        try:
+            async_engine.shutdown()
+        except Exception:
+            pass
+    elif hasattr(async_engine, "stop"):
+        try:
+            async_engine.stop()
+        except Exception:
+            pass
+    _BOOTSTRAPPED = False
+
+
 def reset_for_test() -> None:
     """仅供离线单元测试重置引导状态。"""
     global _BOOTSTRAPPED

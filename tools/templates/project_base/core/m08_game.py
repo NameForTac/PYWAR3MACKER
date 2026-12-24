@@ -167,7 +167,7 @@ class GameRuntime:
         return stats
 
     def reset_for_test(self) -> None:
-        """重置运行态（仅供离线单元测试）。"""
+        """重置运行态（单元测试与退局通用复位）。"""
         if self._async_engine is not None:
             setattr(self._async_engine, "_driven_by_runtime", False)
         self._initialized = False
@@ -175,6 +175,12 @@ class GameRuntime:
         self._in_tick = False
         self._triggers.clear()
         self._async_engine = None
+
+    def reset(self) -> None:
+        """退局级全基座复位（清零时钟轮、对象表与运行态标志）。"""
+        self.reset_for_test()
+        ObjectManager.reset_all()
+        core_timer.reset_for_test()
 
 
 runtime = GameRuntime()
