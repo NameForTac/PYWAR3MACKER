@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -310,6 +310,90 @@ def mmr_fx_step_bars(dt: float, out: int, cap: int) -> int:
 
 def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
     """Advance batched floating combat text pool and emit active glyph transforms."""
+    ...
+
+def mmr_spatial_bulk_sync_units(units: int, count: int) -> int:
+    """Transactionally replace unit positions from a flat array and rebuild the spatial grid."""
+    ...
+
+def mmr_spatial_destroy_projectile(id: int) -> int:
+    """Destroy an active zero-Handle projectile by ID."""
+    ...
+
+def mmr_spatial_get_api_table() -> int:
+    """Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls."""
+    ...
+
+def mmr_spatial_get_hit_event_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
+    """Expose persistent flat hit-event POD buffer for zero-copy Python memoryview."""
+    ...
+
+def mmr_spatial_get_projectile_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
+    """Expose persistent flat projectile POD buffer for zero-copy Python memoryview."""
+    ...
+
+def mmr_spatial_get_stats_json(buf: int, cap: int) -> int:
+    """Query spatial engine telemetry and sync checksum as JSON."""
+    ...
+
+def mmr_spatial_get_sync_checksum() -> int:
+    """Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS)."""
+    ...
+
+def mmr_spatial_get_unit_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
+    """Expose persistent flat unit POD buffer for zero-copy Python memoryview."""
+    ...
+
+def mmr_spatial_init(cfg: int) -> int:
+    """Initialize deterministic 2D spatial grid and zero-Handle projectile engine."""
+    ...
+
+def mmr_spatial_pick_nearest_local(x: float, y: float, out_handle: int) -> int:
+    """Local read-only nearest unit pick that never mutates sync state."""
+    ...
+
+def mmr_spatial_query_circle_sync(x: float, y: float, radius: float, out_handles: int, cap: int) -> int:
+    """Deterministic sync circle query returning ascending HandleID list."""
+    ...
+
+def mmr_spatial_query_cone_sync(x: float, y: float, radius: float, angle: float, arc: float, out_handles: int, cap: int) -> int:
+    """Deterministic sync cone query returning ascending HandleID list."""
+    ...
+
+def mmr_spatial_query_local_readonly(x: float, y: float, radius: float, out_handles: int, cap: int) -> int:
+    """Local read-only circle query for UI/hover that never mutates sync state."""
+    ...
+
+def mmr_spatial_query_rect_sync(x0: float, y0: float, x1: float, y1: float, out_handles: int, cap: int) -> int:
+    """Deterministic sync AABB query returning ascending HandleID list."""
+    ...
+
+def mmr_spatial_rebuild_grid() -> None:
+    """Rebuild the uniform 2D spatial grid explicitly."""
+    ...
+
+def mmr_spatial_remove_unit(handle_id: int) -> int:
+    """Remove a unit from the spatial index by HandleID."""
+    ...
+
+def mmr_spatial_reset_match() -> None:
+    """Clear all spatial units, projectiles, hit rings and sync checksum on match reset."""
+    ...
+
+def mmr_spatial_shutdown() -> None:
+    """Shut down spatial and projectile engine."""
+    ...
+
+def mmr_spatial_spawn_projectile(proj: int) -> int:
+    """Spawn a zero-Handle projectile into the C simulation pool."""
+    ...
+
+def mmr_spatial_step_projectiles(dt: float, out_hits: int, max_hits: int) -> int:
+    """Step all projectiles deterministically and emit sorted collision events."""
+    ...
+
+def mmr_spatial_upsert_unit(unit: int) -> int:
+    """Insert or update a unit in the deterministic spatial index."""
     ...
 
 def w3ui_clear_textures() -> None:

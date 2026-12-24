@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T15:27:23.8218320Z",
+    "generated_at_utc":  "2026-12-24T16:04:19.0011861Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
@@ -18,20 +18,21 @@
                          "modern_fx_post_process",
                          "mpak_v1",
                          "process_mutex",
-                         "py_host"
+                         "py_host",
+                         "spatial_engine_v1"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "6aecf6b200a747c22ce01b202b1b96e7d590da74d60a9a282a193c2f2398c854",
-                          "size_bytes":  1567312,
+                          "sha256":  "b5b6ecd6ff49323a551bc31b2aa7b3b8165805e07718108a26321fe320745eec",
+                          "size_bytes":  1584720,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "6aecf6b200a747c22ce01b202b1b96e7d590da74d60a9a282a193c2f2398c854",
-                          "size_bytes":  1567312,
+                          "sha256":  "b5b6ecd6ff49323a551bc31b2aa7b3b8165805e07718108a26321fe320745eec",
+                          "size_bytes":  1584720,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -1842,6 +1843,435 @@
                                            }
                                        ],
                         "doc":  "Query active audio voice counts, bus gains and VFS streaming counters.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "cfg",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Initialize deterministic 2D spatial grid and zero-Handle projectile engine.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down spatial and projectile engine.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all spatial units, projectiles, hit rings and sync checksum on match reset.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_upsert_unit",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Insert or update a unit in the deterministic spatial index.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_remove_unit",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove a unit from the spatial index by HandleID.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_bulk_sync_units",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "units",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Transactionally replace unit positions from a flat array and rebuild the spatial grid.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_rebuild_grid",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Rebuild the uniform 2D spatial grid explicitly.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_query_circle_sync",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_handles",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic sync circle query returning ascending HandleID list.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_query_rect_sync",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x0",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y0",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "x1",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y1",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_handles",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic sync AABB query returning ascending HandleID list.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_query_cone_sync",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "angle",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "arc",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_handles",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic sync cone query returning ascending HandleID list.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_query_local_readonly",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_handles",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Local read-only circle query for UI/hover that never mutates sync state.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_pick_nearest_local",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Local read-only nearest unit pick that never mutates sync state.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_spawn_projectile",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "proj",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn a zero-Handle projectile into the C simulation pool.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_destroy_projectile",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Destroy an active zero-Handle projectile by ID.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_step_projectiles",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "dt",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Step all projectiles deterministically and emit sorted collision events.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_sync_checksum",
+                        "return_type":  "uint64",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_unit_buffer",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_stride",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_capacity",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Expose persistent flat unit POD buffer for zero-copy Python memoryview.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_projectile_buffer",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_stride",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_capacity",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Expose persistent flat projectile POD buffer for zero-copy Python memoryview.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_hit_event_buffer",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_stride",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_capacity",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Expose persistent flat hit-event POD buffer for zero-copy Python memoryview.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_api_table",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query spatial engine telemetry and sync checksum as JSON.",
                         "calling_convention":  "cdecl"
                     }
                 ]

@@ -343,6 +343,116 @@ function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
 ---@param cap integer
 function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
 
+---@return integer
+---@param units integer
+---@param count integer
+function mmr_engine.mmr_spatial_bulk_sync_units(units, count) end
+
+---@return integer
+---@param id integer
+function mmr_engine.mmr_spatial_destroy_projectile(id) end
+
+---@return integer
+function mmr_engine.mmr_spatial_get_api_table() end
+
+---@return integer
+---@param out_ptr integer
+---@param out_stride integer
+---@param out_capacity integer
+function mmr_engine.mmr_spatial_get_hit_event_buffer(out_ptr, out_stride, out_capacity) end
+
+---@return integer
+---@param out_ptr integer
+---@param out_stride integer
+---@param out_capacity integer
+function mmr_engine.mmr_spatial_get_projectile_buffer(out_ptr, out_stride, out_capacity) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_spatial_get_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_spatial_get_sync_checksum() end
+
+---@return integer
+---@param out_ptr integer
+---@param out_stride integer
+---@param out_capacity integer
+function mmr_engine.mmr_spatial_get_unit_buffer(out_ptr, out_stride, out_capacity) end
+
+---@return integer
+---@param cfg integer
+function mmr_engine.mmr_spatial_init(cfg) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param out_handle integer
+function mmr_engine.mmr_spatial_pick_nearest_local(x, y, out_handle) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param radius number
+---@param out_handles integer
+---@param cap integer
+function mmr_engine.mmr_spatial_query_circle_sync(x, y, radius, out_handles, cap) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param radius number
+---@param angle number
+---@param arc number
+---@param out_handles integer
+---@param cap integer
+function mmr_engine.mmr_spatial_query_cone_sync(x, y, radius, angle, arc, out_handles, cap) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param radius number
+---@param out_handles integer
+---@param cap integer
+function mmr_engine.mmr_spatial_query_local_readonly(x, y, radius, out_handles, cap) end
+
+---@return integer
+---@param x0 number
+---@param y0 number
+---@param x1 number
+---@param y1 number
+---@param out_handles integer
+---@param cap integer
+function mmr_engine.mmr_spatial_query_rect_sync(x0, y0, x1, y1, out_handles, cap) end
+
+---@return nil
+function mmr_engine.mmr_spatial_rebuild_grid() end
+
+---@return integer
+---@param handle_id integer
+function mmr_engine.mmr_spatial_remove_unit(handle_id) end
+
+---@return nil
+function mmr_engine.mmr_spatial_reset_match() end
+
+---@return nil
+function mmr_engine.mmr_spatial_shutdown() end
+
+---@return integer
+---@param proj integer
+function mmr_engine.mmr_spatial_spawn_projectile(proj) end
+
+---@return integer
+---@param dt number
+---@param out_hits integer
+---@param max_hits integer
+function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
+
+---@return integer
+---@param unit integer
+function mmr_engine.mmr_spatial_upsert_unit(unit) end
+
 ---@return nil
 function mmr_engine.w3ui_clear_textures() end
 

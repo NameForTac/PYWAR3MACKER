@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host
+// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -80,6 +80,27 @@ native mmr_fx_set_shader_effect takes integer unit, integer effect, real intensi
 native mmr_fx_shutdown takes nothing returns nothing
 native mmr_fx_step_bars takes real dt, integer out, integer cap returns integer
 native mmr_fx_step_texts takes real dt, integer out, integer cap returns integer
+native mmr_spatial_bulk_sync_units takes integer units, integer count returns integer
+native mmr_spatial_destroy_projectile takes integer id returns integer
+native mmr_spatial_get_api_table takes nothing returns integer
+native mmr_spatial_get_hit_event_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
+native mmr_spatial_get_projectile_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
+native mmr_spatial_get_stats_json takes integer buf, integer cap returns integer
+native mmr_spatial_get_sync_checksum takes nothing returns integer
+native mmr_spatial_get_unit_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
+native mmr_spatial_init takes integer cfg returns integer
+native mmr_spatial_pick_nearest_local takes real x, real y, integer out_handle returns integer
+native mmr_spatial_query_circle_sync takes real x, real y, real radius, integer out_handles, integer cap returns integer
+native mmr_spatial_query_cone_sync takes real x, real y, real radius, real angle, real arc, integer out_handles, integer cap returns integer
+native mmr_spatial_query_local_readonly takes real x, real y, real radius, integer out_handles, integer cap returns integer
+native mmr_spatial_query_rect_sync takes real x0, real y0, real x1, real y1, integer out_handles, integer cap returns integer
+native mmr_spatial_rebuild_grid takes nothing returns nothing
+native mmr_spatial_remove_unit takes integer handle_id returns integer
+native mmr_spatial_reset_match takes nothing returns nothing
+native mmr_spatial_shutdown takes nothing returns nothing
+native mmr_spatial_spawn_projectile takes integer proj returns integer
+native mmr_spatial_step_projectiles takes real dt, integer out_hits, integer max_hits returns integer
+native mmr_spatial_upsert_unit takes integer unit returns integer
 native w3ui_clear_textures takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 native w3ui_get_backend takes nothing returns integer
