@@ -63,16 +63,23 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
     if manifest.abi_version < expected_abi: errors.append("abi_version is below expected ABI")
     if manifest.min_studio_abi > expected_abi: errors.append("min_studio_abi is above expected ABI")
     root = Path(manifest.manifest_path).parent.resolve()
-    forbidden = {".c", ".cpp", ".h", ".inl", ".rs", ".pdb", ".lib", ".pfx"}
+    forbidden = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".rs", ".pdb", ".lib", ".pfx", ".map", ".obj", ".key", ".pem", ".snk"}
     for artifact in manifest.artifacts:
-        rel = Path(artifact.path)
-        if rel.is_absolute():
+        raw_norm = artifact.path.replace("\\", "/")
+        if ":" in raw_norm or raw_norm.startswith("/"):
+            errors.append(f"artifact path escapes runtime_sdk: {artifact.path}")
+            continue
+        rel = Path(raw_norm)
+        if rel.is_absolute() or rel.drive or rel.root:
             errors.append(f"artifact path escapes runtime_sdk: {artifact.path}")
             continue
         try: target = (root / rel).resolve()
         except OSError: errors.append(f"invalid artifact path: {artifact.path}"); continue
         if target != root and root not in target.parents: errors.append(f"artifact path escapes runtime_sdk: {artifact.path}"); continue
-        if rel.suffix.lower() in forbidden: errors.append(f"source artifact extension forbidden: {artifact.path}")
+        if any(part.endswith(".") or part.endswith(" ") for part in rel.parts):
+            errors.append(f"unsafe Windows artifact segment: {artifact.path}")
+        if any(("." + ext) in forbidden for part in rel.parts for ext in part.rstrip(". ").lower().split(".")[1:]):
+            errors.append(f"source artifact extension forbidden: {artifact.path}")
         if target.is_file():
             if verify_hashes:
                 digest = hashlib.sha256(target.read_bytes()).hexdigest()

@@ -26,6 +26,7 @@ from ..object_editor.store import load_base_templates
 from .code_structure_page import QtCodeStructurePage
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
+from .update_dialog import QtUpdateDialog
 from .terrain_page import QtTerrainEditorPage
 from .theme import BackdropContainer, build_qpalette, build_qss, get_app_qicon
 from .ui_designer_page import QtUIDesignerPage
@@ -116,6 +117,9 @@ class War3PyMainWindow(QMainWindow):
             self._nav_btns[key] = b
 
         sl.addStretch(1)
+        btn_update = QPushButton("🔄 检查更新")
+        btn_update.clicked.connect(self.open_update_dialog)
+        sl.addWidget(btn_update)
 
         btn_settings = QPushButton("⚙  系统设置")
         btn_settings.clicked.connect(self.open_settings)
@@ -278,6 +282,17 @@ class War3PyMainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         dlg = QtSettingsDialog(self, self.cfg, self._on_settings_applied)
+        dlg.exec()
+
+    def open_update_dialog(self) -> None:
+        dlg = getattr(self, "_update_dialog", None)
+        if dlg is None:
+            dlg = QtUpdateDialog(self, self.cfg)
+            self._update_dialog = dlg
+        if dlg.isVisible():
+            dlg.raise_()
+            dlg.activateWindow()
+            return
         dlg.exec()
 
     def _on_settings_applied(self) -> None:

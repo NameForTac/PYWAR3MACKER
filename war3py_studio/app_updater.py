@@ -1,5 +1,4 @@
-"""PY作图小助手 自身 Git 校验与无感热更新模块。"""
-
+"""Git and SDK-package application updates with strict security gates and atomic rollback."""
 from __future__ import annotations
 
 import hashlib
@@ -8,16 +7,35 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 from . import __version__
 from .config import get_app_base_dir
+from .core.runtime_sdk_manifest import validate_runtime_sdk_manifest
 
 LogCallback = Callable[[str, str], None]
+_MAX_INDEX_BYTES = 4 * 1024 * 1024
+_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+_MAX_ZIP_ENTRIES = 4096
+_FORBIDDEN_SUFFIXES = {
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl",
+    ".rs", ".pdb", ".lib", ".pfx", ".map", ".obj", ".key", ".pem", ".snk",
+}
+_ALLOWED_STUB_SUFFIXES = {".pyi", ".lua", ".j"}
+_WIN_RESERVED_NAMES = {
+    "con", "prn", "aux", "nul",
+    *{f"com{i}" for i in range(1, 10)},
+    *{f"lpt{i}" for i in range(1, 10)},
+}
+_SAFE_GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/\-]{1,128}$")
+_SAFE_GIT_URL_PREFIXES = ("https://", "http://", "ssh://", "git@")
 
 
 def _default_log(level: str, msg: str) -> None:
@@ -29,12 +47,11 @@ def _decode_bytes(raw: bytes) -> str:
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
-            continue
+            pass
     return raw.decode("utf-8", errors="replace")
 
 
 def _run_git(cwd: Path, args: List[str], timeout: int = 60) -> Tuple[int, str, str]:
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         res = subprocess.run(
             ["git", *args],
@@ -42,14 +59,14 @@ def _run_git(cwd: Path, args: List[str], timeout: int = 60) -> Tuple[int, str, s
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            creationflags=creationflags,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=timeout,
         )
         return res.returncode, _decode_bytes(res.stdout).strip(), _decode_bytes(res.stderr).strip()
     except FileNotFoundError:
-        return 127, "", "系统未安装 Git（未在 PATH 中找到 git.exe）。"
+        return 127, "", "git was not found"
     except subprocess.TimeoutExpired:
-        return 124, "", f"Git 操作超时（>{timeout}s），请检查网络或仓库权限。"
+        return 124, "", f"git operation timed out ({timeout}s)"
     except Exception as exc:
         return 1, "", str(exc)
 
@@ -63,24 +80,195 @@ def sha256_file(path: Path) -> str:
 
 
 def parse_version_tuple(ver: str) -> Tuple[int, ...]:
-    raw = (ver or "").strip().lstrip("vV")
-    nums = [int(x) for x in re.findall(r"\d+", raw)]
+    nums = [int(x) for x in re.findall(r"\d+", (ver or "").strip().lstrip("vV"))]
     return tuple(nums) if nums else (0,)
 
 
 def is_newer_version(remote_ver: str, local_ver: str) -> bool:
-    r = parse_version_tuple(remote_ver)
-    l = parse_version_tuple(local_ver)
-    max_len = max(len(r), len(l))
-    r_pad = r + (0,) * (max_len - len(r))
-    l_pad = l + (0,) * (max_len - len(l))
-    return r_pad > l_pad
+    r, l = parse_version_tuple(remote_ver), parse_version_tuple(local_ver)
+    n = max(len(r), len(l))
+    return r + (0,) * (n - len(r)) > l + (0,) * (n - len(l))
+
+
+def _is_windows_drive_path(text: str) -> bool:
+    return len(text) >= 2 and text[0].isalpha() and text[1] == ":" and (len(text) == 2 or text[2] in ("/", "\\"))
+
+
+def _has_forbidden_suffix(segment: str) -> bool:
+    cleaned = segment.rstrip(". ")
+    if not cleaned:
+        return False
+    low = cleaned.lower()
+    for suf in _FORBIDDEN_SUFFIXES:
+        if low.endswith(suf):
+            return True
+    parts = low.split(".")
+    if len(parts) > 1:
+        for ext in parts[1:]:
+            if ("." + ext) in _FORBIDDEN_SUFFIXES:
+                return True
+    return False
+
+
+def _validate_archive_relpath(raw_name: str, *, is_dir: bool = False) -> Path:
+    if not isinstance(raw_name, str) or not raw_name:
+        raise ValueError(f"Zip Slip path rejected: {raw_name!r}")
+    norm = raw_name.replace("\\", "/")
+    if norm.startswith("/") or ":" in norm:
+        raise ValueError(f"Zip Slip path rejected: {raw_name!r}")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in norm):
+        raise ValueError(f"Zip Slip control char rejected: {raw_name!r}")
+    trimmed = norm.rstrip("/") if is_dir else norm
+    if not trimmed:
+        raise ValueError(f"Zip Slip path rejected: {raw_name!r}")
+    parts = trimmed.split("/")
+    for seg in parts:
+        if not seg or seg in (".", ".."):
+            raise ValueError(f"Zip Slip path rejected: {raw_name!r}")
+        if seg.endswith(".") or seg.endswith(" ") or seg.startswith(" "):
+            raise ValueError(f"unsafe Windows path segment rejected: {raw_name!r}")
+        base = seg.split(".", 1)[0].lower()
+        if base in _WIN_RESERVED_NAMES:
+            raise ValueError(f"reserved Windows device name rejected: {raw_name!r}")
+        if not is_dir and _has_forbidden_suffix(seg):
+            raise ValueError(f"forbidden SDK artifact: {raw_name!r}")
+    pure = Path(*parts)
+    if pure.is_absolute() or pure.drive or pure.root:
+        raise ValueError(f"Zip Slip path rejected: {raw_name!r}")
+    return pure
+
+
+def _validate_git_inputs(repo_url: str, branch: str) -> Tuple[str, str]:
+    url = (repo_url or "").strip()
+    br = (branch or "main").strip()
+    if not url:
+        raise ValueError("Git repository URL is empty")
+    if url.startswith("-"):
+        raise ValueError("Git repository URL must not start with '-'")
+    if url.lower().startswith("ext::"):
+        raise ValueError("Git ext:: transport is forbidden")
+    if not any(url.lower().startswith(p) for p in _SAFE_GIT_URL_PREFIXES):
+        if url.replace("\\", "/").startswith("//"):
+            raise ValueError(f"UNC Git repository path rejected: {url!r}")
+        local = Path(url)
+        if not local.is_dir():
+            raise ValueError(f"unsupported Git repository URL scheme: {url!r}")
+    if not br or br.startswith("-") or ".." in br or not _SAFE_GIT_BRANCH_RE.match(br):
+        raise ValueError(f"invalid Git branch name: {br!r}")
+    return url, br
+
+
+def _build_safe_opener(allowed_schemes: Set[str]) -> urllib.request.OpenerDirector:
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            scheme = urllib.parse.urlparse(newurl).scheme.lower()
+            if scheme not in allowed_schemes:
+                raise ValueError(f"blocked redirect to disallowed URL scheme: {scheme!r}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _reject_unc_path(p: Path) -> Path:
+    if p.drive.startswith("\\\\") or str(p).startswith("\\\\") or str(p).replace("\\", "/").startswith("//"):
+        raise ValueError(f"UNC local update paths are forbidden: {str(p)!r}")
+    return p
+
+
+def _resolve_local_url_path(url: str) -> Optional[Path]:
+    if _is_windows_drive_path(url):
+        return _reject_unc_path(Path(url))
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme == "":
+        if url.replace("\\", "/").startswith("//"):
+            raise ValueError("UNC local update paths are forbidden")
+        return _reject_unc_path(Path(url))
+    if scheme == "file":
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            raise ValueError(f"remote UNC file:// host rejected: {parsed.netloc!r}")
+        local_str = urllib.request.url2pathname(parsed.path)
+        if local_str.replace("\\", "/").startswith("//"):
+            raise ValueError("UNC file:// path rejected")
+        return _reject_unc_path(Path(local_str))
+    return None
+
+
+def _stream_url_to_file(
+    url: str,
+    dest: Path,
+    limit: int,
+    *,
+    allowed_schemes: Optional[Set[str]] = None,
+    timeout: int = 15,
+) -> str:
+    """Stream URL or local path directly into `dest` enforcing `limit` bytes, returning SHA-256."""
+    local = _resolve_local_url_path(url)
+    if local is not None:
+        if allowed_schemes is not None and "file" not in allowed_schemes and "" not in allowed_schemes:
+            raise ValueError("cross-protocol file:// access is forbidden for remote manifests")
+        if local.is_dir():
+            for n in ("sdk_packages.json", "index.json"):
+                if (local / n).is_file():
+                    local = local / n
+                    break
+        if not local.is_file():
+            raise FileNotFoundError(str(local))
+        if local.stat().st_size > limit:
+            raise ValueError("download exceeds size limit")
+        h = hashlib.sha256()
+        total = 0
+        with local.open("rb") as src, dest.open("wb") as out:
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError("download exceeds size limit")
+                h.update(chunk)
+                out.write(chunk)
+        return h.hexdigest().lower()
+
+    parsed = urllib.parse.urlparse(url)
+    scheme = parsed.scheme.lower()
+    permitted = allowed_schemes if allowed_schemes is not None else {"http", "https"}
+    if scheme not in permitted or scheme not in ("http", "https"):
+        raise ValueError(f"unsupported update URL scheme: {scheme!r}")
+    redirect_schemes = {"https"} if scheme == "https" else (permitted & {"http", "https"})
+    opener = _build_safe_opener(redirect_schemes)
+    req = urllib.request.Request(url, headers={"User-Agent": "War3PyStudio-Updater"})
+    h = hashlib.sha256()
+    total = 0
+    with opener.open(req, timeout=timeout) as resp:
+        final_scheme = urllib.parse.urlparse(resp.geturl()).scheme.lower()
+        if final_scheme not in redirect_schemes:
+            raise ValueError(f"disallowed final redirect scheme: {final_scheme!r}")
+        length = int(resp.headers.get("Content-Length", "0") or 0)
+        if length > limit:
+            raise ValueError("download exceeds size limit")
+        with dest.open("wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError("download exceeds size limit")
+                h.update(chunk)
+                out.write(chunk)
+    return h.hexdigest().lower()
+
+
+def _read_url_limited(url: str, limit: int, timeout: int = 15) -> bytes:
+    with tempfile.TemporaryDirectory(prefix="war3py_idx_") as td:
+        tmp = Path(td) / "payload.bin"
+        _stream_url_to_file(url, tmp, limit, timeout=timeout)
+        return tmp.read_bytes()
 
 
 @dataclass
 class UpdateCheckResult:
-    """软件自身 Git 更新校验结果。"""
-
     ok: bool = False
     has_update: bool = False
     local_version: str = __version__
@@ -95,235 +283,439 @@ class UpdateCheckResult:
     error: str = ""
 
 
+@dataclass(frozen=True)
+class SdkPackageSpec:
+    sdk_version: str
+    abi_version: int
+    min_studio_abi: int
+    archive_url: str
+    archive_sha256: str
+    changelog: str = ""
+    manifest_url: str = ""
+
+
 def _get_update_cache_dir(repo_url: str) -> Path:
     base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "War3PyStudio" / "update_cache"
-    repo_hash = hashlib.sha1(repo_url.strip().lower().encode("utf-8")).hexdigest()[:10]
-    target = base / f"repo_{repo_hash}"
+    target = base / ("repo_" + hashlib.sha1(repo_url.strip().lower().encode()).hexdigest()[:10])
     target.parent.mkdir(parents=True, exist_ok=True)
     return target
 
 
 def _detect_payload_root(repo_dir: Path) -> Tuple[Optional[Path], Optional[Path]]:
-    """自动识别仓库中的软件发布根目录（兼容仓库根目录或 release_app/War3PyStudio_Portable）。"""
-    candidates = [
-        repo_dir,
-        repo_dir / "release_app" / "War3PyStudio_Portable",
-        repo_dir / "War3PyStudio_Portable",
-        repo_dir / "dist",
-    ]
-    for root in candidates:
+    for root in (repo_dir, repo_dir / "release_app" / "War3PyStudio_Portable", repo_dir / "War3PyStudio_Portable", repo_dir / "dist"):
         exe = root / "PY作图小助手.exe"
         if exe.is_file():
             return root, exe
-    # 若仓库仅包含模板或源码而无 exe，则把仓库根目录作为 payload 根
-    if (repo_dir / "tools" / "templates").is_dir():
-        return repo_dir, None
-    return None, None
+    return (repo_dir, None) if (repo_dir / "tools" / "templates").is_dir() else (None, None)
 
 
 def _read_remote_version_info(repo_dir: Path, payload_root: Optional[Path]) -> Tuple[str, str, str]:
-    """读取远端版本号、更新说明、期望 exe SHA-256。"""
-    search_roots = [r for r in (payload_root, repo_dir) if r is not None]
-    for root in search_roots:
-        vj = root / "version.json"
-        if vj.is_file():
+    for root in (payload_root, repo_dir):
+        if root is not None and (root / "version.json").is_file():
             try:
-                data = json.loads(vj.read_text(encoding="utf-8"))
-                return (
-                    str(data.get("version", "")).strip(),
-                    str(data.get("changelog", "")).strip(),
-                    str(data.get("exe_sha256", "")).strip().lower(),
-                )
+                d = json.loads((root / "version.json").read_text(encoding="utf-8"))
+                return str(d.get("version", "")), str(d.get("changelog", "")), str(d.get("exe_sha256", "")).lower()
             except Exception:
                 pass
-
-    # 回退读取源码 __init__.py 中的 __version__
-    for init_py in (
-        repo_dir / "tools" / "war3py_studio" / "war3py_studio" / "__init__.py",
-        repo_dir / "war3py_studio" / "__init__.py",
-    ):
-        if init_py.is_file():
-            txt = init_py.read_text(encoding="utf-8", errors="ignore")
-            m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', txt)
+    for p in (repo_dir / "tools" / "war3py_studio" / "war3py_studio" / "__init__.py", repo_dir / "war3py_studio" / "__init__.py"):
+        if p.is_file():
+            m = re.search(r'__version__\s*=\s*["\']([^"\']+)', p.read_text(encoding="utf-8", errors="ignore"))
             if m:
-                return m.group(1).strip(), "", ""
+                return m.group(1), "", ""
     return "", "", ""
 
 
-def check_app_update(
-    repo_url: str,
-    branch: str = "main",
-    on_log: LogCallback = _default_log,
-) -> UpdateCheckResult:
-    """从指定 Git 仓库拉取最新软件文件并进行版本与 SHA-256 完整性校验。"""
-    res = UpdateCheckResult(local_version=__version__)
-    repo_url = (repo_url or "").strip()
-    branch = (branch or "main").strip()
-    if not repo_url:
-        res.error = "请先填写 Git 更新仓库地址（支持 HTTPS / SSH / 本地测试仓库路径）。"
-        return res
+def check_app_update(repo_url: str, branch: str = "main", on_log: LogCallback = _default_log) -> UpdateCheckResult:
+    out = UpdateCheckResult(local_version=__version__)
+    try:
+        repo_url, branch = _validate_git_inputs(repo_url, branch)
+    except ValueError as exc:
+        out.error = str(exc)
+        return out
     if not shutil.which("git"):
-        res.error = "未检测到 Git，请先安装 Git for Windows 并加入系统 PATH。"
-        return res
-
-    cache_dir = _get_update_cache_dir(repo_url)
-    if (cache_dir / ".git").is_dir():
-        on_log("INFO", f"正在从远端 Git 拉取最新软件文件 ({branch})...")
-        rc, _, err = _run_git(cache_dir, ["fetch", "--depth", "1", "origin", branch], timeout=90)
-        if rc != 0:
-            res.error = f"git fetch 失败: {err}"
-            return res
-        rc, _, err = _run_git(cache_dir, ["reset", "--hard", "FETCH_HEAD"], timeout=30)
-        if rc != 0:
-            res.error = f"git reset 失败: {err}"
-            return res
+        out.error = "Git was not found on PATH"
+        return out
+    cache = _get_update_cache_dir(repo_url)
+    if (cache / ".git").is_dir():
+        rc, _, err = _run_git(cache, ["fetch", "--depth", "1", "origin", "--", branch], 90)
+        if rc == 0:
+            rc, _, err = _run_git(cache, ["reset", "--hard", "FETCH_HEAD"], 30)
     else:
-        if cache_dir.exists():
-            shutil.rmtree(cache_dir, ignore_errors=True)
-        on_log("INFO", f"首次浅克隆更新仓库 ({repo_url} @ {branch})...")
-        rc, _, err = _run_git(
-            cache_dir.parent,
-            ["clone", "--depth", "1", "--branch", branch, repo_url, cache_dir.name],
-            timeout=120,
-        )
-        if rc != 0:
-            res.error = f"git clone 失败: {err}"
-            return res
-
-    _, res.remote_commit, _ = _run_git(cache_dir, ["log", "-1", "--format=%h | %ad | %s", "--date=short"])
-    payload_root, exe_file = _detect_payload_root(cache_dir)
-    if payload_root is None:
-        res.error = "仓库中未找到可更新的软件文件（需要 PY作图小助手.exe 或 tools/templates/）。"
-        return res
-
-    remote_ver, changelog, expected_sha = _read_remote_version_info(cache_dir, payload_root)
-    res.remote_version = remote_ver or __version__
-    res.changelog = changelog
-    res.source_root = payload_root
-    res.exe_file = exe_file
-
-    # 校验主程序 SHA-256 完整性
-    if exe_file is not None:
-        actual_sha = sha256_file(exe_file)
-        if expected_sha:
-            if actual_sha != expected_sha:
-                res.sha256_verified = False
-                res.error = (
-                    f"SHA-256 校验失败，已拦截更新！\n"
-                    f"期望: {expected_sha}\n实际: {actual_sha}"
-                )
-                return res
-            res.sha256_verified = True
-            res.sha256_detail = f"SHA-256 校验通过 ({actual_sha[:16]}...)"
+        if cache.exists():
+            shutil.rmtree(cache, ignore_errors=True)
+        rc, _, err = _run_git(cache.parent, ["clone", "--depth", "1", "--branch", branch, "--", repo_url, cache.name], 120)
+    if rc != 0:
+        out.error = f"git update failed: {err}"
+        return out
+    _, out.remote_commit, _ = _run_git(cache, ["log", "-1", "--format=%h | %ad | %s", "--date=short"])
+    root, exe = _detect_payload_root(cache)
+    if root is None:
+        out.error = "repository contains no update payload"
+        return out
+    remote, out.changelog, expected = _read_remote_version_info(cache, root)
+    out.remote_version = remote or __version__
+    out.source_root = root
+    out.exe_file = exe
+    if exe is not None:
+        actual = sha256_file(exe)
+        if expected:
+            if actual != expected:
+                out.error = f"SHA-256 mismatch: expected {expected}, got {actual}"
+                return out
+            out.sha256_verified = True
+            out.sha256_detail = f"SHA-256 verified ({actual[:16]}...)"
         else:
-            res.sha256_verified = True
-            res.sha256_detail = f"已计算 SHA-256 ({actual_sha[:16]}...，仓库未提供 version.json 校验值)"
-
-        # 判断是否需要更新：版本号更高，或与当前运行 EXE 哈希不同
-        cur_exe = get_app_base_dir() / "PY作图小助手.exe"
-        exe_diff = (not cur_exe.is_file()) or (sha256_file(cur_exe) != actual_sha)
-        res.has_update = is_newer_version(res.remote_version, __version__) or exe_diff
-        res.sync_items.append("PY作图小助手.exe")
+            out.sha256_verified = False
+            out.sha256_detail = f"unpinned EXE SHA-256 ({actual[:16]}...)"
+        cur = get_app_base_dir() / "PY作图小助手.exe"
+        out.has_update = is_newer_version(out.remote_version, __version__) or not cur.is_file() or sha256_file(cur) != actual
+        out.sync_items.append("PY作图小助手.exe")
     else:
-        res.sha256_verified = True
-        res.sha256_detail = "仅同步模板/说明文件（仓库未包含主程序 EXE）"
-        res.has_update = True
+        out.sha256_verified = False
+        out.sha256_detail = "template-only update (no EXE hash)"
+        out.has_update = True
+    for rel in ("tools/templates", "tools/w3pack", "使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
+        if (root / rel).exists():
+            out.sync_items.append(rel)
+    out.ok = True
+    return out
 
-    if (payload_root / "tools" / "templates").is_dir():
-        res.sync_items.append("tools/templates/ (模板与内置脚本)")
-    if (payload_root / "tools" / "w3pack").is_dir():
-        res.sync_items.append("tools/w3pack/ (自研高速 1.27a 打包内核)")
-    for doc_name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
-        if (payload_root / doc_name).is_file():
-            res.sync_items.append(doc_name)
 
-    res.ok = True
-    return res
+def _copy_tree_filtered(src: Path, dst: Path) -> None:
+    for item in src.rglob("*"):
+        if item.is_symlink():
+            raise ValueError(f"symlink rejected during update staging: {item}")
+        rel = item.relative_to(src)
+        if item.is_dir():
+            (dst / rel).mkdir(parents=True, exist_ok=True)
+            continue
+        if any(_has_forbidden_suffix(part) for part in rel.parts):
+            raise ValueError(f"forbidden source/debug artifact rejected in update payload: {rel.as_posix()}")
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
 
 
 def stage_app_update(check_res: UpdateCheckResult, on_log: LogCallback = _default_log) -> Path:
-    """将校验通过的软件文件暂存到 <app_dir>/_update_staging/（绝不触碰 saver/）。"""
     if not check_res.ok or check_res.source_root is None:
-        raise RuntimeError("更新校验未通过，无法暂存更新文件。")
-
-    app_dir = get_app_base_dir()
-    staging = app_dir / "_update_staging"
+        raise RuntimeError("update check did not pass")
+    staging = get_app_base_dir() / "_update_staging"
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
-
-    src_root = check_res.source_root
+    staging.mkdir(parents=True)
+    root = check_res.source_root
     if check_res.exe_file and check_res.exe_file.is_file():
         shutil.copy2(check_res.exe_file, staging / "PY作图小助手.exe")
-
-    tpl_src = src_root / "tools" / "templates"
-    if tpl_src.is_dir():
-        shutil.copytree(tpl_src, staging / "tools" / "templates", dirs_exist_ok=True)
-
-    w3pack_src = src_root / "tools" / "w3pack"
-    if w3pack_src.is_dir():
-        shutil.copytree(w3pack_src, staging / "tools" / "w3pack", dirs_exist_ok=True)
-
-    for doc_name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
-        if (src_root / doc_name).is_file():
-            shutil.copy2(src_root / doc_name, staging / doc_name)
-
-    on_log("OK", f"更新文件已校验并暂存到: {staging}")
+    for rel in ("tools/templates", "tools/w3pack"):
+        if (root / rel).is_dir():
+            _copy_tree_filtered(root / rel, staging / rel)
+    for name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
+        if (root / name).is_file():
+            shutil.copy2(root / name, staging / name)
+    on_log("OK", f"staged update at {staging}")
     return staging
 
 
-def launch_self_update_script(staging_dir: Path, on_log: LogCallback = _default_log) -> Path:
-    """启动独立后台更新脚本：等待当前进程退出 -> 覆盖更新文件 -> 清理暂存 -> 自动重启新版软件。"""
-    app_dir = get_app_base_dir()
-    target_exe = app_dir / "PY作图小助手.exe"
-    pid = os.getpid()
-
-    ps1_path = Path(tempfile.gettempdir()) / f"war3py_apply_update_{pid}.ps1"
-    ps1_code = f"""$ErrorActionPreference = 'SilentlyContinue'
-$pidToWait = {pid}
-for ($i = 0; $i -lt 40; $i++) {{
-    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 250
-}}
-Start-Sleep -Milliseconds 300
-$src = '{str(staging_dir).replace("'", "''")}'
-$dst = '{str(app_dir).replace("'", "''")}'
-if (Test-Path -LiteralPath $src) {{
-    Copy-Item -Path "$src\\*" -Destination $dst -Recurse -Force
-    Remove-Item -LiteralPath $src -Recurse -Force
-}}
-$exe = '{str(target_exe).replace("'", "''")}'
-if (Test-Path -LiteralPath $exe) {{
-    Start-Process -FilePath $exe -WorkingDirectory $dst
-}}
-Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
-"""
-    ps1_path.write_text(ps1_code, encoding="utf-8-sig")
-
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1_path)],
-        stdin=subprocess.DEVNULL,
-        creationflags=creationflags,
-    )
-    on_log("OK", "已启动后台热替换脚本，当前窗口退出后将自动完成升级并重启...")
-    return ps1_path
+def _ps_quote(path: Path) -> str:
+    text = str(path)
+    for bad in ("\u2018", "\u2019", "\u201a", "\u201b", "\r", "\n"):
+        if bad in text:
+            raise ValueError(f"unsafe character in update path: {text!r}")
+    return "'" + text.replace("'", "''") + "'"
 
 
-def generate_version_manifest(
-    portable_dir: Optional[Path] = None,
-    changelog: str = "",
+def launch_self_update_script(
+    staging_dir: Path,
+    on_log: LogCallback = _default_log,
+    *,
+    app_dir: Optional[Path] = None,
+    wait_pid: Optional[int] = None,
 ) -> Path:
-    """为发布者一键生成 Git 仓库所需的 version.json（含当前版本号与 EXE SHA-256）。"""
+    app = Path(app_dir) if app_dir is not None else get_app_base_dir()
+    pid = os.getpid() if wait_pid is None else int(wait_pid)
+    token = uuid.uuid4().hex[:10]
+    exe = app / "PY作图小助手.exe"
+    backup = app.parent / f"_war3py_update_backup_{pid}_{token}"
+    ps1 = Path(tempfile.gettempdir()) / f"war3py_apply_update_{pid}_{token}.ps1"
+    code = f"""$ErrorActionPreference = 'Stop'
+$pidToWait = {pid}
+$src = {_ps_quote(Path(staging_dir))}
+$dst = {_ps_quote(app)}
+$backup = {_ps_quote(backup)}
+$exe = {_ps_quote(exe)}
+$errLog = Join-Path $dst 'update_error.log'
+$backupComplete = $false
+$swapStarted = $false
+
+if ($pidToWait -gt 0) {{
+    $exited = $false
+    for ($i = 0; $i -lt 40; $i++) {{
+        if (-not (Get-Process -Id $pidToWait -ErrorAction Ignore)) {{ $exited = $true; break }}
+        Start-Sleep -Milliseconds 250
+    }}
+    if (-not $exited) {{
+        "Update aborted: parent process $pidToWait did not exit within timeout." | Out-File -LiteralPath $errLog -Encoding UTF8
+        exit 2
+    }}
+}}
+
+try {{
+    if (-not (Test-Path -LiteralPath $src)) {{
+        throw "Staging directory missing: $src"
+    }}
+    if (Test-Path -LiteralPath $backup) {{
+        Remove-Item -LiteralPath $backup -Recurse -Force
+    }}
+    if (Test-Path -LiteralPath $dst) {{
+        New-Item -ItemType Directory -Path $backup -Force | Out-Null
+        Get-ChildItem -LiteralPath $dst -Force |
+            Where-Object {{ $_.Name -ne '_update_staging' -and $_.Name -notlike '_update_backup_*' }} |
+            ForEach-Object {{ Copy-Item -LiteralPath $_.FullName -Destination $backup -Recurse -Force }}
+        $backupComplete = $true
+    }}
+    $swapStarted = $true
+    Get-ChildItem -LiteralPath $src -Force | ForEach-Object {{
+        Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force
+    }}
+    Remove-Item -LiteralPath $src -Recurse -Force
+    if (Test-Path -LiteralPath $backup) {{
+        Remove-Item -LiteralPath $backup -Recurse -Force
+    }}
+    if (Test-Path -LiteralPath $exe) {{
+        Start-Process -FilePath $exe -WorkingDirectory $dst
+    }}
+}} catch {{
+    $origErr = $_.ToString()
+    $rbErr = ''
+    if ($backupComplete -and $swapStarted -and (Test-Path -LiteralPath $backup)) {{
+        try {{
+            Get-ChildItem -LiteralPath $backup -Force | ForEach-Object {{
+                Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force
+            }}
+        }} catch {{
+            $rbErr = " | Rollback error: " + $_.ToString()
+        }}
+    }}
+    ("Update failed: " + $origErr + $rbErr) | Out-File -LiteralPath $errLog -Encoding UTF8
+    exit 1
+}} finally {{
+    if (Test-Path -LiteralPath $MyInvocation.MyCommand.Path) {{
+        Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction Ignore
+    }}
+}}
+"""
+    ps1.write_text(code, encoding="utf-8-sig")
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)],
+        stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    on_log("OK", "transactional self-update script started")
+    return ps1
+
+
+def check_sdk_package_update(manifest_url: str, expected_abi: int = 1, timeout: int = 15) -> SdkPackageSpec:
+    if not manifest_url:
+        raise ValueError("manifest_url is empty")
+    raw_idx = _read_url_limited(manifest_url, _MAX_INDEX_BYTES, timeout)
+    d = json.loads(raw_idx.decode("utf-8"))
+    if isinstance(d, dict) and isinstance(d.get("sdk_packages"), list):
+        if not d["sdk_packages"]:
+            raise ValueError("sdk_packages list is empty")
+        d = d["sdk_packages"][-1]
+    if not isinstance(d, dict):
+        raise ValueError("sdk_packages manifest must be an object")
+    required = ("sdk_version", "abi_version", "min_studio_abi", "archive_url", "archive_sha256")
+    missing = [k for k in required if k not in d]
+    if missing:
+        raise ValueError("missing manifest fields: " + ", ".join(missing))
+    abi, minimum = int(d["abi_version"]), int(d["min_studio_abi"])
+    if abi != expected_abi or minimum > expected_abi:
+        raise ValueError(f"SDK ABI incompatible: abi={abi}, min_studio_abi={minimum}, expected={expected_abi}")
+    raw_archive = str(d["archive_url"]).strip()
+    if not raw_archive:
+        raise ValueError("archive_url is empty")
+
+    local_manifest = _resolve_local_url_path(manifest_url)
+    if local_manifest is not None:
+        base_dir = local_manifest if local_manifest.is_dir() else local_manifest.parent
+        if urllib.parse.urlparse(raw_archive).scheme.lower() in ("http", "https", "file"):
+            archive = raw_archive
+        else:
+            archive = (base_dir / raw_archive).resolve().as_uri()
+    else:
+        src_scheme = urllib.parse.urlparse(manifest_url).scheme.lower()
+        archive = urllib.parse.urljoin(manifest_url, raw_archive)
+        dst_scheme = urllib.parse.urlparse(archive).scheme.lower()
+        if dst_scheme not in ("http", "https"):
+            raise ValueError(f"remote manifest cannot reference non-HTTP archive URL: {archive!r}")
+        if src_scheme == "https" and dst_scheme != "https":
+            raise ValueError("HTTPS manifest cannot downgrade archive_url to HTTP")
+
+    return SdkPackageSpec(
+        str(d["sdk_version"]),
+        abi,
+        minimum,
+        archive,
+        str(d["archive_sha256"]).lower(),
+        str(d.get("changelog", "")),
+        manifest_url,
+    )
+
+
+def _allowed_archive_schemes_for(pkg: SdkPackageSpec) -> Set[str]:
+    if pkg.manifest_url:
+        local_manifest = _resolve_local_url_path(pkg.manifest_url)
+        if local_manifest is None:
+            src_scheme = urllib.parse.urlparse(pkg.manifest_url).scheme.lower()
+            return {"https"} if src_scheme == "https" else {"http", "https"}
+    return {"http", "https", "file", ""}
+
+
+def _extract_sdk_zip_safe(archive: Path, staged: Path, expected_abi: int, expected_sdk_version: str) -> None:
+    staged.mkdir(parents=True, exist_ok=True)
+    root = staged.resolve()
+    extracted_bytes = 0
+    extracted_files: Set[str] = set()
+
+    with zipfile.ZipFile(archive) as z:
+        infos = z.infolist()
+        if len(infos) > _MAX_ZIP_ENTRIES:
+            raise ValueError(f"SDK archive exceeds max entry count ({_MAX_ZIP_ENTRIES})")
+        for info in infos:
+            # Reject Unix symlinks AND Windows reparse points (junctions/symlinks)
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000 or (info.external_attr & 0x0400) != 0:
+                raise ValueError(f"symlink entry rejected: {info.filename}")
+            norm_name = info.filename.replace("\\", "/")
+            is_dir = info.is_dir() or norm_name.endswith("/")
+            pure = _validate_archive_relpath(info.filename, is_dir=is_dir)
+            dest = (staged / pure).resolve()
+            if dest != root and root not in dest.parents:
+                raise ValueError(f"Zip Slip path rejected: {info.filename}")
+            if is_dir:
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as src, dest.open("wb") as out:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    extracted_bytes += len(chunk)
+                    if extracted_bytes > _MAX_ARCHIVE_BYTES:
+                        raise ValueError("extracted SDK archive exceeds size limit")
+                    out.write(chunk)
+            extracted_files.add(pure.as_posix())
+
+    manifest_path = staged / "abi_manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("SDK archive missing abi_manifest.json")
+    report = validate_runtime_sdk_manifest(
+        manifest_path, expected_abi=expected_abi, require_binaries=True, verify_hashes=True
+    )
+    if not report.ok or report.manifest is None:
+        raise ValueError("SDK manifest validation failed: " + "; ".join(report.errors))
+    m = report.manifest
+    if m.abi_version != expected_abi:
+        raise ValueError(f"SDK manifest ABI mismatch: {m.abi_version} != {expected_abi}")
+    if expected_sdk_version and m.sdk_version != expected_sdk_version:
+        raise ValueError(f"SDK version mismatch: manifest={m.sdk_version!r}, expected={expected_sdk_version!r}")
+    if not m.artifacts:
+        raise ValueError("SDK manifest declares zero artifacts")
+    allowed_files: Set[str] = {"abi_manifest.json"}
+    for art in m.artifacts:
+        if not art.sha256 or len(art.sha256) != 64:
+            raise ValueError(f"SDK manifest artifact missing SHA-256: {art.path}")
+        allowed_files.add(_validate_archive_relpath(art.path).as_posix())
+    # Reject any undeclared extra files (only allow declared artifacts, abi_manifest.json, and safe stubs/*)
+    for rel in sorted(extracted_files):
+        if rel in allowed_files:
+            continue
+        p = Path(rel)
+        if len(p.parts) == 2 and p.parts[0] == "stubs" and p.suffix.lower() in _ALLOWED_STUB_SUFFIXES:
+            continue
+        raise ValueError(f"undeclared file in SDK archive rejected: {rel}")
+
+
+def download_and_apply_sdk_package(
+    pkg: SdkPackageSpec,
+    target_sdk_dir: Path,
+    expected_abi: int = 1,
+    timeout: int = 30,
+) -> Path:
+    if not isinstance(pkg, SdkPackageSpec):
+        raise TypeError("pkg must be SdkPackageSpec")
+    if pkg.abi_version != expected_abi or pkg.min_studio_abi > expected_abi:
+        raise ValueError("SDK ABI is incompatible")
+    target = Path(target_sdk_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex[:12]
+    tmp = Path(tempfile.mkdtemp(prefix="war3py_sdk_update_", dir=str(target.parent)))
+    archive = tmp / "package.zip"
+    staged = tmp / "staged"
+    backup = target.parent / f"_sdk_backup_{token}"
+    failed_swap = target.parent / f"_sdk_failed_{token}"
+    try:
+        actual = _stream_url_to_file(
+            pkg.archive_url,
+            archive,
+            _MAX_ARCHIVE_BYTES,
+            allowed_schemes=_allowed_archive_schemes_for(pkg),
+            timeout=timeout,
+        )
+        if actual != pkg.archive_sha256.lower():
+            raise ValueError(f"archive SHA-256 mismatch: expected {pkg.archive_sha256}, got {actual}")
+        _extract_sdk_zip_safe(archive, staged, expected_abi, pkg.sdk_version)
+
+        had_target = target.exists()
+        moved_old = False
+        swapped_new = False
+        try:
+            if had_target:
+                # Strictly atomic same-volume rename: never partially deletes locked target
+                os.rename(str(target), str(backup))
+                moved_old = True
+            os.rename(str(staged), str(target))
+            swapped_new = True
+            report = validate_runtime_sdk_manifest(
+                target / "abi_manifest.json", expected_abi=expected_abi, require_binaries=True, verify_hashes=True
+            )
+            if not report.ok:
+                raise ValueError("post-swap SDK validation failed: " + "; ".join(report.errors))
+        except Exception:
+            if swapped_new and target.exists():
+                try:
+                    os.rename(str(target), str(failed_swap))
+                except OSError:
+                    shutil.rmtree(target, ignore_errors=True)
+            if moved_old and backup.exists():
+                os.rename(str(backup), str(target))
+            if failed_swap.exists():
+                shutil.rmtree(failed_swap, ignore_errors=True)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+        return target
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def generate_version_manifest(portable_dir: Optional[Path] = None, changelog: str = "") -> Path:
     root = portable_dir or get_app_base_dir()
     exe = root / "PY作图小助手.exe"
-    exe_sha = sha256_file(exe) if exe.is_file() else ""
-    payload = {
-        "app": "PY作图小助手",
-        "version": __version__,
-        "exe_sha256": exe_sha,
-        "changelog": changelog or f"PY作图小助手 v{__version__} 更新发布",
-    }
     out = root / "version.json"
-    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out.write_text(
+        json.dumps(
+            {
+                "app": "PY作图小助手",
+                "version": __version__,
+                "exe_sha256": sha256_file(exe) if exe.is_file() else "",
+                "changelog": changelog or f"PY作图小助手 v{__version__} update",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     return out
