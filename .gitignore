@@ -31,7 +31,8 @@ Thumbs.db
 /tools/templates/runtime/w3x2lni/
 /tools/templates/project_base/debug_pkgs/
 /archive/
-/examples/
+/examples/*
+!/examples/modern_engine_demo/
 /outputs/
 /release_app/
 /blueprints/

@@ -1,0 +1,10 @@
+name = "modern_engine_demo"
+real_name = "modern_engine_demo"
+version = "1.0.0"
+script_runtime = "python314"
+renderer = "d3d9"
+d3d9ex = true
+hot_reload_port = 15679
+mpak_compression = "zstd"
+entry_python = "src/war3map.py"
+entry_lua = "src/lua_entry.lua"
