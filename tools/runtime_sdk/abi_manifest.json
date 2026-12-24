@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T13:15:59.4419931Z",
+    "generated_at_utc":  "2026-12-24T14:17:49.3517712Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
@@ -12,6 +12,7 @@
                          "imgui_overlay",
                          "jass_vm_bridge",
                          "mh_compat",
+                         "modern_assets_zstd",
                          "mpak_v1",
                          "process_mutex",
                          "py_host"
@@ -19,15 +20,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "bca31492b047bfec8f408b4997a9f0de6d4a930e8361fc53dc8704716cd429a1",
-                          "size_bytes":  917072,
+                          "sha256":  "ae8e2e2527329d521c5292fa80edc873539755ec690696a159fc4dc7473ed7ec",
+                          "size_bytes":  1159760,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "bca31492b047bfec8f408b4997a9f0de6d4a930e8361fc53dc8704716cd429a1",
-                          "size_bytes":  917072,
+                          "sha256":  "ae8e2e2527329d521c5292fa80edc873539755ec690696a159fc4dc7473ed7ec",
+                          "size_bytes":  1159760,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },

@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'mpak_v1', 'process_mutex', 'py_host']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'mpak_v1', 'process_mutex', 'py_host']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""

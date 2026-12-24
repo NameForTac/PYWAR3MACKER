@@ -15,6 +15,7 @@ import marshal
 import os
 import struct
 import zlib
+import importlib
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
@@ -24,6 +25,12 @@ MAGIC = b"MPAK"
 VERSION = 1
 MAX_ENTRIES = 65536
 MAX_PATH_LEN = 512
+MAX_ENTRY_RAW_SIZE = 64 * 1024 * 1024
+MAX_TOTAL_RAW_SIZE = 256 * 1024 * 1024
+METHOD_RAW = 0
+METHOD_ZLIB = 1
+METHOD_ZSTD = 2
+MAX_ZSTD_WINDOW_LOG = 24  # 16 MiB cap: matches C MMR_ZSTD_MAX_WIN_LOG, blocks 128 MiB 32-bit VA bombs
 
 _IGNORED_DIRS = {"__pycache__", ".git", ".tmp", ".pytest_cache", ".mypy_cache"}
 _IGNORED_FILES = {".DS_Store", ".tmp", ".tables_manifest.json"}
@@ -64,13 +71,64 @@ def _kind(path: str) -> int:
     return 0
 
 
+def _zstd_backend():
+    """Return the stdlib or optional zstandard backend, or None."""
+    try:
+        return importlib.import_module("compression.zstd")
+    except ImportError:
+        try:
+            return importlib.import_module("zstandard")
+        except ImportError:
+            return None
+
+
+def _zstd_compress(data: bytes, level: int = 3) -> bytes:
+    backend = _zstd_backend()
+    if backend is None:
+        raise RuntimeError("Zstd support requires Python 3.14 compression.zstd or the zstandard package")
+    if backend.__name__ == "compression.zstd":
+        return bytes(backend.compress(data, level=level))
+    return bytes(backend.ZstdCompressor(level=level).compress(data))
+
+
+def _zstd_decompress_bounded(data: bytes, expected_raw_size: int) -> bytes:
+    if expected_raw_size < 0 or expected_raw_size > MAX_ENTRY_RAW_SIZE:
+        raise ValueError("entry exceeds 64 MiB limit")
+    backend = _zstd_backend()
+    if backend is None:
+        raise RuntimeError("Zstd support requires Python 3.14 compression.zstd or the zstandard package")
+    try:
+        if backend.__name__ == "compression.zstd":
+            zd = backend.ZstdDecompressor(
+                options={backend.DecompressionParameter.window_log_max: MAX_ZSTD_WINDOW_LOG}
+            )
+            raw = zd.decompress(data, max_length=expected_raw_size + 1)
+            if not zd.eof or zd.unused_data:
+                raise ValueError("incomplete Zstd frame or trailing garbage")
+        else:
+            zd = backend.ZstdDecompressor(max_window_size=1 << MAX_ZSTD_WINDOW_LOG)
+            raw = zd.decompress(data, max_output_size=expected_raw_size + 1)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("invalid or oversized Zstd payload") from exc
+    raw = bytes(raw)
+    if len(raw) != expected_raw_size:
+        raise ValueError("zstd size mismatch")
+    return raw
+
+
 def build_mpak_from_mapping(
     files: Mapping[str, bytes],
     output: str | os.PathLike[str] | None = None,
     *,
     compress: bool = True,
+    compression: str = "zlib",
+    fallback_zlib: bool = False,
 ) -> bytes:
     """Serialize a path->raw_bytes mapping into deterministic MPAK v1 ([Header][Payload][TOC])."""
+    if compression not in {"none", "zlib", "zstd"}:
+        raise ValueError("compression must be 'none', 'zlib', or 'zstd'")
     normalized: dict[str, bytes] = {}
     for k, v in files.items():
         nk = validate_mpak_path(k)
@@ -87,16 +145,39 @@ def build_mpak_from_mapping(
     body = bytearray()
     toc = bytearray()
     data_offset = HEADER.size
+    total_raw_size = 0
 
     for name in sorted_keys:
         raw = normalized[name]
-        method = 0
+        if len(raw) > MAX_ENTRY_RAW_SIZE:
+            raise ValueError(f"entry exceeds 64 MiB limit: {name!r}")
+        total_raw_size += len(raw)
+        if total_raw_size > MAX_TOTAL_RAW_SIZE:
+            raise ValueError("MPAK total raw size exceeds 256 MiB limit")
+        method = METHOD_RAW
         stored = raw
-        if compress and raw:
-            comp = zlib.compress(raw, 6)
-            if len(comp) < len(raw):
-                method = 1
-                stored = comp
+        if compress and raw and compression != "none":
+            if compression == "zstd":
+                try:
+                    comp = _zstd_compress(raw, 3)
+                except RuntimeError:
+                    if fallback_zlib:
+                        compression_for_entry = "zlib"
+                    else:
+                        raise
+                else:
+                    compression_for_entry = "zstd"
+            else:
+                compression_for_entry = "zlib"
+            if compression_for_entry == "zstd":
+                if len(comp) < len(raw):
+                    method = METHOD_ZSTD
+                    stored = comp
+            else:
+                comp = zlib.compress(raw, 6)
+                if len(comp) < len(raw):
+                    method = METHOD_ZLIB
+                    stored = comp
         crc = zlib.crc32(raw) & 0xFFFFFFFF
         nb = name.encode("utf-8")
         if data_offset + len(stored) > 0xFFFFFFFF:
@@ -125,6 +206,8 @@ def build_mpak(
     *,
     optimize: int = 0,
     compress: bool = True,
+    compression: str = "zlib",
+    fallback_zlib: bool = False,
     include_source: bool = False,
     compile_py: bool = True,
     exclude_files: Optional[Iterable[str]] = None,
@@ -172,7 +255,9 @@ def build_mpak(
             files[rel] = path.read_bytes()
 
     files.update(pyd_meta)
-    return build_mpak_from_mapping(files, output=output, compress=compress)
+    return build_mpak_from_mapping(
+        files, output=output, compress=compress, compression=compression, fallback_zlib=fallback_zlib
+    )
 
 
 pack = build_mpak
@@ -194,6 +279,7 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
     pos = toc_offset
     end = toc_offset + toc_size
     out: dict[str, bytes] = {}
+    total_raw = 0
     for _ in range(count):
         if end - pos < TOC.size:
             raise ValueError("truncated TOC entry")
@@ -205,20 +291,25 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
         pos += plen
         if name in out:
             raise ValueError(f"duplicate MPAK path: {name!r}")
-        if method not in (0, 1) or kind > 3:
+        if method not in (METHOD_RAW, METHOD_ZLIB, METHOD_ZSTD) or kind > 3:
             raise ValueError("invalid MPAK method or kind")
         if off < HEADER.size or off > toc_offset or csz > toc_offset - off:
             raise ValueError("invalid entry payload bounds")
-        if method == 0 and csz != rsz:
+        if method == METHOD_RAW and csz != rsz:
             raise ValueError("RAW entry size mismatch")
+        if rsz > MAX_ENTRY_RAW_SIZE:
+            raise ValueError(f"entry exceeds 64 MiB limit: {name!r}")
+        total_raw += rsz
+        if total_raw > MAX_TOTAL_RAW_SIZE:
+            raise ValueError("MPAK total raw size exceeds 256 MiB limit")
         chunk = b[off : off + csz]
-        if method == 1:
-            if rsz > 64 * 1024 * 1024:
-                raise ValueError(f"entry exceeds 64 MiB limit: {name!r}")
+        if method == METHOD_ZLIB:
             dec = zlib.decompressobj()
             raw = dec.decompress(chunk, rsz + 1)
             if not dec.eof or dec.unconsumed_tail or len(raw) != rsz:
                 raise ValueError(f"zlib size mismatch for {name!r}")
+        elif method == METHOD_ZSTD:
+            raw = _zstd_decompress_bounded(chunk, rsz)
         else:
             raw = chunk
         if len(raw) != rsz:
@@ -245,4 +336,9 @@ __all__ = [
     "validate_mpak_path",
     "MAGIC",
     "VERSION",
+    "METHOD_RAW",
+    "METHOD_ZLIB",
+    "METHOD_ZSTD",
+    "_zstd_compress",
+    "_zstd_decompress_bounded",
 ]

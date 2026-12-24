@@ -1843,7 +1843,7 @@ def _mount_internal_packages() -> None:
         magic, ver, flags, cnt, toc_off, toc_sz = hdr.unpack_from(buf)
         if magic != b"MPAK" or ver != 1 or flags != 0 or cnt > 65536 or toc_off < hdr.size or toc_off + toc_sz > len(buf):
             raise ValueError("invalid MPAK")
-        pos, end, out = toc_off, toc_off + toc_sz, {{}}
+        pos, end, out, total_raw = toc_off, toc_off + toc_sz, {{}}, 0
         for _ in range(cnt):
             if end - pos < toc_s.size:
                 raise ValueError("truncated TOC")
@@ -1853,18 +1853,27 @@ def _mount_internal_packages() -> None:
                 raise ValueError("invalid path len")
             name = _safe_mpak_path(buf[pos : pos + plen].decode("utf-8"))
             pos += plen
-            if name in out or method not in (0, 1) or kind > 3 or off < hdr.size or off > toc_off or csz > toc_off - off:
+            if name in out or method not in (0, 1, 2) or kind > 3 or off < hdr.size or off > toc_off or csz > toc_off - off:
                 raise ValueError(f"invalid MPAK entry: {{name}}")
             if method == 0 and csz != rsz:
                 raise ValueError(f"RAW size mismatch: {{name}}")
             if rsz > 64 * 1024 * 1024:
                 raise ValueError(f"entry exceeds 64 MiB: {{name}}")
+            total_raw += rsz
+            if total_raw > 256 * 1024 * 1024:
+                raise ValueError("MPAK total raw size exceeds 256 MiB")
             chunk = buf[off : off + csz]
             if method == 1:
                 dec = _zlib.decompressobj()
                 raw = dec.decompress(chunk, rsz + 1)
                 if not dec.eof or dec.unconsumed_tail or len(raw) != rsz:
                     raise ValueError(f"zlib size mismatch: {{name}}")
+            elif method == 2:
+                import compression.zstd as _zstd
+                zd = _zstd.ZstdDecompressor(options={{_zstd.DecompressionParameter.window_log_max: 24}})
+                raw = zd.decompress(chunk, max_length=rsz + 1)
+                if not zd.eof or zd.unused_data or len(raw) != rsz:
+                    raise ValueError(f"zstd size mismatch: {{name}}")
             else:
                 raw = chunk
             if len(raw) != rsz or (_zlib.crc32(raw) & 0xFFFFFFFF) != crc:
