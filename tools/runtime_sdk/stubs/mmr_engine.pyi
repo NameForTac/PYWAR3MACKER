@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -58,6 +58,62 @@ def anim_hook_set_managed_sprite(sprite_ptr: int, managed: int) -> int:
 
 def anim_hook_shutdown() -> None:
     """Uninstall animation hooks and clear managed sprites."""
+    ...
+
+def mmr_audio_bgm_play(path: str, fade_in_ms: int, loop_start_ms: int, loop_end_ms: int) -> int:
+    """Crossfade and loop a streaming BGM track with custom loop points."""
+    ...
+
+def mmr_audio_bgm_stop(fade_out_ms: int) -> None:
+    """Fade out and stop active BGM tracks."""
+    ...
+
+def mmr_audio_get_bus_volume(bus: int) -> float:
+    """Get current linear gain for an audio bus."""
+    ...
+
+def mmr_audio_get_stats(out_stats: int) -> None:
+    """Query active audio voice counts, bus gains and VFS streaming counters."""
+    ...
+
+def mmr_audio_init(config: int) -> int:
+    """Initialize 5-bus miniaudio streaming audio subsystem."""
+    ...
+
+def mmr_audio_play_2d(bus: int, path: str, volume: float, pitch_min: float, pitch_max: float, loop: int) -> int:
+    """Play a 2D streaming sound with random pitch jitter."""
+    ...
+
+def mmr_audio_play_3d(bus: int, path: str, x: float, y: float, z: float, min_dist: float, max_dist: float, volume: float, pitch_min: float, pitch_max: float, enable_distance_lpf: int) -> int:
+    """Play a 3D spatialized sound with equal-power panning and distance attenuation/LPF."""
+    ...
+
+def mmr_audio_reset_match() -> None:
+    """Stop all active audio voices and clear bus filter state on match teardown."""
+    ...
+
+def mmr_audio_set_bus_lowpass(bus: int, cutoff_hz: float) -> int:
+    """Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables)."""
+    ...
+
+def mmr_audio_set_bus_mute(bus: int, muted: int) -> int:
+    """Mute or unmute an audio bus."""
+    ...
+
+def mmr_audio_set_bus_volume(bus: int, volume: float) -> int:
+    """Set linear gain (0.0..4.0) for one of the 5 audio buses."""
+    ...
+
+def mmr_audio_set_listener(x: float, y: float, z: float, fx: float, fy: float, fz: float, ux: float, uy: float, uz: float) -> int:
+    """Update 3D audio listener position and orientation vectors."""
+    ...
+
+def mmr_audio_shutdown() -> None:
+    """Shut down audio subsystem and release all streaming voices."""
+    ...
+
+def mmr_audio_stop_voice(voice_id: int) -> int:
+    """Stop and release an active voice by handle."""
     ...
 
 def mmr_engine_d3d9_get_device() -> int:

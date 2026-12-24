@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host
+// CAPABILITIES: anim_hook, d3d9_hub, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -17,6 +17,20 @@ native anim_hook_is_active takes nothing returns integer
 native anim_hook_set_managed_handle takes integer handle_id, integer managed returns integer
 native anim_hook_set_managed_sprite takes integer sprite_ptr, integer managed returns integer
 native anim_hook_shutdown takes nothing returns nothing
+native mmr_audio_bgm_play takes string path, integer fade_in_ms, integer loop_start_ms, integer loop_end_ms returns integer
+native mmr_audio_bgm_stop takes integer fade_out_ms returns nothing
+native mmr_audio_get_bus_volume takes integer bus returns real
+native mmr_audio_get_stats takes integer out_stats returns nothing
+native mmr_audio_init takes integer config returns integer
+native mmr_audio_play_2d takes integer bus, string path, real volume, real pitch_min, real pitch_max, integer loop returns integer
+native mmr_audio_play_3d takes integer bus, string path, real x, real y, real z, real min_dist, real max_dist, real volume, real pitch_min, real pitch_max, integer enable_distance_lpf returns integer
+native mmr_audio_reset_match takes nothing returns nothing
+native mmr_audio_set_bus_lowpass takes integer bus, real cutoff_hz returns integer
+native mmr_audio_set_bus_mute takes integer bus, integer muted returns integer
+native mmr_audio_set_bus_volume takes integer bus, real volume returns integer
+native mmr_audio_set_listener takes real x, real y, real z, real fx, real fy, real fz, real ux, real uy, real uz returns integer
+native mmr_audio_shutdown takes nothing returns nothing
+native mmr_audio_stop_voice takes integer voice_id returns integer
 native mmr_engine_d3d9_get_device takes nothing returns integer
 native mmr_engine_d3d9_is_ex takes nothing returns integer
 native mmr_engine_d3d9_register_observer takes integer event_mask, integer priority, integer cb, integer user_data returns integer

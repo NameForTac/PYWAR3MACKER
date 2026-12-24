@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T15:15:04.7345908Z",
+    "generated_at_utc":  "2026-12-24T15:27:23.8218320Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
@@ -13,6 +13,7 @@
                          "jass_vm_bridge",
                          "mh_compat",
                          "modern_assets_zstd",
+                         "modern_audio_miniaudio",
                          "modern_fx_decal_hud",
                          "modern_fx_post_process",
                          "mpak_v1",
@@ -22,15 +23,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "17f9efc2ecee642649d189870931c13acf0a91b57d41be30417602825ad626a9",
-                          "size_bytes":  1185360,
+                          "sha256":  "6aecf6b200a747c22ce01b202b1b96e7d590da74d60a9a282a193c2f2398c854",
+                          "size_bytes":  1567312,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "17f9efc2ecee642649d189870931c13acf0a91b57d41be30417602825ad626a9",
-                          "size_bytes":  1185360,
+                          "sha256":  "6aecf6b200a747c22ce01b202b1b96e7d590da74d60a9a282a193c2f2398c854",
+                          "size_bytes":  1567312,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -1508,6 +1509,339 @@
                                            }
                                        ],
                         "doc":  "Restore prior D3D9 pixel shader and constants after unit draw.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "config",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Initialize 5-bus miniaudio streaming audio subsystem.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down audio subsystem and release all streaming voices.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Stop all active audio voices and clear bus filter state on match teardown.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_bus_volume",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "volume",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Set linear gain (0.0..4.0) for one of the 5 audio buses.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_get_bus_volume",
+                        "return_type":  "float",
+                        "jass_return":  "real",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Get current linear gain for an audio bus.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_bus_mute",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "muted",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Mute or unmute an audio bus.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_bus_lowpass",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cutoff_hz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_bgm_play",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "path",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "fade_in_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "loop_start_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "loop_end_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Crossfade and loop a streaming BGM track with custom loop points.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_bgm_stop",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "fade_out_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Fade out and stop active BGM tracks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_play_2d",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "path",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "volume",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pitch_min",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pitch_max",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "loop",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Play a 2D streaming sound with random pitch jitter.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_listener",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "fx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "fy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "fz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "ux",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "uy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "uz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Update 3D audio listener position and orientation vectors.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_play_3d",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "bus",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "path",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "min_dist",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "max_dist",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "volume",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pitch_min",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pitch_max",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "enable_distance_lpf",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Play a 3D spatialized sound with equal-power panning and distance attenuation/LPF.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_stop_voice",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "voice_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Stop and release an active voice by handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_get_stats",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_stats",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query active audio voice counts, bus gains and VFS streaming counters.",
                         "calling_convention":  "cdecl"
                     }
                 ]

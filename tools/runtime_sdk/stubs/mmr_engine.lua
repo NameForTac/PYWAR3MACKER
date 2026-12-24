@@ -59,6 +59,89 @@ function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 function mmr_engine.anim_hook_shutdown() end
 
 ---@return integer
+---@param path string
+---@param fade_in_ms integer
+---@param loop_start_ms integer
+---@param loop_end_ms integer
+function mmr_engine.mmr_audio_bgm_play(path, fade_in_ms, loop_start_ms, loop_end_ms) end
+
+---@return nil
+---@param fade_out_ms integer
+function mmr_engine.mmr_audio_bgm_stop(fade_out_ms) end
+
+---@return number
+---@param bus integer
+function mmr_engine.mmr_audio_get_bus_volume(bus) end
+
+---@return nil
+---@param out_stats integer
+function mmr_engine.mmr_audio_get_stats(out_stats) end
+
+---@return integer
+---@param config integer
+function mmr_engine.mmr_audio_init(config) end
+
+---@return integer
+---@param bus integer
+---@param path string
+---@param volume number
+---@param pitch_min number
+---@param pitch_max number
+---@param loop integer
+function mmr_engine.mmr_audio_play_2d(bus, path, volume, pitch_min, pitch_max, loop) end
+
+---@return integer
+---@param bus integer
+---@param path string
+---@param x number
+---@param y number
+---@param z number
+---@param min_dist number
+---@param max_dist number
+---@param volume number
+---@param pitch_min number
+---@param pitch_max number
+---@param enable_distance_lpf integer
+function mmr_engine.mmr_audio_play_3d(bus, path, x, y, z, min_dist, max_dist, volume, pitch_min, pitch_max, enable_distance_lpf) end
+
+---@return nil
+function mmr_engine.mmr_audio_reset_match() end
+
+---@return integer
+---@param bus integer
+---@param cutoff_hz number
+function mmr_engine.mmr_audio_set_bus_lowpass(bus, cutoff_hz) end
+
+---@return integer
+---@param bus integer
+---@param muted integer
+function mmr_engine.mmr_audio_set_bus_mute(bus, muted) end
+
+---@return integer
+---@param bus integer
+---@param volume number
+function mmr_engine.mmr_audio_set_bus_volume(bus, volume) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param z number
+---@param fx number
+---@param fy number
+---@param fz number
+---@param ux number
+---@param uy number
+---@param uz number
+function mmr_engine.mmr_audio_set_listener(x, y, z, fx, fy, fz, ux, uy, uz) end
+
+---@return nil
+function mmr_engine.mmr_audio_shutdown() end
+
+---@return integer
+---@param voice_id integer
+function mmr_engine.mmr_audio_stop_voice(voice_id) end
+
+---@return integer
 function mmr_engine.mmr_engine_d3d9_get_device() end
 
 ---@return integer
