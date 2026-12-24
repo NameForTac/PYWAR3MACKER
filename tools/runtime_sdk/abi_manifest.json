@@ -1,0 +1,212 @@
+{
+    "schema_version":  1,
+    "sdk_version":  "0.1.0",
+    "abi_version":  1,
+    "min_studio_abi":  1,
+    "generated_at_utc":  "2026-12-24T10:29:25.9653098Z",
+    "capabilities":  [
+                         "d3d9_hub",
+                         "jass_vm_bridge",
+                         "process_mutex"
+                     ],
+    "artifacts":  [
+                      {
+                          "path":  "bin/mmr_engine.dll",
+                          "sha256":  "c9a8818c5107cb06cc945bae5fbc9db839fb0d15ae5cbc9bc3fd57d3e9a358ca",
+                          "size_bytes":  129104,
+                          "signer":  "CN=MMR",
+                          "timestamped":  true
+                      }
+                  ],
+    "exports":  [
+                    {
+                        "name":  "mmr_engine_get_abi_version",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return engine ABI version."
+                    },
+                    {
+                        "name":  "mmr_engine_get_sdk_version",
+                        "return_type":  "string",
+                        "jass_return":  "string",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return engine SDK semantic version."
+                    },
+                    {
+                        "name":  "mmr_engine_get_capabilities",
+                        "return_type":  "string",
+                        "jass_return":  "string",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return comma-separated runtime capabilities."
+                    },
+                    {
+                        "name":  "mmr_engine_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Claim process ownership and initialize mmr_engine runtime."
+                    },
+                    {
+                        "name":  "mmr_engine_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Release resources and process ownership."
+                    },
+                    {
+                        "name":  "mmr_engine_is_initialized",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when mmr_engine holds active ownership."
+                    },
+                    {
+                        "name":  "mmr_engine_get_owner_info",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_owner_kind",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_abi_version",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_pid",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query active process owner metadata."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_get_device",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return active D3D9 device pointer address."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_is_ex",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when D3D9Ex device mode is active."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_register_observer",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "event_mask",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "priority",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cb",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "user_data",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register a D3D9 frame lifecycle observer."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_unregister_observer",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Unregister a D3D9 frame lifecycle observer."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_register_resource",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register a D3DPOOL_DEFAULT resource lifecycle descriptor."
+                    },
+                    {
+                        "name":  "mmr_engine_d3d9_unregister_resource",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Unregister a managed D3D9 resource."
+                    },
+                    {
+                        "name":  "mmr_engine_jass_parse_signature",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "sig",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "out_info",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Parse a JASS native signature descriptor."
+                    },
+                    {
+                        "name":  "mmr_engine_jass_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Reset match-scoped JASS callback generation."
+                    }
+                ]
+}
