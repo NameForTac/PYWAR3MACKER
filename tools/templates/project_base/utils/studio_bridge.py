@@ -28,8 +28,12 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 15679
 MAX_PORT_SCAN = 12
 MAX_SEND_QUEUE = 256
+MAX_CMD_QUEUE = 512
+MAX_LINE_BYTES = 1024 * 1024
+MAX_RENDER_PARAMS = 128
+MAX_BATCH_PARAMS = 128
 
-_cmd_queue: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+_cmd_queue: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=MAX_CMD_QUEUE)
 _send_cond = threading.Condition()
 _send_queue: "Deque[bytes]" = collections.deque(maxlen=MAX_SEND_QUEUE)
 _clients_lock = threading.Lock()
@@ -45,6 +49,90 @@ _bound_port: int = DEFAULT_PORT
 _instance_role: str = "单人"
 _repl_globals: Dict[str, Any] = {}
 _POLLING = False
+_render_params: Dict[str, Any] = {}
+_render_param_handler: Any = None
+_profiler_provider: Any = None
+_profiler_enabled = True
+_profiler_interval_ms = 150
+_profiler_last_ms = 0.0
+
+
+def register_render_param_handler(fn: Any) -> None:
+    global _render_param_handler
+    _render_param_handler = fn if callable(fn) else None
+
+
+def register_profiler_provider(fn: Any) -> None:
+    global _profiler_provider
+    _profiler_provider = fn if callable(fn) else None
+
+
+def _finite_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    import math
+
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _handle_render_param_set(msg: Dict[str, Any]) -> None:
+    raw_params = msg.get("params")
+    if isinstance(raw_params, dict):
+        pairs = list(raw_params.items())[:MAX_BATCH_PARAMS]
+    else:
+        pairs = [(msg.get("key"), msg.get("value"))]
+    for key, value in pairs:
+        if not isinstance(key, str) or not key or len(key) > 64:
+            continue
+        fval = _finite_float(value)
+        if fval is None:
+            continue
+        if key not in _render_params and len(_render_params) >= MAX_RENDER_PARAMS:
+            continue
+        try:
+            if callable(_render_param_handler):
+                _render_param_handler(key, fval)
+            else:
+                mmr = sys.modules.get("mmr_engine")
+                fn = getattr(mmr, "set_render_param", None) if mmr else None
+                if callable(fn):
+                    fn(key, fval)
+                else:
+                    fx_mod = sys.modules.get("utils.modern_fx_client")
+                    get_cli = getattr(fx_mod, "get_client", None) if fx_mod else None
+                    if callable(get_cli):
+                        get_cli().set_render_param(key, fval)
+        except Exception as exc:
+            _broadcast({"type": "error", "text": f"设置画质参数失败 ({key}): {exc}"})
+            continue
+        _render_params[key] = fval
+        _broadcast({"type": "render_param_ack", "key": key, "value": fval, "ts_ms": int(time.time() * 1000)})
+
+
+def emit_profiler_sample(force: bool = False) -> None:
+    global _profiler_last_ms
+    now = time.monotonic() * 1000
+    if not _profiler_enabled or (not force and now - _profiler_last_ms < _profiler_interval_ms):
+        return
+    _profiler_last_ms = now
+    raw_sample: Dict[str, Any] = {}
+    try:
+        if callable(_profiler_provider):
+            res = _profiler_provider()
+            if isinstance(res, dict):
+                raw_sample = dict(res)
+    except Exception:
+        raw_sample = {}
+    fields = ("va_mb", "vram_mb", "draw_calls", "frame_ms", "fps", "handles", "audio_voices")
+    cleaned: Dict[str, Any] = {"type": "profiler_sample", "ts_ms": int(time.time() * 1000)}
+    for k in fields:
+        v = _finite_float(raw_sample.get(k, 0), 0.0)
+        cleaned[k] = int(v) if k in ("draw_calls", "handles", "audio_voices") and v is not None else (v if v is not None else 0.0)
+    _broadcast(cleaned)
 
 
 def _detect_instance_role() -> str:
@@ -65,8 +153,11 @@ def _detect_instance_role() -> str:
 
 
 def _broadcast(payload: Dict[str, Any]) -> None:
-    """非阻塞入队广播：由独立发送线程异步写出，防止 TCP 阻塞拖死魔兽主线程。"""
-    raw = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
+    """非阻塞入队广播：由独立发送线程异步写出，防止 TCP 阻塞或序列化异常拖死魔兽主线程。"""
+    try:
+        raw = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8", errors="replace")
+    except (TypeError, ValueError, OverflowError):
+        return
     with _send_cond:
         _send_queue.append(raw)  # deque(maxlen=MAX_SEND_QUEUE) 自动丢弃最旧日志保活
         _send_cond.notify()
@@ -162,15 +253,22 @@ def _handle_client(conn: socket.socket) -> None:
             if not chunk:
                 break
             buf += chunk
+            if len(buf) > MAX_LINE_BYTES and b"\n" not in buf:
+                break
             while b"\n" in buf:
                 raw_line, buf = buf.split(b"\n", 1)
+                if len(raw_line) > MAX_LINE_BYTES:
+                    continue
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
                 try:
                     msg = json.loads(line)
                     if isinstance(msg, dict):
-                        _cmd_queue.put(msg)
+                        try:
+                            _cmd_queue.put_nowait(msg)
+                        except queue.Full:
+                            pass
                 except Exception as exc:
                     _broadcast({"type": "error", "text": f"指令 JSON 解析失败: {exc}"})
     except Exception:
@@ -257,7 +355,7 @@ def start(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, repl_globals: Opti
 
 def shutdown() -> None:
     """优雅停服：释放 15679 端口、断开客户端、恢复 stdout/stderr 并清空跨局残留状态。"""
-    global _started, _server_sock, _server_thread, _sender_thread, _orig_stdout, _orig_stderr
+    global _started, _server_sock, _server_thread, _sender_thread, _orig_stdout, _orig_stderr, _render_param_handler, _profiler_provider, _profiler_enabled, _profiler_interval_ms, _profiler_last_ms
     _stop_event.set()
     with _send_cond:
         _send_queue.clear()
@@ -294,6 +392,12 @@ def shutdown() -> None:
         except queue.Empty:
             break
     _repl_globals.clear()
+    _render_params.clear()
+    _render_param_handler = None
+    _profiler_provider = None
+    _profiler_enabled = True
+    _profiler_interval_ms = 150
+    _profiler_last_ms = 0.0
     _started = False
 
 
@@ -603,6 +707,7 @@ def poll(max_per_tick: int = 8) -> None:
         return
     _POLLING = True
     try:
+        emit_profiler_sample()
         if _cmd_queue.empty():
             return
         # 先抽取并按同类键合并高频覆写指令（last-write-wins），防止高频拖拽积压阻塞
@@ -615,12 +720,33 @@ def poll(max_per_tick: int = 8) -> None:
             except queue.Empty:
                 break
             mtype = str(msg.get("type", ""))
-            if mtype in ("ui_live_update", "render_param_set"):
-                ckey = (mtype, str(msg.get("win_id") or msg.get("layout_id") or msg.get("key") or msg.get("preset_id") or ""))
+            if mtype == "ui_live_update":
+                ckey = (mtype, str(msg.get("win_id") or msg.get("layout_id") or msg.get("preset_id") or ""))
                 if ckey in coalesce_idx:
                     pending[coalesce_idx[ckey]] = msg
                     continue
                 coalesce_idx[ckey] = len(pending)
+            elif mtype == "render_param_set":
+                raw_params = msg.get("params")
+                if isinstance(raw_params, dict):
+                    ckey = (mtype, "__batch__")
+                    if ckey in coalesce_idx:
+                        prev = pending[coalesce_idx[ckey]].get("params")
+                        if isinstance(prev, dict):
+                            for pk, pv in list(raw_params.items())[:MAX_BATCH_PARAMS]:
+                                if isinstance(pk, str) and (pk in prev or len(prev) < MAX_BATCH_PARAMS):
+                                    prev[pk] = pv
+                            continue
+                    else:
+                        msg = {"type": "render_param_set", "params": dict(list(raw_params.items())[:MAX_BATCH_PARAMS])}
+                        coalesce_idx[ckey] = len(pending)
+                else:
+                    kraw = msg.get("key")
+                    ckey = (mtype, kraw if isinstance(kraw, str) else "__invalid__")
+                    if ckey in coalesce_idx:
+                        pending[coalesce_idx[ckey]] = msg
+                        continue
+                    coalesce_idx[ckey] = len(pending)
             pending.append(msg)
 
         t0 = time.perf_counter()
@@ -628,7 +754,10 @@ def poll(max_per_tick: int = 8) -> None:
         for idx, msg in enumerate(pending):
             if executed >= max_per_tick or (executed > 0 and (time.perf_counter() - t0) > 0.004):
                 for rest in pending[idx:]:
-                    _cmd_queue.put(rest)
+                    try:
+                        _cmd_queue.put_nowait(rest)
+                    except queue.Full:
+                        break
                 break
             executed += 1
             mtype = msg.get("type", "")
@@ -642,6 +771,17 @@ def poll(max_per_tick: int = 8) -> None:
                 _broadcast({"type": "modules", "items": _list_project_modules()})
             elif mtype == "ui_live_update":
                 _handle_ui_live_update(msg)
+            elif mtype == "render_param_set":
+                _handle_render_param_set(msg)
+            elif mtype == "profiler_config":
+                global _profiler_enabled, _profiler_interval_ms
+                _profiler_enabled = bool(msg.get("enabled", True))
+                req_f = _finite_float(msg.get("interval_ms", 150), 150.0)
+                req_ms = int(req_f) if req_f is not None else 150
+                _profiler_interval_ms = max(100, min(250, req_ms))
+                if msg.get("enabled") is False:
+                    continue
+                emit_profiler_sample(force=True)
             elif mtype == "ui_live_remove":
                 _handle_ui_live_remove(msg)
             elif mtype == "ui_pull_game_data":
