@@ -2,8 +2,10 @@
 $ErrorActionPreference = 'Stop'
 
 $StudioDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ToolsDir = Split-Path -Parent $StudioDir
-$WorkspaceDir = Split-Path -Parent $ToolsDir
+$LocalToolsDir = Join-Path $StudioDir 'tools'
+$ParentToolsDir = Split-Path -Parent $StudioDir
+$ToolsDir = if (Test-Path -LiteralPath (Join-Path $LocalToolsDir 'templates')) { $LocalToolsDir } else { $ParentToolsDir }
+$WorkspaceDir = if ($ToolsDir -eq $LocalToolsDir) { $StudioDir } else { Split-Path -Parent $ParentToolsDir }
 
 $AppName = 'PY作图小助手'
 $InitContent = Get-Content -LiteralPath (Join-Path $StudioDir 'war3py_studio\__init__.py') -Raw -Encoding UTF8

@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.venv*/
+dist/*.dll
+dist/maps/*_slk.w3x
+*.log
