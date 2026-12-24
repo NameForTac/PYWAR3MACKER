@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'd3d9_instancing_vat', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1']
+CAPABILITIES: List[str] = ['advanced_lighting_intz_dof', 'anim_hook', 'd3d9_hub', 'd3d9_instancing_vat', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1', 'sync_diag_diff']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -506,6 +506,58 @@ def mmr_spatial_step_projectiles(dt: float, out_hits: int, max_hits: int) -> int
 
 def mmr_spatial_upsert_unit(unit: int) -> int:
     """Insert or update a unit in the deterministic spatial index."""
+    ...
+
+def mmr_sync_diag_begin_frame(tick: int, rng_seed: int) -> int:
+    """Start recording a deterministic tick frame with initial RNG seed."""
+    ...
+
+def mmr_sync_diag_compare_peer_frame(tick: int, peer_combined_hash64: int) -> int:
+    """Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted)."""
+    ...
+
+def mmr_sync_diag_end_frame(game_checksum32: int, spatial_checksum64: int) -> int:
+    """Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash."""
+    ...
+
+def mmr_sync_diag_export_snapshot_json(buf: int, cap: int, last_n_frames: int) -> int:
+    """Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small)."""
+    ...
+
+def mmr_sync_diag_get_stats(out_stats: int) -> None:
+    """Query sync diagnostic frame count, total events and first diverged tick."""
+    ...
+
+def mmr_sync_diag_get_stats_json(buf: int, cap: int) -> int:
+    """Query sync diagnostic telemetry counters as JSON."""
+    ...
+
+def mmr_sync_diag_init() -> int:
+    """Initialize 256-frame multiplayer desync diagnostic ring buffer."""
+    ...
+
+def mmr_sync_diag_is_enabled() -> int:
+    """Return 1 when multiplayer desync recording is enabled."""
+    ...
+
+def mmr_sync_diag_record_event(tag: str, arg0: int, arg1: int, arg2: int) -> int:
+    """Record one sanitized sync event (up to 32 per frame) into the active frame."""
+    ...
+
+def mmr_sync_diag_record_rng(rng_value: int) -> int:
+    """Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash."""
+    ...
+
+def mmr_sync_diag_reset_match() -> None:
+    """Clear buffered sync frames, events and divergence latches on match reset."""
+    ...
+
+def mmr_sync_diag_set_enabled(enabled: int) -> None:
+    """Enable or disable per-frame desync diagnostic recording (zero-impact when disabled)."""
+    ...
+
+def mmr_sync_diag_shutdown() -> None:
+    """Shut down multiplayer desync diagnostic subsystem."""
     ...
 
 def w3ui_clear_textures() -> None:

@@ -574,6 +574,63 @@ function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
 ---@param unit integer
 function mmr_engine.mmr_spatial_upsert_unit(unit) end
 
+---@return integer
+---@param tick integer
+---@param rng_seed integer
+function mmr_engine.mmr_sync_diag_begin_frame(tick, rng_seed) end
+
+---@return integer
+---@param tick integer
+---@param peer_combined_hash64 integer
+function mmr_engine.mmr_sync_diag_compare_peer_frame(tick, peer_combined_hash64) end
+
+---@return integer
+---@param game_checksum32 integer
+---@param spatial_checksum64 integer
+function mmr_engine.mmr_sync_diag_end_frame(game_checksum32, spatial_checksum64) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+---@param last_n_frames integer
+function mmr_engine.mmr_sync_diag_export_snapshot_json(buf, cap, last_n_frames) end
+
+---@return nil
+---@param out_stats integer
+function mmr_engine.mmr_sync_diag_get_stats(out_stats) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_sync_diag_get_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_sync_diag_init() end
+
+---@return integer
+function mmr_engine.mmr_sync_diag_is_enabled() end
+
+---@return integer
+---@param tag string
+---@param arg0 integer
+---@param arg1 integer
+---@param arg2 integer
+function mmr_engine.mmr_sync_diag_record_event(tag, arg0, arg1, arg2) end
+
+---@return integer
+---@param rng_value integer
+function mmr_engine.mmr_sync_diag_record_rng(rng_value) end
+
+---@return nil
+function mmr_engine.mmr_sync_diag_reset_match() end
+
+---@return nil
+---@param enabled integer
+function mmr_engine.mmr_sync_diag_set_enabled(enabled) end
+
+---@return nil
+function mmr_engine.mmr_sync_diag_shutdown() end
+
 ---@return nil
 function mmr_engine.w3ui_clear_textures() end
 

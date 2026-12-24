@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
 // SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, d3d9_instancing_vat, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1
+// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, d3d9_hub, d3d9_instancing_vat, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1, sync_diag_diff
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -129,6 +129,19 @@ native mmr_spatial_shutdown takes nothing returns nothing
 native mmr_spatial_spawn_projectile takes integer proj returns integer
 native mmr_spatial_step_projectiles takes real dt, integer out_hits, integer max_hits returns integer
 native mmr_spatial_upsert_unit takes integer unit returns integer
+native mmr_sync_diag_begin_frame takes integer tick, integer rng_seed returns integer
+native mmr_sync_diag_compare_peer_frame takes integer tick, integer peer_combined_hash64 returns integer
+native mmr_sync_diag_end_frame takes integer game_checksum32, integer spatial_checksum64 returns integer
+native mmr_sync_diag_export_snapshot_json takes integer buf, integer cap, integer last_n_frames returns integer
+native mmr_sync_diag_get_stats takes integer out_stats returns nothing
+native mmr_sync_diag_get_stats_json takes integer buf, integer cap returns integer
+native mmr_sync_diag_init takes nothing returns integer
+native mmr_sync_diag_is_enabled takes nothing returns integer
+native mmr_sync_diag_record_event takes string tag, integer arg0, integer arg1, integer arg2 returns integer
+native mmr_sync_diag_record_rng takes integer rng_value returns integer
+native mmr_sync_diag_reset_match takes nothing returns nothing
+native mmr_sync_diag_set_enabled takes integer enabled returns nothing
+native mmr_sync_diag_shutdown takes nothing returns nothing
 native w3ui_clear_textures takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 native w3ui_get_backend takes nothing returns integer

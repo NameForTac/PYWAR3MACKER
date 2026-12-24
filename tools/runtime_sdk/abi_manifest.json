@@ -3,8 +3,9 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T17:06:46.1797762Z",
+    "generated_at_utc":  "2026-12-24T17:10:16.3990754Z",
     "capabilities":  [
+                         "advanced_lighting_intz_dof",
                          "anim_hook",
                          "d3d9_hub",
                          "d3d9_instancing_vat",
@@ -20,20 +21,21 @@
                          "mpak_v1",
                          "process_mutex",
                          "py_host",
-                         "spatial_engine_v1"
+                         "spatial_engine_v1",
+                         "sync_diag_diff"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "e116da37bd9ef943721add1c0644c6e635e0e428061453249ea45383fbb3ed8c",
-                          "size_bytes":  1631312,
+                          "sha256":  "1800c818cb7a68de713381ad31bc30c2ac74faa3ef3bf20e3a62baa45b54c72d",
+                          "size_bytes":  1637968,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "e116da37bd9ef943721add1c0644c6e635e0e428061453249ea45383fbb3ed8c",
-                          "size_bytes":  1631312,
+                          "sha256":  "1800c818cb7a68de713381ad31bc30c2ac74faa3ef3bf20e3a62baa45b54c72d",
+                          "size_bytes":  1637968,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -2717,6 +2719,217 @@
                                            }
                                        ],
                         "doc":  "Query advanced lighting telemetry counters as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize 256-frame multiplayer desync diagnostic ring buffer.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down multiplayer desync diagnostic subsystem.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear buffered sync frames, events and divergence latches on match reset.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_set_enabled",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "enabled",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable per-frame desync diagnostic recording (zero-impact when disabled).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_is_enabled",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when multiplayer desync recording is enabled.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_begin_frame",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tick",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rng_seed",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Start recording a deterministic tick frame with initial RNG seed.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_record_rng",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "rng_value",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_record_event",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tag",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "arg0",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "arg1",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "arg2",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Record one sanitized sync event (up to 32 per frame) into the active frame.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_end_frame",
+                        "return_type":  "uint64",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "game_checksum32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "spatial_checksum64",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_compare_peer_frame",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tick",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "peer_combined_hash64",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_export_snapshot_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "last_n_frames",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_get_stats",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_stats",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query sync diagnostic frame count, total events and first diverged tick.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query sync diagnostic telemetry counters as JSON.",
                         "calling_convention":  "cdecl"
                     }
                 ]
