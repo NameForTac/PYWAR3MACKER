@@ -2,7 +2,7 @@
 
 职责：
 1. 一键初始化第一层全部基座（runtime.init()）：
-   - 统一时钟驱动（5ms MHGameTickEvent 同时驱动 async_engine 与 core.m05_timer，或回退原生 0.01s 计时器）
+   - 统一时钟驱动（10ms MHGameTickEvent 同时驱动 async_engine 与 core.m05_timer，或回退原生 0.01s 计时器）
    - 挂接游戏生命周期事件（Start / Stop / Exit / Desync）并转发至全局 bus
    - 挂接 ObjectManager 单位/物品引擎自动回收钩子
    - 按需解锁底层引擎上限（移速、视野、OP 上限、BLP 尺寸限制）
@@ -37,7 +37,7 @@ class GameRuntime:
         self._in_tick: bool = False
         self._triggers: list[Any] = []
         self._async_engine: Any = None
-        self._tick_step_ms: int = 5
+        self._tick_step_ms: int = 10
 
     @property
     def initialized(self) -> bool:
@@ -52,7 +52,7 @@ class GameRuntime:
         *,
         async_engine: Any = None,
         drive_ac_timer_by_tick: bool = True,
-        tick_step_ms: int = 5,
+        tick_step_ms: int = 10,
         install_object_cleanup: bool = True,
         max_move_speed: Optional[float] = None,
         max_sight: Optional[float] = None,
@@ -133,7 +133,7 @@ class GameRuntime:
         self._triggers.append(trig)
 
     def on_tick(self, *, drive_timer: bool = True) -> None:
-        """单帧推进入口（防重入；魔兽内由 MHGameTickEvent 5ms 驱动）。"""
+        """单帧推进入口（防重入；魔兽内由 MHGameTickEvent 10ms 驱动）。"""
         if self._in_tick:
             log_warn("[GameRuntime] 检测到 on_tick 重入调用，已忽略以防双 Tick！")
             return
@@ -175,6 +175,7 @@ class GameRuntime:
         self._in_tick = False
         self._triggers.clear()
         self._async_engine = None
+        self._tick_step_ms = 10
 
     def reset(self) -> None:
         """退局级全基座复位（清零时钟轮、对象表与运行态标志）。"""

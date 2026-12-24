@@ -44,7 +44,7 @@ def start(
     runtime.init(
         async_engine=async_engine if drive_async_engine else None,
         drive_ac_timer_by_tick=True,
-        tick_step_ms=5,
+        tick_step_ms=10,
         install_object_cleanup=True,
         max_move_speed=max_move_speed,
         max_sight=max_sight,

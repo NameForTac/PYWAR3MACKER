@@ -44,6 +44,7 @@ _started = False
 _bound_port: int = DEFAULT_PORT
 _instance_role: str = "单人"
 _repl_globals: Dict[str, Any] = {}
+_POLLING = False
 
 
 def _detect_instance_role() -> str:
@@ -597,50 +598,57 @@ def _handle_ui_pull_live_scene() -> None:
 
 def poll(max_per_tick: int = 8) -> None:
     """在魔兽主线程 Tick 中调用，按同类键合并高频更新并按单帧耗时预算消费指令。"""
-    if _cmd_queue.empty():
+    global _POLLING
+    if _POLLING:
         return
-    # 先抽取并按同类键合并高频覆写指令（last-write-wins），防止高频拖拽积压阻塞
-    pending: List[Dict[str, Any]] = []
-    coalesce_idx: Dict[Tuple[str, str], int] = {}
-    drain_limit = max(32, max_per_tick * 8)
-    for _ in range(drain_limit):
-        try:
-            msg = _cmd_queue.get_nowait()
-        except queue.Empty:
-            break
-        mtype = str(msg.get("type", ""))
-        if mtype in ("ui_live_update", "render_param_set"):
-            ckey = (mtype, str(msg.get("win_id") or msg.get("layout_id") or msg.get("key") or msg.get("preset_id") or ""))
-            if ckey in coalesce_idx:
-                pending[coalesce_idx[ckey]] = msg
-                continue
-            coalesce_idx[ckey] = len(pending)
-        pending.append(msg)
+    _POLLING = True
+    try:
+        if _cmd_queue.empty():
+            return
+        # 先抽取并按同类键合并高频覆写指令（last-write-wins），防止高频拖拽积压阻塞
+        pending: List[Dict[str, Any]] = []
+        coalesce_idx: Dict[Tuple[str, str], int] = {}
+        drain_limit = max(32, max_per_tick * 8)
+        for _ in range(drain_limit):
+            try:
+                msg = _cmd_queue.get_nowait()
+            except queue.Empty:
+                break
+            mtype = str(msg.get("type", ""))
+            if mtype in ("ui_live_update", "render_param_set"):
+                ckey = (mtype, str(msg.get("win_id") or msg.get("layout_id") or msg.get("key") or msg.get("preset_id") or ""))
+                if ckey in coalesce_idx:
+                    pending[coalesce_idx[ckey]] = msg
+                    continue
+                coalesce_idx[ckey] = len(pending)
+            pending.append(msg)
 
-    t0 = time.perf_counter()
-    executed = 0
-    for idx, msg in enumerate(pending):
-        if executed >= max_per_tick or (executed > 0 and (time.perf_counter() - t0) > 0.004):
-            for rest in pending[idx:]:
-                _cmd_queue.put(rest)
-            break
-        executed += 1
-        mtype = msg.get("type", "")
-        if mtype == "ping":
-            _broadcast({"type": "pong"})
-        elif mtype == "exec":
-            _exec_in_main_thread(str(msg.get("code", "")))
-        elif mtype == "reload":
-            _reload_module_in_main_thread(str(msg.get("module", "")))
-        elif mtype == "list_modules":
-            _broadcast({"type": "modules", "items": _list_project_modules()})
-        elif mtype == "ui_live_update":
-            _handle_ui_live_update(msg)
-        elif mtype == "ui_live_remove":
-            _handle_ui_live_remove(msg)
-        elif mtype == "ui_pull_game_data":
-            _handle_ui_pull_game_data()
-        elif mtype == "ui_pull_live_scene":
-            _handle_ui_pull_live_scene()
-        else:
-            _broadcast({"type": "error", "text": f"未知调试指令类型: {mtype}"})
+        t0 = time.perf_counter()
+        executed = 0
+        for idx, msg in enumerate(pending):
+            if executed >= max_per_tick or (executed > 0 and (time.perf_counter() - t0) > 0.004):
+                for rest in pending[idx:]:
+                    _cmd_queue.put(rest)
+                break
+            executed += 1
+            mtype = msg.get("type", "")
+            if mtype == "ping":
+                _broadcast({"type": "pong"})
+            elif mtype == "exec":
+                _exec_in_main_thread(str(msg.get("code", "")))
+            elif mtype == "reload":
+                _reload_module_in_main_thread(str(msg.get("module", "")))
+            elif mtype == "list_modules":
+                _broadcast({"type": "modules", "items": _list_project_modules()})
+            elif mtype == "ui_live_update":
+                _handle_ui_live_update(msg)
+            elif mtype == "ui_live_remove":
+                _handle_ui_live_remove(msg)
+            elif mtype == "ui_pull_game_data":
+                _handle_ui_pull_game_data()
+            elif mtype == "ui_pull_live_scene":
+                _handle_ui_pull_live_scene()
+            else:
+                _broadcast({"type": "error", "text": f"未知调试指令类型: {mtype}"})
+    finally:
+        _POLLING = False

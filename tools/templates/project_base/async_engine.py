@@ -383,11 +383,11 @@ class GameAsyncEngine:
         stats: 运行统计字典，包含 tick_count、tasks_created 等字段。
     """
 
-    def __init__(self, tick_interval: float = 0.005):
+    def __init__(self, tick_interval: float = 0.01):
         """初始化引擎。
 
         Args:
-            tick_interval: 每次 tick 推进的游戏时间（秒），默认 5ms。
+            tick_interval: 每次 tick 推进的游戏时间（秒），默认 10ms（0.01s）。
         """
         self.tick_interval = tick_interval
         self.game_time: float = 0.0
@@ -421,10 +421,23 @@ class GameAsyncEngine:
     # ── 生命周期 ──
 
     def start(self):
-        """启动引擎，重置游戏时间并开始接受任务。"""
+        """启动引擎，重置游戏时间、统计计数并开始接受任务。"""
         self._running = True
         self.game_time = 0.0
+        self._nid = 0
+        self._call_seq = 0
+        for k in self.stats:
+            self.stats[k] = 0
         print(f"[Engine] 已启动 (tick={self.tick_interval*1000:.0f}ms)")
+
+    def reset(self):
+        """完整复位引擎状态（清空队列、任务、时间与统计计数器）。"""
+        self.shutdown()
+        self.game_time = 0.0
+        self._nid = 0
+        self._call_seq = 0
+        for k in self.stats:
+            self.stats[k] = 0
 
     def shutdown(self):
         """关闭引擎，取消所有活跃任务并清空所有队列。"""
@@ -578,21 +591,17 @@ class GameAsyncEngine:
         self.game_time += self.tick_interval
         self.stats['tick_count'] += 1
 
-    def tick(self):
-        """推进引擎一帧，由 Jass MHGameTickEvent 每 5ms 调用一次。
+    def tick(self, dt: Optional[float] = None):
+        """推进引擎一帧，由 Jass MHGameTickEvent 每 10ms 调用一次。
 
         按顺序：唤醒到期的 sleep 任务、唤醒 next_tick 任务、
         检查条件等待者、执行到期回调、推进就绪队列。
         """
-        # print(f"[Engine] Tick {self.stats['tick_count']} @ {self.game_time:.3f}s, "
-        #       f"Ready={len(self._ready)} Sleepers={len(self._sleepers)} "
-        #       f"Events={sum(len(v) for v in self._evt_q.values())} "
-        #       f"Conds={len(self._cond_q)} Deps={sum(len(v) for v in self._dep_q.values())} "
-        #       f"Calls={len(self._calls)}")
         if not self._running:
             return
 
-        self.game_time += self.tick_interval
+        step = self.tick_interval if dt is None else float(dt)
+        self.game_time += step
         self.stats['tick_count'] += 1
 
         self._wake_sleepers()
@@ -819,7 +828,7 @@ class GameAsyncEngine:
 # ║  全局实例                                                   ║
 # ╚══════════════════════════════════════════════════════════════╝
 
-engine = GameAsyncEngine(tick_interval=0.005)
+engine = GameAsyncEngine(tick_interval=0.01)
 
 # 便捷导出
 create_task   = engine.create_task
