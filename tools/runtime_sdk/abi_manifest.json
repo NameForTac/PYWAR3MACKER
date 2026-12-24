@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T16:16:15.9493661Z",
+    "generated_at_utc":  "2026-12-24T17:06:46.1797762Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
@@ -25,15 +25,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "a8cc580eb4e13339104447097659aa79fd8946d0b688f735efd659fcb45d76de",
-                          "size_bytes":  1613392,
+                          "sha256":  "e116da37bd9ef943721add1c0644c6e635e0e428061453249ea45383fbb3ed8c",
+                          "size_bytes":  1631312,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "a8cc580eb4e13339104447097659aa79fd8946d0b688f735efd659fcb45d76de",
-                          "size_bytes":  1613392,
+                          "sha256":  "e116da37bd9ef943721add1c0644c6e635e0e428061453249ea45383fbb3ed8c",
+                          "size_bytes":  1631312,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -2527,6 +2527,196 @@
                                            }
                                        ],
                         "doc":  "Query hardware instancing and VAT telemetry counters as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize tiered INTZ/R16F/APPROX DoF, heat haze, directional shadow and day-night fog subsystem.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down advanced lighting subsystem and release all D3D9 targets and shaders.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear active heat haze emitters and frame counters on match reset.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_set_config",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "cfg",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Update advanced lighting DoF, heat haze, optional shadow map and day-night configuration.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_get_config",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_cfg",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Read current advanced lighting configuration.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_probe_depth_tier",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "msaa_active",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Probe active D3D9 device for INTZ / MRT R16F / APPROX depth tier with MSAA fallback.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_set_force_depth_tier",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "tier",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Override depth tier selection (0=auto, 1=INTZ, 2=R16F, 3=APPROX).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_add_heat_emitter",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "emitter",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Upsert a localized heat haze screen-space distortion emitter (max 64).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_remove_heat_emitter",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove an active heat haze emitter by ID.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_eval_day_night",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "time_of_day",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_state",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Evaluate continuous 24-hour sun direction, ambient light and atmospheric fog state.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_render_d3d9",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "device",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "dt",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Execute StateBlock-guarded advanced lighting passes on the active D3D9 device.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_get_stats",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_stats",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query advanced lighting hardware tier, shader and reset telemetry.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query advanced lighting telemetry counters as JSON.",
                         "calling_convention":  "cdecl"
                     }
                 ]

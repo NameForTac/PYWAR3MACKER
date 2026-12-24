@@ -63,6 +63,19 @@ native mmr_engine_reset_match_full takes nothing returns integer
 native mmr_engine_shutdown takes nothing returns nothing
 native mmr_fx_add_decal takes integer desc returns integer
 native mmr_fx_add_text takes integer desc returns integer
+native mmr_fx_adv_add_heat_emitter takes integer emitter returns integer
+native mmr_fx_adv_eval_day_night takes real time_of_day, integer out_state returns integer
+native mmr_fx_adv_get_config takes integer out_cfg returns integer
+native mmr_fx_adv_get_stats takes integer out_stats returns nothing
+native mmr_fx_adv_get_stats_json takes integer buf, integer cap returns integer
+native mmr_fx_adv_init takes nothing returns integer
+native mmr_fx_adv_probe_depth_tier takes integer device, integer msaa_active returns integer
+native mmr_fx_adv_remove_heat_emitter takes integer id returns integer
+native mmr_fx_adv_render_d3d9 takes integer device, real dt returns integer
+native mmr_fx_adv_reset_match takes nothing returns nothing
+native mmr_fx_adv_set_config takes integer cfg returns integer
+native mmr_fx_adv_set_force_depth_tier takes integer tier returns nothing
+native mmr_fx_adv_shutdown takes nothing returns nothing
 native mmr_fx_apply_unit_shader_d3d9 takes integer device, integer unit, real time_sec returns integer
 native mmr_fx_bind_shader takes integer state returns integer
 native mmr_fx_get_param takes string key, integer out_value returns integer

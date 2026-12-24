@@ -264,6 +264,59 @@ function mmr_engine.mmr_fx_add_decal(desc) end
 function mmr_engine.mmr_fx_add_text(desc) end
 
 ---@return integer
+---@param emitter integer
+function mmr_engine.mmr_fx_adv_add_heat_emitter(emitter) end
+
+---@return integer
+---@param time_of_day number
+---@param out_state integer
+function mmr_engine.mmr_fx_adv_eval_day_night(time_of_day, out_state) end
+
+---@return integer
+---@param out_cfg integer
+function mmr_engine.mmr_fx_adv_get_config(out_cfg) end
+
+---@return nil
+---@param out_stats integer
+function mmr_engine.mmr_fx_adv_get_stats(out_stats) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_fx_adv_get_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_fx_adv_init() end
+
+---@return integer
+---@param device integer
+---@param msaa_active integer
+function mmr_engine.mmr_fx_adv_probe_depth_tier(device, msaa_active) end
+
+---@return integer
+---@param id integer
+function mmr_engine.mmr_fx_adv_remove_heat_emitter(id) end
+
+---@return integer
+---@param device integer
+---@param dt number
+function mmr_engine.mmr_fx_adv_render_d3d9(device, dt) end
+
+---@return nil
+function mmr_engine.mmr_fx_adv_reset_match() end
+
+---@return integer
+---@param cfg integer
+function mmr_engine.mmr_fx_adv_set_config(cfg) end
+
+---@return nil
+---@param tier integer
+function mmr_engine.mmr_fx_adv_set_force_depth_tier(tier) end
+
+---@return nil
+function mmr_engine.mmr_fx_adv_shutdown() end
+
+---@return integer
 ---@param device integer
 ---@param unit integer
 ---@param time_sec number

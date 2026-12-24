@@ -244,6 +244,58 @@ def mmr_fx_add_text(desc: int) -> int:
     """Spawn a batched floating combat text entry (up to 1024 concurrent)."""
     ...
 
+def mmr_fx_adv_add_heat_emitter(emitter: int) -> int:
+    """Upsert a localized heat haze screen-space distortion emitter (max 64)."""
+    ...
+
+def mmr_fx_adv_eval_day_night(time_of_day: float, out_state: int) -> int:
+    """Evaluate continuous 24-hour sun direction, ambient light and atmospheric fog state."""
+    ...
+
+def mmr_fx_adv_get_config(out_cfg: int) -> int:
+    """Read current advanced lighting configuration."""
+    ...
+
+def mmr_fx_adv_get_stats(out_stats: int) -> None:
+    """Query advanced lighting hardware tier, shader and reset telemetry."""
+    ...
+
+def mmr_fx_adv_get_stats_json(buf: int, cap: int) -> int:
+    """Query advanced lighting telemetry counters as JSON."""
+    ...
+
+def mmr_fx_adv_init() -> int:
+    """Initialize tiered INTZ/R16F/APPROX DoF, heat haze, directional shadow and day-night fog subsystem."""
+    ...
+
+def mmr_fx_adv_probe_depth_tier(device: int, msaa_active: int) -> int:
+    """Probe active D3D9 device for INTZ / MRT R16F / APPROX depth tier with MSAA fallback."""
+    ...
+
+def mmr_fx_adv_remove_heat_emitter(id: int) -> int:
+    """Remove an active heat haze emitter by ID."""
+    ...
+
+def mmr_fx_adv_render_d3d9(device: int, dt: float) -> int:
+    """Execute StateBlock-guarded advanced lighting passes on the active D3D9 device."""
+    ...
+
+def mmr_fx_adv_reset_match() -> None:
+    """Clear active heat haze emitters and frame counters on match reset."""
+    ...
+
+def mmr_fx_adv_set_config(cfg: int) -> int:
+    """Update advanced lighting DoF, heat haze, optional shadow map and day-night configuration."""
+    ...
+
+def mmr_fx_adv_set_force_depth_tier(tier: int) -> None:
+    """Override depth tier selection (0=auto, 1=INTZ, 2=R16F, 3=APPROX)."""
+    ...
+
+def mmr_fx_adv_shutdown() -> None:
+    """Shut down advanced lighting subsystem and release all D3D9 targets and shaders."""
+    ...
+
 def mmr_fx_apply_unit_shader_d3d9(device: int, unit: int, time_sec: float) -> int:
     """Apply unit HLSL material shader state to active D3D9 device."""
     ...
