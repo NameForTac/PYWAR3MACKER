@@ -277,6 +277,7 @@ class ProjectMeta:
     author: str = "War3Py Studio"
     players: str = "1-4"
     description: str = ""
+    script_runtime: str = "python314"
     # 载入画面
     loading_mode: str = "default"  # default | campaign | custom
     loading_index: int = -1
@@ -315,6 +316,10 @@ class ProjectMeta:
     # 游戏界面 (war3mapSkin.txt)
     use_custom_skin: bool = False
     custom_skin: Dict[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.script_runtime not in ("python314", "lua551"):
+            raise ValueError("script_runtime must be python314 or lua551")
 
 
 def bump_version(version: str, part: str = "patch") -> str:
@@ -622,6 +627,9 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
             )
             use_skin = bool(skin_sec.get("enabled", bool(skin_entries)))
 
+            raw_rt = str(map_sec.get("script_runtime", "python314") or "python314").strip().lower()
+            safe_rt = raw_rt if raw_rt in ("python314", "lua551") else "python314"
+
             return ProjectMeta(
                 real_name=str(map_sec.get("real_name", default_name)),
                 version=str(map_sec.get("version", "1.0.000")),
@@ -629,6 +637,7 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
                 author=str(map_sec.get("author", "War3Py Studio")),
                 players=str(map_sec.get("players", "1-4")),
                 description=str(map_sec.get("description", "")),
+                script_runtime=safe_rt,
                 loading_mode=str(load_sec.get("mode", default_load_mode)),
                 loading_index=int(load_sec.get("index", w3i_load_idx)),
                 loading_title=str(load_sec.get("title", map_sec.get("loading_title", ""))),
@@ -748,6 +757,7 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
         f'author = "{_toml_escape(meta.author)}"',
         f'players = "{_toml_escape(meta.players)}"',
         f'description = "{_toml_escape(meta.description)}"',
+        f'script_runtime = "{_toml_escape(meta.script_runtime)}"',
         f'loading_title = "{_toml_escape(meta.loading_title or meta.real_name)}"',
         "",
         "[loading]",

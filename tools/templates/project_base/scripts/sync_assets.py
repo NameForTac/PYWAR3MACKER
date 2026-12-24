@@ -17,9 +17,10 @@ from typing import List
 
 
 BUILTIN_IMPORTS = [
-    "_pakcrate.pyd",
-    "tiara.ai",
+    "callback",
+    "mmr_boot.tga",
     "war3map.py",
+    "war3map.lua",
 ]
 
 
@@ -62,15 +63,14 @@ def main() -> int:
             # imp.ini 使用反斜杠或正斜杠均可，魔兽习惯反斜杠（TOML/Lua 双反斜杠转义）
             synced.append(str(rel).replace("/", "\\"))
 
-    # 合并内置必备导入项 + 美术资源项
+    # 合并内置必备导入项 + 美术资源项（零 tiara / 零 _pakcrate）
     all_imports: List[str] = []
     for item in BUILTIN_IMPORTS:
         if (lni_dir / "map" / item).is_file():
             all_imports.append(item)
-    if (res_dir / "tiara.blp").is_file():
-        all_imports.append("tiara.blp")
-    if (lni_dir / "map" / "resources.dll").is_file():
-        all_imports.append("resources.dll")
+    for extra_pkg in ("scripts.mpak", "resources.mpak"):
+        if (lni_dir / "map" / extra_pkg).is_file() and extra_pkg not in all_imports:
+            all_imports.append(extra_pkg)
     for rel_path in synced:
         if rel_path not in all_imports:
             all_imports.append(rel_path)

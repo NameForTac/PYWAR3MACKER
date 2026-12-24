@@ -28,7 +28,7 @@ function memhack_init takes nothing returns nothing
     endif
     set zMHInit___MEMHACK_INITIALIZED = true
     call ExecuteFunc("DoNothing")
-    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "tiara.ai")
+    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "callback")
     call ExecuteFunc("DoNothing")
     call DoNothing()
     call I2R(MEMHACK_FLAG_DISABLE_WENHAO + MEMHACK_FLAG_DISABLE_MEMHACK + MEMHACK_FLAG_DISABLE_JAPI_DAMAGE)

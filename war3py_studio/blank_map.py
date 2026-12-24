@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import random
 import shutil
 import struct
@@ -240,7 +241,7 @@ function memhack_init takes nothing returns nothing
     endif
     set zMHInit___MEMHACK_INITIALIZED = true
     call ExecuteFunc("DoNothing")
-    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "tiara.ai")
+    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "callback")
     call ExecuteFunc("DoNothing")
     call DoNothing()
     call I2R(MEMHACK_FLAG_DISABLE_WENHAO + MEMHACK_FLAG_DISABLE_MEMHACK + MEMHACK_FLAG_DISABLE_JAPI_DAMAGE)
@@ -284,7 +285,20 @@ endfunction
 '''
 
 
-def _build_code_j() -> str:
+def _build_code_j(script_runtime: str = "python314") -> str:
+    if script_runtime == "lua551":
+        return '''//TESH.scrollpos=0
+//TESH.alwaysfold=0
+#define MEMHACK_DISABLE_WENHAO 1
+#define MEMHACK_INCLUDE_ALL 1
+#include "memory_hack.j"
+#define InitGlobals() InitGlobals() YDNL call lua_init()
+
+function lua_init takes nothing returns nothing
+    call MHDebug_EnableConsole(false)
+    // Lua 5.5.1 runtime entry: war3map.lua
+endfunction
+'''
     return '''//TESH.scrollpos=0
 //TESH.alwaysfold=0
 #define MEMHACK_DISABLE_WENHAO 1
@@ -308,8 +322,11 @@ def generate_blank_python_map(
     enable_debug: bool = True,
     width: int = 64,
     height: int = 64,
+    script_runtime: str = "python314",
 ) -> Path:
-    """从零生成一张全新、纯空白、可运行 Python 的 Lni 地图目录。"""
+    """从零生成一张全新、纯空白、零黑盒无宿主自举（callback + mmr_boot.tga）的 Lni 地图目录。"""
+    if script_runtime not in ("python314", "lua551"):
+        raise ValueError(f"Unsupported script_runtime: {script_runtime!r}")
     if dest_lni_dir.exists():
         shutil.rmtree(dest_lni_dir)
 
@@ -341,19 +358,47 @@ def generate_blank_python_map(
     (map_dir / "war3map.w3r").write_bytes(_build_empty_w3r())
     (map_dir / "war3map.w3c").write_bytes(_build_empty_w3c())
     (map_dir / "war3map.w3s").write_bytes(_build_empty_w3s())
-    (map_dir / "war3map.j").write_text(_build_minimal_war3map_j(width=width, height=height), encoding="utf-8")
+    war3map_j = _build_minimal_war3map_j(width=width, height=height)
+    if script_runtime == "lua551":
+        war3map_j = war3map_j.replace('call MHPython_RunScript("war3map.py")', 'call ExecuteFunc("DoNothing") // Lua 5.5.1 runtime entry: war3map.lua')
+    (map_dir / "war3map.j").write_text(war3map_j, encoding="utf-8")
 
-    # 3. 写入 Python + MemoryHack 启动核心文件（tiara.ai / tiara.blp / _pakcrate.pyd / war3map.py）
-    for fname in ("tiara.ai", "_pakcrate.pyd", "war3map.py"):
-        src = runtime_assets_dir / fname
-        if src.is_file():
-            shutil.copy2(src, map_dir / fname)
-    src_blp = runtime_assets_dir / "tiara.blp"
-    if src_blp.is_file():
-        shutil.copy2(src_blp, res_dir / "tiara.blp")
+    # 3. 写入自有零黑盒无宿主自举文件（callback + mmr_boot.tga + 脚本入口 war3map.py / war3map.lua）
+    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    sdk_bin_candidates = []
+    if env_sdk:
+        sdk_bin_candidates.append(Path(env_sdk) / "bin")
+    else:
+        if len(runtime_assets_dir.parents) >= 2:
+            sdk_bin_candidates.append(runtime_assets_dir.parents[1] / "runtime_sdk" / "bin")
+        sdk_bin_candidates.append(Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin")
+    cb_src = next((d / "callback" for d in sdk_bin_candidates if (d / "callback").is_file()), None)
+    if cb_src is not None:
+        shutil.copyfile(cb_src, map_dir / "callback")
+    else:
+        (map_dir / "callback").write_text(
+            "function main takes nothing returns nothing\nendfunction\n",
+            encoding="ascii",
+        )
+    boot_tga_src = next((d / "mmr_boot.tga" for d in sdk_bin_candidates if (d / "mmr_boot.tga").is_file()), None)
+    imp_entries = ["callback"]
+    if boot_tga_src is not None:
+        shutil.copyfile(boot_tga_src, map_dir / "mmr_boot.tga")
+        imp_entries.append("mmr_boot.tga")
 
-    war3map_py = map_dir / "war3map.py"
-    if war3map_py.is_file():
+    if script_runtime == "lua551":
+        (map_dir / "war3map.lua").write_text(
+            "-- War3NZ_MMR Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+            encoding="utf-8",
+        )
+        imp_entries.append("war3map.lua")
+    else:
+        src_py = runtime_assets_dir / "war3map.py"
+        if src_py.is_file():
+            shutil.copy2(src_py, map_dir / "war3map.py")
+        else:
+            (map_dir / "war3map.py").write_text("# War3Py Entry\n", encoding="utf-8")
+        war3map_py = map_dir / "war3map.py"
         sync_war3map_file(
             war3map_py,
             project_dir,
@@ -362,6 +407,7 @@ def generate_blank_python_map(
             enable_console=True,
             dry_run=False,
         )
+        imp_entries.append("war3map.py")
 
     # 4. 生成 1.27a 二进制 war3map.w3i 与 JSON 物编目录（零 w2l 依赖，w3pack 直接可打）
     from .w3i_binary import create_blank_w3i, save_w3i
@@ -373,12 +419,10 @@ def generate_blank_python_map(
         (obj_dir / cat_json).write_text("{}\n", encoding="utf-8")
     (dest_lni_dir / ".w3pack.json").write_text('{"format": "w3pack-json-v1", "war3_version": "1.27a"}\n', encoding="utf-8")
 
-    # 兼容保留 w3i.ini / imp.ini
+    # 兼容保留 w3i.ini / imp.ini（零 tiara / 零 _pakcrate）
     (table_dir / "w3i.ini").write_text(_build_w3i_ini(map_name, width, height), encoding="utf-8")
-    (table_dir / "imp.ini").write_text(
-        'import = {\n"_pakcrate.pyd",\n"tiara.ai",\n"tiara.blp",\n"war3map.py",\n}\n',
-        encoding="utf-8",
-    )
+    imp_lines = "".join(f'"{item}",\n' for item in imp_entries)
+    (table_dir / "imp.ini").write_text(f"import = {{\n{imp_lines}}}\n", encoding="utf-8")
     for empty_tbl in (
         "ability.ini",
         "buff.ini",
@@ -399,6 +443,6 @@ def generate_blank_python_map(
     )
     (trg_dir / "variable.lml").write_text("", encoding="utf-8")
     (trg_dir / "code.txt").write_text("War3Py Studio 纯代码生成空白 Python 地图\n", encoding="utf-8")
-    (trg_dir / "code.j").write_text(_build_code_j(), encoding="utf-8")
+    (trg_dir / "code.j").write_text(_build_code_j(script_runtime=script_runtime), encoding="utf-8")
 
     return dest_lni_dir

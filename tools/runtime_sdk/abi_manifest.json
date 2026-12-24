@@ -3,10 +3,12 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T12:32:11.7933826Z",
+    "generated_at_utc":  "2026-12-24T13:15:59.4419931Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
+                         "dual_runtime",
+                         "hostless_boot",
                          "imgui_overlay",
                          "jass_vm_bridge",
                          "mh_compat",
@@ -17,10 +19,24 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "7b262248cca358b5208a2e623d7fc3d87a059c136e31b3fe0bd476612b0b4136",
-                          "size_bytes":  916560,
+                          "sha256":  "bca31492b047bfec8f408b4997a9f0de6d4a930e8361fc53dc8704716cd429a1",
+                          "size_bytes":  917072,
                           "signer":  "CN=MMR",
                           "timestamped":  true
+                      },
+                      {
+                          "path":  "bin/mmr_boot.tga",
+                          "sha256":  "bca31492b047bfec8f408b4997a9f0de6d4a930e8361fc53dc8704716cd429a1",
+                          "size_bytes":  917072,
+                          "signer":  "CN=MMR",
+                          "timestamped":  true
+                      },
+                      {
+                          "path":  "bin/callback",
+                          "sha256":  "f7b701f54c1a23ecea30956fc49f9c7ccc772b2682c9d6f43ddebca7963daa10",
+                          "size_bytes":  19914,
+                          "signer":  "",
+                          "timestamped":  false
                       }
                   ],
     "exports":  [

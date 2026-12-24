@@ -457,16 +457,27 @@ class StudioConfig:
         return self.tools_path / "w3x2lni" / "w2l.exe"
 
     @property
-    def pakcrate_exe(self) -> Path:
-        return self.tools_path / "pakcrate" / "pakcrate-runner.exe"
+    def runtime_sdk_dir(self) -> Path:
+        env_dir = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+        if env_dir:
+            return Path(env_dir)
+        return self.tools_path / "runtime_sdk"
 
     @property
-    def pakcrate_deps_dll(self) -> Path:
-        return self.tools_path / "pakcrate" / "packer_deps.dll"
+    def runtime_sdk_manifest(self) -> Path:
+        return self.runtime_sdk_dir / "abi_manifest.json"
 
     @property
-    def pakcrate_verify_py(self) -> Path:
-        return self.tools_path / "pakcrate" / "verify_dist.py"
+    def mmr_engine_dll(self) -> Path:
+        return self.runtime_sdk_dir / "bin" / "mmr_engine.dll"
+
+    @property
+    def mmr_boot_tga(self) -> Path:
+        return self.runtime_sdk_dir / "bin" / "mmr_boot.tga"
+
+    @property
+    def mmr_boot_callback(self) -> Path:
+        return self.runtime_sdk_dir / "bin" / "callback"
 
     @property
     def venv_path(self) -> Path:

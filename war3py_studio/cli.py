@@ -63,8 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser("kill-war3", help="强制结束卡死的魔兽争霸3进程")
 
-    sub.add_parser("verify-pack", help="校验 PakCrate 分发包完整性")
-    sub.add_parser("pack", help="打包 .venv-3.14.3 为 dist/resources.dll")
+    sub.add_parser("verify-pack", help="校验零 LGPL MPAK 内存包与 Runtime SDK 清单完整性")
+    sub.add_parser("pack", help="打包 .venv-3.14.3 为 dist/resources.mpak")
     sub.add_parser("parse-tables", help="解析 tables/ 下的 .xlsx 和 .csv 到 src/data/")
     sub.add_parser("sync-assets", help="同步 assets/ 美术资源到 Lni resource/ 与 imp.ini")
     p_meta = sub.add_parser("set-map-info", help="设置地图真实名称/作者/描述并同步到 w3i.ini")
@@ -78,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("target_dir", help="新项目目录路径")
     p_init.add_argument("--name", default="new_map", help="地图名称")
     p_init.add_argument("--template-w3x", default="", help="可选：指定本地任意 .w3x 作为底图")
+    p_init.add_argument("--runtime", default="python314", choices=("python314", "lua551"), help="脚本运行时模式（python314 或 lua551）")
 
     # ── 地形编辑器外部 AI 联动（标准 MCP stdio Server + 单次 CLI 调用） ──
     p_mcp = sub.add_parser("terrain-mcp", help="启动地形编辑器标准 MCP stdio Server（供外部 AI 直连）")
@@ -190,7 +191,14 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
         return 0 if build_release(cfg) else 1
     if cmd == "init-project":
         custom_w3x = Path(args.template_w3x) if args.template_w3x else None
-        return 0 if init_new_project(Path(args.target_dir), args.name, cfg.project_path, cfg=cfg, custom_w3x=custom_w3x) else 1
+        return 0 if init_new_project(
+            Path(args.target_dir),
+            args.name,
+            cfg.project_path,
+            cfg=cfg,
+            custom_w3x=custom_w3x,
+            script_runtime=str(getattr(args, "runtime", "python314") or "python314"),
+        ) else 1
 
     if cmd == "terrain-mcp":
         from .terrain_editor.ai_bridge import run_terrain_mcp_stdio

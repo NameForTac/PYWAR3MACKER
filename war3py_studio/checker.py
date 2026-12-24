@@ -93,8 +93,7 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
         ("内置 YDWE 编辑器", cfg.ydwe_exe),
         ("内置 YDWE 配置器", cfg.ydwe_config_exe),
         ("w3pack 高速打包内核", cfg.w3pack_exe),
-        ("PakCrate Runner", cfg.pakcrate_exe),
-        ("PakCrate 打包依赖 DLL", cfg.pakcrate_deps_dll),
+        ("Runtime SDK ABI 清单", cfg.runtime_sdk_manifest),
     ]
     for label, path in tool_checks:
         if path.is_file():

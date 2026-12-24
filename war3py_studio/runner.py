@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -749,29 +750,54 @@ def smart_run_map(
         on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动测试（请先安装并运行一次 KKWE）。")
         return False
 
-    # 兜底修复早期模板：补齐 tiara.blp（MemoryHack 核心加载器）与 war3map.j 转义/初始化顺序
+    force_rebuild_obj = False
+
+    # 自动同步自有零黑盒无宿主自举文件（callback + mmr_boot.tga）并修复 war3map.j 转义/初始化顺序
     if cfg.auto_obj_before_run and cfg.map_lni_dir.is_dir():
-        lni_tiara_ai = cfg.map_lni_dir / "map" / "tiara.ai"
-        lni_tiara_blp = cfg.map_lni_dir / "resource" / "tiara.blp"
-        tpl_tiara_blp = cfg.tools_path / "templates" / "runtime" / "tiara.blp"
-        if lni_tiara_ai.is_file() and not lni_tiara_blp.is_file() and tpl_tiara_blp.is_file():
-            lni_tiara_blp.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(tpl_tiara_blp, lni_tiara_blp)
-            on_log("OK", f"已自动补齐 MemoryHack 核心加载器: {lni_tiara_blp}")
-            imp_ini = cfg.map_lni_dir / "table" / "imp.ini"
-            if imp_ini.is_file():
-                imp_txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
-                if '"tiara.blp"' not in imp_txt:
-                    imp_txt = imp_txt.replace('"tiara.ai",', '"tiara.ai",\n"tiara.blp",')
-                    imp_ini.write_text(imp_txt, encoding="utf-8")
+        lni_map_dir = cfg.map_lni_dir / "map"
+        lni_res_dir = cfg.map_lni_dir / "resource"
+        imp_ini = cfg.map_lni_dir / "table" / "imp.ini"
+        synced_boot: List[str] = []
+        present_boot: List[str] = []
+        for boot_name in ("callback", "mmr_boot.tga"):
+            src_boot = _resolve_sdk_bin_file(cfg, boot_name)
+            dst_boot = lni_map_dir / boot_name
+            if src_boot is not None:
+                src_bytes = src_boot.read_bytes()
+                need_copy = (not dst_boot.is_file()) or (dst_boot.read_bytes() != src_bytes)
+                if need_copy:
+                    dst_boot.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_boot, dst_boot)
+                    synced_boot.append(boot_name)
+                    force_rebuild_obj = True
+            if dst_boot.is_file():
+                present_boot.append(boot_name)
+        for stale_dir in (lni_map_dir, lni_res_dir):
+            for stale_name in ("tiara.ai", "tiara.blp", "_pakcrate.pyd"):
+                stale_f = stale_dir / stale_name
+                if stale_f.is_file():
+                    stale_f.unlink(missing_ok=True)
+                    force_rebuild_obj = True
+        if imp_ini.is_file():
+            if _prune_imp_entries(imp_ini, ["tiara.ai", "tiara.blp", "_pakcrate.pyd"]):
+                force_rebuild_obj = True
+            if present_boot and _ensure_imp_entries(imp_ini, present_boot):
+                force_rebuild_obj = True
+        if synced_boot:
+            on_log("OK", f"已自动同步零黑盒无宿主自举文件: {', '.join(synced_boot)}")
 
         lni_war3map_j = cfg.map_lni_dir / "map" / "war3map.j"
         if lni_war3map_j.is_file():
             jtxt = lni_war3map_j.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").replace("\r\n", "\n")
             changed_j = False
+            norm_j = jtxt.replace("\r\n", "\n")
+            migrated_j, n_sub = _migrate_jass_boot_call(norm_j)
+            if n_sub > 0:
+                norm_j = migrated_j
+                changed_j = True
+                force_rebuild_obj = True
             bad_dnc = '"Environment\\DNC\\DNCLordaeron\\DNCLordaeronTerrain\\DNCLordaeronTerrain.mdl", "Environment\\DNC\\DNCLordaeron\\DNCLordaeronUnit\\DNCLordaeronUnit.mdl"'
             good_dnc = '"Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronTerrain\\\\DNCLordaeronTerrain.mdl", "Environment\\\\DNC\\\\DNCLordaeron\\\\DNCLordaeronUnit\\\\DNCLordaeronUnit.mdl"'
-            norm_j = jtxt.replace("\r\n", "\n")
             if bad_dnc in norm_j:
                 norm_j = norm_j.replace(bad_dnc, good_dnc)
                 changed_j = True
@@ -901,7 +927,6 @@ def smart_run_map(
         on_log("ERROR", "蓝图自动编译失败，已中止启动魔兽。")
         return False
 
-    force_rebuild_obj = False
     # 检测美术资源源目录 (assets/) 是否有新增或更新，若有则在启动测试前自动同步至地图 resource/
     if cfg.auto_obj_before_run and _is_assets_newer_than_resource(cfg):
         on_log("INFO", "检测到美术资源目录 (assets/) 有更新，启动测试前先自动同步至地图 resource/...")
@@ -1073,13 +1098,62 @@ def open_folder(folder: Path, create_if_missing: bool = False, on_log: LogCallba
         return False
 
 
+def _resolve_sdk_bin_file(cfg: StudioConfig, filename: str) -> Optional[Path]:
+    """定位 tools/runtime_sdk/bin/<filename>（支持 WAR3PY_RUNTIME_SDK_DIR 覆盖）。"""
+    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    candidates: List[Path] = []
+    if env_sdk:
+        candidates.append(Path(env_sdk) / "bin" / filename)
+        candidates.append(Path(env_sdk) / filename)
+    candidates.extend(
+        (
+            cfg.tools_path / "runtime_sdk" / "bin" / filename,
+            Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin" / filename,
+            Path.cwd() / "tools" / "runtime_sdk" / "bin" / filename,
+        )
+    )
+    return next((c for c in candidates if c.is_file()), None)
+
+
 def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
-    if not cfg.pakcrate_exe.is_file():
-        on_log("ERROR", f"找不到 pakcrate-runner.exe: {cfg.pakcrate_exe}")
+    """零 LGPL 自研 MPAK v1 打包链路与 Runtime SDK ABI 清单自检（零外部 .exe 依赖）。"""
+    from .core.mpak_builder import build_mpak, parse_mpak
+    from .core.runtime_sdk_manifest import validate_runtime_sdk_manifest
+
+    on_log("INFO", "开始校验零 LGPL MPAK v1 内存包引擎与 Runtime SDK 清单完整性...")
+    try:
+        with tempfile.TemporaryDirectory(prefix="war3py_mpak_chk_") as td:
+            probe = Path(td) / "probe.py"
+            probe.write_text("VALUE = 42\n", encoding="utf-8")
+            raw = build_mpak(Path(td), optimize=1, compress=True, include_source=False)
+            entries = parse_mpak(raw, verify_crc=True)
+            if not any(name.endswith("probe.pyc") for name in entries):
+                on_log("ERROR", "MPAK v1 自检失败：未找到编译后的 probe.pyc 条目")
+                return 1
+    except Exception as exc:
+        on_log("ERROR", f"MPAK v1 内存包自检异常: {exc}")
         return 1
-    cmd = [str(cfg.pakcrate_exe), str(cfg.pakcrate_verify_py)]
-    on_log("INFO", "开始校验 PakCrate 分发包完整性...")
-    return run_process_stream(cmd, cwd=cfg.pakcrate_exe.parent, on_log=on_log)
+
+    manifest_path = cfg.runtime_sdk_manifest
+    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    if not manifest_path.is_file() and not env_sdk:
+        fallback_manifest = Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "abi_manifest.json"
+        if fallback_manifest.is_file():
+            manifest_path = fallback_manifest
+    if not manifest_path.is_file():
+        on_log("ERROR", f"找不到 Runtime SDK ABI 清单: {manifest_path}")
+        return 1
+
+    report = validate_runtime_sdk_manifest(manifest_path, require_binaries=False, verify_hashes=True)
+    if not report.ok:
+        on_log("ERROR", "Runtime SDK 清单校验失败: " + "; ".join(report.errors))
+        return 1
+
+    on_log(
+        "OK",
+        f"零 LGPL MPAK v1 与 Runtime SDK 校验通过 (SDK={report.manifest.sdk_version if report.manifest else '?'}, ABI={report.manifest.abi_version if report.manifest else '?'})",
+    )
+    return 0
 
 
 def ensure_project_venv(
@@ -1172,7 +1246,7 @@ _SCRIPT_EXCLUDED_FILES = {
     ".tables_manifest.json",
 }
 _SCRIPT_EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".bak", ".pdb", ".lib", ".exp", ".obj", ".c", ".cpp", ".h", ".pyx"}
-_LEGACY_ROOT_ALLOWED_SUFFIXES = {".py", ".json", ".toml", ".yaml", ".yml"}
+_LEGACY_ROOT_ALLOWED_SUFFIXES = {".py", ".lua", ".json", ".toml", ".yaml", ".yml"}
 
 
 def _toml_str(value: str) -> str:
@@ -1265,13 +1339,15 @@ def _stage_release_scripts(
     staging_dir: Path,
     on_log: LogCallback = _default_log,
     obf_plugin: Any = None,
+    script_runtime: str = "python314",
 ) -> int:
-    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件，并自动剥离注释/docstring 与执行私有混淆插件）。"""
+    """按代码区域筛选框架层 + 业务层 + 配表数据到干净的临时 staging 目录（排除开发期文件；lua551 严格排除 .py 明文）。"""
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     is_legacy_root = src_root.resolve() == project_path.resolve()
+    is_lua_rt = (script_runtime or "python314").strip().lower() == "lua551"
     plugin_resolved = obf_plugin.plugin_path.resolve() if obf_plugin is not None else None
     count = 0
     stripped_py = 0
@@ -1293,6 +1369,8 @@ def _stage_release_scripts(
         if is_legacy_root and len(parts_low) > 1 and parts_low[0] in _LEGACY_ROOT_EXCLUDED_DIRS:
             continue
         if fp.suffix.lower() in _SCRIPT_EXCLUDED_SUFFIXES:
+            continue
+        if is_lua_rt and fp.suffix.lower() == ".py":
             continue
         if fp.name.lower() in _SCRIPT_EXCLUDED_FILES:
             continue
@@ -1323,11 +1401,11 @@ def _stage_release_scripts(
             shutil.copy2(fp, dst)
         count += 1
 
-    # 自动补齐 ui_layouts/__init__.py，确保发布版 scripts.dll 内支持 importlib.resources.files("ui_layouts")
+    # 自动补齐 ui_layouts/__init__.py，确保 Python 发布版 scripts.mpak 内支持 importlib.resources.files("ui_layouts")
     staged_ui_layouts = staging_dir / "ui_layouts"
-    if staged_ui_layouts.is_dir() and not (staged_ui_layouts / "__init__.py").is_file():
+    if not is_lua_rt and staged_ui_layouts.is_dir() and not (staged_ui_layouts / "__init__.py").is_file():
         (staged_ui_layouts / "__init__.py").write_text(
-            "# Auto-generated package marker for importlib.resources in release scripts.dll\n",
+            "# Auto-generated package marker for importlib.resources in release scripts.mpak\n",
             encoding="utf-8",
         )
         count += 1
@@ -1371,14 +1449,16 @@ def pack_release_mpak(
     src_root: Path,
     on_log: LogCallback = _default_log,
     obf_plugin: Any = None,
+    script_runtime: str = "python314",
 ) -> Tuple[bool, Optional[Path], Optional[Path]]:
-    """零 LGPL 自研 MPAK v1 发布打包：将框架/业务/配表/.ui.json 编译打包为 scripts.mpak（可选第三方库 resources.mpak）。"""
+    """零 LGPL 自研 MPAK v1 发布打包：支持 python314 (.pyc) 与 lua551 (.lua) 双运行时。"""
     from .core.mpak_builder import build_mpak
 
     out_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = out_dir / "_tmp_scripts_stage"
     scripts_mpak = out_dir / "scripts.mpak"
     resources_mpak = out_dir / "resources.mpak"
+    is_lua_rt = (script_runtime or "python314").strip().lower() == "lua551"
 
     try:
         file_count = _stage_release_scripts(
@@ -1387,19 +1467,23 @@ def pack_release_mpak(
             staging_dir,
             on_log=on_log,
             obf_plugin=obf_plugin,
+            script_runtime=script_runtime,
         )
         if file_count == 0:
             on_log("ERROR", f"未在代码区找到可打包的业务脚本: {src_root}")
             return False, None, None
 
-        on_log("INFO", "开始零 LGPL MPAK v1 内存包编译（框架/业务/配表/ui_layouts -> scripts.mpak）...")
+        on_log(
+            "INFO",
+            f"开始零 LGPL MPAK v1 内存包打包（运行时={script_runtime} -> scripts.mpak）...",
+        )
         build_mpak(
             staging_dir,
             output=scripts_mpak,
             optimize=1,
             compress=True,
-            include_source=False,
-            compile_py=True,
+            include_source=is_lua_rt,
+            compile_py=(not is_lua_rt),
             exclude_files=("debug.py", "test.py", "studio_bridge.py"),
         )
         if not scripts_mpak.is_file():
@@ -1407,7 +1491,7 @@ def pack_release_mpak(
             return False, None, None
 
         final_resources: Optional[Path] = None
-        if cfg.venv_path.is_dir() and _has_runtime_third_party_packages(cfg.venv_path):
+        if not is_lua_rt and cfg.venv_path.is_dir() and _has_runtime_third_party_packages(cfg.venv_path):
             site_dir = cfg.venv_path / "Lib" / "site-packages"
             if site_dir.is_dir():
                 res_stage = out_dir / "_tmp_resources_stage"
@@ -1453,9 +1537,17 @@ def pack_release_dlls(
     src_root: Path,
     on_log: LogCallback = _default_log,
     obf_plugin: Any = None,
+    script_runtime: str = "python314",
 ) -> Tuple[bool, Optional[Path], Optional[Path]]:
     """兼容入口：转发至零 LGPL 自研 pack_release_mpak（不再依赖 pakcrate-runner.exe）。"""
-    return pack_release_mpak(cfg, out_dir=out_dir, src_root=src_root, on_log=on_log, obf_plugin=obf_plugin)
+    return pack_release_mpak(
+        cfg,
+        out_dir=out_dir,
+        src_root=src_root,
+        on_log=on_log,
+        obf_plugin=obf_plugin,
+        script_runtime=script_runtime,
+    )
 
 
 def pack_venv_dll(
@@ -1588,6 +1680,37 @@ def _pack_src_bundle_zip(src_root: Path, out_zip: Path, on_log: LogCallback = _d
     return count
 
 
+def _lua_escape_str(value: str) -> str:
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+
+
+def _build_release_war3map_lua(map_name: str, ver_tag: str, build_fingerprint: str = "") -> str:
+    """生成 Lua 5.5.1 正式发布版入口 war3map.lua（零黑盒、零本机路径依赖）。"""
+    safe_map = _lua_escape_str(map_name)
+    safe_ver = _lua_escape_str(ver_tag)
+    safe_fp = _lua_escape_str(build_fingerprint or "")
+    return (
+        "-- War3NZ_MMR Lua 5.5.1 Release Entry (Auto-generated by War3Py Studio)\n"
+        f'local MAP_NAME = "{safe_map}"\n'
+        f'local MAP_VERSION = "{safe_ver}"\n'
+        f'local BUILD_FP = "{safe_fp}"\n'
+        "local M = { map_name = MAP_NAME, version = MAP_VERSION, build_fp = BUILD_FP }\n"
+        "function M.main()\n"
+        "    local ok, entry = pcall(require, 'main')\n"
+        "    if ok and type(entry) == 'table' and type(entry.main) == 'function' then\n"
+        "        return entry.main()\n"
+        "    end\n"
+        "end\n"
+        "return M\n"
+    )
+
+
 def _build_release_war3map_py(
     map_name: str,
     ver_tag: str,
@@ -1596,7 +1719,7 @@ def _build_release_war3map_py(
     has_src_assets: bool = False,
     build_fingerprint: str = "",
 ) -> str:
-    """生成正式发布版 war3map.py：内容寻址不可变目录防双开锁，纯内存挂载 PakCrate DLL 并原子释放原生扩展与 UI 资源包。"""
+    """生成正式发布版 war3map.py：内容寻址不可变目录防双开锁，纯内存挂载零 LGPL MPAK v1 并原子释放原生扩展与 UI 资源包。"""
     ascii_name = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_" for ch in str(map_name)).strip("_")
     fp_clean = "".join(ch for ch in str(build_fingerprint or "") if ch.isalnum())[:8]
     name_hash = hashlib.md5(f"{map_name}_{ver_tag}_{fp_clean}".encode("utf-8")).hexdigest()[:8]
@@ -1940,23 +2063,115 @@ def _auto_ensure_hd_minimap(
         on_log("WARN", f"高清小地图自动补全异常（已忽略）: {exc}")
 
 
-def _ensure_imp_entries(imp_ini: Path, entries: List[str]) -> None:
-    """确保 imp.ini 导入表中包含指定文件项。"""
+_RE_TIARA_BOOT = re.compile(
+    r'StartCampaignAI\s*\([^,]+,\s*"tiara\.ai"\s*\)',
+    re.IGNORECASE,
+)
+_RE_P0_CALLBACK_BOOT = re.compile(
+    r'StartCampaignAI\s*\(\s*Player\s*\(\s*0\s*\)\s*,\s*"callback"\s*\)',
+    re.IGNORECASE,
+)
+
+
+def _migrate_jass_boot_call(jass_text: str) -> Tuple[str, int]:
+    """将旧 tiara.ai 或错误 Player(0) 自举统一迁移为 1.27a 恒具 AI 控制器的 PLAYER_NEUTRAL_AGGRESSIVE -> callback。"""
+    target = 'StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "callback")'
+    out, n1 = _RE_TIARA_BOOT.subn(target, jass_text)
+    out, n2 = _RE_P0_CALLBACK_BOOT.subn(target, out)
+    return out, n1 + n2
+
+
+def _sync_jass_runtime_entry(war3map_j: Path, script_runtime: str) -> bool:
+    """在 python314 与 lua551 间双向同步 war3map.j 脚本启动入口与控制台设置。"""
+    if not war3map_j.is_file():
+        return False
+    raw = war3map_j.read_text(encoding="utf-8", errors="ignore")
+    updated, _ = _migrate_jass_boot_call(raw)
+    rt = (script_runtime or "python314").strip().lower()
+    if rt == "lua551":
+        updated = re.sub(
+            r'call\s+MHPython_RunScript\s*\(\s*"[^"]*"\s*\)',
+            'call ExecuteFunc("DoNothing") // Lua 5.5.1 runtime entry: war3map.lua',
+            updated,
+        )
+        updated = re.sub(
+            r'call\s+MHDebug_EnableConsole\s*\(\s*true\s*\)',
+            'call MHDebug_EnableConsole(false)',
+            updated,
+        )
+    else:
+        updated = re.sub(
+            r'call\s+ExecuteFunc\s*\(\s*"DoNothing"\s*\)\s*//\s*Lua 5\.5\.1 runtime entry:\s*war3map\.lua',
+            'call MHPython_RunScript("war3map.py")',
+            updated,
+        )
+    if updated != raw:
+        war3map_j.write_text(updated, encoding="utf-8")
+        return True
+    return False
+
+
+_RE_IMP_STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def _parse_imp_ini_entries(txt: str) -> List[str]:
+    """解析 Lni table/imp.ini 中 import = { ... } 的全部引号字符串项（兼容单行/多行/注释/尾逗号差异）。"""
+    m = re.search(r"import\s*=\s*\{(.*)\}", txt, re.DOTALL)
+    body = m.group(1) if m else txt
+    cleaned_lines = [re.sub(r"--.*$", "", ln) for ln in body.splitlines()]
+    items: List[str] = []
+    for raw_match in _RE_IMP_STRING.finditer("\n".join(cleaned_lines)):
+        val = raw_match.group(1).replace("\\\\", "\\").replace('\\"', '"')
+        items.append(val)
+    return items
+
+
+def _write_imp_ini_entries(imp_ini: Path, items: List[str]) -> None:
+    lines = ["import = {"]
+    for item in items:
+        escaped = item.replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'"{escaped}",')
+    lines.append("}")
+    imp_ini.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _ensure_imp_entries(imp_ini: Path, entries: List[str]) -> bool:
+    """确保 imp.ini 导入表中包含指定文件项（大小写不敏感去重并规范化 Lua 表尾逗号）。"""
     if not imp_ini.is_file():
-        return
+        return False
     txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
+    existing = _parse_imp_ini_entries(txt)
+    existing_low = {e.lower() for e in existing}
     changed = False
     for entry in entries:
-        quoted = f'"{entry}"'
-        if quoted not in txt:
-            if "}" in txt:
-                idx = txt.rfind("}")
-                txt = txt[:idx].rstrip() + f"\n{quoted},\n" + txt[idx:]
-            else:
-                txt = txt.rstrip() + f"\n{quoted},\n"
+        if entry.lower() not in existing_low:
+            existing.append(entry)
+            existing_low.add(entry.lower())
             changed = True
     if changed:
-        imp_ini.write_text(txt, encoding="utf-8")
+        _write_imp_ini_entries(imp_ini, existing)
+    return changed
+
+
+def _prune_imp_entries(imp_ini: Path, legacy_names: List[str]) -> bool:
+    """从 imp.ini 导入表中移除已淘汰的旧黑盒/LGPL 文件项（含 war3mapImported\\ 前缀与单行表场景）。"""
+    if not imp_ini.is_file():
+        return False
+    txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
+    targets = {name.lower() for name in legacy_names}
+    existing = _parse_imp_ini_entries(txt)
+    kept: List[str] = []
+    changed = False
+    for item in existing:
+        norm = item.replace("/", "\\").lower()
+        base = norm.rsplit("\\", 1)[-1]
+        if norm in targets or base in targets:
+            changed = True
+            continue
+        kept.append(item)
+    if changed:
+        _write_imp_ini_entries(imp_ini, kept)
+    return changed
 
 
 def launch_w3x_with_kkwe(
@@ -2171,9 +2386,13 @@ def build_release(
             return False
     sync_static_terrain_height(cfg, on_log=on_log)
 
-    # 步骤 2：方案 A 双 DLL 分离打包（框架/业务/配表 -> scripts.dll，第三方依赖 -> 可选 resources.dll）
+    # 步骤 2：零 LGPL 自研 MPAK v1 分离打包（框架/业务/配表 -> scripts.mpak，第三方依赖 -> 可选 resources.mpak）
     from .obfuscation_plugin import load_release_obfuscation_plugin
     from .path_sync import resolve_module_root
+
+    runtime_mode = (getattr(meta, "script_runtime", "python314") or "python314").strip().lower()
+    if runtime_mode not in ("python314", "lua551"):
+        runtime_mode = "python314"
 
     obf_plugin = load_release_obfuscation_plugin(
         cfg.project_path,
@@ -2188,9 +2407,10 @@ def build_release(
         src_root=src_root,
         on_log=on_log,
         obf_plugin=obf_plugin,
+        script_runtime=runtime_mode,
     )
     if not ok_pack or scripts_dll is None:
-        on_log("ERROR", "发布中止：PakCrate 双 DLL 打包失败。")
+        on_log("ERROR", "发布中止：MPAK v1 内存包打包失败。")
         return False
 
     # 步骤 3：发布前同步美术资源
@@ -2209,22 +2429,41 @@ def build_release(
     release_meta = dc_replace(meta, version=release_version)
     on_log("INFO", apply_meta_to_lni(release_meta, temp_lni, include_version=True))
 
-    # 将零 LGPL 自研 scripts.mpak（含编译后 .pyc 与 ui_layouts/*.ui.json）及可选 resources.mpak 打入地图内部
+    # 清除全部旧黑盒与 LGPL 遗留物（tiara.ai / tiara.blp / _pakcrate.pyd / scripts.dll / resources.dll）
     map_dir = temp_lni / "map"
-    for legacy_name in ("_pakcrate.pyd", "scripts.dll", "resources.dll"):
-        legacy_f = map_dir / legacy_name
-        if legacy_f.is_file():
-            legacy_f.unlink(missing_ok=True)
+    res_dir = temp_lni / "resource"
+    legacy_names = ["tiara.ai", "tiara.blp", "_pakcrate.pyd", "scripts.dll", "resources.dll"]
+    for clean_dir in (map_dir, res_dir):
+        for legacy_name in legacy_names:
+            legacy_f = clean_dir / legacy_name
+            if legacy_f.is_file():
+                legacy_f.unlink(missing_ok=True)
+    _prune_imp_entries(temp_lni / "table" / "imp.ini", legacy_names)
+
+    # 写入自有零黑盒无宿主自举文件（callback + mmr_boot.tga），并将遗留 tiara.ai 引导切至 callback
+    imp_additions: List[str] = []
+    for boot_name in ("callback", "mmr_boot.tga"):
+        sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
+        if sdk_boot is not None:
+            shutil.copyfile(sdk_boot, map_dir / boot_name)
+            imp_additions.append(boot_name)
+            on_log("INFO", f"已打入自有无宿主自举文件: {boot_name} ({sdk_boot.stat().st_size // 1024} KB)")
+    jass_boot_f = map_dir / "war3map.j"
+    if jass_boot_f.is_file():
+        j_raw = jass_boot_f.read_text(encoding="utf-8", errors="ignore")
+        j_new, n_mig = _migrate_jass_boot_call(j_raw)
+        if n_mig > 0:
+            jass_boot_f.write_text(j_new, encoding="utf-8")
 
     scripts_pkg_name = scripts_dll.name
-    imp_additions = [scripts_pkg_name]
+    imp_additions.append(scripts_pkg_name)
     shutil.copy2(scripts_dll, map_dir / scripts_pkg_name)
     if resources_dll is not None and resources_dll.is_file():
         res_pkg_name = resources_dll.name
         shutil.copy2(resources_dll, map_dir / res_pkg_name)
         imp_additions.append(res_pkg_name)
 
-    # 自动扫描并打入 src/native/*.dll（如 32 位 war3_imgui.dll）
+    # 自动扫描并打入 src/native/*.dll（如 32 位原生扩展）
     native_dll_names: List[str] = []
     native_src_dir = src_root / "native"
     if native_src_dir.is_dir():
@@ -2235,20 +2474,9 @@ def build_release(
                 native_dll_names.append(ndll.name)
                 on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
     if not any(n.lower() == "mmr_engine.dll" for n in native_dll_names):
-        env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
-        sdk_candidates = []
-        if env_sdk:
-            sdk_candidates.append(Path(env_sdk) / "bin" / "mmr_engine.dll")
-            sdk_candidates.append(Path(env_sdk) / "mmr_engine.dll")
-        sdk_candidates.extend(
-            (
-                Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin" / "mmr_engine.dll",
-                Path.cwd() / "tools" / "runtime_sdk" / "bin" / "mmr_engine.dll",
-            )
-        )
-        sdk_engine = next((c for c in sdk_candidates if c.is_file()), None)
+        sdk_engine = _resolve_sdk_bin_file(cfg, "mmr_engine.dll")
         if sdk_engine is not None:
-            shutil.copy2(sdk_engine, map_dir / "mmr_engine.dll")
+            shutil.copyfile(sdk_engine, map_dir / "mmr_engine.dll")
             imp_additions.append("mmr_engine.dll")
             native_dll_names.append("mmr_engine.dll")
             on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
@@ -2294,25 +2522,37 @@ def build_release(
             _fp_hasher.update(_fp_file.read_bytes())
     build_fp = _fp_hasher.hexdigest()[:8]
 
-    # 将发布版临时副本中的 war3map.py 切换为「全量 DLL 内存加载模式」（开发目录 war3map.py 保持不变）
-    temp_war3map = map_dir / "war3map.py"
-    temp_war3map.write_text(
-        _build_release_war3map_py(
-            cfg.map_name,
-            ver_tag,
-            has_resources_dll=(resources_dll is not None),
-            native_dlls=native_dll_names,
-            has_src_assets=has_src_assets,
-            build_fingerprint=build_fp,
-        ),
-        encoding="utf-8",
-    )
-    on_log("OK", "发布版 war3map.py 已切换为全量 DLL 内存加载模式（已移除本机路径并关闭控制台与调试）。")
-    # 注意：MemHack 1.0.1.271 的 PythonEngine 初始化时会调用 sys.stdout.reconfigure()，
-    # 若在 JASS 阶段提前 MHDebug_EnableConsole(false) 会导致 sys.stdout=None 进而整图 Python 启动失败！
-    # 因此 JASS 阶段必须保持 true 以完成引擎初始化，进入 war3map.py 后会立刻调用 japi.MHDebug_EnableConsole(False) 关闭控制台。
-    for jlog in sync_jass_console(temp_lni, enable_console=True, dry_run=False):
-        on_log("INFO", f"发布版 JASS 控制台引导保持开启（进入 Python 后自动关闭）: {jlog}")
+    # 根据 project.toml 的 script_runtime 双向同步正式发布版脚本入口与 war3map.j（python314 <-> lua551）
+    if runtime_mode == "lua551":
+        (map_dir / "war3map.py").unlink(missing_ok=True)
+        _prune_imp_entries(temp_lni / "table" / "imp.ini", ["war3map.py"])
+        (map_dir / "war3map.lua").write_text(
+            _build_release_war3map_lua(cfg.map_name, ver_tag, build_fingerprint=build_fp),
+            encoding="utf-8",
+        )
+        _ensure_imp_entries(temp_lni / "table" / "imp.ini", ["war3map.lua"])
+        _sync_jass_runtime_entry(map_dir / "war3map.j", "lua551")
+        on_log("OK", "发布版已切换为 Lua 5.5.1 内存包模式 (war3map.lua + scripts.mpak)。")
+    else:
+        (map_dir / "war3map.lua").unlink(missing_ok=True)
+        _prune_imp_entries(temp_lni / "table" / "imp.ini", ["war3map.lua"])
+        temp_war3map = map_dir / "war3map.py"
+        temp_war3map.write_text(
+            _build_release_war3map_py(
+                cfg.map_name,
+                ver_tag,
+                has_resources_dll=(resources_dll is not None),
+                native_dlls=native_dll_names,
+                has_src_assets=has_src_assets,
+                build_fingerprint=build_fp,
+            ),
+            encoding="utf-8",
+        )
+        _ensure_imp_entries(temp_lni / "table" / "imp.ini", ["war3map.py"])
+        _sync_jass_runtime_entry(map_dir / "war3map.j", "python314")
+        on_log("OK", "发布版 war3map.py 已切换为零 LGPL MPAK v1 内存加载模式（已移除本机路径并关闭控制台与调试）。")
+        for jlog in sync_jass_console(temp_lni, enable_console=True, dry_run=False):
+            on_log("INFO", f"发布版 JASS 控制台引导保持开启（进入 Python 后自动关闭）: {jlog}")
 
     if obf_plugin is not None:
         jass_file = map_dir / "war3map.j"
@@ -2369,8 +2609,12 @@ def init_new_project(
     custom_w3x: Optional[Path] = None,
     template_preset: str = "blank",
     on_log: LogCallback = _default_log,
+    script_runtime: str = "python314",
 ) -> bool:
-    """初始化一个新的标准魔兽 Python 地图项目骨架（支持空白框架模板或内置完整玩法模板如 defense_rpg）。"""
+    """初始化一个新的标准魔兽地图项目骨架（支持 python314 / lua551 双运行时及空白/内置完整玩法模板）。"""
+    if script_runtime not in ("python314", "lua551"):
+        on_log("ERROR", f"不支持的脚本运行时: {script_runtime!r}（仅支持 python314 或 lua551）")
+        return False
     if target_dir.exists() and any(target_dir.iterdir()):
         on_log("ERROR", f"目标目录非空，请选用空目录: {target_dir}")
         return False
@@ -2529,7 +2773,12 @@ def init_new_project(
         "- `.venv-3.14.3/`：32 位虚拟环境（内置 JASS 类型存根）\n",
         encoding="utf-8",
     )
-    save_project_meta(target_dir, ProjectMeta(real_name=map_name, loading_title=map_name))
+    if script_runtime == "lua551" and not (src_root_out / "main.lua").is_file():
+        (src_root_out / "main.lua").write_text(
+            "-- War3NZ_MMR Lua 5.5.1 Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+            encoding="utf-8",
+        )
+    save_project_meta(target_dir, ProjectMeta(real_name=map_name, loading_title=map_name, script_runtime=script_runtime))
 
     # 3. 写入地图与可选完整玩法模板（defense_rpg 暗黑圣域防线 / 自定义 .w3x / 纯代码空白图）
     dest_lni = target_dir / "dist" / "maps" / map_name
@@ -2586,10 +2835,24 @@ def init_new_project(
             on_log("OK", f"已复制自定义底图: {map_name}.w3x")
     elif preset_dir is not None and (preset_dir / "map_lni").is_dir():
         shutil.copytree(preset_dir / "map_lni", dest_lni, dirs_exist_ok=True)
+        if cfg is not None:
+            for boot_name in ("callback", "mmr_boot.tga"):
+                sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
+                if sdk_boot is not None:
+                    shutil.copyfile(sdk_boot, dest_lni / "map" / boot_name)
+        _sync_jass_runtime_entry(dest_lni / "map" / "war3map.j", script_runtime)
+        if script_runtime == "lua551":
+            (dest_lni / "map" / "war3map.py").unlink(missing_ok=True)
+            (dest_lni / "map" / "war3map.lua").write_text(
+                "-- War3NZ_MMR Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+                encoding="utf-8",
+            )
+            _prune_imp_entries(dest_lni / "table" / "imp.ini", ["war3map.py"])
+            _ensure_imp_entries(dest_lni / "table" / "imp.ini", ["war3map.lua"])
         has_map_lni = True
         on_log("OK", f"已复制内置模板地图 Lni: {preset_key} -> {dest_lni.name}")
     elif runtime_dir and runtime_dir.is_dir():
-        on_log("INFO", "正在纯代码从零生成全新 64x64 空白 Python 地图（零旧图残留）...")
+        on_log("INFO", f"正在纯代码从零生成全新 64x64 空白地图（运行时={script_runtime}，零旧图残留）...")
         generate_blank_python_map(
             dest_lni_dir=dest_lni,
             map_name=map_name,
@@ -2598,6 +2861,7 @@ def init_new_project(
             enable_debug=cfg.enable_debug if cfg else True,
             width=64,
             height=64,
+            script_runtime=script_runtime,
         )
         has_map_lni = True
     else:

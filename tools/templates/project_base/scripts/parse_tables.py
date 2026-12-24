@@ -214,7 +214,7 @@ def reload_tables() -> None:
 
 
 def _read_table_text(name: str) -> str:
-    """优先从本地磁盘读取（支持开发期热更），不存在时走 importlib.resources（支持 PakCrate DLL 内存加载）。"""
+    """优先从本地磁盘读取（支持开发期热更），不存在时走 importlib.resources（支持零 LGPL MPAK v1 内存加载）。"""
     filename = f"{{name}}.json"
     if DATA_DIR is not None:
         path = DATA_DIR / filename
