@@ -1,0 +1,492 @@
+"""32-bit ctypes bridge for mmr_engine.dll M1-03/M1-04 modern FX exports with full offline mock."""
+from __future__ import annotations
+
+import ctypes
+import json
+import math
+import os
+import platform
+from typing import Any, Dict, Optional
+
+PARAM_RANGES: Dict[str, tuple[float, float]] = {
+    "bloom_intensity": (0.0, 4.0),
+    "bloom_threshold": (0.0, 4.0),
+    "exposure": (0.1, 4.0),
+    "saturation": (0.0, 3.0),
+    "temperature": (-1.0, 1.0),
+    "radial_blur": (0.0, 1.0),
+    "vignette": (0.0, 1.0),
+    "contrast": (0.2, 3.0),
+    "z_bias": (0.0, 128.0),
+    "enabled": (0.0, 1.0),
+}
+
+PARAM_DEFAULTS: Dict[str, float] = {
+    "bloom_intensity": 0.65,
+    "bloom_threshold": 0.80,
+    "exposure": 1.0,
+    "saturation": 1.0,
+    "temperature": 0.0,
+    "radial_blur": 0.0,
+    "vignette": 0.15,
+    "contrast": 1.0,
+    "z_bias": 6.0,
+    "enabled": 1.0,
+}
+
+
+class DecalDesc(ctypes.Structure):
+    _fields_ = [
+        ("id", ctypes.c_uint32),
+        ("shape", ctypes.c_int32),
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("radius", ctypes.c_float),
+        ("inner_radius", ctypes.c_float),
+        ("angle", ctypes.c_float),
+        ("arc", ctypes.c_float),
+        ("width", ctypes.c_float),
+        ("length", ctypes.c_float),
+        ("progress", ctypes.c_float),
+        ("z_bias", ctypes.c_float),
+        ("duration", ctypes.c_float),
+        ("inner_color", ctypes.c_uint32),
+        ("outer_color", ctypes.c_uint32),
+    ]
+
+
+class TextDesc(ctypes.Structure):
+    _fields_ = [
+        ("id", ctypes.c_uint32),
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("z", ctypes.c_float),
+        ("value", ctypes.c_float),
+        ("style", ctypes.c_int32),
+        ("color", ctypes.c_uint32),
+        ("lifetime", ctypes.c_float),
+    ]
+
+
+class BarDesc(ctypes.Structure):
+    _fields_ = [
+        ("unit", ctypes.c_uint32),
+        ("hp", ctypes.c_float),
+        ("max_hp", ctypes.c_float),
+        ("shield_white", ctypes.c_float),
+        ("shield_blue", ctypes.c_float),
+        ("shield_purple", ctypes.c_float),
+        ("mp", ctypes.c_float),
+        ("max_mp", ctypes.c_float),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class ShaderState(ctypes.Structure):
+    _fields_ = [
+        ("unit", ctypes.c_uint32),
+        ("effects", ctypes.c_uint32),
+        ("intensity", ctypes.c_float * 6),
+        ("remaining", ctypes.c_float * 6),
+    ]
+
+
+def _finite(val: Any, default: float = 0.0) -> Optional[float]:
+    if isinstance(val, bool):
+        return None
+    try:
+        f = float(default if val is None else val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+class MockModernFxClient:
+    def __init__(self) -> None:
+        self.decals: Dict[int, Dict[str, Any]] = {}
+        self.texts: Dict[int, Dict[str, Any]] = {}
+        self.bars: Dict[int, Dict[str, Any]] = {}
+        self.shaders: Dict[int, Dict[int, tuple[float, float]]] = {}
+        self.params: Dict[str, float] = dict(PARAM_DEFAULTS)
+        self.reset_count = 0
+        self.match_resets = 0
+        self._anon_seq = -1
+
+    def _alloc_key(self, raw_id: Any) -> int:
+        iid = int(raw_id)
+        if iid != 0:
+            return iid
+        key = self._anon_seq
+        self._anon_seq -= 1
+        return key
+
+    def add_decal(self, **k: Any) -> bool:
+        shape = int(k.get("shape", 0))
+        if not (0 <= shape <= 4):
+            return False
+        vals = {
+            "x": _finite(k.get("x", 0.0)),
+            "y": _finite(k.get("y", 0.0)),
+            "radius": _finite(k.get("radius", 0.0)),
+            "inner_radius": _finite(k.get("inner_radius", 0.0)),
+            "angle": _finite(k.get("angle", 0.0)),
+            "arc": _finite(k.get("arc", 0.0)),
+            "width": _finite(k.get("width", 0.0)),
+            "length": _finite(k.get("length", 0.0)),
+            "progress": _finite(k.get("progress", 1.0)),
+            "z_bias": _finite(k.get("z_bias", 0.0)),
+            "duration": _finite(k.get("duration", 0.0)),
+        }
+        if any(v is None for v in vals.values()):
+            return False
+        if (
+            vals["radius"] < 0.0
+            or vals["inner_radius"] < 0.0
+            or vals["width"] < 0.0
+            or vals["length"] < 0.0
+            or vals["duration"] < 0.0
+        ):
+            return False
+        rec = dict(k)
+        rec.update(vals)
+        rec["shape"] = shape
+        rec["progress"] = max(0.0, min(1.0, float(vals["progress"])))
+        self.decals[self._alloc_key(k.get("id", 0))] = rec
+        return True
+
+    def remove_decal(self, decal_id: int) -> bool:
+        return self.decals.pop(int(decal_id), None) is not None
+
+    def add_floating_text(self, **k: Any) -> bool:
+        style = int(k.get("style", 0))
+        if not (0 <= style <= 4):
+            return False
+        vals = {
+            "x": _finite(k.get("x", 0.0)),
+            "y": _finite(k.get("y", 0.0)),
+            "z": _finite(k.get("z", 0.0)),
+            "value": _finite(k.get("value", 0.0)),
+            "lifetime": _finite(k.get("lifetime", 1.2)),
+        }
+        if any(v is None for v in vals.values()) or float(vals["lifetime"]) <= 0.0:
+            return False
+        rec = dict(k)
+        rec.update(vals)
+        rec["style"] = style
+        self.texts[self._alloc_key(k.get("id", 0))] = rec
+        return True
+
+    def set_unit_bar(self, **k: Any) -> bool:
+        if "unit" not in k:
+            return False
+        vals = {
+            "hp": _finite(k.get("hp", 0.0)),
+            "max_hp": _finite(k.get("max_hp", 1.0)),
+            "shield_white": _finite(k.get("shield_white", 0.0)),
+            "shield_blue": _finite(k.get("shield_blue", 0.0)),
+            "shield_purple": _finite(k.get("shield_purple", 0.0)),
+            "mp": _finite(k.get("mp", 0.0)),
+            "max_mp": _finite(k.get("max_mp", 0.0)),
+        }
+        if any(v is None for v in vals.values()):
+            return False
+        rec = dict(k)
+        rec.update(vals)
+        self.bars[int(k["unit"])] = rec
+        return True
+
+    def remove_unit_bar(self, unit: int) -> bool:
+        return self.bars.pop(int(unit), None) is not None
+
+    def bind_unit_shader(
+        self,
+        unit: int,
+        effects: int,
+        intensities: Optional[list[float]] = None,
+        durations: Optional[list[float]] = None,
+    ) -> bool:
+        mask = int(effects) & 0x3F
+        ints = list(intensities or [0.0] * 6)[:6]
+        durs = list(durations or [0.0] * 6)[:6]
+        while len(ints) < 6:
+            ints.append(0.0)
+        while len(durs) < 6:
+            durs.append(0.0)
+        entry: Dict[int, tuple[float, float]] = {}
+        for idx in range(6):
+            if mask & (1 << idx):
+                iv = _finite(ints[idx], 0.0)
+                dv = _finite(durs[idx], 0.0)
+                ci = max(0.0, min(4.0, iv if iv is not None else 0.0))
+                cd = max(0.0, dv if dv is not None else 0.0)
+                entry[idx] = (ci, cd)
+        self.shaders[int(unit)] = entry
+        return True
+
+    def set_unit_shader_effect(self, unit: int, effect: int, intensity: float, duration: float = 0.0) -> bool:
+        if not (0 <= int(effect) < 6):
+            return False
+        iv = _finite(intensity, 0.0)
+        dv = _finite(duration, 0.0)
+        ci = max(0.0, min(4.0, iv if iv is not None else 0.0))
+        cd = max(0.0, dv if dv is not None else 0.0)
+        self.shaders.setdefault(int(unit), {})[int(effect)] = (ci, cd)
+        return True
+
+    def remove_unit_shader(self, unit: int) -> bool:
+        return self.shaders.pop(int(unit), None) is not None
+
+    def set_render_param(self, key: str, value: float) -> float:
+        if key not in PARAM_RANGES or isinstance(value, bool):
+            raise ValueError(f"invalid parameter: {key!r}")
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"non-finite value for {key!r}")
+        lo, hi = PARAM_RANGES[key]
+        clamped = max(lo, min(hi, fval))
+        self.params[key] = clamped
+        return clamped
+
+    def get_render_param(self, key: str) -> float:
+        return self.params[key]
+
+    def init_native(self) -> bool:
+        return True
+
+    def install_127a(self) -> bool:
+        return False
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {
+            "decals": len(self.decals),
+            "texts": len(self.texts),
+            "bars": len(self.bars),
+            "shaders": len(self.shaders),
+            "decal_vertices": 0,
+            "text_vertices": 0,
+            "resource_count": 0,
+            "compiled_shaders": 0,
+            "fallback_mode": 0,
+            "reset_count": self.reset_count,
+            "match_resets": self.match_resets,
+            "frame_count": 0,
+        }
+
+    def reset_match(self) -> None:
+        self.decals.clear()
+        self.texts.clear()
+        self.bars.clear()
+        self.shaders.clear()
+        self.match_resets += 1
+
+
+class ModernFxClient(MockModernFxClient):
+    """Live 32-bit mmr_engine.dll binding with transparent offline fallback on 64-bit Studio."""
+
+    def __init__(self, dll_path: Optional[str] = None, offline: bool = False) -> None:
+        super().__init__()
+        self._dll: Optional[ctypes.CDLL] = None
+        if not offline and platform.architecture()[0] == "32bit":
+            if dll_path is None:
+                try:
+                    from core.m22_native_dll import load_first_native_dll
+
+                    dll, _ = load_first_native_dll(
+                        ("mmr_engine.dll",),
+                        calling_convention="cdecl",
+                        required_exports=("mmr_fx_add_decal", "mmr_fx_set_param"),
+                    )
+                    self._dll = dll
+                except Exception:
+                    self._dll = None
+            if self._dll is None:
+                target = dll_path or os.environ.get("MMR_ENGINE_DLL", "mmr_engine.dll")
+                try:
+                    self._dll = ctypes.CDLL(target)
+                except OSError:
+                    self._dll = None
+        self._bind_exports()
+
+    def _bind_exports(self) -> None:
+        if self._dll is None:
+            return
+        specs = {
+            "mmr_fx_init": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]),
+            "mmr_fx_install_127a": (ctypes.c_int, []),
+            "mmr_fx_add_decal": (ctypes.c_int, [ctypes.POINTER(DecalDesc)]),
+            "mmr_fx_remove_decal": (ctypes.c_int, [ctypes.c_uint32]),
+            "mmr_fx_add_text": (ctypes.c_int, [ctypes.POINTER(TextDesc)]),
+            "mmr_fx_step_texts": (ctypes.c_uint32, [ctypes.c_float, ctypes.c_void_p, ctypes.c_uint32]),
+            "mmr_fx_set_bar": (ctypes.c_int, [ctypes.POINTER(BarDesc)]),
+            "mmr_fx_remove_bar": (ctypes.c_int, [ctypes.c_uint32]),
+            "mmr_fx_step_bars": (ctypes.c_uint32, [ctypes.c_float, ctypes.c_void_p, ctypes.c_uint32]),
+            "mmr_fx_bind_shader": (ctypes.c_int, [ctypes.POINTER(ShaderState)]),
+            "mmr_fx_set_shader_effect": (ctypes.c_int, [ctypes.c_uint32, ctypes.c_int32, ctypes.c_float, ctypes.c_float]),
+            "mmr_fx_remove_shader": (ctypes.c_int, [ctypes.c_uint32]),
+            "mmr_fx_set_param": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_float]),
+            "mmr_fx_get_param": (ctypes.c_int, [ctypes.c_char_p, ctypes.POINTER(ctypes.c_float)]),
+            "mmr_fx_get_stats_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            "mmr_fx_reset_match": (None, []),
+        }
+        for name, (restype, argtypes) in specs.items():
+            try:
+                fn = getattr(self._dll, name)
+                fn.restype = restype
+                fn.argtypes = argtypes
+                setattr(self, "_" + name, fn)
+            except AttributeError:
+                pass
+
+    def init_native(self) -> bool:
+        fn = getattr(self, "_mmr_fx_init", None)
+        if fn is None:
+            return super().init_native()
+        return bool(fn(None, None, None, None))
+
+    def install_127a(self) -> bool:
+        fn = getattr(self, "_mmr_fx_install_127a", None)
+        if fn is None:
+            return super().install_127a()
+        return bool(fn())
+
+    def add_decal(self, **k: Any) -> bool:
+        fn = getattr(self, "_mmr_fx_add_decal", None)
+        if fn is None:
+            return super().add_decal(**k)
+        d = DecalDesc(
+            int(k.get("id", 0)),
+            int(k.get("shape", 0)),
+            float(k.get("x", 0.0)),
+            float(k.get("y", 0.0)),
+            float(k.get("radius", 0.0)),
+            float(k.get("inner_radius", 0.0)),
+            float(k.get("angle", 0.0)),
+            float(k.get("arc", 0.0)),
+            float(k.get("width", 0.0)),
+            float(k.get("length", 0.0)),
+            float(k.get("progress", 1.0)),
+            float(k.get("z_bias", 0.0)),
+            float(k.get("duration", 0.0)),
+            int(k.get("inner_color", 0xFFFFFFFF)),
+            int(k.get("outer_color", 0xFFFFFFFF)),
+        )
+        return bool(fn(ctypes.byref(d)))
+
+    def remove_decal(self, decal_id: int) -> bool:
+        fn = getattr(self, "_mmr_fx_remove_decal", None)
+        if fn is None:
+            return super().remove_decal(decal_id)
+        return bool(fn(int(decal_id)))
+
+    def add_floating_text(self, **k: Any) -> bool:
+        fn = getattr(self, "_mmr_fx_add_text", None)
+        if fn is None:
+            return super().add_floating_text(**k)
+        t = TextDesc(
+            int(k.get("id", 0)),
+            float(k.get("x", 0.0)),
+            float(k.get("y", 0.0)),
+            float(k.get("z", 0.0)),
+            float(k.get("value", 0.0)),
+            int(k.get("style", 0)),
+            int(k.get("color", 0xFFFFFFFF)),
+            float(k.get("lifetime", 1.2)),
+        )
+        return bool(fn(ctypes.byref(t)))
+
+    def set_unit_bar(self, **k: Any) -> bool:
+        fn = getattr(self, "_mmr_fx_set_bar", None)
+        if fn is None:
+            return super().set_unit_bar(**k)
+        b = BarDesc(
+            int(k["unit"]),
+            float(k.get("hp", 0.0)),
+            float(k.get("max_hp", 1.0)),
+            float(k.get("shield_white", 0.0)),
+            float(k.get("shield_blue", 0.0)),
+            float(k.get("shield_purple", 0.0)),
+            float(k.get("mp", 0.0)),
+            float(k.get("max_mp", 0.0)),
+            int(k.get("flags", 0)),
+        )
+        return bool(fn(ctypes.byref(b)))
+
+    def remove_unit_bar(self, unit: int) -> bool:
+        fn = getattr(self, "_mmr_fx_remove_bar", None)
+        if fn is None:
+            return super().remove_unit_bar(unit)
+        return bool(fn(int(unit)))
+
+    def bind_unit_shader(
+        self,
+        unit: int,
+        effects: int,
+        intensities: Optional[list[float]] = None,
+        durations: Optional[list[float]] = None,
+    ) -> bool:
+        fn = getattr(self, "_mmr_fx_bind_shader", None)
+        if fn is None:
+            return super().bind_unit_shader(unit, effects, intensities, durations)
+        ints = [float(v) for v in (intensities or [0.0] * 6)][:6]
+        durs = [float(v) for v in (durations or [0.0] * 6)][:6]
+        while len(ints) < 6:
+            ints.append(0.0)
+        while len(durs) < 6:
+            durs.append(0.0)
+        st = ShaderState(int(unit), int(effects) & 0x3F, (ctypes.c_float * 6)(*ints), (ctypes.c_float * 6)(*durs))
+        return bool(fn(ctypes.byref(st)))
+
+    def set_unit_shader_effect(self, unit: int, effect: int, intensity: float, duration: float = 0.0) -> bool:
+        fn = getattr(self, "_mmr_fx_set_shader_effect", None)
+        if fn is None:
+            return super().set_unit_shader_effect(unit, effect, intensity, duration)
+        return bool(fn(int(unit), int(effect), float(intensity), float(duration)))
+
+    def remove_unit_shader(self, unit: int) -> bool:
+        fn = getattr(self, "_mmr_fx_remove_shader", None)
+        if fn is None:
+            return super().remove_unit_shader(unit)
+        return bool(fn(int(unit)))
+
+    def set_render_param(self, key: str, value: float) -> float:
+        clamped = super().set_render_param(key, value)
+        fn = getattr(self, "_mmr_fx_set_param", None)
+        if fn is not None:
+            fn(key.encode("ascii"), ctypes.c_float(clamped))
+        return clamped
+
+    def get_render_param(self, key: str) -> float:
+        fn = getattr(self, "_mmr_fx_get_param", None)
+        if fn is not None and key in PARAM_RANGES:
+            out = ctypes.c_float(0.0)
+            if fn(key.encode("ascii"), ctypes.byref(out)):
+                return float(out.value)
+        return super().get_render_param(key)
+
+    def get_stats(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_fx_get_stats_json", None)
+        if fn is not None:
+            buf = ctypes.create_string_buffer(1024)
+            if fn(buf, 1024) > 0:
+                try:
+                    return json.loads(buf.value.decode("utf-8"))
+                except Exception:
+                    pass
+        return super().get_stats()
+
+    def reset_match(self) -> None:
+        super().reset_match()
+        fn = getattr(self, "_mmr_fx_reset_match", None)
+        if fn is not None:
+            fn()
+
+
+_DEFAULT_CLIENT: Optional[ModernFxClient] = None
+
+
+def get_client(offline: bool = False) -> ModernFxClient:
+    """Return process-wide ModernFxClient singleton (auto-discovered by studio_bridge.py)."""
+    global _DEFAULT_CLIENT
+    if _DEFAULT_CLIENT is None:
+        _DEFAULT_CLIENT = ModernFxClient(offline=offline)
+    return _DEFAULT_CLIENT
