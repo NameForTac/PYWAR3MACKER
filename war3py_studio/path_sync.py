@@ -159,7 +159,9 @@ def _is_port_free(port: int) -> bool:
 
 
 _role = _detect_war3_role()
-if _role in ("host", "join"):
+if getattr(sys, "_mmr_debugpy_initialized", False):
+    print("[Debug] 检测到同进程跨局重入，复用现有 debugpy 会话，跳过重复监听。")
+elif _role in ("host", "join"):
     print("[Debug] 多人测试模式已禁用 debugpy (5679)，请使用 PY作图小助手实时调试终端查看主机日志。")
 else:
     try:
@@ -168,10 +170,14 @@ else:
         print("[Debug] 未安装 debugpy，已跳过远程调试监听（如需断点调试请先安装 debugpy）。")
     else:
         try:
-            if not _is_port_free(5679):
-                print("[Debug] 127.0.0.1:5679 已被占用，跳过重复监听。")
+            if hasattr(debugpy, "is_client_connected") and debugpy.is_client_connected():
+                sys._mmr_debugpy_initialized = True
+                print("[Debug] debugpy 远程调试器已处于连接状态，跳过重复监听。")
+            elif not _is_port_free(5679):
+                print("[Debug] 127.0.0.1:5679 已被占用，跳过本次监听。")
             else:
                 debugpy.listen(("127.0.0.1", 5679), in_process_debug_adapter=True)
+                sys._mmr_debugpy_initialized = True
                 print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679)，请在 VSCode 中按 F5 附加连接...")
                 debugpy.wait_for_client()
                 print("[Debug] debugpy 远程调试器已连接成功！")

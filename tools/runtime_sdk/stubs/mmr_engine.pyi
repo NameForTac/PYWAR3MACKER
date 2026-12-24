@@ -1,8 +1,8 @@
 from typing import Any, List
 
-SDK_VERSION: str = '0.1.0'
+SDK_VERSION: str = '0.2.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'imgui_overlay', 'jass_vm_bridge', 'process_mutex']
+CAPABILITIES: List[str] = ['anim_hook', 'd3d9_hub', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'mpak_v1', 'process_mutex', 'py_host']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -114,6 +114,66 @@ def mmr_engine_jass_parse_signature(sig: str, out_info: int) -> int:
 
 def mmr_engine_jass_reset_match() -> None:
     """Reset match-scoped JASS callback generation."""
+    ...
+
+def mmr_engine_mh_api_count() -> int:
+    """Return number of supported MH* compatibility APIs."""
+    ...
+
+def mmr_engine_mh_get_tick_interval() -> float:
+    """Return calibrated MH tick interval in seconds (default 0.01)."""
+    ...
+
+def mmr_engine_mh_has_api(func_name: str) -> int:
+    """Return 1 when an MH* API name is supported."""
+    ...
+
+def mmr_engine_mh_install_127a() -> int:
+    """Install verified 1.27a MH* and match-teardown hooks."""
+    ...
+
+def mmr_engine_mh_slk_load_binary(buf: int, size: int, has_level_col: int) -> int:
+    """Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store."""
+    ...
+
+def mmr_engine_py_exec(code_utf8: str) -> int:
+    """Execute a UTF-8 Python snippet under the GIL."""
+    ...
+
+def mmr_engine_py_frame_pump() -> int:
+    """Run throttled studio_bridge frame pump (stays alive when paused)."""
+    ...
+
+def mmr_engine_py_get_reset_count() -> int:
+    """Return cumulative completed match reset count."""
+    ...
+
+def mmr_engine_py_init(py_dll_path: int, py_home_dir: int, pump_interval_ms: int) -> int:
+    """Dynamically initialize embedded PSF CPython 3.14 host without static python314.lib linkage."""
+    ...
+
+def mmr_engine_py_is_ready() -> int:
+    """Return 1 when embedded Python host is initialized."""
+    ...
+
+def mmr_engine_py_mount_mpak(tag: str, buf: int, size: int) -> int:
+    """Mount an in-memory MPAK v1 archive into _mmr_importer."""
+    ...
+
+def mmr_engine_py_run_entry(module_name: str) -> int:
+    """Import and run the map entry module (default war3map)."""
+    ...
+
+def mmr_engine_py_shutdown() -> None:
+    """Shut down embedded CPython 3.14 host cleanly."""
+    ...
+
+def mmr_engine_py_unmount_all_mpaks() -> None:
+    """Unmount all mounted MPAK archives."""
+    ...
+
+def mmr_engine_reset_match_full() -> int:
+    """Execute 5-step hard match reset across studio_bridge, ImGui overlay, bootstrap, sys.modules/GC and C callback trampolines."""
     ...
 
 def mmr_engine_shutdown() -> None:

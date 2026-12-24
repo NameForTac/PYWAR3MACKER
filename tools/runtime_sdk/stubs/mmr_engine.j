@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
-// SDK_VERSION: 0.1.0
+// SDK_VERSION: 0.2.0
 // ABI_VERSION: 1
-// CAPABILITIES: anim_hook, d3d9_hub, imgui_overlay, jass_vm_bridge, process_mutex
+// CAPABILITIES: anim_hook, d3d9_hub, imgui_overlay, jass_vm_bridge, mh_compat, mpak_v1, process_mutex, py_host
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -31,6 +31,21 @@ native mmr_engine_init takes nothing returns integer
 native mmr_engine_is_initialized takes nothing returns integer
 native mmr_engine_jass_parse_signature takes string sig, integer out_info returns integer
 native mmr_engine_jass_reset_match takes nothing returns nothing
+native mmr_engine_mh_api_count takes nothing returns integer
+native mmr_engine_mh_get_tick_interval takes nothing returns real
+native mmr_engine_mh_has_api takes string func_name returns integer
+native mmr_engine_mh_install_127a takes nothing returns integer
+native mmr_engine_mh_slk_load_binary takes integer buf, integer size, integer has_level_col returns integer
+native mmr_engine_py_exec takes string code_utf8 returns integer
+native mmr_engine_py_frame_pump takes nothing returns integer
+native mmr_engine_py_get_reset_count takes nothing returns integer
+native mmr_engine_py_init takes integer py_dll_path, integer py_home_dir, integer pump_interval_ms returns integer
+native mmr_engine_py_is_ready takes nothing returns integer
+native mmr_engine_py_mount_mpak takes string tag, integer buf, integer size returns integer
+native mmr_engine_py_run_entry takes string module_name returns integer
+native mmr_engine_py_shutdown takes nothing returns nothing
+native mmr_engine_py_unmount_all_mpaks takes nothing returns nothing
+native mmr_engine_reset_match_full takes nothing returns integer
 native mmr_engine_shutdown takes nothing returns nothing
 native w3ui_clear_textures takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer

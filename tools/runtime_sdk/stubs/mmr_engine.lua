@@ -112,6 +112,63 @@ function mmr_engine.mmr_engine_jass_parse_signature(sig, out_info) end
 ---@return nil
 function mmr_engine.mmr_engine_jass_reset_match() end
 
+---@return integer
+function mmr_engine.mmr_engine_mh_api_count() end
+
+---@return number
+function mmr_engine.mmr_engine_mh_get_tick_interval() end
+
+---@return integer
+---@param func_name string
+function mmr_engine.mmr_engine_mh_has_api(func_name) end
+
+---@return integer
+function mmr_engine.mmr_engine_mh_install_127a() end
+
+---@return integer
+---@param buf integer
+---@param size integer
+---@param has_level_col integer
+function mmr_engine.mmr_engine_mh_slk_load_binary(buf, size, has_level_col) end
+
+---@return integer
+---@param code_utf8 string
+function mmr_engine.mmr_engine_py_exec(code_utf8) end
+
+---@return integer
+function mmr_engine.mmr_engine_py_frame_pump() end
+
+---@return integer
+function mmr_engine.mmr_engine_py_get_reset_count() end
+
+---@return integer
+---@param py_dll_path integer
+---@param py_home_dir integer
+---@param pump_interval_ms integer
+function mmr_engine.mmr_engine_py_init(py_dll_path, py_home_dir, pump_interval_ms) end
+
+---@return integer
+function mmr_engine.mmr_engine_py_is_ready() end
+
+---@return integer
+---@param tag string
+---@param buf integer
+---@param size integer
+function mmr_engine.mmr_engine_py_mount_mpak(tag, buf, size) end
+
+---@return integer
+---@param module_name string
+function mmr_engine.mmr_engine_py_run_entry(module_name) end
+
+---@return nil
+function mmr_engine.mmr_engine_py_shutdown() end
+
+---@return nil
+function mmr_engine.mmr_engine_py_unmount_all_mpaks() end
+
+---@return integer
+function mmr_engine.mmr_engine_reset_match_full() end
+
 ---@return nil
 function mmr_engine.mmr_engine_shutdown() end
 

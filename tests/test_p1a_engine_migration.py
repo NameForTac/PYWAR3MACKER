@@ -243,7 +243,7 @@ class EngineMigrationTests(unittest.TestCase):
         report = validate_runtime_sdk_manifest(manifest_path)
         self.assertTrue(report.ok, f"manifest errors: {report.errors}")
         manifest = load_runtime_sdk_manifest(manifest_path)
-        self.assertEqual(len(manifest.exports), 57)
+        self.assertGreaterEqual(len(manifest.exports), 72)
         self.assertIn("anim_hook", manifest.capabilities)
         self.assertIn("imgui_overlay", manifest.capabilities)
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))

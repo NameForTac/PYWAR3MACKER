@@ -16,6 +16,7 @@ from core.m02_event import Events, bus
 from core.m08_game import runtime
 
 _BOOTSTRAPPED: bool = False
+_RESETTING: bool = False
 
 
 def start(
@@ -84,64 +85,117 @@ def start(
 
 
 def reset_runtime() -> None:
-    """退局级全框架幂等复位：优雅停服 15679 桥、清空 UI/对象/定时器/事件与引导锁。"""
-    global _BOOTSTRAPPED
+    """退局级全框架幂等复位（防重入且每步异常隔离）：优雅停服 15679 桥、清空 UI/对象/定时器/事件与引导锁。"""
+    global _BOOTSTRAPPED, _RESETTING
     import sys
 
-    # 1. 优雅关闭 15679 实时调试桥（若已加载）
-    sb = sys.modules.get("utils.studio_bridge")
-    if sb is not None and hasattr(sb, "shutdown"):
-        try:
-            sb.shutdown()
-        except Exception:
-            pass
-
-    # 2. 清理 ImGui 覆盖层与布局缓存（若已加载）
-    ib = sys.modules.get("ui.u14_imgui_bridge")
-    if ib is not None and hasattr(ib, "imgui_overlay"):
-        try:
-            ib.imgui_overlay.shutdown()
-        except Exception:
-            pass
-    ll = sys.modules.get("ui.u16_layout_loader")
-    if ll is not None:
-        for attr in ("_ACTIVE_VIEWS", "_WINDOW_BINDINGS", "_LIVE_PREVIEW_WINS"):
-            obj = getattr(ll, attr, None)
-            if hasattr(obj, "clear"):
-                obj.clear()
-    u3 = sys.modules.get("ui.u03_backend")
-    if u3 is not None:
-        for attr in ("_kept_handlers", "_callbacks", "_event_triggers", "_registered_pairs"):
-            obj = getattr(u3, attr, None)
-            if hasattr(obj, "clear"):
-                obj.clear()
-    ui_mod = sys.modules.get("ui")
-    if ui_mod is not None and hasattr(ui_mod, "Widget"):
-        all_w = getattr(ui_mod.Widget, "_all_widgets", None)
-        if hasattr(all_w, "clear"):
-            all_w.clear()
-
-    # 3. 复位核心基座、事件总线与异步引擎
+    if _RESETTING:
+        return
+    _RESETTING = True
     try:
-        runtime.reset()
-    except Exception:
-        runtime.reset_for_test()
-    if hasattr(bus, "clear"):
+        # 1. 优雅关闭 15679 实时调试桥（若已加载）
+        sb = sys.modules.get("utils.studio_bridge")
+        if sb is not None and hasattr(sb, "shutdown"):
+            try:
+                sb.shutdown()
+            except Exception:
+                pass
+
+        # 2. 清理 ImGui 覆盖层、布局缓存、UI 后端实例回调与 DzUI 图层根容器（若已加载）
+        ib = sys.modules.get("ui.u14_imgui_bridge")
+        if ib is not None and hasattr(ib, "imgui_overlay"):
+            try:
+                ib.imgui_overlay.shutdown()
+            except Exception:
+                pass
+        ll = sys.modules.get("ui.u16_layout_loader")
+        if ll is not None:
+            for attr in ("_ACTIVE_VIEWS", "_WINDOW_BINDINGS", "_LIVE_PREVIEW_WINS"):
+                try:
+                    obj = getattr(ll, attr, None)
+                    if hasattr(obj, "clear"):
+                        obj.clear()
+                except Exception:
+                    pass
+            try:
+                if hasattr(ll, "_LIVE_ECHO_HOOKED"):
+                    ll._LIVE_ECHO_HOOKED = False
+            except Exception:
+                pass
+        u3 = sys.modules.get("ui.u03_backend")
+        if u3 is not None:
+            backend_inst = getattr(u3, "_ui_backend", None)
+            for target in (backend_inst, u3):
+                if target is None:
+                    continue
+                for attr in ("_kept_handlers", "_callbacks", "callbacks", "_event_triggers", "_registered_pairs"):
+                    try:
+                        obj = getattr(target, attr, None)
+                        if hasattr(obj, "clear"):
+                            obj.clear()
+                    except Exception:
+                        pass
+        u4 = sys.modules.get("ui.u04_widget")
+        if u4 is not None:
+            ui_layer = getattr(u4, "UILayer", None)
+            if ui_layer is not None and hasattr(ui_layer, "reset"):
+                try:
+                    ui_layer.reset()
+                except Exception:
+                    pass
+        ui_mod = sys.modules.get("ui")
+        if ui_mod is not None:
+            ui_layer = getattr(ui_mod, "UILayer", None)
+            if ui_layer is not None and hasattr(ui_layer, "reset"):
+                try:
+                    ui_layer.reset()
+                except Exception:
+                    pass
+            if hasattr(ui_mod, "Widget"):
+                try:
+                    all_w = getattr(ui_mod.Widget, "_all_widgets", None)
+                    if hasattr(all_w, "clear"):
+                        all_w.clear()
+                except Exception:
+                    pass
+
+        # 3. 复位核心基座、事件总线与异步引擎（分步隔离确保不中断）
         try:
-            bus.clear()
+            runtime.reset()
         except Exception:
-            pass
-    if hasattr(async_engine, "shutdown"):
-        try:
-            async_engine.shutdown()
-        except Exception:
-            pass
-    elif hasattr(async_engine, "stop"):
-        try:
-            async_engine.stop()
-        except Exception:
-            pass
-    _BOOTSTRAPPED = False
+            try:
+                runtime.reset_for_test()
+            except Exception:
+                pass
+            try:
+                import core.m05_timer as _m05_timer
+
+                _m05_timer.reset_for_test()
+            except Exception:
+                pass
+        if hasattr(bus, "clear"):
+            try:
+                bus.clear()
+            except Exception:
+                pass
+        if hasattr(async_engine, "reset"):
+            try:
+                async_engine.reset()
+            except Exception:
+                pass
+        elif hasattr(async_engine, "shutdown"):
+            try:
+                async_engine.shutdown()
+            except Exception:
+                pass
+        elif hasattr(async_engine, "stop"):
+            try:
+                async_engine.stop()
+            except Exception:
+                pass
+    finally:
+        _BOOTSTRAPPED = False
+        _RESETTING = False
 
 
 def reset_for_test() -> None:

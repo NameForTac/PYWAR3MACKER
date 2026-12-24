@@ -1,21 +1,24 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.1.0",
+    "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-24T11:17:55.9008236Z",
+    "generated_at_utc":  "2026-12-24T12:32:11.7933826Z",
     "capabilities":  [
                          "anim_hook",
                          "d3d9_hub",
                          "imgui_overlay",
                          "jass_vm_bridge",
-                         "process_mutex"
+                         "mh_compat",
+                         "mpak_v1",
+                         "process_mutex",
+                         "py_host"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "ce120a76299bb87b642116235e8d8dffb6e09cc60636923a0ca7bef06ffa605e",
-                          "size_bytes":  863312,
+                          "sha256":  "7b262248cca358b5208a2e623d7fc3d87a059c136e31b3fe0bd476612b0b4136",
+                          "size_bytes":  916560,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       }
@@ -954,6 +957,210 @@
                                        ],
                         "doc":  "Update normalized camera viewport box on the minimap.",
                         "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "mmr_engine_reset_match_full",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Execute 5-step hard match reset across studio_bridge, ImGui overlay, bootstrap, sys.modules/GC and C callback trampolines.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "py_dll_path",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "py_home_dir",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "pump_interval_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Dynamically initialize embedded PSF CPython 3.14 host without static python314.lib linkage.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down embedded CPython 3.14 host cleanly.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_is_ready",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when embedded Python host is initialized.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_mount_mpak",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tag",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Mount an in-memory MPAK v1 archive into _mmr_importer.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_unmount_all_mpaks",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Unmount all mounted MPAK archives.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_exec",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "code_utf8",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Execute a UTF-8 Python snippet under the GIL.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_run_entry",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "module_name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Import and run the map entry module (default war3map).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_frame_pump",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Run throttled studio_bridge frame pump (stays alive when paused).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_py_get_reset_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return cumulative completed match reset count.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_mh_install_127a",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Install verified 1.27a MH* and match-teardown hooks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_mh_api_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return number of supported MH* compatibility APIs.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_mh_has_api",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "func_name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Return 1 when an MH* API name is supported.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_mh_get_tick_interval",
+                        "return_type":  "float",
+                        "jass_return":  "real",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return calibrated MH tick interval in seconds (default 0.01).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_mh_slk_load_binary",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "has_level_col",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.",
+                        "calling_convention":  "cdecl"
                     }
                 ]
 }
