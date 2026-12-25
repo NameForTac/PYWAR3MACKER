@@ -1,21 +1,28 @@
 // mmr_engine SDK stub
-// SDK_VERSION: 0.4.0
+// SDK_VERSION: 0.4.1
 // ABI_VERSION: 1
-// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_hidpi_telemetry_hud
+// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
 native anim_hook_clear_all takes nothing returns nothing
+native anim_hook_clear_all_visual_interps takes nothing returns nothing
+native anim_hook_clear_visual_interp takes integer unit_handle returns integer
 native anim_hook_end_bypass takes nothing returns nothing
 native anim_hook_get_blocked_count takes nothing returns integer
 native anim_hook_get_game_base takes nothing returns integer
+native anim_hook_get_interp_applied_count takes nothing returns integer
+native anim_hook_get_interp_count takes nothing returns integer
 native anim_hook_get_passed_count takes nothing returns integer
 native anim_hook_init takes nothing returns integer
 native anim_hook_install_127a takes nothing returns integer
 native anim_hook_install_rvas takes integer rva_set_anim_idx, integer rva_set_anim_tag, integer rva_handle_to_unit, integer sprite_offset returns integer
 native anim_hook_is_active takes nothing returns integer
+native anim_hook_is_interp_active takes nothing returns integer
 native anim_hook_set_managed_handle takes integer handle_id, integer managed returns integer
 native anim_hook_set_managed_sprite takes integer sprite_ptr, integer managed returns integer
+native anim_hook_set_visual_interp takes integer unit_handle, real x0, real y0, real z0, real x1, real y1, real z1, real duration_sec, integer use_z returns integer
+native anim_hook_set_visual_interp_batch takes integer items, integer count returns integer
 native anim_hook_shutdown takes nothing returns nothing
 native mmr_asset_alpha_bleed_rgba32 takes integer pixels, integer width, integer height returns integer
 native mmr_asset_async_poll_ready takes integer out_result returns integer
@@ -253,7 +260,13 @@ native mmr_w3ui_reset_match_state takes nothing returns nothing
 native mmr_w3ui_set_perf_hud_hotkey takes integer vk_code returns integer
 native mmr_w3ui_set_perf_hud_visible takes integer visible returns integer
 native mmr_w3ui_trim_memory takes integer pressure_level returns integer
+native w3ui_clear_floating_texts takes nothing returns nothing
 native w3ui_clear_textures takes nothing returns nothing
+native w3ui_clear_world_custom_draw_slot takes integer slot returns nothing
+native w3ui_clear_world_height_patch takes nothing returns nothing
+native w3ui_clear_world_indicator takes nothing returns nothing
+native w3ui_clear_world_indicator_slot takes integer slot returns nothing
+native w3ui_clear_world_pins takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 native w3ui_get_backend takes nothing returns integer
 native w3ui_get_perf_stats takes integer out_buf, integer buf_size returns integer
@@ -261,23 +274,42 @@ native w3ui_has_native_unit_reader takes nothing returns integer
 native w3ui_init takes nothing returns integer
 native w3ui_is_ready takes nothing returns integer
 native w3ui_poll_event takes integer out_buf, integer buf_size returns integer
+native w3ui_preload_textures takes string utf8_json_array returns integer
+native w3ui_register_world_label takes integer label_id, string utf8_text, string bg_texture, integer text_col_abgr, integer border_col_abgr returns nothing
 native w3ui_remove_window takes string win_id returns integer
+native w3ui_remove_world_pin takes integer pin_id returns nothing
 native w3ui_screen_flash takes integer color_abgr, real duration, integer mode returns integer
+native w3ui_set_blocked_hotkeys takes integer vk_list, integer count returns integer
+native w3ui_set_chat_open takes integer is_open returns nothing
 native w3ui_set_cursor_json takes string cursor_json returns integer
 native w3ui_set_cursor_pack_json takes string pack_json returns integer
+native w3ui_set_floating_text_style takes real scale_normal, real scale_crit, real scale_minor, real outline_px, real crit_outline_px, real gravity, real rise_speed, real spread_scale, real fade_start, integer max_active, integer crowd_threshold, integer crit_glow_u32 returns nothing
 native w3ui_set_font takes string font_path, real base_size returns integer
 native w3ui_set_input_rects takes integer rects_xywh, integer count returns integer
 native w3ui_set_minimap_camera takes real nx, real ny, real nw, real nh returns nothing
+native w3ui_set_space_focus_enabled takes integer enabled returns nothing
 native w3ui_set_style_rounding takes real win_rounding, real frame_rounding returns nothing
 native w3ui_set_theme_json takes string theme_json returns integer
 native w3ui_set_tracked_units takes integer units, integer count returns integer
 native w3ui_set_world_bar_style takes real hero_w, real hero_h, real unit_w, real unit_h, real mp_h, real trail_speed, integer hero_border_abgr returns nothing
+native w3ui_set_world_bar_tiers_json takes string utf8_json returns integer
+native w3ui_set_world_click_capture takes integer mode returns nothing
+native w3ui_set_world_custom_bin_slot takes integer slot, integer cmds, integer cmd_count, integer pts, integer pt_count, integer str_blob, integer str_blob_len returns integer
+native w3ui_set_world_custom_draw_slot takes integer slot, string utf8_json returns integer
+native w3ui_set_world_height_patch takes real min_x, real min_y, real step, integer cols, integer rows, integer heights returns integer
+native w3ui_set_world_indicator takes integer kind, real ox, real oy, real oz, real tx, real ty, real tz, real radius, real param, integer color_u32 returns nothing
+native w3ui_set_world_indicator_slot takes integer slot, integer kind, real ox, real oy, real oz, real tx, real ty, real tz, real radius, real param, integer color_u32 returns nothing
+native w3ui_set_world_pin_style takes real font_scale, real pad_x, real pad_y, real rounding, real top_accent_h, integer bg_u32, integer hover_bg_u32, integer hover_border_u32, integer anti_overlap, integer max_overlap_layers, string default_bg_texture returns nothing
+native w3ui_set_world_wheel_capture takes integer enabled returns nothing
 native w3ui_shutdown takes nothing returns nothing
 native w3ui_spawn_floating_text takes real wx, real wy, real wz, string text, integer color_abgr, real duration, integer crit returns integer
+native w3ui_spawn_floating_text_ex takes real wx, real wy, real wz, string utf8_text, integer color_u32, real duration_sec, integer flags, real scale_override, real vx, real vy, real vz, real gravity_override, integer glow_u32 returns integer
 native w3ui_spawn_ui_particles takes real x, real y, integer count, integer color_abgr, real speed, real duration, integer style returns integer
 native w3ui_submit_minimap_dots takes integer dots, integer count returns integer
 native w3ui_submit_scene takes string scene_json returns integer
 native w3ui_submit_world_bars takes integer bars, integer count returns integer
 native w3ui_trigger_shake takes string win_id, real amplitude_px, real duration returns integer
 native w3ui_upsert_window takes string win_id, string win_json returns integer
+native w3ui_upsert_world_pin takes integer pin_id, real wx, real wy, real wz, string utf8_text, string bg_texture, integer text_col_abgr, integer border_col_abgr returns nothing
+native w3ui_upsert_world_pin_ex takes integer pin_id, real wx, real wy, real wz, string utf8_text, string bg_texture, string icon_texture, string action_str, integer text_col_abgr, integer border_col_abgr, real scale_override returns nothing
 native w3ui_wants_mouse takes nothing returns integer

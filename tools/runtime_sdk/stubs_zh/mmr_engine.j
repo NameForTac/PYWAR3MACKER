@@ -1,5 +1,5 @@
-// MMR Engine SDK v0.4.0 (ABI v1) JASS 原生函数声明（中文分组版）
-// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_hidpi_telemetry_hud
+// MMR Engine SDK v0.4.1 (ABI v1) JASS 原生函数声明（中文分组版）
+// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
 
 // ==================== D3D9Hub：D3D9 设备中心、GPU 画像与渲染接管 ====================
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON.（调用约定：cdecl）
@@ -428,12 +428,20 @@ native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
 // [AnimHook | 单位骨骼动画接管钩子] Clear all managed unit handles and sprite pointers.（调用约定：cdecl）
 native anim_hook_clear_all takes nothing returns nothing
+// [AnimHook | 单位骨骼动画接管钩子] Clear all active CSprite visual interpolation entries and reset applied counter.（调用约定：cdecl）
+native anim_hook_clear_all_visual_interps takes nothing returns nothing
+// [AnimHook | 单位骨骼动画接管钩子] Clear active visual interpolation state for a single unit handle.（调用约定：cdecl）
+native anim_hook_clear_visual_interp takes integer unit_handle returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Decrement thread-local animation hook bypass depth.（调用约定：cdecl）
 native anim_hook_end_bypass takes nothing returns nothing
 // [AnimHook | 单位骨骼动画接管钩子] Return number of blocked engine animation calls.（调用约定：cdecl）
 native anim_hook_get_blocked_count takes nothing returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Return base address of Game.dll if loaded.（调用约定：cdecl）
 native anim_hook_get_game_base takes nothing returns integer
+// [AnimHook | 单位骨骼动画接管钩子] Return cumulative number of CSprite frames updated by visual interpolation.（调用约定：cdecl）
+native anim_hook_get_interp_applied_count takes nothing returns integer
+// [AnimHook | 单位骨骼动画接管钩子] Return current number of active CSprite visual interpolation entries.（调用约定：cdecl）
+native anim_hook_get_interp_count takes nothing returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Return number of passed engine animation calls.（调用约定：cdecl）
 native anim_hook_get_passed_count takes nothing returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Initialize animation hook runtime and TLS state.（调用约定：cdecl）
@@ -444,10 +452,16 @@ native anim_hook_install_127a takes nothing returns integer
 native anim_hook_install_rvas takes integer rva_set_anim_idx, integer rva_set_anim_tag, integer rva_handle_to_unit, integer sprite_offset returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Return 1 when animation suppression hooks are active.（调用约定：cdecl）
 native anim_hook_is_active takes nothing returns integer
+// [AnimHook | 单位骨骼动画接管钩子] Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.（调用约定：cdecl）
+native anim_hook_is_interp_active takes nothing returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a unit handle.（调用约定：cdecl）
 native anim_hook_set_managed_handle takes integer handle_id, integer managed returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a sprite pointer.（调用约定：cdecl）
 native anim_hook_set_managed_sprite takes integer sprite_ptr, integer managed returns integer
+// [AnimHook | 单位骨骼动画接管钩子] Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.（调用约定：cdecl）
+native anim_hook_set_visual_interp takes integer unit_handle, real x0, real y0, real z0, real x1, real y1, real z1, real duration_sec, integer use_z returns integer
+// [AnimHook | 单位骨骼动画接管钩子] Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.（调用约定：cdecl）
+native anim_hook_set_visual_interp_batch takes integer items, integer count returns integer
 // [AnimHook | 单位骨骼动画接管钩子] Uninstall animation hooks and clear managed sprites.（调用约定：cdecl）
 native anim_hook_shutdown takes nothing returns nothing
 // ==================== Core：核心引擎与生命周期 ====================
@@ -521,8 +535,20 @@ native mmr_w3ui_set_perf_hud_hotkey takes integer vk_code returns integer
 native mmr_w3ui_set_perf_hud_visible takes integer visible returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).（调用约定：cdecl）
 native mmr_w3ui_trim_memory takes integer pressure_level returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world floating combat texts immediately.（调用约定：stdcall）
+native w3ui_clear_floating_texts takes nothing returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Schedule render-thread release of cached UI textures.（调用约定：stdcall）
 native w3ui_clear_textures takes nothing returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Clear a custom 3D world draw slot (slot < 0 clears all slots).（调用约定：stdcall）
+native w3ui_clear_world_custom_draw_slot takes integer slot returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Clear the uploaded terrain height patch.（调用约定：stdcall）
+native w3ui_clear_world_height_patch takes nothing returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Clear all 3D world skill indicator slots.（调用约定：stdcall）
+native w3ui_clear_world_indicator takes nothing returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Clear a single 3D world skill indicator slot (0..15).（调用约定：stdcall）
+native w3ui_clear_world_indicator_slot takes integer slot returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world pins and registered world labels.（调用约定：stdcall）
+native w3ui_clear_world_pins takes nothing returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Decode an image file to test RGBA support and dimensions.（调用约定：stdcall）
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Return active overlay graphics backend (1=DX9).（调用约定：stdcall）
@@ -537,20 +563,34 @@ native w3ui_init takes nothing returns integer
 native w3ui_is_ready takes nothing returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Pop one queued UI action event string.（调用约定：stdcall）
 native w3ui_poll_event takes integer out_buf, integer buf_size returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Queue a JSON array of UI texture paths for throttled render-thread LRU preloading.（调用约定：stdcall）
+native w3ui_preload_textures takes string utf8_json_array returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Register or update a Tier-5 world nameplate label style bound by label_id.（调用约定：stdcall）
+native w3ui_register_world_label takes integer label_id, string utf8_text, string bg_texture, integer text_col_abgr, integer border_col_abgr returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Remove a UI window by identifier.（调用约定：stdcall）
 native w3ui_remove_window takes string win_id returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Remove a single 3D world pin by pin_id.（调用约定：stdcall）
+native w3ui_remove_world_pin takes integer pin_id returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Trigger full-screen flash overlay effect.（调用约定：stdcall）
 native w3ui_screen_flash takes integer color_abgr, real duration, integer mode returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Configure virtual-key hotkey suppression table (-1=14 War3 defaults, 0=clear, >0=custom list).（调用约定：stdcall）
+native w3ui_set_blocked_hotkeys takes integer vk_list, integer count returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Notify W3UI whether native War3 chat input is open (suspends hotkey blocking and space focus).（调用约定：stdcall）
+native w3ui_set_chat_open takes integer is_open returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Update active custom cursor state JSON.（调用约定：stdcall）
 native w3ui_set_cursor_json takes string cursor_json returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Configure 8-state custom cursor pack JSON.（调用约定：stdcall）
 native w3ui_set_cursor_pack_json takes string pack_json returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Configure global floating combat text typography, outline, ballistic physics and crowding limits.（调用约定：stdcall）
+native w3ui_set_floating_text_style takes real scale_normal, real scale_crit, real scale_minor, real outline_px, real crit_outline_px, real gravity, real rise_speed, real spread_scale, real fade_start, integer max_active, integer crowd_threshold, integer crit_glow_u32 returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Hot-reload overlay font path and base size.（调用约定：stdcall）
 native w3ui_set_font takes string font_path, real base_size returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Register explicit screen hit rectangles.（调用约定：stdcall）
 native w3ui_set_input_rects takes integer rects_xywh, integer count returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Update normalized camera viewport box on the minimap.（调用约定：stdcall）
 native w3ui_set_minimap_camera takes real nx, real ny, real nw, real nh returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Enable or disable VK_SPACE camera-focus event forwarding (sys:space_focus, default 0 OFF).（调用约定：stdcall）
+native w3ui_set_space_focus_enabled takes integer enabled returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Set ImGui window and frame corner rounding.（调用约定：stdcall）
 native w3ui_set_style_rounding takes real win_rounding, real frame_rounding returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Apply declarative UI theme color palette JSON.（调用约定：stdcall）
@@ -559,10 +599,30 @@ native w3ui_set_theme_json takes string theme_json returns integer
 native w3ui_set_tracked_units takes integer units, integer count returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Configure world-space health and mana bar dimensions and colors.（调用约定：stdcall）
 native w3ui_set_world_bar_style takes real hero_w, real hero_h, real unit_w, real unit_h, real mp_h, real trail_speed, integer hero_border_abgr returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Configure 8-tier world health/mana/shield bar visual skins and phase tick marks from JSON.（调用约定：stdcall）
+native w3ui_set_world_bar_tiers_json takes string utf8_json returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Configure non-UI world click capture bitmask (0=OFF, 1=LMB, 2=RMB, 3=both).（调用约定：stdcall）
+native w3ui_set_world_click_capture takes integer mode returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Submit flat binary POD (92B cmd + 16B pt3 + UTF-8 blob) custom 3D world primitives into slot 0..15.（调用约定：stdcall）
+native w3ui_set_world_custom_bin_slot takes integer slot, integer cmds, integer cmd_count, integer pts, integer pt_count, integer str_blob, integer str_blob_len returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Submit JSON-encoded custom 3D world primitives into slot 0..15.（调用约定：stdcall）
+native w3ui_set_world_custom_draw_slot takes integer slot, string utf8_json returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Upload a regular grid terrain height patch for bilinear 3D indicator and custom primitive draping.（调用约定：stdcall）
+native w3ui_set_world_height_patch takes real min_x, real min_y, real step, integer cols, integer rows, integer heights returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Configure primary 3D world skill indicator (slot 0).（调用约定：stdcall）
+native w3ui_set_world_indicator takes integer kind, real ox, real oy, real oz, real tx, real ty, real tz, real radius, real param, integer color_u32 returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Configure a terrain-hugging 3D world skill indicator in slot 0..15 (circle/ring/line/cone/box).（调用约定：stdcall）
+native w3ui_set_world_indicator_slot takes integer slot, integer kind, real ox, real oy, real oz, real tx, real ty, real tz, real radius, real param, integer color_u32 returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Configure global 3D world pin typography, hover theme, anti-overlap stacking and default skin.（调用约定：stdcall）
+native w3ui_set_world_pin_style takes real font_scale, real pad_x, real pad_y, real rounding, real top_accent_h, integer bg_u32, integer hover_bg_u32, integer hover_border_u32, integer anti_overlap, integer max_overlap_layers, string default_bg_texture returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Enable or disable mouse-wheel capture into sys:cam_wheel events (default 0 OFF).（调用约定：stdcall）
+native w3ui_set_world_wheel_capture takes integer enabled returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Shut down ImGui overlay and release GPU textures.（调用约定：stdcall）
 native w3ui_shutdown takes nothing returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Spawn a world-space floating combat text entry.（调用约定：stdcall）
 native w3ui_spawn_floating_text takes real wx, real wy, real wz, string text, integer color_abgr, real duration, integer crit returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Spawn an extended ballistic 3D floating combat text with custom velocity, gravity and crit glow.（调用约定：stdcall）
+native w3ui_spawn_floating_text_ex takes real wx, real wy, real wz, string utf8_text, integer color_u32, real duration_sec, integer flags, real scale_override, real vx, real vy, real vz, real gravity_override, integer glow_u32 returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Spawn 2D UI particle burst.（调用约定：stdcall）
 native w3ui_spawn_ui_particles takes real x, real y, integer count, integer color_abgr, real speed, real duration, integer style returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Submit normalized minimap marker dots.（调用约定：stdcall）
@@ -575,5 +635,9 @@ native w3ui_submit_world_bars takes integer bars, integer count returns integer
 native w3ui_trigger_shake takes string win_id, real amplitude_px, real duration returns integer
 // [ImGui | Dear ImGui 现代界面叠加层] Insert or update one declarative UI window.（调用约定：stdcall）
 native w3ui_upsert_window takes string win_id, string win_json returns integer
+// [ImGui | Dear ImGui 现代界面叠加层] Upsert a 3D world pin marker at world coordinates with anti-overlap layout.（调用约定：stdcall）
+native w3ui_upsert_world_pin takes integer pin_id, real wx, real wy, real wz, string utf8_text, string bg_texture, integer text_col_abgr, integer border_col_abgr returns nothing
+// [ImGui | Dear ImGui 现代界面叠加层] Upsert an extended interactive 3D world pin with icon texture, LMB action string and scale override.（调用约定：stdcall）
+native w3ui_upsert_world_pin_ex takes integer pin_id, real wx, real wy, real wz, string utf8_text, string bg_texture, string icon_texture, string action_str, integer text_col_abgr, integer border_col_abgr, real scale_override returns nothing
 // [ImGui | Dear ImGui 现代界面叠加层] Return 1 when overlay captures mouse or modal input.（调用约定：stdcall）
 native w3ui_wants_mouse takes nothing returns integer

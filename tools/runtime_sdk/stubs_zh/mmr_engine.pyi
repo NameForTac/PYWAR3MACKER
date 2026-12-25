@@ -1,9 +1,9 @@
 """MMR Engine SDK Python 类型存根（自动生成，含中文子系统分组注释）。"""
 from typing import Any
 
-SDK_VERSION: str  # 当前版本: 0.4.0
+SDK_VERSION: str  # 当前版本: 0.4.1
 ABI_VERSION: int  # 当前 ABI: 1
-CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_hidpi_telemetry_hud
+CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
 
 # ==================== D3D9Hub：D3D9 设备中心、GPU 画像与渲染接管 ====================
 def mmr_d3d9_get_gpu_profile_json(buf: int, cap: int) -> int:
@@ -842,6 +842,14 @@ def anim_hook_clear_all() -> None:
     """[AnimHook | 单位骨骼动画接管钩子] Clear all managed unit handles and sprite pointers.（调用约定：cdecl）"""
     ...
 
+def anim_hook_clear_all_visual_interps() -> None:
+    """[AnimHook | 单位骨骼动画接管钩子] Clear all active CSprite visual interpolation entries and reset applied counter.（调用约定：cdecl）"""
+    ...
+
+def anim_hook_clear_visual_interp(unit_handle: int) -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Clear active visual interpolation state for a single unit handle.（调用约定：cdecl）"""
+    ...
+
 def anim_hook_end_bypass() -> None:
     """[AnimHook | 单位骨骼动画接管钩子] Decrement thread-local animation hook bypass depth.（调用约定：cdecl）"""
     ...
@@ -852,6 +860,14 @@ def anim_hook_get_blocked_count() -> int:
 
 def anim_hook_get_game_base() -> int:
     """[AnimHook | 单位骨骼动画接管钩子] Return base address of Game.dll if loaded.（调用约定：cdecl）"""
+    ...
+
+def anim_hook_get_interp_applied_count() -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Return cumulative number of CSprite frames updated by visual interpolation.（调用约定：cdecl）"""
+    ...
+
+def anim_hook_get_interp_count() -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Return current number of active CSprite visual interpolation entries.（调用约定：cdecl）"""
     ...
 
 def anim_hook_get_passed_count() -> int:
@@ -874,12 +890,24 @@ def anim_hook_is_active() -> int:
     """[AnimHook | 单位骨骼动画接管钩子] Return 1 when animation suppression hooks are active.（调用约定：cdecl）"""
     ...
 
+def anim_hook_is_interp_active() -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.（调用约定：cdecl）"""
+    ...
+
 def anim_hook_set_managed_handle(handle_id: int, managed: int) -> int:
     """[AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a unit handle.（调用约定：cdecl）"""
     ...
 
 def anim_hook_set_managed_sprite(sprite_ptr: int, managed: int) -> int:
     """[AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a sprite pointer.（调用约定：cdecl）"""
+    ...
+
+def anim_hook_set_visual_interp(unit_handle: int, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float, duration_sec: float, use_z: int) -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.（调用约定：cdecl）"""
+    ...
+
+def anim_hook_set_visual_interp_batch(items: int, count: int) -> int:
+    """[AnimHook | 单位骨骼动画接管钩子] Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.（调用约定：cdecl）"""
     ...
 
 def anim_hook_shutdown() -> None:
@@ -1025,8 +1053,32 @@ def mmr_w3ui_trim_memory(pressure_level: int) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).（调用约定：cdecl）"""
     ...
 
+def w3ui_clear_floating_texts() -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world floating combat texts immediately.（调用约定：stdcall）"""
+    ...
+
 def w3ui_clear_textures() -> None:
     """[ImGui | Dear ImGui 现代界面叠加层] Schedule render-thread release of cached UI textures.（调用约定：stdcall）"""
+    ...
+
+def w3ui_clear_world_custom_draw_slot(slot: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear a custom 3D world draw slot (slot < 0 clears all slots).（调用约定：stdcall）"""
+    ...
+
+def w3ui_clear_world_height_patch() -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear the uploaded terrain height patch.（调用约定：stdcall）"""
+    ...
+
+def w3ui_clear_world_indicator() -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear all 3D world skill indicator slots.（调用约定：stdcall）"""
+    ...
+
+def w3ui_clear_world_indicator_slot(slot: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear a single 3D world skill indicator slot (0..15).（调用约定：stdcall）"""
+    ...
+
+def w3ui_clear_world_pins() -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world pins and registered world labels.（调用约定：stdcall）"""
     ...
 
 def w3ui_decode_image_test(path: str, out_w: int, out_h: int) -> int:
@@ -1057,12 +1109,32 @@ def w3ui_poll_event(out_buf: int, buf_size: int) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Pop one queued UI action event string.（调用约定：stdcall）"""
     ...
 
+def w3ui_preload_textures(utf8_json_array: str) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Queue a JSON array of UI texture paths for throttled render-thread LRU preloading.（调用约定：stdcall）"""
+    ...
+
+def w3ui_register_world_label(label_id: int, utf8_text: str, bg_texture: str, text_col_abgr: int, border_col_abgr: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Register or update a Tier-5 world nameplate label style bound by label_id.（调用约定：stdcall）"""
+    ...
+
 def w3ui_remove_window(win_id: str) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Remove a UI window by identifier.（调用约定：stdcall）"""
     ...
 
+def w3ui_remove_world_pin(pin_id: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Remove a single 3D world pin by pin_id.（调用约定：stdcall）"""
+    ...
+
 def w3ui_screen_flash(color_abgr: int, duration: float, mode: int) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Trigger full-screen flash overlay effect.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_blocked_hotkeys(vk_list: int, count: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure virtual-key hotkey suppression table (-1=14 War3 defaults, 0=clear, >0=custom list).（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_chat_open(is_open: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Notify W3UI whether native War3 chat input is open (suspends hotkey blocking and space focus).（调用约定：stdcall）"""
     ...
 
 def w3ui_set_cursor_json(cursor_json: str) -> int:
@@ -1071,6 +1143,10 @@ def w3ui_set_cursor_json(cursor_json: str) -> int:
 
 def w3ui_set_cursor_pack_json(pack_json: str) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Configure 8-state custom cursor pack JSON.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_floating_text_style(scale_normal: float, scale_crit: float, scale_minor: float, outline_px: float, crit_outline_px: float, gravity: float, rise_speed: float, spread_scale: float, fade_start: float, max_active: int, crowd_threshold: int, crit_glow_u32: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure global floating combat text typography, outline, ballistic physics and crowding limits.（调用约定：stdcall）"""
     ...
 
 def w3ui_set_font(font_path: str, base_size: float) -> int:
@@ -1083,6 +1159,10 @@ def w3ui_set_input_rects(rects_xywh: int, count: int) -> int:
 
 def w3ui_set_minimap_camera(nx: float, ny: float, nw: float, nh: float) -> None:
     """[ImGui | Dear ImGui 现代界面叠加层] Update normalized camera viewport box on the minimap.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_space_focus_enabled(enabled: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Enable or disable VK_SPACE camera-focus event forwarding (sys:space_focus, default 0 OFF).（调用约定：stdcall）"""
     ...
 
 def w3ui_set_style_rounding(win_rounding: float, frame_rounding: float) -> None:
@@ -1101,12 +1181,52 @@ def w3ui_set_world_bar_style(hero_w: float, hero_h: float, unit_w: float, unit_h
     """[ImGui | Dear ImGui 现代界面叠加层] Configure world-space health and mana bar dimensions and colors.（调用约定：stdcall）"""
     ...
 
+def w3ui_set_world_bar_tiers_json(utf8_json: str) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure 8-tier world health/mana/shield bar visual skins and phase tick marks from JSON.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_click_capture(mode: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure non-UI world click capture bitmask (0=OFF, 1=LMB, 2=RMB, 3=both).（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_custom_bin_slot(slot: int, cmds: int, cmd_count: int, pts: int, pt_count: int, str_blob: int, str_blob_len: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Submit flat binary POD (92B cmd + 16B pt3 + UTF-8 blob) custom 3D world primitives into slot 0..15.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_custom_draw_slot(slot: int, utf8_json: str) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Submit JSON-encoded custom 3D world primitives into slot 0..15.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_height_patch(min_x: float, min_y: float, step: float, cols: int, rows: int, heights: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Upload a regular grid terrain height patch for bilinear 3D indicator and custom primitive draping.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_indicator(kind: int, ox: float, oy: float, oz: float, tx: float, ty: float, tz: float, radius: float, param: float, color_u32: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure primary 3D world skill indicator (slot 0).（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_indicator_slot(slot: int, kind: int, ox: float, oy: float, oz: float, tx: float, ty: float, tz: float, radius: float, param: float, color_u32: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure a terrain-hugging 3D world skill indicator in slot 0..15 (circle/ring/line/cone/box).（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_pin_style(font_scale: float, pad_x: float, pad_y: float, rounding: float, top_accent_h: float, bg_u32: int, hover_bg_u32: int, hover_border_u32: int, anti_overlap: int, max_overlap_layers: int, default_bg_texture: str) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure global 3D world pin typography, hover theme, anti-overlap stacking and default skin.（调用约定：stdcall）"""
+    ...
+
+def w3ui_set_world_wheel_capture(enabled: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Enable or disable mouse-wheel capture into sys:cam_wheel events (default 0 OFF).（调用约定：stdcall）"""
+    ...
+
 def w3ui_shutdown() -> None:
     """[ImGui | Dear ImGui 现代界面叠加层] Shut down ImGui overlay and release GPU textures.（调用约定：stdcall）"""
     ...
 
 def w3ui_spawn_floating_text(wx: float, wy: float, wz: float, text: str, color_abgr: int, duration: float, crit: int) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Spawn a world-space floating combat text entry.（调用约定：stdcall）"""
+    ...
+
+def w3ui_spawn_floating_text_ex(wx: float, wy: float, wz: float, utf8_text: str, color_u32: int, duration_sec: float, flags: int, scale_override: float, vx: float, vy: float, vz: float, gravity_override: float, glow_u32: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Spawn an extended ballistic 3D floating combat text with custom velocity, gravity and crit glow.（调用约定：stdcall）"""
     ...
 
 def w3ui_spawn_ui_particles(x: float, y: float, count: int, color_abgr: int, speed: float, duration: float, style: int) -> int:
@@ -1131,6 +1251,14 @@ def w3ui_trigger_shake(win_id: str, amplitude_px: float, duration: float) -> int
 
 def w3ui_upsert_window(win_id: str, win_json: str) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Insert or update one declarative UI window.（调用约定：stdcall）"""
+    ...
+
+def w3ui_upsert_world_pin(pin_id: int, wx: float, wy: float, wz: float, utf8_text: str, bg_texture: str, text_col_abgr: int, border_col_abgr: int) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Upsert a 3D world pin marker at world coordinates with anti-overlap layout.（调用约定：stdcall）"""
+    ...
+
+def w3ui_upsert_world_pin_ex(pin_id: int, wx: float, wy: float, wz: float, utf8_text: str, bg_texture: str, icon_texture: str, action_str: str, text_col_abgr: int, border_col_abgr: int, scale_override: float) -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Upsert an extended interactive 3D world pin with icon texture, LMB action string and scale override.（调用约定：stdcall）"""
     ...
 
 def w3ui_wants_mouse() -> int:

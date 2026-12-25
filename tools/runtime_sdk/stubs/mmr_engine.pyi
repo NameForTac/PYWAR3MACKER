@@ -1,8 +1,8 @@
 from typing import Any, List
 
-SDK_VERSION: str = '0.4.0'
+SDK_VERSION: str = '0.4.1'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['advanced_lighting_intz_dof', 'anim_hook', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'mdx_glb_blend_vat_bake', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vfx_modern_4in1', 'w3ui_hidpi_telemetry_hud']
+CAPABILITIES: List[str] = ['advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'mdx_glb_blend_vat_bake', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vfx_modern_4in1', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -16,6 +16,14 @@ def anim_hook_clear_all() -> None:
     """Clear all managed unit handles and sprite pointers."""
     ...
 
+def anim_hook_clear_all_visual_interps() -> None:
+    """Clear all active CSprite visual interpolation entries and reset applied counter."""
+    ...
+
+def anim_hook_clear_visual_interp(unit_handle: int) -> int:
+    """Clear active visual interpolation state for a single unit handle."""
+    ...
+
 def anim_hook_end_bypass() -> None:
     """Decrement thread-local animation hook bypass depth."""
     ...
@@ -26,6 +34,14 @@ def anim_hook_get_blocked_count() -> int:
 
 def anim_hook_get_game_base() -> int:
     """Return base address of Game.dll if loaded."""
+    ...
+
+def anim_hook_get_interp_applied_count() -> int:
+    """Return cumulative number of CSprite frames updated by visual interpolation."""
+    ...
+
+def anim_hook_get_interp_count() -> int:
+    """Return current number of active CSprite visual interpolation entries."""
     ...
 
 def anim_hook_get_passed_count() -> int:
@@ -48,12 +64,24 @@ def anim_hook_is_active() -> int:
     """Return 1 when animation suppression hooks are active."""
     ...
 
+def anim_hook_is_interp_active() -> int:
+    """Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active."""
+    ...
+
 def anim_hook_set_managed_handle(handle_id: int, managed: int) -> int:
     """Enable or disable animation suppression for a unit handle."""
     ...
 
 def anim_hook_set_managed_sprite(sprite_ptr: int, managed: int) -> int:
     """Enable or disable animation suppression for a sprite pointer."""
+    ...
+
+def anim_hook_set_visual_interp(unit_handle: int, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float, duration_sec: float, use_z: int) -> int:
+    """Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle."""
+    ...
+
+def anim_hook_set_visual_interp_batch(items: int, count: int) -> int:
+    """Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items."""
     ...
 
 def anim_hook_shutdown() -> None:
@@ -1004,8 +1032,32 @@ def mmr_w3ui_trim_memory(pressure_level: int) -> int:
     """Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB)."""
     ...
 
+def w3ui_clear_floating_texts() -> None:
+    """Clear all active 3D world floating combat texts immediately."""
+    ...
+
 def w3ui_clear_textures() -> None:
     """Schedule render-thread release of cached UI textures."""
+    ...
+
+def w3ui_clear_world_custom_draw_slot(slot: int) -> None:
+    """Clear a custom 3D world draw slot (slot < 0 clears all slots)."""
+    ...
+
+def w3ui_clear_world_height_patch() -> None:
+    """Clear the uploaded terrain height patch."""
+    ...
+
+def w3ui_clear_world_indicator() -> None:
+    """Clear all 3D world skill indicator slots."""
+    ...
+
+def w3ui_clear_world_indicator_slot(slot: int) -> None:
+    """Clear a single 3D world skill indicator slot (0..15)."""
+    ...
+
+def w3ui_clear_world_pins() -> None:
+    """Clear all active 3D world pins and registered world labels."""
     ...
 
 def w3ui_decode_image_test(path: str, out_w: int, out_h: int) -> int:
@@ -1036,12 +1088,32 @@ def w3ui_poll_event(out_buf: int, buf_size: int) -> int:
     """Pop one queued UI action event string."""
     ...
 
+def w3ui_preload_textures(utf8_json_array: str) -> int:
+    """Queue a JSON array of UI texture paths for throttled render-thread LRU preloading."""
+    ...
+
+def w3ui_register_world_label(label_id: int, utf8_text: str, bg_texture: str, text_col_abgr: int, border_col_abgr: int) -> None:
+    """Register or update a Tier-5 world nameplate label style bound by label_id."""
+    ...
+
 def w3ui_remove_window(win_id: str) -> int:
     """Remove a UI window by identifier."""
     ...
 
+def w3ui_remove_world_pin(pin_id: int) -> None:
+    """Remove a single 3D world pin by pin_id."""
+    ...
+
 def w3ui_screen_flash(color_abgr: int, duration: float, mode: int) -> int:
     """Trigger full-screen flash overlay effect."""
+    ...
+
+def w3ui_set_blocked_hotkeys(vk_list: int, count: int) -> int:
+    """Configure virtual-key hotkey suppression table (-1=14 War3 defaults, 0=clear, >0=custom list)."""
+    ...
+
+def w3ui_set_chat_open(is_open: int) -> None:
+    """Notify W3UI whether native War3 chat input is open (suspends hotkey blocking and space focus)."""
     ...
 
 def w3ui_set_cursor_json(cursor_json: str) -> int:
@@ -1050,6 +1122,10 @@ def w3ui_set_cursor_json(cursor_json: str) -> int:
 
 def w3ui_set_cursor_pack_json(pack_json: str) -> int:
     """Configure 8-state custom cursor pack JSON."""
+    ...
+
+def w3ui_set_floating_text_style(scale_normal: float, scale_crit: float, scale_minor: float, outline_px: float, crit_outline_px: float, gravity: float, rise_speed: float, spread_scale: float, fade_start: float, max_active: int, crowd_threshold: int, crit_glow_u32: int) -> None:
+    """Configure global floating combat text typography, outline, ballistic physics and crowding limits."""
     ...
 
 def w3ui_set_font(font_path: str, base_size: float) -> int:
@@ -1062,6 +1138,10 @@ def w3ui_set_input_rects(rects_xywh: int, count: int) -> int:
 
 def w3ui_set_minimap_camera(nx: float, ny: float, nw: float, nh: float) -> None:
     """Update normalized camera viewport box on the minimap."""
+    ...
+
+def w3ui_set_space_focus_enabled(enabled: int) -> None:
+    """Enable or disable VK_SPACE camera-focus event forwarding (sys:space_focus, default 0 OFF)."""
     ...
 
 def w3ui_set_style_rounding(win_rounding: float, frame_rounding: float) -> None:
@@ -1080,12 +1160,52 @@ def w3ui_set_world_bar_style(hero_w: float, hero_h: float, unit_w: float, unit_h
     """Configure world-space health and mana bar dimensions and colors."""
     ...
 
+def w3ui_set_world_bar_tiers_json(utf8_json: str) -> int:
+    """Configure 8-tier world health/mana/shield bar visual skins and phase tick marks from JSON."""
+    ...
+
+def w3ui_set_world_click_capture(mode: int) -> None:
+    """Configure non-UI world click capture bitmask (0=OFF, 1=LMB, 2=RMB, 3=both)."""
+    ...
+
+def w3ui_set_world_custom_bin_slot(slot: int, cmds: int, cmd_count: int, pts: int, pt_count: int, str_blob: int, str_blob_len: int) -> int:
+    """Submit flat binary POD (92B cmd + 16B pt3 + UTF-8 blob) custom 3D world primitives into slot 0..15."""
+    ...
+
+def w3ui_set_world_custom_draw_slot(slot: int, utf8_json: str) -> int:
+    """Submit JSON-encoded custom 3D world primitives into slot 0..15."""
+    ...
+
+def w3ui_set_world_height_patch(min_x: float, min_y: float, step: float, cols: int, rows: int, heights: int) -> int:
+    """Upload a regular grid terrain height patch for bilinear 3D indicator and custom primitive draping."""
+    ...
+
+def w3ui_set_world_indicator(kind: int, ox: float, oy: float, oz: float, tx: float, ty: float, tz: float, radius: float, param: float, color_u32: int) -> None:
+    """Configure primary 3D world skill indicator (slot 0)."""
+    ...
+
+def w3ui_set_world_indicator_slot(slot: int, kind: int, ox: float, oy: float, oz: float, tx: float, ty: float, tz: float, radius: float, param: float, color_u32: int) -> None:
+    """Configure a terrain-hugging 3D world skill indicator in slot 0..15 (circle/ring/line/cone/box)."""
+    ...
+
+def w3ui_set_world_pin_style(font_scale: float, pad_x: float, pad_y: float, rounding: float, top_accent_h: float, bg_u32: int, hover_bg_u32: int, hover_border_u32: int, anti_overlap: int, max_overlap_layers: int, default_bg_texture: str) -> None:
+    """Configure global 3D world pin typography, hover theme, anti-overlap stacking and default skin."""
+    ...
+
+def w3ui_set_world_wheel_capture(enabled: int) -> None:
+    """Enable or disable mouse-wheel capture into sys:cam_wheel events (default 0 OFF)."""
+    ...
+
 def w3ui_shutdown() -> None:
     """Shut down ImGui overlay and release GPU textures."""
     ...
 
 def w3ui_spawn_floating_text(wx: float, wy: float, wz: float, text: str, color_abgr: int, duration: float, crit: int) -> int:
     """Spawn a world-space floating combat text entry."""
+    ...
+
+def w3ui_spawn_floating_text_ex(wx: float, wy: float, wz: float, utf8_text: str, color_u32: int, duration_sec: float, flags: int, scale_override: float, vx: float, vy: float, vz: float, gravity_override: float, glow_u32: int) -> int:
+    """Spawn an extended ballistic 3D floating combat text with custom velocity, gravity and crit glow."""
     ...
 
 def w3ui_spawn_ui_particles(x: float, y: float, count: int, color_abgr: int, speed: float, duration: float, style: int) -> int:
@@ -1110,6 +1230,14 @@ def w3ui_trigger_shake(win_id: str, amplitude_px: float, duration: float) -> int
 
 def w3ui_upsert_window(win_id: str, win_json: str) -> int:
     """Insert or update one declarative UI window."""
+    ...
+
+def w3ui_upsert_world_pin(pin_id: int, wx: float, wy: float, wz: float, utf8_text: str, bg_texture: str, text_col_abgr: int, border_col_abgr: int) -> None:
+    """Upsert a 3D world pin marker at world coordinates with anti-overlap layout."""
+    ...
+
+def w3ui_upsert_world_pin_ex(pin_id: int, wx: float, wy: float, wz: float, utf8_text: str, bg_texture: str, icon_texture: str, action_str: str, text_col_abgr: int, border_col_abgr: int, scale_override: float) -> None:
+    """Upsert an extended interactive 3D world pin with icon texture, LMB action string and scale override."""
     ...
 
 def w3ui_wants_mouse() -> int:

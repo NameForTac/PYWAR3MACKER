@@ -1,12 +1,13 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.4.0",
+    "sdk_version":  "0.4.1",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-25T12:48:41.0055908Z",
+    "generated_at_utc":  "2026-12-25T15:00:29.6718095Z",
     "capabilities":  [
                          "advanced_lighting_intz_dof",
                          "anim_hook",
+                         "anim_hook_visual_interp",
                          "asset_async_simd_bleed",
                          "asset_bcn_negotiation",
                          "audio_spsc_lockfree",
@@ -46,20 +47,21 @@
                          "va_guard_laa_trim",
                          "va_vault_pagefile_2gb",
                          "vfx_modern_4in1",
+                         "w3ui_dark_sanctuary_ext",
                          "w3ui_hidpi_telemetry_hud"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "271e753e06f1fc8434b962f18200a583b10b4bc1f92a2298049ed4efd671b7e5",
-                          "size_bytes":  2672208,
+                          "sha256":  "493108667e8c6b93cdd9b59ac1f7995ba77fac7b9ccf6c758587730e51a6e2b8",
+                          "size_bytes":  2873936,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "271e753e06f1fc8434b962f18200a583b10b4bc1f92a2298049ed4efd671b7e5",
-                          "size_bytes":  2672208,
+                          "sha256":  "493108667e8c6b93cdd9b59ac1f7995ba77fac7b9ccf6c758587730e51a6e2b8",
+                          "size_bytes":  2873936,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -5039,6 +5041,897 @@
                                        ],
                         "doc":  "Clear all active VFX particles, emitters, ribbons, beams and asset instances.",
                         "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_set_visual_interp",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit_handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "x0",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y0",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z0",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "x1",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y1",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z1",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "duration_sec",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "use_z",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_set_visual_interp_batch",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "items",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_clear_visual_interp",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "unit_handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Clear active visual interpolation state for a single unit handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_clear_all_visual_interps",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all active CSprite visual interpolation entries and reset applied counter.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_is_interp_active",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_get_interp_count",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return current number of active CSprite visual interpolation entries.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "anim_hook_get_interp_applied_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return cumulative number of CSprite frames updated by visual interpolation.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "w3ui_clear_floating_texts",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all active 3D world floating combat texts immediately.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_spawn_floating_text_ex",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "wx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "utf8_text",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "color_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "duration_sec",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "flags",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "scale_override",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "vx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "vy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "vz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "gravity_override",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "glow_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn an extended ballistic 3D floating combat text with custom velocity, gravity and crit glow.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_floating_text_style",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "scale_normal",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "scale_crit",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "scale_minor",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "outline_px",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "crit_outline_px",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "gravity",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "rise_speed",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "spread_scale",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "fade_start",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "max_active",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "crowd_threshold",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "crit_glow_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure global floating combat text typography, outline, ballistic physics and crowding limits.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_preload_textures",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "utf8_json_array",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Queue a JSON array of UI texture paths for throttled render-thread LRU preloading.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_register_world_label",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "label_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "utf8_text",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "bg_texture",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "text_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "border_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register or update a Tier-5 world nameplate label style bound by label_id.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_upsert_world_pin",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "pin_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "wx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "utf8_text",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "bg_texture",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "text_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "border_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Upsert a 3D world pin marker at world coordinates with anti-overlap layout.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_upsert_world_pin_ex",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "pin_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "wx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "wz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "utf8_text",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "bg_texture",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "icon_texture",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "action_str",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "text_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "border_col_abgr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "scale_override",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Upsert an extended interactive 3D world pin with icon texture, LMB action string and scale override.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_pin_style",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "font_scale",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pad_x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pad_y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "rounding",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "top_accent_h",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "bg_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "hover_bg_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "hover_border_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "anti_overlap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_overlap_layers",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "default_bg_texture",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Configure global 3D world pin typography, hover theme, anti-overlap stacking and default skin.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_remove_world_pin",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "pin_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove a single 3D world pin by pin_id.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_world_pins",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all active 3D world pins and registered world labels.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_bar_tiers_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "utf8_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Configure 8-tier world health/mana/shield bar visual skins and phase tick marks from JSON.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_indicator_slot",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "slot",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "kind",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "ox",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "oy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "oz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "tx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "ty",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "tz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "param",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "color_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure a terrain-hugging 3D world skill indicator in slot 0..15 (circle/ring/line/cone/box).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_world_indicator_slot",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "slot",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Clear a single 3D world skill indicator slot (0..15).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_indicator",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "kind",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "ox",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "oy",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "oz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "tx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "ty",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "tz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "param",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "color_u32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure primary 3D world skill indicator (slot 0).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_world_indicator",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all 3D world skill indicator slots.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_height_patch",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "min_x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "min_y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "step",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "cols",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rows",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "heights",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Upload a regular grid terrain height patch for bilinear 3D indicator and custom primitive draping.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_world_height_patch",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear the uploaded terrain height patch.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_custom_draw_slot",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "slot",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "utf8_json",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Submit JSON-encoded custom 3D world primitives into slot 0..15.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_custom_bin_slot",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "slot",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cmds",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cmd_count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "pts",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "pt_count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "str_blob",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "str_blob_len",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit flat binary POD (92B cmd + 16B pt3 + UTF-8 blob) custom 3D world primitives into slot 0..15.",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_clear_world_custom_draw_slot",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "slot",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Clear a custom 3D world draw slot (slot \u003c 0 clears all slots).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_wheel_capture",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "enabled",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable mouse-wheel capture into sys:cam_wheel events (default 0 OFF).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_world_click_capture",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "mode",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure non-UI world click capture bitmask (0=OFF, 1=LMB, 2=RMB, 3=both).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_chat_open",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "is_open",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Notify W3UI whether native War3 chat input is open (suspends hotkey blocking and space focus).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_blocked_hotkeys",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vk_list",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure virtual-key hotkey suppression table (-1=14 War3 defaults, 0=clear, \u003e0=custom list).",
+                        "calling_convention":  "stdcall"
+                    },
+                    {
+                        "name":  "w3ui_set_space_focus_enabled",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "enabled",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable VK_SPACE camera-focus event forwarding (sys:space_focus, default 0 OFF).",
+                        "calling_convention":  "stdcall"
                     }
                 ]
 }

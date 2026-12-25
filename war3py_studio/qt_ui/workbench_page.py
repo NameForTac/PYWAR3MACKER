@@ -495,15 +495,39 @@ class QtWorkbenchPage(QWidget):
         dlg.show()
 
     def import_gltf(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入 glTF/GLB 3D 模型", filter="glTF/GLB (*.gltf *.glb)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入 3D 模型 (GLB / FBX)",
+            filter="3D 模型 (*.glb *.fbx *.gltf);;FBX 模型 (*.fbx);;glTF/GLB (*.glb *.gltf)",
+        )
         if not path:
             return
         try:
-            from ..core import gltf_importer
-            manifest = gltf_importer.import_glb_to_project(path, self.get_cfg().project_path)
-            QMessageBox.information(self, "glTF 导入完成", str(manifest.get("source", path)))
+            cfg = self.get_cfg()
+            if Path(path).suffix.lower() == ".fbx":
+                from ..core import fbx_importer
+                manifest = fbx_importer.import_fbx_to_project(
+                    path,
+                    cfg.project_path,
+                    bake_vat_check=True,
+                    tools_dir=cfg.tools_path,
+                )
+            else:
+                from ..core import gltf_importer
+                manifest = gltf_importer.import_glb_to_project(path, cfg.project_path)
+            summary = manifest.get("summary", {})
+            info = (
+                f"{manifest.get('source', path)} "
+                f"(网格 {summary.get('meshes', 0)}, 三角面 {summary.get('triangles', 0)}, 骨骼 {summary.get('bones', 0)})"
+            )
+            vat = manifest.get("vat_check")
+            if isinstance(vat, dict) and vat.get("available"):
+                vat_ok = bool(vat.get("parsed") and vat.get("vat_bake_ok"))
+                info += f" | VAT预检={'通过' if vat_ok else '异常'}"
+            self.log("OK", f"3D 模型导入完成: {info}")
+            QMessageBox.information(self, "3D 模型导入完成", info)
         except Exception as exc:
-            QMessageBox.critical(self, "glTF 导入失败", str(exc))
+            QMessageBox.critical(self, "3D 模型导入失败", str(exc))
 
     def run_single_test(self) -> None:
         cfg = self.get_cfg()

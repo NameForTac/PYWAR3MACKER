@@ -1,5 +1,5 @@
 ================================================================================
-  PY作图小助手 (War3Py Studio) v1.6.0 CLI 命令行使用说明
+  PY作图小助手 (War3Py Studio) v1.6.2 CLI 命令行使用说明
 ================================================================================
 
 无参数运行 PY作图小助手.exe（或 python main.py）会启动桌面 GUI；
@@ -66,8 +66,11 @@
    PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>] [--runtime python314|lua551]
        创建全新的 6 层纯 Python / Lua 5.5.1 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
 
-   PY作图小助手.exe import-gltf <模型.glb|.gltf> [--out <输出目录>]
-       导入并校验 glTF/GLB 3D 骨骼模型资产到项目资源目录。
+   PY作图小助手.exe import-gltf <模型.glb|.gltf|.fbx> [--out <输出目录>]
+       导入并校验 glTF/GLB 或 FBX 3D 骨骼模型资产到项目资源目录（.fbx 自动走内置纯 Python 转换器并做 32 位 VAT 预检）。
+
+   PY作图小助手.exe import-fbx <模型.fbx> [--out <输出.glb>] [--scale auto|wc3|1.0] [--bake-vat-check]
+       将 Kaydara Binary (v7.1~v7.7) 或 ASCII .fbx 骨骼动画模型转换为 glTF 2.0 .glb，可选使用内置 32 位 mmr_engine.dll 执行一键 VAT 烘焙预检。
 
    PY作图小助手.exe desync-diff <host_snapshot.json> <client_snapshot.json>
        对比双方联机同步快照 JSON，自动定位首帧分叉点与根因分类（含 FPU_CW_DRIFT / RENDER_THREAD_MUTATION）。

@@ -18,6 +18,13 @@ function mmr_engine.anim_hook_bind_handle_sprite(handle_id, sprite_ptr) end
 function mmr_engine.anim_hook_clear_all() end
 
 ---@return nil
+function mmr_engine.anim_hook_clear_all_visual_interps() end
+
+---@return integer
+---@param unit_handle integer
+function mmr_engine.anim_hook_clear_visual_interp(unit_handle) end
+
+---@return nil
 function mmr_engine.anim_hook_end_bypass() end
 
 ---@return integer
@@ -25,6 +32,12 @@ function mmr_engine.anim_hook_get_blocked_count() end
 
 ---@return integer
 function mmr_engine.anim_hook_get_game_base() end
+
+---@return integer
+function mmr_engine.anim_hook_get_interp_applied_count() end
+
+---@return integer
+function mmr_engine.anim_hook_get_interp_count() end
 
 ---@return integer
 function mmr_engine.anim_hook_get_passed_count() end
@@ -46,6 +59,9 @@ function mmr_engine.anim_hook_install_rvas(rva_set_anim_idx, rva_set_anim_tag, r
 function mmr_engine.anim_hook_is_active() end
 
 ---@return integer
+function mmr_engine.anim_hook_is_interp_active() end
+
+---@return integer
 ---@param handle_id integer
 ---@param managed integer
 function mmr_engine.anim_hook_set_managed_handle(handle_id, managed) end
@@ -54,6 +70,23 @@ function mmr_engine.anim_hook_set_managed_handle(handle_id, managed) end
 ---@param sprite_ptr integer
 ---@param managed integer
 function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
+
+---@return integer
+---@param unit_handle integer
+---@param x0 number
+---@param y0 number
+---@param z0 number
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param duration_sec number
+---@param use_z integer
+function mmr_engine.anim_hook_set_visual_interp(unit_handle, x0, y0, z0, x1, y1, z1, duration_sec, use_z) end
+
+---@return integer
+---@param items integer
+---@param count integer
+function mmr_engine.anim_hook_set_visual_interp_batch(items, count) end
 
 ---@return nil
 function mmr_engine.anim_hook_shutdown() end
@@ -1177,7 +1210,27 @@ function mmr_engine.mmr_w3ui_set_perf_hud_visible(visible) end
 function mmr_engine.mmr_w3ui_trim_memory(pressure_level) end
 
 ---@return nil
+function mmr_engine.w3ui_clear_floating_texts() end
+
+---@return nil
 function mmr_engine.w3ui_clear_textures() end
+
+---@return nil
+---@param slot integer
+function mmr_engine.w3ui_clear_world_custom_draw_slot(slot) end
+
+---@return nil
+function mmr_engine.w3ui_clear_world_height_patch() end
+
+---@return nil
+function mmr_engine.w3ui_clear_world_indicator() end
+
+---@return nil
+---@param slot integer
+function mmr_engine.w3ui_clear_world_indicator_slot(slot) end
+
+---@return nil
+function mmr_engine.w3ui_clear_world_pins() end
 
 ---@return integer
 ---@param path string
@@ -1208,8 +1261,24 @@ function mmr_engine.w3ui_is_ready() end
 function mmr_engine.w3ui_poll_event(out_buf, buf_size) end
 
 ---@return integer
+---@param utf8_json_array string
+function mmr_engine.w3ui_preload_textures(utf8_json_array) end
+
+---@return nil
+---@param label_id integer
+---@param utf8_text string
+---@param bg_texture string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+function mmr_engine.w3ui_register_world_label(label_id, utf8_text, bg_texture, text_col_abgr, border_col_abgr) end
+
+---@return integer
 ---@param win_id string
 function mmr_engine.w3ui_remove_window(win_id) end
+
+---@return nil
+---@param pin_id integer
+function mmr_engine.w3ui_remove_world_pin(pin_id) end
 
 ---@return integer
 ---@param color_abgr integer
@@ -1218,12 +1287,36 @@ function mmr_engine.w3ui_remove_window(win_id) end
 function mmr_engine.w3ui_screen_flash(color_abgr, duration, mode) end
 
 ---@return integer
+---@param vk_list integer
+---@param count integer
+function mmr_engine.w3ui_set_blocked_hotkeys(vk_list, count) end
+
+---@return nil
+---@param is_open integer
+function mmr_engine.w3ui_set_chat_open(is_open) end
+
+---@return integer
 ---@param cursor_json string
 function mmr_engine.w3ui_set_cursor_json(cursor_json) end
 
 ---@return integer
 ---@param pack_json string
 function mmr_engine.w3ui_set_cursor_pack_json(pack_json) end
+
+---@return nil
+---@param scale_normal number
+---@param scale_crit number
+---@param scale_minor number
+---@param outline_px number
+---@param crit_outline_px number
+---@param gravity number
+---@param rise_speed number
+---@param spread_scale number
+---@param fade_start number
+---@param max_active integer
+---@param crowd_threshold integer
+---@param crit_glow_u32 integer
+function mmr_engine.w3ui_set_floating_text_style(scale_normal, scale_crit, scale_minor, outline_px, crit_outline_px, gravity, rise_speed, spread_scale, fade_start, max_active, crowd_threshold, crit_glow_u32) end
 
 ---@return integer
 ---@param font_path string
@@ -1241,6 +1334,10 @@ function mmr_engine.w3ui_set_input_rects(rects_xywh, count) end
 ---@param nw number
 ---@param nh number
 function mmr_engine.w3ui_set_minimap_camera(nx, ny, nw, nh) end
+
+---@return nil
+---@param enabled integer
+function mmr_engine.w3ui_set_space_focus_enabled(enabled) end
 
 ---@return nil
 ---@param win_rounding number
@@ -1266,6 +1363,83 @@ function mmr_engine.w3ui_set_tracked_units(units, count) end
 ---@param hero_border_abgr integer
 function mmr_engine.w3ui_set_world_bar_style(hero_w, hero_h, unit_w, unit_h, mp_h, trail_speed, hero_border_abgr) end
 
+---@return integer
+---@param utf8_json string
+function mmr_engine.w3ui_set_world_bar_tiers_json(utf8_json) end
+
+---@return nil
+---@param mode integer
+function mmr_engine.w3ui_set_world_click_capture(mode) end
+
+---@return integer
+---@param slot integer
+---@param cmds integer
+---@param cmd_count integer
+---@param pts integer
+---@param pt_count integer
+---@param str_blob integer
+---@param str_blob_len integer
+function mmr_engine.w3ui_set_world_custom_bin_slot(slot, cmds, cmd_count, pts, pt_count, str_blob, str_blob_len) end
+
+---@return integer
+---@param slot integer
+---@param utf8_json string
+function mmr_engine.w3ui_set_world_custom_draw_slot(slot, utf8_json) end
+
+---@return integer
+---@param min_x number
+---@param min_y number
+---@param step number
+---@param cols integer
+---@param rows integer
+---@param heights integer
+function mmr_engine.w3ui_set_world_height_patch(min_x, min_y, step, cols, rows, heights) end
+
+---@return nil
+---@param kind integer
+---@param ox number
+---@param oy number
+---@param oz number
+---@param tx number
+---@param ty number
+---@param tz number
+---@param radius number
+---@param param number
+---@param color_u32 integer
+function mmr_engine.w3ui_set_world_indicator(kind, ox, oy, oz, tx, ty, tz, radius, param, color_u32) end
+
+---@return nil
+---@param slot integer
+---@param kind integer
+---@param ox number
+---@param oy number
+---@param oz number
+---@param tx number
+---@param ty number
+---@param tz number
+---@param radius number
+---@param param number
+---@param color_u32 integer
+function mmr_engine.w3ui_set_world_indicator_slot(slot, kind, ox, oy, oz, tx, ty, tz, radius, param, color_u32) end
+
+---@return nil
+---@param font_scale number
+---@param pad_x number
+---@param pad_y number
+---@param rounding number
+---@param top_accent_h number
+---@param bg_u32 integer
+---@param hover_bg_u32 integer
+---@param hover_border_u32 integer
+---@param anti_overlap integer
+---@param max_overlap_layers integer
+---@param default_bg_texture string
+function mmr_engine.w3ui_set_world_pin_style(font_scale, pad_x, pad_y, rounding, top_accent_h, bg_u32, hover_bg_u32, hover_border_u32, anti_overlap, max_overlap_layers, default_bg_texture) end
+
+---@return nil
+---@param enabled integer
+function mmr_engine.w3ui_set_world_wheel_capture(enabled) end
+
 ---@return nil
 function mmr_engine.w3ui_shutdown() end
 
@@ -1278,6 +1452,22 @@ function mmr_engine.w3ui_shutdown() end
 ---@param duration number
 ---@param crit integer
 function mmr_engine.w3ui_spawn_floating_text(wx, wy, wz, text, color_abgr, duration, crit) end
+
+---@return integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param color_u32 integer
+---@param duration_sec number
+---@param flags integer
+---@param scale_override number
+---@param vx number
+---@param vy number
+---@param vz number
+---@param gravity_override number
+---@param glow_u32 integer
+function mmr_engine.w3ui_spawn_floating_text_ex(wx, wy, wz, utf8_text, color_u32, duration_sec, flags, scale_override, vx, vy, vz, gravity_override, glow_u32) end
 
 ---@return integer
 ---@param x number
@@ -1313,6 +1503,31 @@ function mmr_engine.w3ui_trigger_shake(win_id, amplitude_px, duration) end
 ---@param win_id string
 ---@param win_json string
 function mmr_engine.w3ui_upsert_window(win_id, win_json) end
+
+---@return nil
+---@param pin_id integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param bg_texture string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+function mmr_engine.w3ui_upsert_world_pin(pin_id, wx, wy, wz, utf8_text, bg_texture, text_col_abgr, border_col_abgr) end
+
+---@return nil
+---@param pin_id integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param bg_texture string
+---@param icon_texture string
+---@param action_str string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+---@param scale_override number
+function mmr_engine.w3ui_upsert_world_pin_ex(pin_id, wx, wy, wz, utf8_text, bg_texture, icon_texture, action_str, text_col_abgr, border_col_abgr, scale_override) end
 
 ---@return integer
 function mmr_engine.w3ui_wants_mouse() end

@@ -80,9 +80,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--template-w3x", default="", help="可选：指定本地任意 .w3x 作为底图")
     p_init.add_argument("--runtime", default="python314", choices=("python314", "lua551"), help="脚本运行时模式（python314 或 lua551）")
 
-    p_gltf = sub.add_parser("import-gltf", help="导入并检查 glTF/GLB 3D 骨骼模型资产")
-    p_gltf.add_argument("glb_path", help="源 .glb / .gltf 模型路径")
+    p_gltf = sub.add_parser("import-gltf", help="导入并检查 glTF/GLB/FBX 3D 骨骼模型资产")
+    p_gltf.add_argument("glb_path", help="源 .glb / .gltf / .fbx 模型路径")
     p_gltf.add_argument("--out", default="", help="可选：目标输出目录（默认当前项目 assets/models）")
+
+    p_fbx = sub.add_parser("import-fbx", help="纯 Python 离线将 .fbx 骨骼模型转为 glTF 2.0 .glb 并支持 VAT 烘焙预检")
+    p_fbx.add_argument("fbx_path", help="源 .fbx 模型路径（支持 Kaydara Binary v7.1-v7.7 与 ASCII）")
+    p_fbx.add_argument("--out", default="", help="输出 .glb 路径（留空则导入当前项目 assets/models/）")
+    p_fbx.add_argument("--scale", default="auto", help="缩放选项：auto（自动 cm->m）/ wc3 / 正浮点数（如 1.0）")
+    p_fbx.add_argument("--bake-vat-check", action="store_true", help="使用 32 位 mmr_engine.dll 实测验证解析、骨骼混合与 VAT 烘焙")
 
     p_diff = sub.add_parser("desync-diff", help="对比双方联机异步快照 JSON 定位首帧分叉点")
     p_diff.add_argument("host_json", help="房主端同步快照 JSON 路径")
@@ -136,11 +142,11 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
 
     cfg = load_config()
     if args.project or getattr(args, "sub_project", None):
-        cfg.project_dir = str(Path(args.sub_project or args.project).resolve())
+        cfg.project_dir = str(Path(getattr(args, "sub_project", None) or args.project).resolve())
     if args.tools:
         cfg.tools_dir = str(Path(args.tools).resolve())
     if args.map_name or getattr(args, "sub_map_name", None):
-        cfg.map_name = str(args.sub_map_name or args.map_name)
+        cfg.map_name = str(getattr(args, "sub_map_name", None) or args.map_name)
 
     cmd = args.command
     if cmd == "check":
@@ -208,12 +214,51 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
             script_runtime=str(getattr(args, "runtime", "python314") or "python314"),
         ) else 1
     if cmd == "import-gltf":
-        from .core import gltf_importer
+        raw_src = str(args.glb_path)
+        raw_out = str(args.out or "").strip()
+        if raw_src.lower().endswith(".fbx"):
+            from .core import fbx_importer
 
-        src = Path(args.glb_path).resolve()
-        dst_root = Path(args.out).resolve() if args.out else cfg.project_path
-        manifest = gltf_importer.import_glb_to_project(src, dst_root)
+            # Pass unresolved raw paths so validate_safe_fs_path blocks '..' and NTFS junctions
+            dst_root = raw_out if raw_out else cfg.project_path
+            manifest = fbx_importer.import_fbx_to_project(raw_src, dst_root, tools_dir=cfg.tools_path)
+        else:
+            from .core import gltf_importer
+
+            src = Path(raw_src).resolve()
+            dst_root = Path(raw_out).resolve() if raw_out else cfg.project_path
+            manifest = gltf_importer.import_glb_to_project(src, dst_root)
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "import-fbx":
+        from .core import fbx_importer
+
+        src_raw = args.fbx_path
+        out_raw = str(getattr(args, "out", "") or "").strip()
+        scale_opt = str(getattr(args, "scale", "auto") or "auto")
+        vat_chk = bool(getattr(args, "bake_vat_check", False))
+        if out_raw and out_raw.lower().endswith(".glb"):
+            manifest = fbx_importer.convert_fbx_file_to_glb(
+                src_raw,
+                out_raw,
+                scale=scale_opt,
+                bake_vat_check=vat_chk,
+                tools_dir=cfg.tools_path,
+            )
+        else:
+            dst_root = out_raw if out_raw else cfg.project_path
+            manifest = fbx_importer.import_fbx_to_project(
+                src_raw,
+                dst_root,
+                scale=scale_opt,
+                bake_vat_check=vat_chk,
+                tools_dir=cfg.tools_path,
+            )
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        vc = manifest.get("vat_check")
+        if vat_chk and isinstance(vc, dict) and vc.get("available"):
+            if not (vc.get("parsed") and vc.get("vat_bake_ok")):
+                return 2
         return 0
     if cmd == "desync-diff":
         from .core.desync_diagnoser import diagnose_desync_snapshots, load_snapshot_file

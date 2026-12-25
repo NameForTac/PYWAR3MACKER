@@ -1,5 +1,5 @@
 ---@meta
--- MMR Engine SDK v0.4.0 (ABI v1) LuaLS 中文类型提示包
+-- MMR Engine SDK v0.4.1 (ABI v1) LuaLS 中文类型提示包
 ---@class mmr_engine
 ---@field SDK_VERSION string
 ---@field ABI_VERSION integer
@@ -1209,6 +1209,15 @@ function mmr_engine.anim_hook_bind_handle_sprite(handle_id, sprite_ptr) end
 ---@return nil
 function mmr_engine.anim_hook_clear_all() end
 
+--- [AnimHook | 单位骨骼动画接管钩子] Clear all active CSprite visual interpolation entries and reset applied counter.（调用约定：cdecl）
+---@return nil
+function mmr_engine.anim_hook_clear_all_visual_interps() end
+
+--- [AnimHook | 单位骨骼动画接管钩子] Clear active visual interpolation state for a single unit handle.（调用约定：cdecl）
+---@param unit_handle integer
+---@return integer
+function mmr_engine.anim_hook_clear_visual_interp(unit_handle) end
+
 --- [AnimHook | 单位骨骼动画接管钩子] Decrement thread-local animation hook bypass depth.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_end_bypass() end
@@ -1220,6 +1229,14 @@ function mmr_engine.anim_hook_get_blocked_count() end
 --- [AnimHook | 单位骨骼动画接管钩子] Return base address of Game.dll if loaded.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_game_base() end
+
+--- [AnimHook | 单位骨骼动画接管钩子] Return cumulative number of CSprite frames updated by visual interpolation.（调用约定：cdecl）
+---@return integer
+function mmr_engine.anim_hook_get_interp_applied_count() end
+
+--- [AnimHook | 单位骨骼动画接管钩子] Return current number of active CSprite visual interpolation entries.（调用约定：cdecl）
+---@return integer
+function mmr_engine.anim_hook_get_interp_count() end
 
 --- [AnimHook | 单位骨骼动画接管钩子] Return number of passed engine animation calls.（调用约定：cdecl）
 ---@return integer
@@ -1245,6 +1262,10 @@ function mmr_engine.anim_hook_install_rvas(rva_set_anim_idx, rva_set_anim_tag, r
 ---@return integer
 function mmr_engine.anim_hook_is_active() end
 
+--- [AnimHook | 单位骨骼动画接管钩子] Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.（调用约定：cdecl）
+---@return integer
+function mmr_engine.anim_hook_is_interp_active() end
+
 --- [AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a unit handle.（调用约定：cdecl）
 ---@param handle_id integer
 ---@param managed integer
@@ -1256,6 +1277,25 @@ function mmr_engine.anim_hook_set_managed_handle(handle_id, managed) end
 ---@param managed integer
 ---@return integer
 function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
+
+--- [AnimHook | 单位骨骼动画接管钩子] Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.（调用约定：cdecl）
+---@param unit_handle integer
+---@param x0 number
+---@param y0 number
+---@param z0 number
+---@param x1 number
+---@param y1 number
+---@param z1 number
+---@param duration_sec number
+---@param use_z integer
+---@return integer
+function mmr_engine.anim_hook_set_visual_interp(unit_handle, x0, y0, z0, x1, y1, z1, duration_sec, use_z) end
+
+--- [AnimHook | 单位骨骼动画接管钩子] Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.（调用约定：cdecl）
+---@param items integer
+---@param count integer
+---@return integer
+function mmr_engine.anim_hook_set_visual_interp_batch(items, count) end
 
 --- [AnimHook | 单位骨骼动画接管钩子] Uninstall animation hooks and clear managed sprites.（调用约定：cdecl）
 ---@return nil
@@ -1446,9 +1486,35 @@ function mmr_engine.mmr_w3ui_set_perf_hud_visible(visible) end
 ---@return integer
 function mmr_engine.mmr_w3ui_trim_memory(pressure_level) end
 
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world floating combat texts immediately.（调用约定：stdcall）
+---@return nil
+function mmr_engine.w3ui_clear_floating_texts() end
+
 --- [ImGui | Dear ImGui 现代界面叠加层] Schedule render-thread release of cached UI textures.（调用约定：stdcall）
 ---@return nil
 function mmr_engine.w3ui_clear_textures() end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear a custom 3D world draw slot (slot < 0 clears all slots).（调用约定：stdcall）
+---@param slot integer
+---@return nil
+function mmr_engine.w3ui_clear_world_custom_draw_slot(slot) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear the uploaded terrain height patch.（调用约定：stdcall）
+---@return nil
+function mmr_engine.w3ui_clear_world_height_patch() end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear all 3D world skill indicator slots.（调用约定：stdcall）
+---@return nil
+function mmr_engine.w3ui_clear_world_indicator() end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear a single 3D world skill indicator slot (0..15).（调用约定：stdcall）
+---@param slot integer
+---@return nil
+function mmr_engine.w3ui_clear_world_indicator_slot(slot) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Clear all active 3D world pins and registered world labels.（调用约定：stdcall）
+---@return nil
+function mmr_engine.w3ui_clear_world_pins() end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Decode an image file to test RGBA support and dimensions.（调用约定：stdcall）
 ---@param path string
@@ -1485,10 +1551,29 @@ function mmr_engine.w3ui_is_ready() end
 ---@return integer
 function mmr_engine.w3ui_poll_event(out_buf, buf_size) end
 
+--- [ImGui | Dear ImGui 现代界面叠加层] Queue a JSON array of UI texture paths for throttled render-thread LRU preloading.（调用约定：stdcall）
+---@param utf8_json_array string
+---@return integer
+function mmr_engine.w3ui_preload_textures(utf8_json_array) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Register or update a Tier-5 world nameplate label style bound by label_id.（调用约定：stdcall）
+---@param label_id integer
+---@param utf8_text string
+---@param bg_texture string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+---@return nil
+function mmr_engine.w3ui_register_world_label(label_id, utf8_text, bg_texture, text_col_abgr, border_col_abgr) end
+
 --- [ImGui | Dear ImGui 现代界面叠加层] Remove a UI window by identifier.（调用约定：stdcall）
 ---@param win_id string
 ---@return integer
 function mmr_engine.w3ui_remove_window(win_id) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Remove a single 3D world pin by pin_id.（调用约定：stdcall）
+---@param pin_id integer
+---@return nil
+function mmr_engine.w3ui_remove_world_pin(pin_id) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Trigger full-screen flash overlay effect.（调用约定：stdcall）
 ---@param color_abgr integer
@@ -1496,6 +1581,17 @@ function mmr_engine.w3ui_remove_window(win_id) end
 ---@param mode integer
 ---@return integer
 function mmr_engine.w3ui_screen_flash(color_abgr, duration, mode) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure virtual-key hotkey suppression table (-1=14 War3 defaults, 0=clear, >0=custom list).（调用约定：stdcall）
+---@param vk_list integer
+---@param count integer
+---@return integer
+function mmr_engine.w3ui_set_blocked_hotkeys(vk_list, count) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Notify W3UI whether native War3 chat input is open (suspends hotkey blocking and space focus).（调用约定：stdcall）
+---@param is_open integer
+---@return nil
+function mmr_engine.w3ui_set_chat_open(is_open) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Update active custom cursor state JSON.（调用约定：stdcall）
 ---@param cursor_json string
@@ -1506,6 +1602,22 @@ function mmr_engine.w3ui_set_cursor_json(cursor_json) end
 ---@param pack_json string
 ---@return integer
 function mmr_engine.w3ui_set_cursor_pack_json(pack_json) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure global floating combat text typography, outline, ballistic physics and crowding limits.（调用约定：stdcall）
+---@param scale_normal number
+---@param scale_crit number
+---@param scale_minor number
+---@param outline_px number
+---@param crit_outline_px number
+---@param gravity number
+---@param rise_speed number
+---@param spread_scale number
+---@param fade_start number
+---@param max_active integer
+---@param crowd_threshold integer
+---@param crit_glow_u32 integer
+---@return nil
+function mmr_engine.w3ui_set_floating_text_style(scale_normal, scale_crit, scale_minor, outline_px, crit_outline_px, gravity, rise_speed, spread_scale, fade_start, max_active, crowd_threshold, crit_glow_u32) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Hot-reload overlay font path and base size.（调用约定：stdcall）
 ---@param font_path string
@@ -1526,6 +1638,11 @@ function mmr_engine.w3ui_set_input_rects(rects_xywh, count) end
 ---@param nh number
 ---@return nil
 function mmr_engine.w3ui_set_minimap_camera(nx, ny, nw, nh) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Enable or disable VK_SPACE camera-focus event forwarding (sys:space_focus, default 0 OFF).（调用约定：stdcall）
+---@param enabled integer
+---@return nil
+function mmr_engine.w3ui_set_space_focus_enabled(enabled) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Set ImGui window and frame corner rounding.（调用约定：stdcall）
 ---@param win_rounding number
@@ -1555,6 +1672,92 @@ function mmr_engine.w3ui_set_tracked_units(units, count) end
 ---@return nil
 function mmr_engine.w3ui_set_world_bar_style(hero_w, hero_h, unit_w, unit_h, mp_h, trail_speed, hero_border_abgr) end
 
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure 8-tier world health/mana/shield bar visual skins and phase tick marks from JSON.（调用约定：stdcall）
+---@param utf8_json string
+---@return integer
+function mmr_engine.w3ui_set_world_bar_tiers_json(utf8_json) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure non-UI world click capture bitmask (0=OFF, 1=LMB, 2=RMB, 3=both).（调用约定：stdcall）
+---@param mode integer
+---@return nil
+function mmr_engine.w3ui_set_world_click_capture(mode) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Submit flat binary POD (92B cmd + 16B pt3 + UTF-8 blob) custom 3D world primitives into slot 0..15.（调用约定：stdcall）
+---@param slot integer
+---@param cmds integer
+---@param cmd_count integer
+---@param pts integer
+---@param pt_count integer
+---@param str_blob integer
+---@param str_blob_len integer
+---@return integer
+function mmr_engine.w3ui_set_world_custom_bin_slot(slot, cmds, cmd_count, pts, pt_count, str_blob, str_blob_len) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Submit JSON-encoded custom 3D world primitives into slot 0..15.（调用约定：stdcall）
+---@param slot integer
+---@param utf8_json string
+---@return integer
+function mmr_engine.w3ui_set_world_custom_draw_slot(slot, utf8_json) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Upload a regular grid terrain height patch for bilinear 3D indicator and custom primitive draping.（调用约定：stdcall）
+---@param min_x number
+---@param min_y number
+---@param step number
+---@param cols integer
+---@param rows integer
+---@param heights integer
+---@return integer
+function mmr_engine.w3ui_set_world_height_patch(min_x, min_y, step, cols, rows, heights) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure primary 3D world skill indicator (slot 0).（调用约定：stdcall）
+---@param kind integer
+---@param ox number
+---@param oy number
+---@param oz number
+---@param tx number
+---@param ty number
+---@param tz number
+---@param radius number
+---@param param number
+---@param color_u32 integer
+---@return nil
+function mmr_engine.w3ui_set_world_indicator(kind, ox, oy, oz, tx, ty, tz, radius, param, color_u32) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure a terrain-hugging 3D world skill indicator in slot 0..15 (circle/ring/line/cone/box).（调用约定：stdcall）
+---@param slot integer
+---@param kind integer
+---@param ox number
+---@param oy number
+---@param oz number
+---@param tx number
+---@param ty number
+---@param tz number
+---@param radius number
+---@param param number
+---@param color_u32 integer
+---@return nil
+function mmr_engine.w3ui_set_world_indicator_slot(slot, kind, ox, oy, oz, tx, ty, tz, radius, param, color_u32) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure global 3D world pin typography, hover theme, anti-overlap stacking and default skin.（调用约定：stdcall）
+---@param font_scale number
+---@param pad_x number
+---@param pad_y number
+---@param rounding number
+---@param top_accent_h number
+---@param bg_u32 integer
+---@param hover_bg_u32 integer
+---@param hover_border_u32 integer
+---@param anti_overlap integer
+---@param max_overlap_layers integer
+---@param default_bg_texture string
+---@return nil
+function mmr_engine.w3ui_set_world_pin_style(font_scale, pad_x, pad_y, rounding, top_accent_h, bg_u32, hover_bg_u32, hover_border_u32, anti_overlap, max_overlap_layers, default_bg_texture) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Enable or disable mouse-wheel capture into sys:cam_wheel events (default 0 OFF).（调用约定：stdcall）
+---@param enabled integer
+---@return nil
+function mmr_engine.w3ui_set_world_wheel_capture(enabled) end
+
 --- [ImGui | Dear ImGui 现代界面叠加层] Shut down ImGui overlay and release GPU textures.（调用约定：stdcall）
 ---@return nil
 function mmr_engine.w3ui_shutdown() end
@@ -1569,6 +1772,23 @@ function mmr_engine.w3ui_shutdown() end
 ---@param crit integer
 ---@return integer
 function mmr_engine.w3ui_spawn_floating_text(wx, wy, wz, text, color_abgr, duration, crit) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Spawn an extended ballistic 3D floating combat text with custom velocity, gravity and crit glow.（调用约定：stdcall）
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param color_u32 integer
+---@param duration_sec number
+---@param flags integer
+---@param scale_override number
+---@param vx number
+---@param vy number
+---@param vz number
+---@param gravity_override number
+---@param glow_u32 integer
+---@return integer
+function mmr_engine.w3ui_spawn_floating_text_ex(wx, wy, wz, utf8_text, color_u32, duration_sec, flags, scale_override, vx, vy, vz, gravity_override, glow_u32) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Spawn 2D UI particle burst.（调用约定：stdcall）
 ---@param x number
@@ -1610,6 +1830,33 @@ function mmr_engine.w3ui_trigger_shake(win_id, amplitude_px, duration) end
 ---@param win_json string
 ---@return integer
 function mmr_engine.w3ui_upsert_window(win_id, win_json) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Upsert a 3D world pin marker at world coordinates with anti-overlap layout.（调用约定：stdcall）
+---@param pin_id integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param bg_texture string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+---@return nil
+function mmr_engine.w3ui_upsert_world_pin(pin_id, wx, wy, wz, utf8_text, bg_texture, text_col_abgr, border_col_abgr) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Upsert an extended interactive 3D world pin with icon texture, LMB action string and scale override.（调用约定：stdcall）
+---@param pin_id integer
+---@param wx number
+---@param wy number
+---@param wz number
+---@param utf8_text string
+---@param bg_texture string
+---@param icon_texture string
+---@param action_str string
+---@param text_col_abgr integer
+---@param border_col_abgr integer
+---@param scale_override number
+---@return nil
+function mmr_engine.w3ui_upsert_world_pin_ex(pin_id, wx, wy, wz, utf8_text, bg_texture, icon_texture, action_str, text_col_abgr, border_col_abgr, scale_override) end
 
 --- [ImGui | Dear ImGui 现代界面叠加层] Return 1 when overlay captures mouse or modal input.（调用约定：stdcall）
 ---@return integer

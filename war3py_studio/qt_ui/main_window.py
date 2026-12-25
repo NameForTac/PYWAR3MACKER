@@ -147,7 +147,7 @@ class War3PyMainWindow(QMainWindow):
         tools_menu = self.menuBar().addMenu("工具 / 调试")
         act_diff = tools_menu.addAction("联机异步 Diff 诊断仪...")
         act_diff.triggered.connect(self.open_desync_diff)
-        act_gltf = tools_menu.addAction("导入 glTF/GLB 3D 模型...")
+        act_gltf = tools_menu.addAction("导入 3D 模型 (GLB / FBX)...")
         act_gltf.triggered.connect(self.import_gltf)
 
     def open_desync_diff(self) -> None:
@@ -157,16 +157,47 @@ class War3PyMainWindow(QMainWindow):
         dlg.show()
 
     def import_gltf(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "导入 glTF/GLB 3D 模型", filter="glTF/GLB (*.gltf *.glb)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "导入 3D 模型 (GLB / FBX)",
+            filter="3D 模型 (*.glb *.fbx *.gltf);;FBX 模型 (*.fbx);;glTF/GLB (*.glb *.gltf)",
+        )
         if not path:
             return
         try:
-            from ..core import gltf_importer
-            manifest = gltf_importer.import_glb_to_project(path, self.cfg.project_path)
+            from pathlib import Path
+
+            if Path(path).suffix.lower() == ".fbx":
+                from ..core import fbx_importer
+                manifest = fbx_importer.import_fbx_to_project(
+                    path,
+                    self.cfg.project_path,
+                    bake_vat_check=True,
+                    tools_dir=self.cfg.tools_path,
+                )
+            else:
+                from ..core import gltf_importer
+                manifest = gltf_importer.import_glb_to_project(path, self.cfg.project_path)
             summary = manifest.get("summary", {})
-            QMessageBox.information(self, "glTF 导入完成", f"已导入 {manifest.get('source', path)}\n网格 {summary.get('meshes', 0)}，顶点 {summary.get('vertices', 0)}")
+            anims = summary.get("animations") or []
+            anim_txt = ", ".join(f"{a.get('name', 'anim')}({a.get('duration_ms', 0)}ms)" for a in anims[:4]) or "无"
+            lines = [
+                f"已导入 {manifest.get('source', path)}",
+                f"网格 {summary.get('meshes', 0)} | 三角面 {summary.get('triangles', 0)} | 顶点 {summary.get('vertices', 0)} | 骨骼 {summary.get('bones', 0)}",
+                f"动作轨道: {anim_txt}",
+            ]
+            vat = manifest.get("vat_check")
+            if isinstance(vat, dict) and vat.get("available"):
+                vat_ok = bool(vat.get("parsed") and vat.get("vat_bake_ok"))
+                lines.append(
+                    f"32位引擎 VAT 预检: {'通过' if vat_ok else '异常'} (顶点数={vat.get('vert_count', 0)}, 骨骼={vat.get('pose_bones', 0)})"
+                )
+            msg = "\n".join(lines)
+            if hasattr(self, "workbench") and hasattr(self.workbench, "log"):
+                self.workbench.log("OK", msg.replace("\n", " | "))
+            QMessageBox.information(self, "3D 模型导入完成", msg)
         except Exception as exc:
-            QMessageBox.critical(self, "glTF 导入失败", str(exc))
+            QMessageBox.critical(self, "3D 模型导入失败", str(exc))
 
     def _ensure_page(self, key: str) -> QWidget:
         if key in self._pages:
