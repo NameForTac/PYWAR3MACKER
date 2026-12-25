@@ -9,7 +9,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 
 _MAX_LINE_BYTES = 1024 * 1024  # 1 MiB safety cap per NDJSON line
-_MAX_RENDER_PARAMS = 128
+_MAX_RENDER_PARAMS = 256
 
 
 class StudioBridgeClient:
@@ -18,6 +18,9 @@ class StudioBridgeClient:
     def __init__(self, host: str = "127.0.0.1", port: int = 15679) -> None:
         self.host, self.port = host, int(port)
         self._sock: Optional[socket.socket] = None
+        self._wake_r, self._wake_w = socket.socketpair()
+        self._wake_r.setblocking(False)
+        self._wake_w.setblocking(False)
         self._stop = threading.Event()
         self._out: "queue.Queue[bytes]" = queue.Queue(maxsize=256)
         self._listeners: List[Callable[[Dict[str, Any]], None]] = []
@@ -70,7 +73,7 @@ class StudioBridgeClient:
             my_gen = self._gen
         try:
             sock = socket.create_connection((self.host, self.port), timeout=timeout)
-            sock.settimeout(0.05)
+            sock.setblocking(False)
         except OSError:
             self._set_state(False, my_gen)
             return False
@@ -134,16 +137,31 @@ class StudioBridgeClient:
                 sock.close()
             except OSError:
                 pass
+        try:
+            self._wake_w.send(b"w")
+        except OSError:
+            pass
         self._set_state(False, cur_gen)
+        thread = self._thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=0.2)
+        with self._lock:
+            if self._thread is thread and thread and not thread.is_alive():
+                self._thread = None
 
     disconnect = close
 
     def send(self, payload: Dict[str, Any]) -> bool:
-        if not self.connected:
-            return False
+        with self._lock:
+            if not self.connected:
+                return False
         try:
             raw = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
             self._out.put_nowait(raw)
+            try:
+                self._wake_w.send(b"w")
+            except OSError:
+                pass
             return True
         except (queue.Full, TypeError, ValueError):
             return False
@@ -162,8 +180,62 @@ class StudioBridgeClient:
         with self._param_lock:
             if key not in self._params and len(self._params) >= _MAX_RENDER_PARAMS:
                 return False
+            had_prev = key in self._params
+            prev_val = self._params.get(key)
             self._params[key] = fval
-        return self.send({"type": "render_param_set", "key": key, "value": fval})
+        ok = self.send({"type": "render_param_set", "key": key, "value": fval})
+        if not ok:
+            with self._param_lock:
+                if had_prev and prev_val is not None:
+                    self._params[key] = prev_val
+                else:
+                    self._params.pop(key, None)
+        return ok
+
+    def send_render_params_batch(self, params: Dict[str, float]) -> bool:
+        if not isinstance(params, dict) or not params or len(params) > _MAX_RENDER_PARAMS:
+            return False
+        clean: Dict[str, float] = {}
+        for key, value in params.items():
+            if not isinstance(key, str) or not key or len(key) > 64 or isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            try:
+                val = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if not math.isfinite(val):
+                return False
+            clean[key] = val
+        with self._param_lock:
+            if len(set(self._params) | set(clean)) > _MAX_RENDER_PARAMS:
+                return False
+            prev_snapshot = {k: self._params[k] for k in clean if k in self._params}
+            self._params.update(clean)
+        if self.send({"type": "render_param_set_batch", "params": clean}):
+            return True
+        with self._param_lock:
+            for key in clean:
+                if key in prev_snapshot:
+                    self._params[key] = prev_snapshot[key]
+                else:
+                    self._params.pop(key, None)
+        return False
+
+    def destroy(self) -> None:
+        self.close()
+        for ws in (self._wake_r, self._wake_w):
+            try:
+                ws.close()
+            except OSError:
+                pass
+
+    def __del__(self) -> None:
+        for ws in (getattr(self, "_wake_r", None), getattr(self, "_wake_w", None)):
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
 
     def _set_state(self, state: bool, expected_gen: Optional[int] = None) -> None:
         with self._lock:
@@ -190,21 +262,49 @@ class StudioBridgeClient:
 
     def _io_loop(self, my_gen: int) -> None:
         buf = b""
+        send_buf = bytearray()
         while not self._stop.is_set():
             with self._lock:
                 sock = self._sock if self._gen == my_gen else None
             if sock is None:
                 break
+            while len(send_buf) < 65536:
+                try:
+                    send_buf.extend(self._out.get_nowait())
+                except queue.Empty:
+                    break
+            if send_buf:
+                try:
+                    sent = sock.send(send_buf)
+                    if sent <= 0:
+                        break
+                    del send_buf[:sent]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    break
+            if not send_buf and not self._out.empty():
+                continue
             try:
-                while True:
-                    raw = self._out.get_nowait()
-                    sock.sendall(raw)
-            except queue.Empty:
-                pass
-            except OSError:
-                break
-            try:
-                rlist, _, _ = select.select([sock], [], [], 0.025)
+                wlist_in = [sock] if send_buf else []
+                rlist, wlist, _ = select.select([sock, self._wake_r], wlist_in, [])
+                if self._wake_r in rlist:
+                    try:
+                        while self._wake_r.recv(4096):
+                            pass
+                    except (BlockingIOError, OSError):
+                        pass
+                    rlist.remove(self._wake_r)
+                if sock in wlist and send_buf:
+                    try:
+                        sent = sock.send(send_buf)
+                        if sent <= 0:
+                            break
+                        del send_buf[:sent]
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        break
                 if not rlist:
                     continue
                 chunk = sock.recv(8192)

@@ -60,6 +60,8 @@ _JASS_RESERVED = {
     "type", "extends", "array", "native", "constant", "function", "takes",
     "returns", "nothing", "local", "set", "call", "if", "then", "else",
     "elseif", "endif", "loop", "exitwhen", "endloop", "return", "true", "false", "null",
+    "globals", "endglobals", "endfunction", "and", "or", "not", "debug",
+    "handle", "code", "integer", "real", "boolean", "string",
 }
 
 _PY_TYPES = {

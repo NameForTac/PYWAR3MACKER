@@ -1,4 +1,4 @@
-﻿"""32-bit ctypes CDLL binding for mmr_engine.dll M1-05 miniaudio exports with full offline mock."""
+"""32-bit ctypes CDLL binding for mmr_engine.dll M1-05 miniaudio exports with full offline mock."""
 from __future__ import annotations
 
 import ctypes
@@ -217,6 +217,20 @@ class AudioClient:
         if bound != len(specs):
             # All-or-nothing binding: avoid split live/mock state on partial exports.
             self._mock = True
+        if not self._mock:
+            try:
+                fn = getattr(self._dll, "mmr_audio_init")
+                fn.restype = ctypes.c_int
+                fn.argtypes = [ctypes.c_void_p]
+                self._mmr_audio_init = fn
+                if fn(None) != 0:
+                    self._mock = True
+            except AttributeError:
+                pass
+
+    @property
+    def is_native(self) -> bool:
+        return not self._mock and self._dll is not None
 
     @staticmethod
     def _encode_path(path: str) -> Optional[bytes]:

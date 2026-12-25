@@ -375,7 +375,19 @@ def format_versioned_name(real_name: str, version: str) -> str:
 
 
 def _toml_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\r\n", "\\n").replace("\n", "\\n")
+    out = []
+    for ch in str(value):
+        code = ord(ch)
+        if ch == "\\": out.append("\\\\")
+        elif ch == '"': out.append('\\"')
+        elif ch == "\n": out.append("\\n")
+        elif ch == "\r": out.append("\\r")
+        elif ch == "\t": out.append("\\t")
+        elif ch == "\b": out.append("\\b")
+        elif ch == "\f": out.append("\\f")
+        elif code < 0x20: out.append(f"\\u{code:04x}")
+        else: out.append(ch)
+    return "".join(out)
 
 
 def _ini_quote(value: str) -> str:
@@ -544,6 +556,13 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
     if lni_dir:
         if (lni_dir / "table" / "w3i.ini").is_file():
             w3i_text = (lni_dir / "table" / "w3i.ini").read_text(encoding="utf-8", errors="ignore")
+        elif (lni_dir / "map" / "war3map.w3i").is_file():
+            try:
+                from .w3i_binary import load_w3i
+                wi = load_w3i(lni_dir / "map" / "war3map.w3i")
+                w3i_text = "[地图]\n地图名称 = \"" + wi.map_name + "\"\n作者名字 = \"" + wi.author + "\"\n推荐玩家 = \"" + wi.recommended_players + "\"\n地图描述 = \"" + wi.description + "\"\n"
+            except Exception:
+                w3i_text = ""
         for cand_name in ("war3mapSkin.txt", "war3mapskin.txt"):
             sp = lni_dir / "map" / cand_name
             if sp.is_file():
@@ -842,6 +861,30 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
             ]
         )
 
+    # Keep extension tables and root keys owned by other tooling.  The generated
+    # sections above remain canonical while unknown TOML content is carried over.
+    if toml_path.is_file():
+        old = toml_path.read_text(encoding="utf-8", errors="ignore")
+        known = {"map", "loading", "options", "fog", "environment", "skin", "skin.entries", "zones", "player", "team"}
+        preserved_root: List[str] = []
+        preserved_tables: List[str] = []
+        current: Optional[str] = None
+        for line in old.splitlines():
+            stripped = line.strip()
+            m = re.match(r"^\[\[?([^\]]+)\]\]?$", stripped)
+            if m:
+                current = m.group(1).strip()
+            if current is None:
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    preserved_root.append(line)
+            elif current not in known:
+                preserved_tables.append(line)
+        if preserved_root:
+            # Root-level keys must appear before the first [table] header in TOML.
+            insert_at = next((idx for idx, ln in enumerate(lines) if ln.strip().startswith("[")), len(lines))
+            lines[insert_at:insert_at] = [*preserved_root, ""]
+        if preserved_tables:
+            lines.extend(["", "# Preserved project extensions", *preserved_tables])
     toml_path.write_text("\n".join(lines), encoding="utf-8")
     return toml_path
 
@@ -1122,8 +1165,8 @@ def _apply_meta_to_w3i_binary(
     wc = meta.water_color if meta.use_water_color else (255, 255, 255, 255)
     w3i.water_color = (int(wc[0]) & 0xFF, int(wc[1]) & 0xFF, int(wc[2]) & 0xFF, int(wc[3]) & 0xFF)
 
-    # 同步启用玩家
-    active_players = [p for p in meta.player_slots if p.controller != 0]
+    # 同步启用玩家与规范化队伍，确保二进制 force mask 与 war3map.j 一致
+    active_players, normalized_teams = _normalize_teams(meta)
     if not active_players:
         active_players = [PlayerSlot(slot=0, name="玩家 1", race=1, controller=1)]
     w3i.players = [
@@ -1140,7 +1183,7 @@ def _apply_meta_to_w3i_binary(
     ]
 
     # 同步队伍
-    teams = meta.team_slots or [TeamSlot(name="队伍 1", players=[p.slot + 1 for p in active_players])]
+    teams = normalized_teams
     forces: List[W3iForce] = []
     for t in teams:
         ff = 0

@@ -180,6 +180,10 @@ class ImGuiOverlayBridge:
             return False
 
         try:
+            required = ("w3ui_shutdown", "w3ui_is_ready", "w3ui_get_backend", "w3ui_wants_mouse", "w3ui_submit_scene", "w3ui_poll_event", "w3ui_set_input_rects")
+            if any(not hasattr(dll, name) for name in required):
+                self._inited = False
+                return False
             dll.w3ui_init.argtypes = []
             dll.w3ui_init.restype = ctypes.c_int
             dll.w3ui_shutdown.argtypes = []
@@ -392,6 +396,13 @@ class ImGuiOverlayBridge:
         if self._world_bars == bars:
             return
         self._world_bars = bars
+        packed = []
+        for b in bars[:256]:
+            try:
+                packed.append((int(b.get("id", b.get("unit", 0))), float(b.get("x", b.get("wx", 0.0))), float(b.get("y", b.get("wy", 0.0))), float(b.get("z", b.get("wz", 0.0))), float(b.get("ratio", b.get("hp_ratio", 0.0))), float(b.get("mp_ratio", 0.0)), int(b.get("color_u32", 0xFFFFFFFF)), int(b.get("flags", 0))))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        self.submit_world_bars_bin(packed)
         self._full_dirty = True
         self._dirty = True
 

@@ -275,6 +275,10 @@ class EventBus:
         """移除指定事件或全部事件监听。"""
         return event_off_all(self, name)
 
+    def clear(self) -> None:
+        """Remove every subscription from the bus."""
+        self.off_all()
+
 
 bus = EventBus()
 

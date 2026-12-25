@@ -39,6 +39,7 @@ class QtWorkbenchPage(QWidget):
     sig_log = Signal(str, str)
     sig_busy = Signal(bool, str)
     sig_refresh_needed = Signal()
+    _project_changed_sig = Signal()
 
     def __init__(
         self,
@@ -57,6 +58,7 @@ class QtWorkbenchPage(QWidget):
         self.sig_log.connect(self._append_log_ui)
         self.sig_busy.connect(self._set_busy_ui)
         self.sig_refresh_needed.connect(self.refresh_from_cfg)
+        self._project_changed_sig.connect(self.on_project_changed, Qt.ConnectionType.QueuedConnection)
 
         self._build_ui()
         self.refresh_from_cfg()
@@ -459,18 +461,49 @@ class QtWorkbenchPage(QWidget):
         threading.Thread(target=_worker, daemon=True).start()
 
     # ── 业务动作 ─────────────────────────────────────────────────────────────
+    def _on_live_console_destroyed(self, *_args: Any) -> None:
+        self._live_console = None
+
     def open_live_console(self) -> None:
         cfg = self.get_cfg()
-        if self._live_console is not None and self._live_console.isVisible():
-            self._live_console.raise_()
-            self._live_console.activateWindow()
+        dlg = self._live_console
+        if dlg is not None:
+            try:
+                from shiboken6 import isValid
+                if not isValid(dlg):
+                    dlg = None
+                    self._live_console = None
+            except Exception:
+                pass
+        if dlg is not None and dlg.isVisible():
+            dlg.raise_()
+            dlg.activateWindow()
             return
         self._live_console = QtLiveConsoleDialog(
             self,
             port=int(cfg.debug_bridge_port or 15679),
             on_parse_tables=self._on_parse_tables,
         )
+        self._live_console.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._live_console.destroyed.connect(self._on_live_console_destroyed)
         self._live_console.show()
+
+    def open_desync_diff(self) -> None:
+        from .desync_diff_dialog import QtDesyncDiffDialog
+        dlg = QtDesyncDiffDialog(self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.show()
+
+    def import_gltf(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入 glTF/GLB 3D 模型", filter="glTF/GLB (*.gltf *.glb)")
+        if not path:
+            return
+        try:
+            from ..core import gltf_importer
+            manifest = gltf_importer.import_glb_to_project(path, self.get_cfg().project_path)
+            QMessageBox.information(self, "glTF 导入完成", str(manifest.get("source", path)))
+        except Exception as exc:
+            QMessageBox.critical(self, "glTF 导入失败", str(exc))
 
     def run_single_test(self) -> None:
         cfg = self.get_cfg()
@@ -513,7 +546,7 @@ class QtWorkbenchPage(QWidget):
             rc = runner.convert_map(cfg, mode, on_log=self.log)
             if rc == 0:
                 self.log("OK", f"{title} 完成！")
-                self.on_project_changed()
+                self._project_changed_sig.emit()
 
         self._run_bg(title, _task)
 
@@ -540,9 +573,9 @@ class QtWorkbenchPage(QWidget):
 
         dlg = MapPropertiesDialog(cfg, on_log=self.log, parent=self)
         if dlg.exec():
-            self.refresh_status()
+            self.refresh_from_cfg()
             if getattr(dlg, "map_resized", False):
-                self.on_project_changed()
+                self._project_changed_sig.emit()
 
     def _on_open_ydwe(self) -> None:
         cfg = self.get_cfg()
@@ -626,7 +659,7 @@ class QtWorkbenchPage(QWidget):
                 cfg.record_recent_project(str(target), mname)
                 save_config(cfg)
                 self.sig_refresh_needed.emit()
-                self.on_project_changed()
+                self._project_changed_sig.emit()
 
         self._run_bg(f"初始化项目 {mname}", _task)
 

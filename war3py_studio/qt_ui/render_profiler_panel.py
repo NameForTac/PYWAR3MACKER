@@ -64,7 +64,7 @@ class QtRenderProfilerPanel(QWidget):
         form = QFormLayout(group)
         for key, (lo, hi) in self._RANGES.items():
             s = QSlider()
-            s.setOrientation(Qt.Horizontal)
+            s.setOrientation(Qt.Orientation.Horizontal)
             s.setRange(lo, hi)
             s.setValue(int(round(self.DEFAULTS.get(key, 1.0) * 100.0)))
             s.valueChanged.connect(lambda v, k=key: self._changed(k, v))
@@ -101,8 +101,12 @@ class QtRenderProfilerPanel(QWidget):
 
     def _flush_params(self) -> None:
         pending, self._pending = self._pending, {}
-        for key, value in pending.items():
-            if self.bridge and hasattr(self.bridge, "send_render_param"):
+        if not pending:
+            return
+        if self.bridge and hasattr(self.bridge, "send_render_params_batch"):
+            self.bridge.send_render_params_batch(pending)
+        elif self.bridge and hasattr(self.bridge, "send_render_param"):
+            for key, value in pending.items():
                 self.bridge.send_render_param(key, value)
 
     def apply_preset(self, name: str, *, force_send: bool = False) -> None:
@@ -151,7 +155,7 @@ class QtRenderProfilerPanel(QWidget):
         }
         self.history.append(cleaned)
         self.telemetry.emit(cleaned)
-        color = "#d33" if va > 3072.0 else "#222"
+        color = "#F87171" if va > 3072.0 else "#E2E8F0"
         self.metrics.setStyleSheet(f"color: {color}")
         self.metrics.setText(
             f"VA {va:.1f} MB | VRAM {vram:.1f} MB | DrawCall {draw_calls} "

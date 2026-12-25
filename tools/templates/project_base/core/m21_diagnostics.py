@@ -282,6 +282,10 @@ class EngineHealthMonitor:
             pmc.cb = ctypes.sizeof(_PMC_EX)
             psapi = ctypes.WinDLL("psapi.dll")
             k32 = ctypes.WinDLL("kernel32.dll")
+            k32.GetCurrentProcess.argtypes = []
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+            psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
             hproc = k32.GetCurrentProcess()
             if psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
                 return (pmc.PrivateUsage / (1024.0 * 1024.0), pmc.WorkingSetSize / (1024.0 * 1024.0))
@@ -318,7 +322,7 @@ class EngineHealthMonitor:
         try:
             from core.m12_unit import Unit
 
-            obj_total = len(getattr(ObjectManager, "_objects", {}))
+            obj_total = len(getattr(ObjectManager, "_instances", {}))
             unit_alive = sum(
                 1 for u in ObjectManager.all_of(Unit)
                 if not getattr(u, "is_destroyed", False) and not getattr(u, "_in_pool", False)
@@ -330,15 +334,13 @@ class EngineHealthMonitor:
         try:
             from core import m05_timer
 
-            t_reg = getattr(m05_timer, "_active_timers", None)
-            if t_reg is not None:
-                timer_count = len(t_reg)
+            timer_count = int(m05_timer.timer_size())
         except Exception:
             pass
 
         bus_subs = 0
         try:
-            listeners = getattr(bus, "_listeners", None)
+            listeners = getattr(bus, "events", None)
             if isinstance(listeners, dict):
                 bus_subs = sum(len(v) for v in listeners.values())
         except Exception:
@@ -346,7 +348,7 @@ class EngineHealthMonitor:
 
         dz_widgets = 0
         try:
-            from ui.u02_widget import Widget
+            from ui.u04_widget import Widget
 
             dz_widgets = int(Widget.alive_count())
         except Exception:

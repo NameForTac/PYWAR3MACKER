@@ -412,6 +412,7 @@ class SpatialEngineClient(SpatialBackendMixin):
     def query_circle_sync(self, x: float, y: float, radius: float, cap: int = MAX_UNITS) -> List[int]:
         if self._closed:
             return []
+        cap = min(65536, max(0, int(cap)))
         fx, fy, fr = _finite(x), _finite(y), _finite(radius)
         if None in (fx, fy, fr) or fr < 0.0 or cap <= 0:
             return []
@@ -432,6 +433,7 @@ class SpatialEngineClient(SpatialBackendMixin):
     def query_rect_sync(self, x0: float, y0: float, x1: float, y1: float, cap: int = MAX_UNITS) -> List[int]:
         if self._closed:
             return []
+        cap = min(65536, max(0, int(cap)))
         vals = [_finite(x0), _finite(y0), _finite(x1), _finite(y1)]
         if any(v is None for v in vals) or cap <= 0:
             return []
@@ -453,6 +455,7 @@ class SpatialEngineClient(SpatialBackendMixin):
     def query_cone_sync(self, x: float, y: float, radius: float, angle: float, arc: float, cap: int = MAX_UNITS) -> List[int]:
         if self._closed:
             return []
+        cap = min(65536, max(0, int(cap)))
         vals = [_finite(x), _finite(y), _finite(radius), _finite(angle), _finite(arc)]
         if any(v is None for v in vals) or vals[2] < 0.0 or vals[4] <= 0.0 or cap <= 0:
             return []
@@ -483,6 +486,7 @@ class SpatialEngineClient(SpatialBackendMixin):
         """Strictly read-only query: NEVER rebuilds grid, advances tick, or mutates sync_checksum."""
         if self._closed:
             return []
+        cap = min(65536, max(0, int(cap)))
         fx, fy, fr = _finite(x), _finite(y), _finite(radius)
         if None in (fx, fy, fr) or fr < 0.0 or cap <= 0:
             return []
@@ -570,12 +574,18 @@ class SpatialEngineClient(SpatialBackendMixin):
         return self.projectiles.pop(pid, None) is not None
 
     def step_projectiles(self, dt: float, max_hits: int = 4096) -> List[HitEvent]:
-        if self._closed or isinstance(max_hits, bool) or int(max_hits) < 0:
+        if self._closed or isinstance(max_hits, bool):
             return []
+        try:
+            m_hits = int(max_hits)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if m_hits < 0:
+            return []
+        m_hits = min(65536, m_hits)
         fdt = _finite(dt)
         if fdt is None or fdt < 0.0 or fdt > 10.0:
             return []
-        m_hits = int(max_hits)
         if self._live:
             if m_hits == 0:
                 self._mmr_spatial_step_projectiles(fdt, None, 0)

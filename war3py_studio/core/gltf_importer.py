@@ -228,7 +228,7 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
     accessors = doc.get("accessors", [])
     views = doc.get("bufferViews", [])
     summary.meshes = len(meshes)
-    summary.bones = len(doc.get("nodes", []))
+    summary.bones = sum(len(s.get("joints", [])) for s in doc.get("skins", []) if isinstance(s, dict))
     summary.skins = len(doc.get("skins", []))
     summary.materials = len(doc.get("materials", []))
 
@@ -243,6 +243,9 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
             if total_prims > MAX_OBJECTS or not isinstance(prim, dict):
                 raise ValueError("mesh primitive invalid or count exceeds safety cap")
             attrs = prim.get("attributes")
+            mode = prim.get("mode", 4)
+            if mode != 4:
+                raise ValueError("only TRIANGLES primitive mode (4) is supported")
             if not isinstance(attrs, dict):
                 raise ValueError("primitive.attributes must be an object")
             pos_idx = attrs.get("POSITION")

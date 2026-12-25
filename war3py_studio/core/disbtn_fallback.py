@@ -59,7 +59,7 @@ def derive_disbtn_from_btn(path: str) -> Optional[str]:
 
 def make_disbtn_rgba(rgba: bytes, width: int, height: int) -> bytes:
     """Deterministic integer fixed-point BT.709 grayscale + 0.55x darken + 2px bevel (matches C mmr_asset_make_disbtn_rgba)."""
-    if width < 0 or height < 0 or len(rgba) != width * height * 4:
+    if not (1 <= width <= 8192 and 1 <= height <= 8192) or len(rgba) != width * height * 4:
         raise ValueError("RGBA buffer size does not match dimensions")
     out = bytearray(rgba)
     apply_bevel = width >= 4 and height >= 4
@@ -86,21 +86,31 @@ def ensure_missing_disbtn_icons(assets_dir: Path, output_dir: Optional[Path] = N
     from PIL import Image
 
     assets_dir = Path(assets_dir)
-    source_root = assets_dir / "CommandButtons"
-    destination_root = Path(output_dir) if output_dir is not None else assets_dir
-    destination_root = destination_root / "CommandButtonsDisabled"
+    source_roots = [p for p in assets_dir.rglob("*") if p.is_dir() and p.name.lower() == "commandbuttons"]
+    dest_base = Path(output_dir) if output_dir is not None else assets_dir
     generated: list[Path] = []
-    if not source_root.is_dir():
+    if not source_roots:
         return generated
-    existing = {p.name.lower() for p in destination_root.iterdir()} if destination_root.is_dir() else set()
-    for src in sorted(source_root.iterdir(), key=lambda p: p.name.lower()):
+    existing_by_dir: dict[Path, set[str]] = {}
+    pairs = []
+    for root in sorted(source_roots, key=lambda p: p.as_posix().lower()):
+        rel_parent = root.relative_to(assets_dir).parent
+        target_dir = dest_base / rel_parent / "CommandButtonsDisabled"
+        if target_dir not in existing_by_dir:
+            existing_by_dir[target_dir] = (
+                {p.stem.lower() for p in target_dir.iterdir()} if target_dir.is_dir() else set()
+            )
+        for src in sorted(root.iterdir(), key=lambda p: p.as_posix().lower()):
+            pairs.append((src, target_dir))
+    for src, target_dir in pairs:
         if not src.is_file() or src.suffix.lower() not in _PILLOW_READABLE_EXTS:
             continue
         match = _ACTIVE_RE.match(src.stem)
         if not match:
             continue
-        target = destination_root / ("DIS" + match.group(1).upper() + match.group(2) + ".png")
-        if target.name.lower() in existing:
+        target = target_dir / ("DIS" + match.group(1).upper() + match.group(2) + ".png")
+        existing = existing_by_dir[target_dir]
+        if target.stem.lower() in existing:
             continue
         with Image.open(src) as image:
             rgba_image = image.convert("RGBA")
@@ -109,7 +119,7 @@ def ensure_missing_disbtn_icons(assets_dir: Path, output_dir: Optional[Path] = N
             target.parent.mkdir(parents=True, exist_ok=True)
             result.save(target, format="PNG")
         generated.append(target)
-        existing.add(target.name.lower())
+        existing.add(target.stem.lower())
     return generated
 
 

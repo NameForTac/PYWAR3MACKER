@@ -49,7 +49,7 @@ def init_demo(
     """初始化现代引擎全栈子系统（offline=False 时 32 位 War3 自动绑定 mmr_engine.dll，64 位 Studio 自动离线兜底）。"""
     spatial = spatial or _spatial.SpatialEngineClient(offline=offline)
     crowd = crowd or _crowd.CrowdInstancingClient(offline=offline)
-    fx = fx or _fx.ModernFxClient(offline=offline)
+    fx = fx or _fx.get_client(offline=offline)
     audio = audio or _audio.AudioClient(force_mock=offline)
     lighting = lighting or _adv.AdvancedLightingClient(offline=offline)
     sync_diag = sync_diag or _sync.SyncDiagClient(offline=offline)

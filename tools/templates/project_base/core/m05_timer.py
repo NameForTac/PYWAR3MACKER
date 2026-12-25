@@ -121,7 +121,15 @@ def start_timer_driver(use_native_timer: bool = True) -> bool:
 
 def reset_for_test() -> None:
     """重置帧轮盘状态（仅供单元测试使用）。"""
-    global _cur_frame, _max_frame, _cur_index, _driver_started
+    global _cur_frame, _max_frame, _cur_index, _driver_started, _jtimer
+    if _jtimer is not None and cj is not None:
+        try:
+            destroy = getattr(cj, "DestroyTimer", None)
+            if destroy is not None:
+                destroy(_jtimer)
+        except Exception:
+            pass
+    _jtimer = None
     _cur_frame = 0
     _max_frame = 0
     _cur_index = 0

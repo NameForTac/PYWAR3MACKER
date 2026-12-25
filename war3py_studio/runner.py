@@ -788,9 +788,9 @@ def smart_run_map(
 
         lni_war3map_j = cfg.map_lni_dir / "map" / "war3map.j"
         if lni_war3map_j.is_file():
-            jtxt = lni_war3map_j.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").replace("\r\n", "\n")
+            jtxt = lni_war3map_j.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n")
             changed_j = False
-            norm_j = jtxt.replace("\r\n", "\n")
+            norm_j = jtxt
             migrated_j, n_sub = _migrate_jass_boot_call(norm_j)
             if n_sub > 0:
                 norm_j = migrated_j
@@ -801,7 +801,22 @@ def smart_run_map(
             if bad_dnc in norm_j:
                 norm_j = norm_j.replace(bad_dnc, good_dnc)
                 changed_j = True
-            if "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0" in norm_j:
+            old_mh_block = (
+                "    boolean zMHInit___MEMHACK_INITIALIZED = false\n"
+                "    integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
+                "    integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
+                "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0"
+            )
+            new_mh_block = (
+                "    constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
+                "    constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
+                "    constant integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 1\n"
+                "    boolean zMHInit___MEMHACK_INITIALIZED = false"
+            )
+            if old_mh_block in norm_j:
+                norm_j = norm_j.replace(old_mh_block, new_mh_block)
+                changed_j = True
+            elif "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0" in norm_j:
                 norm_j = norm_j.replace(
                     "    integer MEMHACK_FLAG_DISABLE_WENHAO = 1",
                     "    constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1",
@@ -819,18 +834,6 @@ def smart_run_map(
                 norm_j = norm_j.replace(
                     old_main,
                     "function main takes nothing returns nothing\n    call memhack_init()\n    call SetCameraBounds(",
-                )
-                changed_j = True
-            if "integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0" in jtxt:
-                jtxt = jtxt.replace(
-                    "    boolean zMHInit___MEMHACK_INITIALIZED = false\n"
-                    "    integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
-                    "    integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
-                    "    integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 0",
-                    "    constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1\n"
-                    "    constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0\n"
-                    "    constant integer MEMHACK_FLAG_DISABLE_JAPI_DAMAGE = 1\n"
-                    "    boolean zMHInit___MEMHACK_INITIALIZED = false",
                 )
                 changed_j = True
             if changed_j:
@@ -1477,6 +1480,16 @@ def pack_release_mpak(
             "INFO",
             f"开始零 LGPL MPAK v1 内存包打包（运行时={script_runtime} -> scripts.mpak）...",
         )
+        target_py = _resolve_script_python(cfg) if not is_lua_rt else None
+        mpak_comp = "zlib"
+        proj_toml = cfg.project_path / "project.toml"
+        if proj_toml.is_file():
+            try:
+                raw_comp = __import__("tomllib").loads(proj_toml.read_text(encoding="utf-8")).get("mpak_compression", "zlib")
+                if raw_comp in {"raw", "zlib", "zstd"}:
+                    mpak_comp = raw_comp
+            except Exception:
+                mpak_comp = "zlib"
         build_mpak(
             staging_dir,
             output=scripts_mpak,
@@ -1485,6 +1498,8 @@ def pack_release_mpak(
             include_source=is_lua_rt,
             compile_py=(not is_lua_rt),
             exclude_files=("debug.py", "test.py", "studio_bridge.py"),
+            target_python=target_py,
+            compression=mpak_comp,
         )
         if not scripts_mpak.is_file():
             on_log("ERROR", "MPAK v1 打包失败：未生成 scripts.mpak")
@@ -1511,7 +1526,15 @@ def pack_release_mpak(
                             shutil.copy2(item, res_stage / item.name)
                             copied += 1
                     if copied > 0:
-                        build_mpak(res_stage, output=resources_mpak, optimize=1, compress=True, include_source=False)
+                        build_mpak(
+                            res_stage,
+                            output=resources_mpak,
+                            optimize=1,
+                            compress=True,
+                            include_source=False,
+                            target_python=target_py,
+                            compression=mpak_comp,
+                        )
                         final_resources = resources_mpak
                 finally:
                     shutil.rmtree(res_stage, ignore_errors=True)

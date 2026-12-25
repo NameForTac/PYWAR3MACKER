@@ -244,7 +244,10 @@ def _stream_url_to_file(
         final_scheme = urllib.parse.urlparse(resp.geturl()).scheme.lower()
         if final_scheme not in redirect_schemes:
             raise ValueError(f"disallowed final redirect scheme: {final_scheme!r}")
-        length = int(resp.headers.get("Content-Length", "0") or 0)
+        try:
+            length = int(resp.headers.get("Content-Length", "0") or 0)
+        except (TypeError, ValueError):
+            length = 0
         if length > limit:
             raise ValueError("download exceeds size limit")
         with dest.open("wb") as out:
@@ -632,7 +635,8 @@ def _extract_sdk_zip_safe(archive: Path, staged: Path, expected_abi: int, expect
         if rel in allowed_files:
             continue
         p = Path(rel)
-        if len(p.parts) == 2 and p.parts[0] == "stubs" and p.suffix.lower() in _ALLOWED_STUB_SUFFIXES:
+        if ((len(p.parts) >= 2 and p.parts[0].lower() in {"stubs", "stubs_zh"} and p.suffix.lower() in _ALLOWED_STUB_SUFFIXES)
+                or (len(p.parts) == 1 and p.name.upper() in {"README.MD", "BINARY_RUNTIME_NOTICE.MD"})):
             continue
         raise ValueError(f"undeclared file in SDK archive rejected: {rel}")
 

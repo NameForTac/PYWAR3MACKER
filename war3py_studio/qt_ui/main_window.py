@@ -11,9 +11,11 @@ from PySide6.QtGui import QKeySequence, QShortcut, QSurfaceFormat
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -47,6 +49,7 @@ class War3PyMainWindow(QMainWindow):
         self.setMinimumSize(1080, 680)
 
         self._build_ui()
+        self._build_tools_menu()
         self._apply_theme_and_backdrop()
         self._bind_shortcuts()
 
@@ -139,6 +142,31 @@ class War3PyMainWindow(QMainWindow):
         self.workbench = QtWorkbenchPage(lambda: self.cfg, self._on_project_changed)
         self._pages["workbench"] = self.workbench
         self.stack.addWidget(self.workbench)
+
+    def _build_tools_menu(self) -> None:
+        tools_menu = self.menuBar().addMenu("工具 / 调试")
+        act_diff = tools_menu.addAction("联机异步 Diff 诊断仪...")
+        act_diff.triggered.connect(self.open_desync_diff)
+        act_gltf = tools_menu.addAction("导入 glTF/GLB 3D 模型...")
+        act_gltf.triggered.connect(self.import_gltf)
+
+    def open_desync_diff(self) -> None:
+        from .desync_diff_dialog import QtDesyncDiffDialog
+        dlg = QtDesyncDiffDialog(self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.show()
+
+    def import_gltf(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "导入 glTF/GLB 3D 模型", filter="glTF/GLB (*.gltf *.glb)")
+        if not path:
+            return
+        try:
+            from ..core import gltf_importer
+            manifest = gltf_importer.import_glb_to_project(path, self.cfg.project_path)
+            summary = manifest.get("summary", {})
+            QMessageBox.information(self, "glTF 导入完成", f"已导入 {manifest.get('source', path)}\n网格 {summary.get('meshes', 0)}，顶点 {summary.get('vertices', 0)}")
+        except Exception as exc:
+            QMessageBox.critical(self, "glTF 导入失败", str(exc))
 
     def _ensure_page(self, key: str) -> QWidget:
         if key in self._pages:
@@ -284,10 +312,22 @@ class War3PyMainWindow(QMainWindow):
         dlg = QtSettingsDialog(self, self.cfg, self._on_settings_applied)
         dlg.exec()
 
+    def _on_update_dialog_destroyed(self, *_args) -> None:
+        self._update_dialog = None
+
     def open_update_dialog(self) -> None:
         dlg = getattr(self, "_update_dialog", None)
+        if dlg is not None:
+            try:
+                from shiboken6 import isValid
+                if not isValid(dlg):
+                    dlg = None
+                    self._update_dialog = None
+            except Exception:
+                pass
         if dlg is None:
             dlg = QtUpdateDialog(self, self.cfg)
+            dlg.destroyed.connect(self._on_update_dialog_destroyed)
             self._update_dialog = dlg
         if dlg.isVisible():
             dlg.raise_()
@@ -362,6 +402,30 @@ class War3PyMainWindow(QMainWindow):
             self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
 
     def closeEvent(self, event) -> None:
+        timer = getattr(self, "_ext_poll_timer", None)
+        if timer is not None:
+            timer.stop()
+        workbench_timer = getattr(self.workbench, "_ext_poll_timer", None)
+        if workbench_timer is not None:
+            workbench_timer.stop()
+        live_console = getattr(self.workbench, "_live_console", None)
+        if live_console is not None:
+            try:
+                from shiboken6 import isValid
+                if isValid(live_console):
+                    live_console.close()
+            except Exception:
+                try:
+                    live_console.close()
+                except RuntimeError:
+                    pass
+            self.workbench._live_console = None
+        for obj in self._pages.values():
+            thread = getattr(obj, "_thread", None)
+            if thread is not None and thread.isRunning():
+                thread.requestInterruption()
+                thread.quit()
+                thread.wait(2000)
         if "ui_designer" in self._pages:
             try:
                 self._pages["ui_designer"]._live_client.stop()  # type: ignore[attr-defined]

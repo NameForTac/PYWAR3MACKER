@@ -173,6 +173,13 @@ class GameRuntime:
         self._initialized = False
         self._tick_count = 0
         self._in_tick = False
+        for trigger in tuple(self._triggers):
+            try:
+                destroy = getattr(cj, "DestroyTrigger", None)
+                if destroy is not None:
+                    destroy(trigger)
+            except Exception:
+                pass
         self._triggers.clear()
         self._async_engine = None
         self._tick_step_ms = 10

@@ -379,6 +379,11 @@ class War3Backend(EngineBackend):
             loaded.anim_hook_end_bypass.restype = None
             loaded.anim_hook_set_managed_handle.argtypes = [ctypes.c_uint32, ctypes.c_int]
             loaded.anim_hook_set_managed_handle.restype = ctypes.c_int
+            for opt_name in ("anim_hook_clear_all", "anim_hook_shutdown"):
+                opt_fn = getattr(loaded, opt_name, None)
+                if opt_fn is not None:
+                    opt_fn.argtypes = []
+                    opt_fn.restype = None
             from core.m01_platform import log_info, log_warn
 
             dll_name = loaded_path.name
@@ -432,6 +437,27 @@ class War3Backend(EngineBackend):
             }
         except Exception:
             return {"loaded": True, "active": False, "hooks": 0, "game_base": "0x00000000", "blocked": 0, "passed": 0}
+
+    def anim_hook_clear_all(self) -> None:
+        dll = getattr(self, "_anim_hook_dll", None)
+        if dll and dll is not False:
+            fn = getattr(dll, "anim_hook_clear_all", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
+    def anim_hook_shutdown(self) -> None:
+        dll = getattr(self, "_anim_hook_dll", None)
+        if dll and dll is not False:
+            fn = getattr(dll, "anim_hook_shutdown", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+            self._anim_hook_installed = 0
 
     def install_anim_hook_rvas(
         self,
@@ -1192,6 +1218,12 @@ class MockBackend(EngineBackend):
     def destroy_lightning(self, lref: Any) -> bool:
         return self._lightnings.pop(lref, None) is not None
 
+    def anim_hook_clear_all(self) -> None:
+        return None
+
+    def anim_hook_shutdown(self) -> None:
+        return None
+
 
 _BACKEND: Optional[EngineBackend] = None
 
@@ -1210,4 +1242,18 @@ def set_backend(backend: EngineBackend) -> None:
     _BACKEND = backend
 
 
-__all__ = ["EngineBackend", "MockBackend", "War3Backend", "get_backend", "set_backend"]
+def anim_hook_clear_all() -> None:
+    fn = getattr(get_backend(), "anim_hook_clear_all", None)
+    if callable(fn):
+        try: fn()
+        except Exception: pass
+
+
+def anim_hook_shutdown() -> None:
+    fn = getattr(get_backend(), "anim_hook_shutdown", None)
+    if callable(fn):
+        try: fn()
+        except Exception: pass
+
+
+__all__ = ["EngineBackend", "MockBackend", "War3Backend", "get_backend", "set_backend", "anim_hook_clear_all", "anim_hook_shutdown"]

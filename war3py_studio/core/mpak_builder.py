@@ -13,6 +13,11 @@ import importlib.util
 import json
 import marshal
 import os
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import struct
 import zlib
 import importlib
@@ -54,9 +59,34 @@ def validate_mpak_path(path: str) -> str:
     return path
 
 
-def _pyc_bytes(path: Path, rel_name: str, optimize: int = 0) -> bytes:
-    src = path.read_text(encoding="utf-8")
-    code = compile(src, f"<mpak>/{rel_name}", "exec", optimize=optimize)
+_BATCH_COMPILER = """
+import importlib.util, json, marshal, sys
+from pathlib import Path
+directory, optimize, sources = json.loads(sys.stdin.buffer.read())
+for i, (source, name) in enumerate(sources):
+    code = compile(Path(source).read_bytes(), '<mpak>/' + name, 'exec',
+                   dont_inherit=True, optimize=optimize)
+    (Path(directory) / str(i)).write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+"""
+
+
+def _compile_sources(sources: dict[str, Path], optimize: int, target_python: Path | None):
+    if not sources:
+        return {}
+    if target_python is None or Path(target_python).resolve() == Path(sys.executable).resolve():
+        return {name: _pyc_bytes(path, name, optimize) for name, path in sources.items()}
+    # Use the requested interpreter directly. A version probe would cost a second process.
+    with tempfile.TemporaryDirectory() as directory:
+        request = [directory, optimize, [(str(path), name) for name, path in sources.items()]]
+        subprocess.run([str(target_python), "-I", "-B", "-c", _BATCH_COMPILER],
+                       input=json.dumps(request).encode(), check=True)
+        return {name: (Path(directory) / str(i)).read_bytes() for i, name in enumerate(sources)}
+
+
+def _pyc_bytes(path: Path, rel_name: str, optimize: int = 0, target_python: Path | None = None) -> bytes:
+    if target_python is not None:
+        return _compile_sources({rel_name: path}, optimize, target_python)[rel_name]
+    code = compile(path.read_bytes(), f"<mpak>/{rel_name}", "exec", dont_inherit=True, optimize=optimize)
     return importlib.util.MAGIC_NUMBER + b"\x00" * 12 + marshal.dumps(code)
 
 
@@ -82,8 +112,9 @@ def _zstd_backend():
             return None
 
 
-def _zstd_compress(data: bytes, level: int = 3) -> bytes:
-    backend = _zstd_backend()
+def _zstd_compress(data: bytes, level: int = 3, *, backend=None) -> bytes:
+    if backend is None:
+        backend = _zstd_backend()
     if backend is None:
         raise RuntimeError("Zstd support requires Python 3.14 compression.zstd or the zstandard package")
     if backend.__name__ == "compression.zstd":
@@ -127,6 +158,8 @@ def build_mpak_from_mapping(
     fallback_zlib: bool = False,
 ) -> bytes:
     """Serialize a path->raw_bytes mapping into deterministic MPAK v1 ([Header][Payload][TOC])."""
+    if compression == "raw":
+        compression = "none"
     if compression not in {"none", "zlib", "zstd"}:
         raise ValueError("compression must be 'none', 'zlib', or 'zstd'")
     normalized: dict[str, bytes] = {}
@@ -142,7 +175,7 @@ def build_mpak_from_mapping(
     # Strictly UTF-8 byte-order sort (matches C memcmp and Rust BTreeMap<String, _>)
     sorted_keys = sorted(normalized.keys(), key=lambda s: s.encode("utf-8"))
 
-    body = bytearray()
+    body = bytearray(HEADER.size)
     toc = bytearray()
     data_offset = HEADER.size
     total_raw_size = 0
@@ -154,30 +187,26 @@ def build_mpak_from_mapping(
         total_raw_size += len(raw)
         if total_raw_size > MAX_TOTAL_RAW_SIZE:
             raise ValueError("MPAK total raw size exceeds 256 MiB limit")
-        method = METHOD_RAW
-        stored = raw
+
+    backend = _zstd_backend() if compress and compression == "zstd" and total_raw_size else None
+    if compress and compression == "zstd" and total_raw_size and backend is None and not fallback_zlib:
+        raise RuntimeError("Zstd support requires Python 3.14 compression.zstd or the zstandard package")
+
+    def encode(name):
+        raw = normalized[name]
         if compress and raw and compression != "none":
-            if compression == "zstd":
-                try:
-                    comp = _zstd_compress(raw, 3)
-                except RuntimeError:
-                    if fallback_zlib:
-                        compression_for_entry = "zlib"
-                    else:
-                        raise
-                else:
-                    compression_for_entry = "zstd"
-            else:
-                compression_for_entry = "zlib"
-            if compression_for_entry == "zstd":
-                if len(comp) < len(raw):
-                    method = METHOD_ZSTD
-                    stored = comp
-            else:
-                comp = zlib.compress(raw, 6)
-                if len(comp) < len(raw):
-                    method = METHOD_ZLIB
-                    stored = comp
+            comp = _zstd_compress(raw, backend=backend) if backend else zlib.compress(raw, 6)
+            if len(comp) < len(raw):
+                return (METHOD_ZSTD if backend else METHOD_ZLIB), comp
+        return METHOD_RAW, raw
+
+    if compress and compression != "none" and total_raw_size >= 1024 * 1024 and len(sorted_keys) >= 4:
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+            results = pool.map(encode, sorted_keys)
+    else:
+        results = map(encode, sorted_keys)
+    for name, (method, stored) in zip(sorted_keys, results):
+        raw = normalized[name]
         crc = zlib.crc32(raw) & 0xFFFFFFFF
         nb = name.encode("utf-8")
         if data_offset + len(stored) > 0xFFFFFFFF:
@@ -186,13 +215,14 @@ def build_mpak_from_mapping(
         body += stored
         data_offset += len(stored)
 
-    toc_offset = HEADER.size + len(body)
+    toc_offset = len(body)
     toc_size = len(toc)
     if toc_offset + toc_size > 0xFFFFFFFF:
         raise ValueError("MPAK exceeds 4 GiB")
 
-    header = HEADER.pack(MAGIC, VERSION, 0, len(sorted_keys), toc_offset, toc_size)
-    blob = bytes(header + body + toc)
+    HEADER.pack_into(body, 0, MAGIC, VERSION, 0, len(sorted_keys), toc_offset, toc_size)
+    body += toc
+    blob = bytes(body)
     if output is not None:
         out_path = Path(output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -210,6 +240,7 @@ def build_mpak(
     fallback_zlib: bool = False,
     include_source: bool = False,
     compile_py: bool = True,
+    target_python: Path | None = None,
     exclude_files: Optional[Iterable[str]] = None,
 ) -> bytes:
     """Compile and package a source directory into deterministic MPAK v1 bytes."""
@@ -217,6 +248,7 @@ def build_mpak(
     excl = {s.lower() for s in (exclude_files or ())}
     files: dict[str, bytes] = {}
     pyd_meta: dict[str, bytes] = {}
+    sources: dict[str, Path] = {}
 
     for path in sorted((p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).as_posix()):
         rel_parts = path.relative_to(root).parts
@@ -232,7 +264,7 @@ def build_mpak(
             continue
         if low.endswith(".py"):
             if compile_py:
-                files[rel[:-3] + ".pyc"] = _pyc_bytes(path, rel, optimize)
+                sources[rel] = path
             if include_source or not compile_py:
                 files[rel] = path.read_bytes()
         elif low.endswith(".pyd"):
@@ -241,7 +273,7 @@ def build_mpak(
             digest = full_sha[:8]
             target = f"pyd_{digest}/{path.name}"
             files[target] = raw_pyd
-            mod_name = rel[:-4].replace("/", ".")
+            mod_name = re.sub(r"\.cp\d+t?-[\w-]+$", "", rel[:-4], flags=re.I).replace("/", ".")
             meta_obj = {
                 "module": mod_name,
                 "sha256": full_sha,
@@ -254,6 +286,8 @@ def build_mpak(
         else:
             files[rel] = path.read_bytes()
 
+    for name, raw in _compile_sources(sources, optimize, target_python).items():
+        files[name[:-3] + ".pyc"] = raw
     files.update(pyd_meta)
     return build_mpak_from_mapping(
         files, output=output, compress=compress, compression=compression, fallback_zlib=fallback_zlib
@@ -278,7 +312,11 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
 
     pos = toc_offset
     end = toc_offset + toc_size
+    if end != len(b):
+        raise ValueError("trailing bytes after MPAK TOC")
+    spans = []
     out: dict[str, bytes] = {}
+    entries = []
     total_raw = 0
     for _ in range(count):
         if end - pos < TOC.size:
@@ -302,11 +340,22 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
         total_raw += rsz
         if total_raw > MAX_TOTAL_RAW_SIZE:
             raise ValueError("MPAK total raw size exceeds 256 MiB limit")
+        if csz:
+            spans.append((off, off + csz))
+        out[name] = b""
+        entries.append((name, method, off, csz, rsz, crc))
+
+    if pos != end:
+        raise ValueError("TOC size mismatch")
+    spans.sort()
+    if any(right[0] < left[1] for left, right in zip(spans, spans[1:])):
+        raise ValueError("overlapping MPAK payload spans")
+    for name, method, off, csz, rsz, crc in entries:
         chunk = b[off : off + csz]
         if method == METHOD_ZLIB:
             dec = zlib.decompressobj()
             raw = dec.decompress(chunk, rsz + 1)
-            if not dec.eof or dec.unconsumed_tail or len(raw) != rsz:
+            if not dec.eof or dec.unconsumed_tail or dec.unused_data or len(raw) != rsz:
                 raise ValueError(f"zlib size mismatch for {name!r}")
         elif method == METHOD_ZSTD:
             raw = _zstd_decompress_bounded(chunk, rsz)
@@ -318,8 +367,6 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
             raise ValueError(f"CRC mismatch: {name!r}")
         out[name] = raw
 
-    if pos != end:
-        raise ValueError("TOC size mismatch")
     return out
 
 

@@ -153,6 +153,13 @@ class ObjectManager:
     def reset_all(cls) -> None:
         """退局级完整重置：清空对象表并复位自动回收事件挂接标志。"""
         cls.clear()
+        for trigger in tuple(cls._cleanup_triggers):
+            try:
+                destroy = getattr(cj, "DestroyTrigger", None)
+                if destroy is not None:
+                    destroy(trigger)
+            except Exception:
+                pass
         cls._cleanup_triggers.clear()
         cls._cleanup_installed = False
 

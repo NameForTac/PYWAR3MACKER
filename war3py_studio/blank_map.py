@@ -358,7 +358,7 @@ def generate_blank_python_map(
     (map_dir / "war3map.w3r").write_bytes(_build_empty_w3r())
     (map_dir / "war3map.w3c").write_bytes(_build_empty_w3c())
     (map_dir / "war3map.w3s").write_bytes(_build_empty_w3s())
-    war3map_j = _build_minimal_war3map_j(width=width, height=height)
+    war3map_j = _build_minimal_war3map_j(enable_console=(script_runtime != "lua551"), width=width, height=height)
     if script_runtime == "lua551":
         war3map_j = war3map_j.replace('call MHPython_RunScript("war3map.py")', 'call ExecuteFunc("DoNothing") // Lua 5.5.1 runtime entry: war3map.lua')
     (map_dir / "war3map.j").write_text(war3map_j, encoding="utf-8")

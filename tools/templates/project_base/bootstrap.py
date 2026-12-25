@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from typing import Optional
+import sys
 
 from async_engine import engine as async_engine
 from core.m01_platform import in_war3, log_info
@@ -82,6 +83,21 @@ def start(
     log_info("[Bootstrap] 全阶段引导完成，等待开局事件...")
     if not in_war3():
         bus.emit(Events.GAME_START)
+    try:
+        from utils import studio_bridge
+        def _default_profiler() -> dict:
+            out = {}
+            fx = __import__("utils.modern_fx_client", fromlist=["get_client"])
+            fs = fx.get_client().get_stats()
+            out["draw_calls"] = fs.get("decal_vertices", fs.get("decals", 0))
+            out["audio_voices"] = 0
+            ib = sys.modules.get("ui.u14_imgui_bridge")
+            if ib is not None:
+                out.update({k: v for k, v in getattr(ib, "imgui_overlay", object()).get_perf_stats().items()} if hasattr(getattr(ib, "imgui_overlay", None), "get_perf_stats") else {})
+            return out
+        studio_bridge.register_profiler_provider(_default_profiler)
+    except Exception:
+        pass
 
 
 def reset_runtime() -> None:
@@ -178,6 +194,34 @@ def reset_runtime() -> None:
                 bus.clear()
             except Exception:
                 pass
+        for mod_name, attrs in (
+            ("core.m07_sync", ("sync",)),
+            ("core.m23_animator", ("animator_manager",)),
+            ("core.m21_diagnostics", ("desync_probe", "profiler", "health_monitor")),
+            ("utils.modern_fx_client", ("_DEFAULT_CLIENT",)),
+            ("utils.audio_client", ("_DEFAULT_AUDIO",)),
+            ("utils.crowd_instancing_client", ("_DEFAULT_CROWD",)),
+        ):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            for attr in attrs:
+                try:
+                    obj = getattr(mod, attr, None)
+                    if obj is None:
+                        continue
+                    stop_fn = getattr(obj, "stop", None)
+                    if callable(stop_fn):
+                        stop_fn()
+                    fn = (
+                        getattr(obj, "reset_match", None)
+                        or getattr(obj, "reset", None)
+                        or getattr(obj, "clear", None)
+                    )
+                    if callable(fn):
+                        fn()
+                except Exception:
+                    pass
         if hasattr(async_engine, "reset"):
             try:
                 async_engine.reset()

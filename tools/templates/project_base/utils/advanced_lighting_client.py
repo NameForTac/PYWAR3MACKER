@@ -159,11 +159,18 @@ class AdvancedLightingClient:
         self._pass_count = 0
 
         if not offline and platform.architecture()[0] == "32bit":
-            candidate = dll_path or os.environ.get("MMR_ENGINE_DLL") or "mmr_engine.dll"
-            try:
-                self._dll = ctypes.CDLL(candidate)
-            except OSError:
-                self._dll = None
+            if dll_path is None:
+                try:
+                    from core.m22_native_dll import load_first_native_dll
+                    self._dll, _ = load_first_native_dll(("mmr_engine.dll",), calling_convention="cdecl", required_exports=("mmr_fx_adv_init",))
+                except Exception:
+                    self._dll = None
+            if self._dll is None:
+                candidate = dll_path or os.environ.get("MMR_ENGINE_DLL") or "mmr_engine.dll"
+                try:
+                    self._dll = ctypes.CDLL(candidate)
+                except OSError:
+                    self._dll = None
         if self._dll is not None:
             self._bind()
 
@@ -286,8 +293,11 @@ class AdvancedLightingClient:
         if self.is_native:
             buf = ctypes.create_string_buffer(512)
             n = int(self._funcs["mmr_fx_adv_get_stats_json"](buf, len(buf)))
-            if n > 0:
-                return json.loads(buf.value.decode("utf-8"))
+            if 0 < n < len(buf):
+                try:
+                    return json.loads(buf.value.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
             st = AdvStats()
             self._funcs["mmr_fx_adv_get_stats"](ctypes.byref(st))
             return {

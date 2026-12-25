@@ -422,8 +422,8 @@ def generate_benchmark_1000_project(
     src_dir.mkdir(parents=True, exist_ok=True)
 
     toml_text = (
-        "[project]\n"
-        'name = "benchmark_1000_crowd"\n'
+        "[map]\n"
+        'real_name = "benchmark_1000_crowd"\n'
         'version = "1.0.0"\n'
         'script_runtime = "python314"\n\n'
         "[engine]\n"

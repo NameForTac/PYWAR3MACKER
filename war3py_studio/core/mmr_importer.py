@@ -12,6 +12,8 @@ import marshal
 import os
 import sys
 import tempfile
+import re
+import shutil
 from importlib.resources.abc import ResourceReader, Traversable
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -145,6 +147,8 @@ class MmrMpakLoader(importlib.abc.InspectLoader):
         if self.path.endswith(".pyc"):
             if len(data) < 16:
                 raise ImportError(f"Truncated .pyc header: {self.path}")
+            if data[:4] != importlib.util.MAGIC_NUMBER:
+                raise ImportError(f"bytecode version mismatch for {self.path}")
             return marshal.loads(data[16:])
         if self.path.endswith(".py"):
             return compile(data.decode("utf-8"), self.get_filename(fullname), "exec")
@@ -189,6 +193,7 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
             self.entries = parse_mpak(mpak)
         self._pyd_cache_dir = Path(pyd_cache_dir) if pyd_cache_dir is not None else None
         self._pyd_index: dict[str, str] = {}
+        self._dir_prefixes: frozenset[str] = frozenset()
         self._build_pyd_index()
 
     def _build_pyd_index(self) -> None:
@@ -196,7 +201,7 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
             if key.startswith("pyd_") and key.endswith(".pyd.meta.json"):
                 try:
                     meta = json.loads(raw.decode("utf-8"))
-                    mod = str(meta.get("module") or "").strip()
+                    mod = re.sub(r"\.cp\d+t?-[\w-]+$", "", str(meta.get("module") or "").strip(), flags=re.I)
                     expected_target = key[:-10]
                     target = str(meta.get("target") or expected_target).strip()
                     if mod and target == expected_target and target in self.entries:
@@ -205,8 +210,14 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
                     continue
         for key in self.entries:
             if key.startswith("pyd_") and key.endswith(".pyd"):
-                stem = Path(key).name.split(".", 1)[0]
+                stem = re.sub(r"\.cp\d+t?-[\w-]+$", "", Path(key).name[:-4], flags=re.I)
                 self._pyd_index.setdefault(stem, key)
+        prefixes = set()
+        for key in self.entries:
+            parts = key.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                prefixes.add(".".join(parts[:i]))
+        self._dir_prefixes = frozenset(prefixes)
 
     def resolve_pyd_path(self, fullname: str) -> Optional[Path]:
         target = self._pyd_index.get(fullname)
@@ -234,9 +245,7 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
                 ext_loader = importlib.machinery.ExtensionFileLoader(fullname, str(pyd_path))
                 return importlib.util.spec_from_file_location(fullname, str(pyd_path), loader=ext_loader)
 
-        if any(k.startswith(rel + "/") for k in self.entries) or any(
-            m.startswith(fullname + ".") for m in self._pyd_index
-        ):
+        if fullname in self._dir_prefixes or any(m.startswith(fullname + ".") for m in self._pyd_index):
             loader = MmrMpakLoader(self, fullname, "", True)
             return importlib.util.spec_from_loader(fullname, loader, is_package=True)
         return None
@@ -244,6 +253,10 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
     def uninstall(self) -> None:
         while self in sys.meta_path:
             sys.meta_path.remove(self)
+        if self._pyd_cache_dir is not None:
+            shutil.rmtree(self._pyd_cache_dir, ignore_errors=True)
+        self.entries.clear()
+        self._pyd_index.clear()
 
 
 _capsules: dict[str, Any] = {}

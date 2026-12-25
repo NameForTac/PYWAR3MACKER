@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import Qt, QObject, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -91,6 +91,7 @@ class QtUpdateDialog(QDialog):
         self._git_res: Optional[UpdateCheckResult] = None
         self.setWindowTitle("检查更新")
         self.resize(620, 480)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
 
         root = QVBoxLayout(self)
         form = QFormLayout()
@@ -242,10 +243,18 @@ class QtUpdateDialog(QDialog):
         if should_quit_app:
             self._quit_after_finish = True
 
+    def _stop_thread_safely(self) -> None:
+        t = self._thread
+        if t is not None:
+            t.requestInterruption()
+            t.quit()
+            t.wait(2000)
+
     def reject(self) -> None:
         if self._is_busy():
             self._log("后台更新任务仍在执行，请稍候完成后再关闭窗口")
             return
+        self._stop_thread_safely()
         super().reject()
 
     def closeEvent(self, event) -> None:
@@ -253,4 +262,5 @@ class QtUpdateDialog(QDialog):
             self._log("后台更新任务仍在执行，请稍候完成后再关闭窗口")
             event.ignore()
             return
+        self._stop_thread_safely()
         super().closeEvent(event)

@@ -3,8 +3,8 @@ import sys
 
 
 HOT_RELOAD_MODULES = [
-    "core.dam_state",
-    "core.damage",
+    "combat.c03_dam_state",
+    "combat.c03_damage",
 ]
 
 
@@ -32,4 +32,4 @@ def hot_reload_modules(module_names=None):
 
 def hot_reload_damage():
     """只重载 core.damage 系统层实现。"""
-    return hot_reload_modules(["core.dam_state", "core.damage"])
+    return hot_reload_modules(["combat.c03_dam_state", "combat.c03_damage"])

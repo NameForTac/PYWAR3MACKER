@@ -247,6 +247,13 @@ class MockModernFxClient:
         self.params[key] = clamped
         return clamped
 
+    def set_param(self, key: str, value: float) -> bool:
+        try:
+            self.set_render_param(key, value)
+            return True
+        except (TypeError, ValueError, OverflowError, RuntimeError):
+            return False
+
     def get_render_param(self, key: str) -> float:
         return self.params[key]
 
@@ -328,14 +335,23 @@ class ModernFxClient(MockModernFxClient):
             "mmr_fx_get_stats_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
             "mmr_fx_reset_match": (None, []),
         }
+        bound = {}
         for name, (restype, argtypes) in specs.items():
             try:
                 fn = getattr(self._dll, name)
                 fn.restype = restype
                 fn.argtypes = argtypes
-                setattr(self, "_" + name, fn)
+                bound["_" + name] = fn
             except AttributeError:
-                pass
+                self._live = False
+                return
+        for key, fn in bound.items():
+            setattr(self, key, fn)
+        self._live = True
+
+    @property
+    def is_native(self) -> bool:
+        return bool(getattr(self, "_live", False))
 
     def init_native(self) -> bool:
         fn = getattr(self, "_mmr_fx_init", None)
@@ -395,18 +411,24 @@ class ModernFxClient(MockModernFxClient):
         return bool(fn(ctypes.byref(t)))
 
     def set_unit_bar(self, **k: Any) -> bool:
+        if "unit" not in k:
+            return False
+        values = {name: _finite(k.get(name, default)) for name, default in {
+            "hp": 0.0, "max_hp": 1.0, "shield_white": 0.0,
+            "shield_blue": 0.0, "shield_purple": 0.0, "mp": 0.0, "max_mp": 0.0,
+        }.items()}
+        try:
+            unit = int(k["unit"])
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if any(v is None for v in values.values()):
+            return False
         fn = getattr(self, "_mmr_fx_set_bar", None)
         if fn is None:
             return super().set_unit_bar(**k)
         b = BarDesc(
-            int(k["unit"]),
-            float(k.get("hp", 0.0)),
-            float(k.get("max_hp", 1.0)),
-            float(k.get("shield_white", 0.0)),
-            float(k.get("shield_blue", 0.0)),
-            float(k.get("shield_purple", 0.0)),
-            float(k.get("mp", 0.0)),
-            float(k.get("max_mp", 0.0)),
+            unit,
+            *(float(values[n]) for n in ("hp", "max_hp", "shield_white", "shield_blue", "shield_purple", "mp", "max_mp")),
             int(k.get("flags", 0)),
         )
         return bool(fn(ctypes.byref(b)))
@@ -449,10 +471,14 @@ class ModernFxClient(MockModernFxClient):
         return bool(fn(int(unit)))
 
     def set_render_param(self, key: str, value: float) -> float:
+        prev = self.params.get(key)
         clamped = super().set_render_param(key, value)
         fn = getattr(self, "_mmr_fx_set_param", None)
         if fn is not None:
-            fn(key.encode("ascii"), ctypes.c_float(clamped))
+            if not fn(key.encode("ascii"), ctypes.c_float(clamped)):
+                if prev is not None:
+                    self.params[key] = prev
+                raise RuntimeError(f"native mmr_fx_set_param failed for {key!r}")
         return clamped
 
     def get_render_param(self, key: str) -> float:
@@ -467,10 +493,11 @@ class ModernFxClient(MockModernFxClient):
         fn = getattr(self, "_mmr_fx_get_stats_json", None)
         if fn is not None:
             buf = ctypes.create_string_buffer(1024)
-            if fn(buf, 1024) > 0:
+            n = int(fn(buf, 1024))
+            if 0 < n < 1024:
                 try:
                     return json.loads(buf.value.decode("utf-8"))
-                except Exception:
+                except (ValueError, UnicodeDecodeError):
                     pass
         return super().get_stats()
 

@@ -164,6 +164,13 @@ def diagnose_desync_snapshots(
     for tick in scan_order:
         fa = am.get(tick)
         fb = bm.get(tick)
+        # Ring eviction at either edge is expected when RTT shifts the 256-frame
+        # windows. Missing edge ticks carry no evidence of a desync.
+        if (fa is None or fb is None) and len(am) >= 256 and len(bm) >= 256:
+            lo = max(min(am), min(bm))
+            hi = min(max(am), max(bm))
+            if lo <= hi and (tick < lo or tick > hi):
+                continue
         if fa is not None and fb is not None and _frames_match(fa, fb):
             matching_history.append({
                 "tick": tick,

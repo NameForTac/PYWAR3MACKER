@@ -11,9 +11,9 @@ native mmr_engine_d3d9_register_observer takes integer event_mask, integer prior
 // [D3D9Hub | D3D9 设备中心与资源托管] Register a D3DPOOL_DEFAULT resource lifecycle descriptor.（调用约定：cdecl）
 native mmr_engine_d3d9_register_resource takes integer desc returns integer
 // [D3D9Hub | D3D9 设备中心与资源托管] Unregister a D3D9 frame lifecycle observer.（调用约定：cdecl）
-native mmr_engine_d3d9_unregister_observer takes integer handle returns integer
+native mmr_engine_d3d9_unregister_observer takes integer p_handle returns integer
 // [D3D9Hub | D3D9 设备中心与资源托管] Unregister a managed D3D9 resource.（调用约定：cdecl）
-native mmr_engine_d3d9_unregister_resource takes integer handle returns integer
+native mmr_engine_d3d9_unregister_resource takes integer p_handle returns integer
 // ==================== JASS：JASS 虚拟机桥接 ====================
 // [JASS | JASS 虚拟机桥接] Parse a JASS native signature descriptor.（调用约定：cdecl）
 native mmr_engine_jass_parse_signature takes string sig, integer out_info returns integer

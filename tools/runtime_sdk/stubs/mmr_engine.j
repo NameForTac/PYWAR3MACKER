@@ -22,7 +22,7 @@ native mmr_audio_bgm_stop takes integer fade_out_ms returns nothing
 native mmr_audio_get_bus_volume takes integer bus returns real
 native mmr_audio_get_stats takes integer out_stats returns nothing
 native mmr_audio_init takes integer config returns integer
-native mmr_audio_play_2d takes integer bus, string path, real volume, real pitch_min, real pitch_max, integer loop returns integer
+native mmr_audio_play_2d takes integer bus, string path, real volume, real pitch_min, real pitch_max, integer loop_ returns integer
 native mmr_audio_play_3d takes integer bus, string path, real x, real y, real z, real min_dist, real max_dist, real volume, real pitch_min, real pitch_max, integer enable_distance_lpf returns integer
 native mmr_audio_reset_match takes nothing returns nothing
 native mmr_audio_set_bus_lowpass takes integer bus, real cutoff_hz returns integer
@@ -35,8 +35,8 @@ native mmr_engine_d3d9_get_device takes nothing returns integer
 native mmr_engine_d3d9_is_ex takes nothing returns integer
 native mmr_engine_d3d9_register_observer takes integer event_mask, integer priority, integer cb, integer user_data returns integer
 native mmr_engine_d3d9_register_resource takes integer desc returns integer
-native mmr_engine_d3d9_unregister_observer takes integer handle returns integer
-native mmr_engine_d3d9_unregister_resource takes integer handle returns integer
+native mmr_engine_d3d9_unregister_observer takes integer handle_ returns integer
+native mmr_engine_d3d9_unregister_resource takes integer handle_ returns integer
 native mmr_engine_get_abi_version takes nothing returns integer
 native mmr_engine_get_capabilities takes nothing returns string
 native mmr_engine_get_owner_info takes integer out_owner_kind, integer out_abi_version, integer out_pid returns integer

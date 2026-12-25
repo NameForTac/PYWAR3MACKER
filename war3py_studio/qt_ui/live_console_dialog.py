@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -35,6 +35,7 @@ class QtLiveConsoleDialog(QDialog):
         self.on_parse_tables = on_parse_tables
         self._closing = False
         self._cleaned = False
+        self._reload_busy = False
         self._manual_disconnect = False
         self._connected = False
         self._history: List[str] = []
@@ -48,7 +49,7 @@ class QtLiveConsoleDialog(QDialog):
         self.bridge.add_listener(self._on_bridge_msg)
         self.bridge.add_state_listener(self._state_changed)
         self.sig_msg.connect(self._handle_msg)
-        self.destroyed.connect(self._cleanup)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._build_ui()
 
         self._reconn_timer = QTimer(self)
@@ -85,9 +86,12 @@ class QtLiveConsoleDialog(QDialog):
         btn_rel.clicked.connect(self._on_reload_module)
         btn_data = QPushButton("解析并重载配表")
         btn_data.clicked.connect(self._on_reload_data)
+        btn_diff = QPushButton("联机异步 Diff 诊断")
+        btn_diff.clicked.connect(self._on_open_desync_diff)
         rr.addWidget(self.cmb_mod)
         rr.addWidget(btn_rel)
         rr.addWidget(btn_data)
+        rr.addWidget(btn_diff)
         lay.addLayout(rr)
 
         self.txt_out = QPlainTextEdit()
@@ -158,12 +162,26 @@ class QtLiveConsoleDialog(QDialog):
         self._send_json({"type": "reload", "module": self.cmb_mod.currentText()})
 
     def _on_reload_data(self) -> None:
-        if self.on_parse_tables:
-            try:
-                self.on_parse_tables()
-            except Exception as exc:
-                self._append("stderr", str(exc))
-        self._send_json({"type": "reload", "module": "data"})
+        if self._closing or self._reload_busy:
+            return
+        self._reload_busy = True
+        try:
+            if self.on_parse_tables:
+                try:
+                    self.on_parse_tables()
+                except Exception as exc:
+                    self._append("stderr", str(exc))
+            if not self._closing:
+                self._send_json({"type": "reload", "module": "data"})
+        finally:
+            self._reload_busy = False
+
+    def _on_open_desync_diff(self) -> None:
+        from .desync_diff_dialog import QtDesyncDiffDialog
+
+        dlg = QtDesyncDiffDialog(self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.show()
 
     def _set_connected(self, state: bool) -> None:
         self._connected = state

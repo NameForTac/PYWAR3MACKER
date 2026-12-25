@@ -102,7 +102,12 @@ def _handle_render_param_set(msg: Dict[str, Any]) -> None:
                 if callable(fn):
                     fn(key, fval)
                 else:
-                    fx_mod = sys.modules.get("utils.modern_fx_client")
+                    fx_mod = sys.modules.get("utils.modern_fx_client") or sys.modules.get("modern_fx_client")
+                    if fx_mod is None:
+                        try:
+                            fx_mod = importlib.import_module("utils.modern_fx_client")
+                        except Exception:
+                            fx_mod = None
                     get_cli = getattr(fx_mod, "get_client", None) if fx_mod else None
                     if callable(get_cli):
                         get_cli().set_render_param(key, fval)
@@ -242,7 +247,7 @@ def _handle_client(conn: socket.socket) -> None:
             "role": _instance_role,
         }
     )
-    buf = b""
+    buf = bytearray()
     conn.settimeout(0.5)
     try:
         while not _stop_event.is_set():
@@ -252,11 +257,13 @@ def _handle_client(conn: socket.socket) -> None:
                 continue
             if not chunk:
                 break
-            buf += chunk
+            buf.extend(chunk)
             if len(buf) > MAX_LINE_BYTES and b"\n" not in buf:
                 break
             while b"\n" in buf:
-                raw_line, buf = buf.split(b"\n", 1)
+                idx = buf.index(10)
+                raw_line = bytes(buf[:idx])
+                del buf[: idx + 1]
                 if len(raw_line) > MAX_LINE_BYTES:
                     continue
                 line = raw_line.decode("utf-8", errors="replace").strip()
@@ -705,6 +712,9 @@ def poll(max_per_tick: int = 8) -> None:
     global _POLLING
     if _POLLING:
         return
+    with _clients_lock:
+        if not _clients and _cmd_queue.empty():
+            return
     _POLLING = True
     try:
         emit_profiler_sample()
@@ -726,10 +736,10 @@ def poll(max_per_tick: int = 8) -> None:
                     pending[coalesce_idx[ckey]] = msg
                     continue
                 coalesce_idx[ckey] = len(pending)
-            elif mtype == "render_param_set":
+            elif mtype in ("render_param_set", "render_param_set_batch", "render_params_batch"):
                 raw_params = msg.get("params")
                 if isinstance(raw_params, dict):
-                    ckey = (mtype, "__batch__")
+                    ckey = ("render_param_set_batch", "__batch__")
                     if ckey in coalesce_idx:
                         prev = pending[coalesce_idx[ckey]].get("params")
                         if isinstance(prev, dict):
@@ -738,11 +748,11 @@ def poll(max_per_tick: int = 8) -> None:
                                     prev[pk] = pv
                             continue
                     else:
-                        msg = {"type": "render_param_set", "params": dict(list(raw_params.items())[:MAX_BATCH_PARAMS])}
+                        msg = {"type": "render_param_set_batch", "params": dict(list(raw_params.items())[:MAX_BATCH_PARAMS])}
                         coalesce_idx[ckey] = len(pending)
                 else:
                     kraw = msg.get("key")
-                    ckey = (mtype, kraw if isinstance(kraw, str) else "__invalid__")
+                    ckey = ("render_param_set", kraw if isinstance(kraw, str) else "__invalid__")
                     if ckey in coalesce_idx:
                         pending[coalesce_idx[ckey]] = msg
                         continue
@@ -771,7 +781,7 @@ def poll(max_per_tick: int = 8) -> None:
                 _broadcast({"type": "modules", "items": _list_project_modules()})
             elif mtype == "ui_live_update":
                 _handle_ui_live_update(msg)
-            elif mtype == "render_param_set":
+            elif mtype in ("render_param_set", "render_param_set_batch", "render_params_batch"):
                 _handle_render_param_set(msg)
             elif mtype == "profiler_config":
                 global _profiler_enabled, _profiler_interval_ms

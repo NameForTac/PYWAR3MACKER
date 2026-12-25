@@ -1,4 +1,4 @@
-﻿"""32-bit mmr_engine.dll ctypes CDLL binding for M2-03/M2-04 D3D9Ex SM3 instancing & VAT with 64-bit offline mock."""
+"""32-bit mmr_engine.dll ctypes CDLL binding for M2-03/M2-04 D3D9Ex SM3 instancing & VAT with 64-bit offline mock."""
 from __future__ import annotations
 
 import ctypes
@@ -315,6 +315,8 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         super().__init__()
         self._dll: Optional[ctypes.CDLL] = None
         self._live = False
+        self._crowd_scratch = None
+        self._projectile_scratch = None
         if not offline and platform.architecture()[0] == "32bit":
             if dll_path is None:
                 try:
@@ -437,7 +439,13 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         if len(out) > 2048:
             raise ValueError("max 2048 projectiles")
         if self._live:
-            arr = (ProjectileInstance * len(out))(*out) if out else None
+            if out:
+                if self._projectile_scratch is None or len(self._projectile_scratch) < len(out):
+                    self._projectile_scratch = (ProjectileInstance * len(out))()
+                arr = self._projectile_scratch
+                for i, item in enumerate(out): arr[i] = item
+            else:
+                arr = None
             if not self._mmr_inst_submit_projectiles(arr, len(out)):
                 return 0
         self.projectiles = out
@@ -451,7 +459,13 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         if len(out) > 4096:
             raise ValueError("max 4096 crowd instances")
         if self._live:
-            arr = (CrowdInstance * len(out))(*out) if out else None
+            if out:
+                if self._crowd_scratch is None or len(self._crowd_scratch) < len(out):
+                    self._crowd_scratch = (CrowdInstance * len(out))()
+                arr = self._crowd_scratch
+                for i, item in enumerate(out): arr[i] = item
+            else:
+                arr = None
             if not self._mmr_inst_submit_crowd(aid, arr, len(out)):
                 return 0
             self.archetype_frames.setdefault(aid, 8)

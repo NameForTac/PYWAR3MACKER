@@ -80,6 +80,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--template-w3x", default="", help="可选：指定本地任意 .w3x 作为底图")
     p_init.add_argument("--runtime", default="python314", choices=("python314", "lua551"), help="脚本运行时模式（python314 或 lua551）")
 
+    p_gltf = sub.add_parser("import-gltf", help="导入并检查 glTF/GLB 3D 骨骼模型资产")
+    p_gltf.add_argument("glb_path", help="源 .glb / .gltf 模型路径")
+    p_gltf.add_argument("--out", default="", help="可选：目标输出目录（默认当前项目 assets/models）")
+
+    p_diff = sub.add_parser("desync-diff", help="对比双方联机异步快照 JSON 定位首帧分叉点")
+    p_diff.add_argument("host_json", help="房主端同步快照 JSON 路径")
+    p_diff.add_argument("client_json", help="客户端同步快照 JSON 路径")
+
     # ── 地形编辑器外部 AI 联动（标准 MCP stdio Server + 单次 CLI 调用） ──
     p_mcp = sub.add_parser("terrain-mcp", help="启动地形编辑器标准 MCP stdio Server（供外部 AI 直连）")
     p_mcp.add_argument("--port", type=int, default=15680, help="优先连接的桌面端 AI 联动端口（默认 15680）")
@@ -199,6 +207,22 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
             custom_w3x=custom_w3x,
             script_runtime=str(getattr(args, "runtime", "python314") or "python314"),
         ) else 1
+    if cmd == "import-gltf":
+        from .core import gltf_importer
+
+        src = Path(args.glb_path).resolve()
+        dst_root = Path(args.out).resolve() if args.out else cfg.project_path
+        manifest = gltf_importer.import_glb_to_project(src, dst_root)
+        print(json.dumps(manifest, ensure_ascii=False, indent=2))
+        return 0
+    if cmd == "desync-diff":
+        from .core.desync_diagnoser import diagnose_desync_snapshots, load_snapshot_file
+
+        snap_a = load_snapshot_file(Path(args.host_json))
+        snap_b = load_snapshot_file(Path(args.client_json))
+        report = diagnose_desync_snapshots(snap_a, snap_b)
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        return 0 if not report.diverged else 2
 
     if cmd == "terrain-mcp":
         from .terrain_editor.ai_bridge import run_terrain_mcp_stdio

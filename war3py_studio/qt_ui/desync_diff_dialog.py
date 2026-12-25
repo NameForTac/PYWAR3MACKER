@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QDialog,
+    QAbstractItemView,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -59,7 +60,7 @@ class QtDesyncDiffDialog(QDialog):
         self.table.setHorizontalHeaderLabels([
             "Tick", "Host Hash64", "Client Hash64", "RNG Calls (A/B)", "Spatial CK (A/B)", "状态",
         ])
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         root.addWidget(self.table, stretch=3)
 
         self.event_diff_view = QPlainTextEdit()

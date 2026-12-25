@@ -512,7 +512,19 @@ def get_config_file_path() -> Path:
 
 
 def _toml_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+    out = []
+    for ch in str(value):
+        code = ord(ch)
+        if ch == "\\": out.append("\\\\")
+        elif ch == '"': out.append('\\"')
+        elif ch == "\n": out.append("\\n")
+        elif ch == "\r": out.append("\\r")
+        elif ch == "\t": out.append("\\t")
+        elif ch == "\b": out.append("\\b")
+        elif ch == "\f": out.append("\\f")
+        elif code < 0x20: out.append(f"\\u{code:04x}")
+        else: out.append(ch)
+    return "".join(out)
 
 
 def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:

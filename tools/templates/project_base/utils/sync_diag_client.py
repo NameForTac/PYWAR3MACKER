@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 import platform
+from collections import deque
 from typing import Any, Dict, List, Optional
 
 RING_FRAMES = 256
@@ -46,7 +47,7 @@ class SyncDiagClient:
         self._live = False
         self._closed = False
         self.enabled = True
-        self.frames: List[Dict[str, Any]] = []
+        self.frames = deque(maxlen=RING_FRAMES)
         self._current: Optional[Dict[str, Any]] = None
         self._total_events = 0
         self.divergence_detected = False
@@ -221,8 +222,6 @@ class SyncDiagClient:
             h = _fnv_bytes(h, tb + b"\x00" * (TAG_MAX - len(tb)))
         f["combined_hash64"] = h
         self.frames.append(f)
-        if len(self.frames) > RING_FRAMES:
-            self.frames = self.frames[-RING_FRAMES:]
         self._total_events += len(f["events"])
         self._current = None
         return h
@@ -253,7 +252,7 @@ class SyncDiagClient:
                 if written == 0:
                     break
             return '{"divergence_detected":0,"first_diverged_tick":0,"frames":[]}'
-        selected = self.frames if n == 0 else self.frames[-n:]
+        selected = list(self.frames) if n == 0 else list(self.frames)[-n:]
         return json.dumps(
             {
                 "divergence_detected": 1 if self.divergence_detected else 0,

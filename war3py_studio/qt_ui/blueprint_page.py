@@ -11,6 +11,13 @@ qt_ui/blueprint_page.py — PY作图小助手 可视化蓝图节点编辑器（Q
 """
 from __future__ import annotations
 
+def _event_pos(event):
+    position = getattr(event, "position", None)
+    if callable(position):
+        return position().toPoint()
+    legacy = getattr(event, "pos", None)
+    return legacy() if callable(legacy) else QPoint()
+
 import copy
 import json
 import os
@@ -1116,7 +1123,7 @@ class BlueprintCommentBoxItem(QGraphicsItem):
         return (local_pos.x() >= self._w - self.RESIZE_GRIP) and (local_pos.y() >= self._h - self.RESIZE_GRIP)
 
     def hoverMoveEvent(self, event) -> None:
-        if self._in_resize_grip(event.pos()):
+        if self._in_resize_grip(_event_pos(event)):
             self.setCursor(Qt.CursorShape.SizeFDiagCursor)
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -1124,7 +1131,7 @@ class BlueprintCommentBoxItem(QGraphicsItem):
 
     def mousePressEvent(self, event) -> None:
         self._drag_recorded = False
-        if event.button() == Qt.MouseButton.LeftButton and self._in_resize_grip(event.pos()):
+        if event.button() == Qt.MouseButton.LeftButton and self._in_resize_grip(_event_pos(event)):
             self._resizing = True
             self._resize_start_scene = event.scenePos()
             self._resize_start_wh = (self._w, self._h)
@@ -1406,7 +1413,7 @@ class BlueprintNodeItem(QGraphicsItem):
         return None
 
     def hoverMoveEvent(self, event) -> None:
-        hit = self.hit_test_pin(self.mapToScene(event.pos()))
+        hit = self.hit_test_pin(self.mapToScene(_event_pos(event)))
         new_hov = (hit[0], hit[1]) if hit is not None else None
         if new_hov != self._hovered_pin:
             self._hovered_pin = new_hov
@@ -1850,7 +1857,7 @@ class BlueprintGraphView(QGraphicsView):
             if self._click_wire_latched:
                 self._cancel_wire_drag()
             self._panning = True
-            self._pan_start = event.pos()
+            self._pan_start = _event_pos(event)
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -1860,10 +1867,10 @@ class BlueprintGraphView(QGraphicsView):
                 self._cancel_wire_drag()
                 event.accept()
                 return
-            self._right_press_pos = event.pos()
+            self._right_press_pos = _event_pos(event)
             self._right_moved = False
             self._panning = True
-            self._pan_start = event.pos()
+            self._pan_start = _event_pos(event)
             event.accept()
             return
 
@@ -1872,15 +1879,15 @@ class BlueprintGraphView(QGraphicsView):
             if self._space_held:
                 self._panning = True
                 self._space_panned = True
-                self._pan_start = event.pos()
+                self._pan_start = _event_pos(event)
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
                 event.accept()
                 return
 
-            scene_pos = self.mapToScene(event.pos())
+            scene_pos = self.mapToScene(_event_pos(event))
             # 单击锁线模式下：点击目标引脚立即完成连线，点击空白处结束/弹窗
             if self._click_wire_latched:
-                self._finish_wire_drag(scene_pos, event.pos(), allow_latch=False)
+                self._finish_wire_drag(scene_pos, _event_pos(event), allow_latch=False)
                 event.accept()
                 return
 
@@ -1903,10 +1910,10 @@ class BlueprintGraphView(QGraphicsView):
                     replug = self.detach_input_for_replug(node_item.node_id, pin_name)
                     if replug is not None:
                         src_node_item, src_pin_name, src_pin_def = replug
-                        self._start_wire_drag(src_node_item, src_pin_name, False, src_pin_def, event.pos())
+                        self._start_wire_drag(src_node_item, src_pin_name, False, src_pin_def, _event_pos(event))
                         event.accept()
                         return
-                self._start_wire_drag(node_item, pin_name, is_input, pin_def, event.pos())
+                self._start_wire_drag(node_item, pin_name, is_input, pin_def, _event_pos(event))
                 event.accept()
                 return
             if alt_down:
@@ -1930,12 +1937,12 @@ class BlueprintGraphView(QGraphicsView):
         if event.button() == Qt.MouseButton.LeftButton:
             if self._click_wire_latched:
                 self._cancel_wire_drag()
-            sp = self.mapToScene(event.pos())
-            item = self.itemAt(event.pos())
+            sp = self.mapToScene(_event_pos(event))
+            item = self.itemAt(_event_pos(event))
             if isinstance(item, BlueprintNodeItem):
                 edit_pin = item.hit_test_editable_pin_row(sp)
                 if edit_pin is not None:
-                    self.sig_quick_edit_pin.emit(item.node_id, edit_pin.name, self.mapToGlobal(event.pos()))
+                    self.sig_quick_edit_pin.emit(item.node_id, edit_pin.name, self.mapToGlobal(_event_pos(event)))
                     event.accept()
                     return
             if isinstance(item, BlueprintEdgeItem):
@@ -1976,17 +1983,17 @@ class BlueprintGraphView(QGraphicsView):
 
     def mouseMoveEvent(self, event) -> None:
         if self._panning:
-            delta = event.pos() - self._pan_start
-            if (event.pos() - self._right_press_pos).manhattanLength() > 5:
+            delta = _event_pos(event) - self._pan_start
+            if (_event_pos(event) - self._right_press_pos).manhattanLength() > 5:
                 self._right_moved = True
-            self._pan_start = event.pos()
+            self._pan_start = _event_pos(event)
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - delta.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - delta.y())
             event.accept()
             return
 
         if self._slicing and self._slice_item is not None:
-            cur_scene = self.mapToScene(event.pos())
+            cur_scene = self.mapToScene(_event_pos(event))
             self._slice_points.append(cur_scene)
             path = QPainterPath(self._slice_points[0])
             for pt in self._slice_points[1:]:
@@ -1996,7 +2003,7 @@ class BlueprintGraphView(QGraphicsView):
             return
 
         if (self._dragging_wire or self._click_wire_latched) and self._preview_wire is not None and self._drag_start_pin_def is not None:
-            cur_scene = self.mapToScene(event.pos())
+            cur_scene = self.mapToScene(_event_pos(event))
             target_pt = cur_scene
             pen = QPen(QColor(pin_color(self._drag_start_pin_def.pin_type)), 2.8, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap)
 
@@ -2033,7 +2040,7 @@ class BlueprintGraphView(QGraphicsView):
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._space_held else Qt.CursorShape.ArrowCursor)
             event.accept()
             if was_right_click:
-                self._open_context_menu(event.pos())
+                self._open_context_menu(_event_pos(event))
             return
 
         if self._slicing and event.button() == Qt.MouseButton.LeftButton:
@@ -2055,8 +2062,8 @@ class BlueprintGraphView(QGraphicsView):
             return
 
         if self._dragging_wire and event.button() == Qt.MouseButton.LeftButton:
-            scene_pos = self.mapToScene(event.pos())
-            self._finish_wire_drag(scene_pos, event.pos(), allow_latch=True)
+            scene_pos = self.mapToScene(_event_pos(event))
+            self._finish_wire_drag(scene_pos, _event_pos(event), allow_latch=True)
             event.accept()
             return
 
@@ -5406,3 +5413,5 @@ class QtBlueprintEditorPage(QWidget):
     def _copy_generated_code(self) -> None:
         QApplication.clipboard().setText(self.code_preview.toPlainText())
         self._set_status("已复制生成的 Python 代码到剪贴板")
+
+
