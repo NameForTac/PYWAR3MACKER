@@ -116,7 +116,10 @@ class SyncChannel:
 
         self.recent_trace.append(f"SEND@{game_clock_ms()}ms key={key} len={len(raw)} data={raw[:60]}")
         if in_war3() and has_mh("MHSyncEvent_Sync"):
-            mh_call("MHSyncEvent_Sync", key, raw)
+            res = mh_call("MHSyncEvent_Sync", key, raw)
+            if res is False or (isinstance(res, int) and res < 0):
+                log_error(f"[Sync] 底层同步发送失败: key='{key}', rc={res!r}")
+                return False
             return True
         if self.offline_loopback:
             return self.dispatch_raw(local_player, key, raw)

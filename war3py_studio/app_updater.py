@@ -54,7 +54,7 @@ def _decode_bytes(raw: bytes) -> str:
 def _run_git(cwd: Path, args: List[str], timeout: int = 60) -> Tuple[int, str, str]:
     try:
         res = subprocess.run(
-            ["git", *args],
+            ["git", "-c", "core.symlinks=false", *args],
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -343,6 +343,8 @@ def check_app_update(repo_url: str, branch: str = "main", on_log: LogCallback = 
         rc, _, err = _run_git(cache, ["fetch", "--depth", "1", "origin", "--", branch], 90)
         if rc == 0:
             rc, _, err = _run_git(cache, ["reset", "--hard", "FETCH_HEAD"], 30)
+            if rc == 0:
+                _run_git(cache, ["clean", "-fdx"], 30)
     else:
         if cache.exists():
             shutil.rmtree(cache, ignore_errors=True)
@@ -357,26 +359,29 @@ def check_app_update(repo_url: str, branch: str = "main", on_log: LogCallback = 
         return out
     remote, out.changelog, expected = _read_remote_version_info(cache, root)
     out.remote_version = remote or __version__
+    if remote and is_newer_version(__version__, remote):
+        out.error = f"downgrade rejected: remote={remote} < local={__version__}"
+        return out
     out.source_root = root
     out.exe_file = exe
     if exe is not None:
         actual = sha256_file(exe)
-        if expected:
-            if actual != expected:
-                out.error = f"SHA-256 mismatch: expected {expected}, got {actual}"
-                return out
-            out.sha256_verified = True
-            out.sha256_detail = f"SHA-256 verified ({actual[:16]}...)"
-        else:
+        if not expected or len(expected) != 64:
             out.sha256_verified = False
-            out.sha256_detail = f"unpinned EXE SHA-256 ({actual[:16]}...)"
+            out.error = f"missing or invalid exe_sha256 in version.json (refusing unverified EXE {actual[:16]}...)"
+            return out
+        if actual != expected:
+            out.error = f"SHA-256 mismatch: expected {expected}, got {actual}"
+            return out
+        out.sha256_verified = True
+        out.sha256_detail = f"SHA-256 verified ({actual[:16]}...)"
         cur = get_app_base_dir() / "PY作图小助手.exe"
         out.has_update = is_newer_version(out.remote_version, __version__) or not cur.is_file() or sha256_file(cur) != actual
         out.sync_items.append("PY作图小助手.exe")
     else:
         out.sha256_verified = False
         out.sha256_detail = "template-only update (no EXE hash)"
-        out.has_update = True
+        out.has_update = is_newer_version(out.remote_version, __version__)
     for rel in ("tools/templates", "tools/w3pack", "使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
         if (root / rel).exists():
             out.sync_items.append(rel)
@@ -384,11 +389,27 @@ def check_app_update(repo_url: str, branch: str = "main", on_log: LogCallback = 
     return out
 
 
+def _is_reparse_or_link(p: Path) -> bool:
+    try:
+        if p.is_symlink():
+            return True
+        is_junc = getattr(p, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def _copy_tree_filtered(src: Path, dst: Path) -> None:
+    if _is_reparse_or_link(src):
+        raise ValueError(f"symlink/junction rejected during update staging: {src}")
     for item in src.rglob("*"):
-        if item.is_symlink():
-            raise ValueError(f"symlink rejected during update staging: {item}")
+        if _is_reparse_or_link(item):
+            raise ValueError(f"symlink/junction rejected during update staging: {item}")
         rel = item.relative_to(src)
+        if any(part in {"__pycache__", "debug_pkgs", "pydevd_attach_to_process"} for part in rel.parts):
+            continue
         if item.is_dir():
             (dst / rel).mkdir(parents=True, exist_ok=True)
             continue
@@ -402,6 +423,8 @@ def _copy_tree_filtered(src: Path, dst: Path) -> None:
 def stage_app_update(check_res: UpdateCheckResult, on_log: LogCallback = _default_log) -> Path:
     if not check_res.ok or check_res.source_root is None:
         raise RuntimeError("update check did not pass")
+    if check_res.exe_file is not None and not check_res.sha256_verified:
+        raise RuntimeError("refusing to stage unverified EXE update")
     staging = get_app_base_dir() / "_update_staging"
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
@@ -409,10 +432,12 @@ def stage_app_update(check_res: UpdateCheckResult, on_log: LogCallback = _defaul
     root = check_res.source_root
     if check_res.exe_file and check_res.exe_file.is_file():
         shutil.copy2(check_res.exe_file, staging / "PY作图小助手.exe")
+    if (root / "version.json").is_file():
+        shutil.copy2(root / "version.json", staging / "version.json")
     for rel in ("tools/templates", "tools/w3pack"):
         if (root / rel).is_dir():
             _copy_tree_filtered(root / rel, staging / rel)
-    for name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat"):
+    for name in ("使用说明.txt", "CLI使用说明.txt", "创建桌面快捷方式.bat", "THIRD_PARTY_NOTICES.md"):
         if (root / name).is_file():
             shutil.copy2(root / name, staging / name)
     on_log("OK", f"staged update at {staging}")
@@ -472,7 +497,7 @@ try {{
     if (Test-Path -LiteralPath $dst) {{
         New-Item -ItemType Directory -Path $backup -Force | Out-Null
         Get-ChildItem -LiteralPath $dst -Force |
-            Where-Object {{ $_.Name -ne '_update_staging' -and $_.Name -notlike '_update_backup_*' }} |
+            Where-Object {{ $_.Name -ne '_update_staging' -and $_.Name -notlike '_war3py_update_backup_*' -and $_.Name -notlike '_update_backup_*' }} |
             ForEach-Object {{ Copy-Item -LiteralPath $_.FullName -Destination $backup -Recurse -Force }}
         $backupComplete = $true
     }}
@@ -508,8 +533,10 @@ try {{
 }}
 """
     ps1.write_text(code, encoding="utf-8-sig")
+    ps_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    ps_cmd = str(ps_exe) if ps_exe.is_file() else "powershell"
     subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)],
+        [ps_cmd, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)],
         stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -517,7 +544,13 @@ try {{
     return ps1
 
 
-def check_sdk_package_update(manifest_url: str, expected_abi: int = 1, timeout: int = 15) -> SdkPackageSpec:
+def check_sdk_package_update(
+    manifest_url: str,
+    expected_abi: int = 1,
+    timeout: int = 15,
+    *,
+    current_sdk_version: str = "",
+) -> SdkPackageSpec:
     if not manifest_url:
         raise ValueError("manifest_url is empty")
     raw_idx = _read_url_limited(manifest_url, _MAX_INDEX_BYTES, timeout)
@@ -533,8 +566,10 @@ def check_sdk_package_update(manifest_url: str, expected_abi: int = 1, timeout: 
     if missing:
         raise ValueError("missing manifest fields: " + ", ".join(missing))
     abi, minimum = int(d["abi_version"]), int(d["min_studio_abi"])
-    if abi != expected_abi or minimum > expected_abi:
+    if abi < expected_abi or minimum > expected_abi:
         raise ValueError(f"SDK ABI incompatible: abi={abi}, min_studio_abi={minimum}, expected={expected_abi}")
+    if current_sdk_version and is_newer_version(current_sdk_version, str(d["sdk_version"])):
+        raise ValueError(f"SDK downgrade rejected: remote={d['sdk_version']} < local={current_sdk_version}")
     raw_archive = str(d["archive_url"]).strip()
     if not raw_archive:
         raise ValueError("archive_url is empty")
@@ -542,10 +577,21 @@ def check_sdk_package_update(manifest_url: str, expected_abi: int = 1, timeout: 
     local_manifest = _resolve_local_url_path(manifest_url)
     if local_manifest is not None:
         base_dir = local_manifest if local_manifest.is_dir() else local_manifest.parent
+        if raw_archive.replace("\\", "/").startswith("//"):
+            raise ValueError(f"UNC archive_url rejected: {raw_archive!r}")
         if urllib.parse.urlparse(raw_archive).scheme.lower() in ("http", "https", "file"):
+            if urllib.parse.urlparse(raw_archive).scheme.lower() == "file":
+                _resolve_local_url_path(raw_archive)
             archive = raw_archive
         else:
-            archive = (base_dir / raw_archive).resolve().as_uri()
+            cand = _reject_unc_path(Path(raw_archive))
+            if cand.is_absolute():
+                raise ValueError(f"absolute local archive_url rejected: {raw_archive!r}")
+            resolved_base = base_dir.resolve()
+            resolved_cand = (resolved_base / cand).resolve()
+            if resolved_cand != resolved_base and resolved_base not in resolved_cand.parents:
+                raise ValueError(f"archive_url escapes manifest directory: {raw_archive!r}")
+            archive = resolved_cand.as_uri()
     else:
         src_scheme = urllib.parse.urlparse(manifest_url).scheme.lower()
         archive = urllib.parse.urljoin(manifest_url, raw_archive)
@@ -580,6 +626,7 @@ def _extract_sdk_zip_safe(archive: Path, staged: Path, expected_abi: int, expect
     root = staged.resolve()
     extracted_bytes = 0
     extracted_files: Set[str] = set()
+    seen_casefold: Set[str] = set()
 
     with zipfile.ZipFile(archive) as z:
         infos = z.infolist()
@@ -592,6 +639,11 @@ def _extract_sdk_zip_safe(archive: Path, staged: Path, expected_abi: int, expect
             norm_name = info.filename.replace("\\", "/")
             is_dir = info.is_dir() or norm_name.endswith("/")
             pure = _validate_archive_relpath(info.filename, is_dir=is_dir)
+            posix_key = pure.as_posix().lower()
+            if not is_dir:
+                if posix_key in seen_casefold:
+                    raise ValueError(f"duplicate or case-colliding ZIP entry rejected: {info.filename}")
+                seen_casefold.add(posix_key)
             dest = (staged / pure).resolve()
             if dest != root and root not in dest.parents:
                 raise ValueError(f"Zip Slip path rejected: {info.filename}")
@@ -619,8 +671,8 @@ def _extract_sdk_zip_safe(archive: Path, staged: Path, expected_abi: int, expect
     if not report.ok or report.manifest is None:
         raise ValueError("SDK manifest validation failed: " + "; ".join(report.errors))
     m = report.manifest
-    if m.abi_version != expected_abi:
-        raise ValueError(f"SDK manifest ABI mismatch: {m.abi_version} != {expected_abi}")
+    if m.abi_version < expected_abi or m.min_studio_abi > expected_abi:
+        raise ValueError(f"SDK manifest ABI mismatch: abi={m.abi_version}, min={m.min_studio_abi}, expected={expected_abi}")
     if expected_sdk_version and m.sdk_version != expected_sdk_version:
         raise ValueError(f"SDK version mismatch: manifest={m.sdk_version!r}, expected={expected_sdk_version!r}")
     if not m.artifacts:
@@ -649,7 +701,7 @@ def download_and_apply_sdk_package(
 ) -> Path:
     if not isinstance(pkg, SdkPackageSpec):
         raise TypeError("pkg must be SdkPackageSpec")
-    if pkg.abi_version != expected_abi or pkg.min_studio_abi > expected_abi:
+    if pkg.abi_version < expected_abi or pkg.min_studio_abi > expected_abi:
         raise ValueError("SDK ABI is incompatible")
     target = Path(target_sdk_dir)
     target.parent.mkdir(parents=True, exist_ok=True)

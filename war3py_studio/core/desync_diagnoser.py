@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional, Union
 _MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 _MAX_FRAMES_PER_SNAPSHOT = 4096
 _MAX_EVENTS_PER_FRAME_SCHEMA = 256
+_MAX_DIAG_EVENTS_SCHEMA = 1024
+_MXCSR_CTRL_MASK = 0xFFC0
 
 
 def _is_strict_int(val: Any) -> bool:
@@ -64,6 +66,15 @@ def _validate_snapshot_schema(data: Any) -> Dict[str, Any]:
         raise ValueError("snapshot must contain a 'frames' list")
     if len(frames) > _MAX_FRAMES_PER_SNAPSHOT:
         raise ValueError(f"snapshot frame count exceeds safety cap ({_MAX_FRAMES_PER_SNAPSHOT})")
+    if "diag_events" in data:
+        devs = data["diag_events"]
+        if not isinstance(devs, list):
+            raise ValueError("snapshot 'diag_events' must be a list")
+        if len(devs) > _MAX_DIAG_EVENTS_SCHEMA:
+            raise ValueError(f"snapshot diag_events exceeds safety cap ({_MAX_DIAG_EVENTS_SCHEMA})")
+        for didx, dev in enumerate(devs):
+            if not isinstance(dev, dict):
+                raise ValueError(f"diag_events[{didx}] must be a JSON object")
     for idx, frame in enumerate(frames):
         if not isinstance(frame, dict):
             raise ValueError(f"frame[{idx}] must be a JSON object")
@@ -127,6 +138,47 @@ def _frames_match(fa: Dict[str, Any], fb: Dict[str, Any]) -> bool:
     return False
 
 
+def _frame_has_cause(frame: Optional[Dict[str, Any]], cause: str) -> bool:
+    if not frame:
+        return False
+    if str(frame.get("root_cause", "")).upper() == cause:
+        return True
+    if cause == "RENDER_THREAD_MUTATION":
+        v = frame.get("render_mutation_violations", 0)
+        if _is_strict_int(v) and v > 0:
+            return True
+    elif cause == "FPU_CW_DRIFT":
+        v = frame.get("fpu_drift_count", 0)
+        if _is_strict_int(v) and v > 0:
+            return True
+    for ev in frame.get("events") or ():
+        if str(ev.get("tag", "")).upper() == cause or str(ev.get("cause", "")).upper() == cause:
+            return True
+    return False
+
+
+def _diag_events_for_tick(snap: Dict[str, Any], tick: Optional[int], cause: str) -> List[Dict[str, Any]]:
+    hits: List[Dict[str, Any]] = []
+    for ev in snap.get("diag_events") or ():
+        if str(ev.get("cause", "")).upper() != cause:
+            continue
+        if tick is None or ev.get("tick") == tick:
+            hits.append(ev)
+    return hits
+
+
+def _fpu_state_differs(fa: Optional[Dict[str, Any]], fb: Optional[Dict[str, Any]]) -> bool:
+    if not fa or not fb:
+        return False
+    if "fpu_cw" in fa and "fpu_cw" in fb and _is_strict_int(fa["fpu_cw"]) and _is_strict_int(fb["fpu_cw"]):
+        if int(fa["fpu_cw"]) != int(fb["fpu_cw"]):
+            return True
+    if "mxcsr" in fa and "mxcsr" in fb and _is_strict_int(fa["mxcsr"]) and _is_strict_int(fb["mxcsr"]):
+        if (int(fa["mxcsr"]) & _MXCSR_CTRL_MASK) != (int(fb["mxcsr"]) & _MXCSR_CTRL_MASK):
+            return True
+    return False
+
+
 def diagnose_desync_snapshots(
     peer_a_json_or_dict: Union[str, bytes, bytearray, Dict[str, Any]],
     peer_b_json_or_dict: Union[str, bytes, bytearray, Dict[str, Any]],
@@ -171,7 +223,14 @@ def diagnose_desync_snapshots(
             hi = min(max(am), max(bm))
             if lo <= hi and (tick < lo or tick > hi):
                 continue
-        if fa is not None and fb is not None and _frames_match(fa, fb):
+
+        render_mut_tick = (
+            _frame_has_cause(fa, "RENDER_THREAD_MUTATION")
+            or _frame_has_cause(fb, "RENDER_THREAD_MUTATION")
+            or bool(_diag_events_for_tick(a, tick, "RENDER_THREAD_MUTATION"))
+            or bool(_diag_events_for_tick(b, tick, "RENDER_THREAD_MUTATION"))
+        )
+        if fa is not None and fb is not None and _frames_match(fa, fb) and not render_mut_tick and not _fpu_state_differs(fa, fb):
             matching_history.append({
                 "tick": tick,
                 "combined_hash64": fa.get("combined_hash64"),
@@ -198,12 +257,42 @@ def diagnose_desync_snapshots(
                 event_diff = {"peer_a": ea, "peer_b": eb, "index": idx}
                 break
 
+        fpu_active_diff = _fpu_state_differs(fa, fb)
+        fpu_drift_flagged = (
+            fpu_active_diff
+            or _frame_has_cause(fa, "FPU_CW_DRIFT")
+            or _frame_has_cause(fb, "FPU_CW_DRIFT")
+            or bool(_diag_events_for_tick(a, tick, "FPU_CW_DRIFT"))
+            or bool(_diag_events_for_tick(b, tick, "FPU_CW_DRIFT"))
+        )
         rng_diff = (
             fa.get("rng_seed") != fb.get("rng_seed")
             or fa.get("rng_calls") != fb.get("rng_calls")
             or ("rng_hash64" in fa and "rng_hash64" in fb and fa.get("rng_hash64") != fb.get("rng_hash64"))
         )
-        if rng_diff:
+        if render_mut_tick:
+            category = "RENDER_THREAD_MUTATION"
+            event_diff = {
+                **event_diff,
+                "peer_a_violations": fa.get("render_mutation_violations", a.get("render_mutation_violations", 0)),
+                "peer_b_violations": fb.get("render_mutation_violations", b.get("render_mutation_violations", 0)),
+                "peer_a_diag_events": _diag_events_for_tick(a, tick, "RENDER_THREAD_MUTATION"),
+                "peer_b_diag_events": _diag_events_for_tick(b, tick, "RENDER_THREAD_MUTATION"),
+            }
+        elif fpu_active_diff:
+            category = "FPU_CW_DRIFT"
+            event_diff = {
+                **event_diff,
+                "peer_a_fpu_cw": hex(int(fa["fpu_cw"])) if _is_strict_int(fa.get("fpu_cw")) else None,
+                "peer_b_fpu_cw": hex(int(fb["fpu_cw"])) if _is_strict_int(fb.get("fpu_cw")) else None,
+                "peer_a_mxcsr": hex(int(fa["mxcsr"])) if _is_strict_int(fa.get("mxcsr")) else None,
+                "peer_b_mxcsr": hex(int(fb["mxcsr"])) if _is_strict_int(fb.get("mxcsr")) else None,
+                "peer_a_fpu_drift_count": fa.get("fpu_drift_count", a.get("fpu_drift_count", 0)),
+                "peer_b_fpu_drift_count": fb.get("fpu_drift_count", b.get("fpu_drift_count", 0)),
+                "peer_a_diag_events": _diag_events_for_tick(a, tick, "FPU_CW_DRIFT"),
+                "peer_b_diag_events": _diag_events_for_tick(b, tick, "FPU_CW_DRIFT"),
+            }
+        elif rng_diff:
             category = "rng_stream_desync"
         elif first_ev_idx is not None:
             category = "local_event_divergence"
@@ -211,12 +300,84 @@ def diagnose_desync_snapshots(
             category = "spatial_grid_desync"
         elif fa.get("game_checksum32") != fb.get("game_checksum32"):
             category = "game_checksum_desync"
+        elif fpu_drift_flagged:
+            category = "FPU_CW_DRIFT"
+            event_diff = {
+                **event_diff,
+                "peer_a_fpu_cw": hex(int(fa["fpu_cw"])) if _is_strict_int(fa.get("fpu_cw")) else None,
+                "peer_b_fpu_cw": hex(int(fb["fpu_cw"])) if _is_strict_int(fb.get("fpu_cw")) else None,
+                "peer_a_mxcsr": hex(int(fa["mxcsr"])) if _is_strict_int(fa.get("mxcsr")) else None,
+                "peer_b_mxcsr": hex(int(fb["mxcsr"])) if _is_strict_int(fb.get("mxcsr")) else None,
+                "peer_a_fpu_drift_count": fa.get("fpu_drift_count", a.get("fpu_drift_count", 0)),
+                "peer_b_fpu_drift_count": fb.get("fpu_drift_count", b.get("fpu_drift_count", 0)),
+                "peer_a_diag_events": _diag_events_for_tick(a, tick, "FPU_CW_DRIFT"),
+                "peer_b_diag_events": _diag_events_for_tick(b, tick, "FPU_CW_DRIFT"),
+            }
         else:
             category = "combined_hash_mismatch"
         break
 
+    # Top-level watchdog check when no individual frame diverged
+    if first_tick is None:
+        a_rm = int(a.get("render_mutation_violations", 0)) if _is_strict_int(a.get("render_mutation_violations")) else 0
+        b_rm = int(b.get("render_mutation_violations", 0)) if _is_strict_int(b.get("render_mutation_violations")) else 0
+        a_rm_evs = _diag_events_for_tick(a, None, "RENDER_THREAD_MUTATION")
+        b_rm_evs = _diag_events_for_tick(b, None, "RENDER_THREAD_MUTATION")
+        if (
+            a_rm > 0
+            or b_rm > 0
+            or str(a.get("root_cause", "")).upper() == "RENDER_THREAD_MUTATION"
+            or str(b.get("root_cause", "")).upper() == "RENDER_THREAD_MUTATION"
+            or a_rm_evs
+            or b_rm_evs
+        ):
+            ev_ticks = [int(e["tick"]) for e in (a_rm_evs + b_rm_evs) if _is_strict_int(e.get("tick"))]
+            first_tick = min(ev_ticks) if ev_ticks else (all_ticks[0] if all_ticks else 0)
+            category = "RENDER_THREAD_MUTATION"
+            div_fa = am.get(first_tick)
+            div_fb = bm.get(first_tick)
+            event_diff = {
+                "peer_a_violations": a_rm,
+                "peer_b_violations": b_rm,
+                "peer_a_diag_events": a_rm_evs,
+                "peer_b_diag_events": b_rm_evs,
+            }
+        elif _fpu_state_differs(a, b) or (
+            str(a.get("root_cause", "")).upper() == "FPU_CW_DRIFT"
+            and str(b.get("root_cause", "")).upper() != "FPU_CW_DRIFT"
+        ) or (
+            str(b.get("root_cause", "")).upper() == "FPU_CW_DRIFT"
+            and str(a.get("root_cause", "")).upper() != "FPU_CW_DRIFT"
+        ):
+            a_fpu_evs = _diag_events_for_tick(a, None, "FPU_CW_DRIFT")
+            b_fpu_evs = _diag_events_for_tick(b, None, "FPU_CW_DRIFT")
+            ev_ticks = [int(e["tick"]) for e in (a_fpu_evs + b_fpu_evs) if _is_strict_int(e.get("tick"))]
+            first_tick = min(ev_ticks) if ev_ticks else (all_ticks[0] if all_ticks else 0)
+            category = "FPU_CW_DRIFT"
+            div_fa = am.get(first_tick)
+            div_fb = bm.get(first_tick)
+            event_diff = {
+                "peer_a_fpu_cw": hex(int(a["fpu_cw"])) if _is_strict_int(a.get("fpu_cw")) else None,
+                "peer_b_fpu_cw": hex(int(b["fpu_cw"])) if _is_strict_int(b.get("fpu_cw")) else None,
+                "peer_a_mxcsr": hex(int(a["mxcsr"])) if _is_strict_int(a.get("mxcsr")) else None,
+                "peer_b_mxcsr": hex(int(b["mxcsr"])) if _is_strict_int(b.get("mxcsr")) else None,
+                "peer_a_fpu_drift_count": a.get("fpu_drift_count", 0),
+                "peer_b_fpu_drift_count": b.get("fpu_drift_count", 0),
+                "peer_a_diag_events": a_fpu_evs,
+                "peer_b_diag_events": b_fpu_evs,
+            }
+
     summaries = {
         "none": "双端同步快照完全一致，未检测到联机异步。",
+        "RENDER_THREAD_MUTATION": (
+            f"第 {first_tick} 帧检测到渲染线程违规修改逻辑状态（RENDER_THREAD_MUTATION），"
+            "渲染接管/ImGui/后处理回调必须严格只读双缓冲快照，严禁在渲染阶段反向写入模拟状态或调用同步写接口！"
+        ),
+        "FPU_CW_DRIFT": (
+            f"第 {first_tick} 帧检测到 x87 FPU 控制字或 SSE MXCSR 浮点环境漂移（FPU_CW_DRIFT），"
+            "常见于 D3D9 驱动未设 D3DCREATE_FPU_PRESERVE 将 x87 降为 24-bit 或跨厂商 FTZ/DAZ 差异；"
+            "请确认模拟 Tick 入口已包裹 mmr_sync_enter_det_tick / mmr_sync_leave_det_tick 锁帧守卫。"
+        ),
         "rng_stream_desync": (
             f"第 {first_tick} 帧检测到随机流分叉（种子/调用次数或随机值哈希不一致），"
             "优先排查 GetLocalPlayer 本地分支内误调随机数或音频/特效逻辑污染全局 RNG。"

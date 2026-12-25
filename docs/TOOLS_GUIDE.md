@@ -8,8 +8,8 @@
 ## 一、整理后的工作区目录结构
 
 ```text
-d:\魔兽Python作图\
-├── Python作图6.26\          # 主开发工程（日常用 VSCode 打开此目录）
+<War3PyStudio_Workspace>\
+├── MyWar3Map\               # 主开发工程（日常用 PY作图小助手 / VSCode 打开此目录）
 │   ├── .vscode\             # 任务配置(tasks.json)、调试配置(launch.json)、快捷脚本
 │   ├── .venv-3.14.3\        # 32位 Python 3.14.3 虚拟环境（含 jass .pyi 存根与 debugpy）
 │   ├── ac\                  # 事件系统、帧轮盘定时器、全局游戏总线
@@ -22,9 +22,9 @@ d:\魔兽Python作图\
 │
 ├── tools\                   # 独立工具链目录（与代码彻底解耦，所有项目共用）
 │   ├── ydwe\                # YDWE 1.32.13-MemoryHack 地图编辑器与魔兽启动器
-│   ├── w3x2lni\             # w3x2lni v2.7.3（地图 Obj / Lni / Slk 互转工具）
-│   ├── pakcrate\            # PakCrate Runner（将 32位虚拟环境/脚本打包为 resources.dll）
-│   └── installers\          # python-3.14.3.exe（Win32 安装包备份）
+│   ├── w3pack\              # 自研 Rust 1.27a MPQ / MPAK / Lni 高速打包内核
+│   ├── runtime_sdk\         # 签名自研原生运行库（mmr_engine.dll / abi_manifest.json / 三端存根）
+│   └── python314-32\        # 内置 32 位 Python 3.14.3 解释器（含 stdlib compression.zstd）
 │
 ├── archive\                 # 归档目录（只读参考，不参与构建）
 │   └── demo_pyprawn\        # 原版官方《保卫大虾》演示图源码（已清理重复 .venv 与缓存）
@@ -41,8 +41,8 @@ d:\魔兽Python作图\
 | 工具目录 | 核心程序 | 干什么用 |
 | :--- | :--- | :--- |
 | `tools/ydwe/` | `YDWE.exe`、`bin/YDWEConfig.exe` | 编辑 `.w3x` 地图、配置魔兽 1.27a 路径、注入 MemoryHack + Python 运行时启动测试地图 |
-| `tools/w3x2lni/` | `w2l.exe` | 将 `.w3x` 解包为可文本编辑/Git 管理的 Lni 目录（`lni`），或将 Lni 打包回编辑器格式（`obj`）/ 优化发布格式（`slk`） |
-| `tools/pakcrate/` | `pakcrate-runner.exe`、`packer_deps.dll` | 在无 pip 环境下把 32 位 `.venv-3.14.3` 中的第三方库打包成 `resources.dll`，供地图发布时免环境加载 |
+| `tools/w3pack/` | `w3pack.exe` | 高速打包/解包 1.27a `.w3x` 地图、JSON 物编与零 LGPL MPAK v1（支持 Zstd） |
+| `tools/runtime_sdk/` | `bin/mmr_engine.dll`、`abi_manifest.json` | 统一自研原生运行库与签名 ABI 清单，内置零 LGPL 内存挂载、D3D9 渲染接管、确定性批处理与异步诊断 |
 
 ---
 
@@ -59,8 +59,8 @@ d:\魔兽Python作图\
 | **`Map: Obj`** | 将 `dist/maps/pyprawn`（Lni）编译打包为 `dist/maps/pyprawn.w3x` | `tools/w3x2lni` |
 | **`Map: Lni`** | 将 `dist/maps/pyprawn.w3x` 解包为 `dist/maps/pyprawn`（⚠️ 会覆盖现有 Lni） | `tools/w3x2lni` |
 | **`Map: Slk`** | 将 Lni 优化编译为发布版 `dist/maps/pyprawn_slk.w3x` | `tools/w3x2lni` |
-| **`Pack: PakCrate DLL`** | 将 `.venv-3.14.3` 自举打包为 `dist/resources.dll` | `tools/pakcrate` |
-| **`Pack: Verify PakCrate`** | 运行 PakCrate 完整性自检脚本 | `tools/pakcrate` |
+| **`Pack: MPAK`** | 将项目脚本与 `.venv-3.14.3` 打包为零 LGPL `scripts.mpak` / `resources.mpak` | `war3py_studio` / `w3pack` |
+| **`Pack: Verify MPAK`** | 运行 MPAK v1 + Zstd + Runtime SDK ABI 清单完整性自检 | `war3py_studio` |
 
 ---
 
@@ -76,7 +76,7 @@ flowchart TD
 
     S4["阶段 4：局内快速热更\n改 core/damage.py 或 dam_state.py\n游戏内聊天输入 -reload 秒级生效"] --> S3
 
-    S3 --> S5["阶段 5：打包与发布\n1. Pack: PakCrate DLL 生成 dist/resources.dll\n2. Map: Lni -> Map: Slk 输出优化版 pyprawn_slk.w3x\n3. 注释 war3map.py 中的 import debug / test"]
+    S3 --> S5["阶段 5：打包与发布\n1. Pack: MPAK 生成 scripts.mpak / resources.mpak\n2. w3pack --mode release 输出优化版 .w3x\n3. 自动剥离 debug.py / test.py / studio_bridge.py"]
 ```
 
 ### 阶段 1：首次环境初始化（只需做一次 / 换目录时重做）
@@ -104,7 +104,7 @@ flowchart TD
 - 提示：为保证热重载生效，调用方应保持 `import core.damage as damage_mod` 的模块级引用写法。
 
 ### 阶段 5：发布打包（脱离本地环境）
-1. **打包第三方库**：运行 **`Pack: PakCrate DLL`**，自动将 32 位 `.venv-3.14.3` 打包为 `Python作图6.26/dist/resources.dll`（可先跑 **`Pack: Verify PakCrate`** 确认打包器正常）。
-2. **清理调试入口**：在地图 `war3map.py` 中注释 `import debug` 与测试入口 `import test`。
-3. **优化地图文件**：先运行 **`Map: Lni`**（同步最新 `.w3x`），再运行 **`Map: Slk`** 生成发布优化版 `dist/maps/pyprawn_slk.w3x`。
-4. **验证架构**：PakCrate 与 MemoryHack 均为 **32-bit (Win32 / i686)**，所有 `.pyd`/`.dll` 必须为 32 位版本。
+1. **打包脚本与依赖**：运行 **`PY作图小助手.exe release`**（或 `verify-pack` 自检），自动以 32 位 Python 3.14 编译并打包零 LGPL `scripts.mpak` / `resources.mpak`（支持 Zstd）。
+2. **清理调试入口**：发布流水线自动排除 `debug.py`、`test.py` 与 `studio_bridge.py`。
+3. **优化地图文件**：经 `w3pack --mode release` 输出正式版 `.w3x`（`kk_platform` 目标自动剥离无宿主 `callback`/`mmr_boot.tga`）。
+4. **验证架构**：嵌入式 Python 3.14 与 `mmr_engine.dll` 均为 **32-bit (Win32 / i686)**，所有 `.pyd`/`.dll` 必须为 32 位版本。

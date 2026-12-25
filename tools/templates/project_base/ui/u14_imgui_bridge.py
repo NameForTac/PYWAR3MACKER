@@ -125,7 +125,10 @@ class ImGuiOverlayBridge:
 
     @property
     def has_modal(self) -> bool:
-        return any(bool(w.get("visible", True)) and bool(w.get("modal_dim", False)) for w in self._windows.values())
+        return any(
+            bool(w.get("visible", True)) and bool(w.get("modal_dim", False) or w.get("modal", False))
+            for w in self._windows.values()
+        )
 
     def _sync_modal_select_lock(self) -> None:
         want = self.is_loaded and self.has_modal
@@ -339,7 +342,11 @@ class ImGuiOverlayBridge:
                 pass
         if self._dll is not None:
             try:
-                self._dll.w3ui_shutdown()
+                # 常驻 mmr_engine.dll 跨局复位严禁拆毁 D3D9 钩子，改走 w3ui_reset_match_state
+                if hasattr(self._dll, "mmr_engine_get_abi_version") and hasattr(self._dll, "w3ui_reset_match_state"):
+                    self._dll.w3ui_reset_match_state()
+                else:
+                    self._dll.w3ui_shutdown()
             except Exception:
                 pass
             self._dll = None

@@ -159,9 +159,16 @@ class MmrMpakLoader(importlib.abc.InspectLoader):
 
 
 def _extract_atomic_bytes_once(dst: Path, data: bytes) -> Path:
-    """Content-addressed immutable atomic write: safe under dual-instance War3 processes."""
+    """Content-addressed immutable atomic write verified by SHA-256: safe under dual-instance War3 processes."""
+    import hashlib
+
+    want_sha = hashlib.sha256(data).digest()
     if dst.is_file() and dst.stat().st_size == len(data):
-        return dst
+        try:
+            if hashlib.sha256(dst.read_bytes()).digest() == want_sha:
+                return dst
+        except OSError:
+            pass
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}")
     try:
@@ -170,7 +177,11 @@ def _extract_atomic_bytes_once(dst: Path, data: bytes) -> Path:
             os.replace(tmp, dst)
         except OSError:
             if dst.is_file() and dst.stat().st_size == len(data):
-                return dst
+                try:
+                    if hashlib.sha256(dst.read_bytes()).digest() == want_sha:
+                        return dst
+                except OSError:
+                    pass
             raise
         return dst
     finally:

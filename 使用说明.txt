@@ -1,14 +1,15 @@
 ﻿================================================================================
-  PY作图小助手 (War3Py Studio) v1.5.021 使用说明
-  —— 魔兽争霸 III 1.27a（KK 平台）Python 作图一站式现代工作站
+  PY作图小助手 (War3Py Studio) v1.6.0 使用说明
+  —— 魔兽争霸 III 1.27a（独立纯净 / KK 平台双兼容）Python 作图一站式现代工作站
 ================================================================================
 
 【一、开箱即用】
 1. 绿色便携版已内置全部必备工具链，无需手动安装 Python：
    - YDWE (MemoryHack) 编辑器
    - 自研 Rust 高速 1.27a 打包内核 w3pack（已彻底替代老旧 w3x2lni）
-   - PakCrate 双 DLL 代码打包器
-   - 32 位 Python 3.14.3 运行时
+   - 自研签名无宿主核心引擎 mmr_engine.dll（零 pakcrate / 零 tiara 外部依赖）
+   - 零 LGPL 自研 MPAK v1 + Zstd 内存打包器（scripts.mpak / resources.mpak）
+   - 32 位 Python 3.14.3 运行时（兼容 python314 / lua551 双脚本运行时）
    - 6 层纯 Python 引擎模板与《暗黑圣域防线》防守 RPG 完整模板
 2. 建议将软件解压到纯英文、无空格路径（如 D:\War3PyStudio\）。
 3. 双击「PY作图小助手.exe」即可启动桌面界面；需要桌面图标可运行「创建桌面快捷方式.bat」。
@@ -20,7 +21,7 @@
    - 新项目：点击「✨ 新建项目」，选择「暗黑圣域防线完整模板」或「空白 6 层纯 Python 引擎模板」，会自动生成完整骨架与 32 位虚拟环境。
    - 已有旧项目：点击「📂 选择目录」，随后点一次「📂 解包地图 (JSON)」即可平滑升级为 w3pack JSON 工程。
 3. 开始作图与测试：
-   - 点「▶ 单人启动测试 (F5)」或「👥 本机多人测试 (Shift+F5)」：自动增量解析配表、同步调试开关、通过 w3pack 毫秒级增量打包并调用 KKWE 启动魔兽。
+   - 点「▶ 单人启动测试 (F5)」或「👥 本机多人测试 (Shift+F5)」：自动增量解析配表、同步调试开关、通过 w3pack 毫秒级增量打包；单人优先调用 KKWE 或自动回退独立 1.27a war3.exe 启动，多人测试通过 KKWE 启动本机联机房间。
    - 点「⚔ 启动 YDWE」：自动将最新物编/地形打包进 .w3x 并用内置 YDWE 打开编辑。
 
 【三、五大工作台功能速览】
@@ -46,11 +47,11 @@
 
 4. 🎨 可视化 UI 设计器（Dear ImGui + 15679 局内实时联调）
    - 1920×1080 高保真拖拽画布：支持九宫格（bg_slice / bg_slice_px）抗拉伸渲染、16:9 / 4:3 / 21:9 比例切换、动态像素标尺、智能吸附对齐线、多选对齐/等距分布/等宽等高、双击原地改字、Ctrl+D 递归克隆、空格+左键平移、右键编组或存为自定义预制件。
-   - 19 种原生 war3_imgui.dll 控件 + 7 套 RPG 预制组件：含支持多层嵌套的面板容器与裁切滚动框（clip_box）、标题横幅、文本标签、按钮、复选框（checkbox）、数值滑块（slider）、文本输入框（input_text）、进度/血条、双层槽框图标槽位、无框图片、3D 模型（MDX）、左右属性行、分隔线、趋势折线、等宽按钮组、分页签、多列网格、小地图视口；所有子控件均支持真实皮肤贴图与九宫格渲染。
+   - 19 种原生 mmr_engine.dll (w3ui) 控件 + 7 套 RPG 预制组件：含支持多层嵌套的面板容器与裁切滚动框（clip_box）、标题横幅、文本标签、按钮、复选框（checkbox）、数值滑块（slider）、文本输入框（input_text）、进度/血条、双层槽框图标槽位、无框图片、3D 模型（MDX）、左右属性行、分隔线、趋势折线、等宽按钮组、分页签、多列网格、小地图视口；所有子控件均支持真实皮肤贴图与九宫格渲染。
    - 选图、物编联动与视觉审计：选图器同时扫描项目 assets/ 与 src/assets/ 及魔兽 MPQ 图标，支持拖图自动归档；支持从物编一键填充名称/图标/模型；顶栏提供「📑 叠层参考」（垫底/置顶主 HUD 审工坊/弹窗）与「🔍 碰撞/越界检测」（一键红框标出越界、父容器溢出、同级重叠与遮挡参考层）。
    - 单窗口编译与整套导出：free 布局自动编译为单个 ImGui 窗口内绝对坐标定位（pos: [x, y]）；顶部「📦 整套导出 ▾」支持一键生成全部视图与 ui_bundle.py，以及导出/导入整套 UI 包（.w3ui.zip，兼容 assets/ 与 src/assets/）。
    - 局内热重载与 15679 原地双向实时联调：
-     * 局内支持 load_all_ui_layouts(auto_watch=True) 与 bind_window_layout() 原地布局绑定+磁盘热重载，发布版自动通过 WAR3PY_UI_LAYOUTS_DIR 与 scripts.dll importlib.resources 双保险读取 .ui.json，并自动剥离 WAR3PY_ASSETS_DIR 前缀。
+     * 局内支持 load_all_ui_layouts(auto_watch=True) 与 bind_window_layout() 原地布局绑定+磁盘热重载，发布版自动通过 WAR3PY_UI_LAYOUTS_DIR 与 scripts.mpak importlib.resources 双保险读取 .ui.json，并自动剥离 WAR3PY_ASSETS_DIR 前缀。
      * F5 进魔兽后，可点顶栏「📥 抓局内」一键把当前魔兽 imgui_overlay._windows 抓回画布；开启「局内实时联调」命中现存真实窗口时原地移动/换肤（无 uil_live_* 重影），支持局内点击回显高亮与抓局内真实英雄血蓝/金木数据。
 
 5. 🗂 代码结构管理器
@@ -59,20 +60,20 @@
 【四、一键打包发布与自动验货】
 点击「📦 打包发布地图」会自动完成整套正式发布流程：
 1. 自动解析 tables/ 配表并写入 src/data/version.py；
-2. 发布期自动执行 Python AST 零副作用脱敏（剥离注释与 docstring、压缩 JSON，不改动本地源码），并自动加载项目根目录可选的私有混淆插件 obfuscate_plugin.py（千图千面、插件不打进地图、语法校验失败自动回退），再用 PakCrate 将框架/业务/配表编为 .pyc 打入 scripts.dll（若有第三方运行库则分离为 resources.dll）；
-3. 自动执行发布前 UI 资产预检（校验 .ui.json 缺图与 src/assets/ 疑似孤儿贴图）、同步美术资源，并将 src/assets/ 全量目录与 src/ui_layouts/*.ui.json 打包为 src_assets.zip 随图携带；
-4. 写入发布版无本机路径、自动隐藏控制台的 war3map.py；
-5. 调用 w3pack release 模式开启 1.27a 标准 MPQ 文件级加密（ENCRYPTED|FIX_KEY）、最高级别 zlib 压缩、剔除 (listfile)/编辑器冗余文件、执行 Python/配表感知的安全未引用物编清理；
+2. 发布期自动执行 Python AST 零副作用脱敏（剥离注释与 docstring、压缩 JSON，不改动本地源码），并自动加载项目根目录可选的私有混淆插件 obfuscate_plugin.py（千图千面、插件不打进地图、语法校验失败自动回退），再用零 LGPL 自研 MPAK v1（支持 zlib / Zstd）将框架/业务/配表编为 3.14 字节码打入 scripts.mpak（若有第三方运行库则分离为 resources.mpak）；
+3. 自动执行发布前 UI 资产预检（校验 .ui.json 缺图与 src/assets/ 疑似孤儿贴图）、同步美术资源，并将 src/assets/ 二进制素材打包为 src_assets.zip 随图携带（.ui.json 已内置于 scripts.mpak 直读）；
+4. 写入发布版无本机路径、自动隐藏控制台的 war3map.py（或 lua551 模式下的 war3map.lua），并按 project.toml 的 target_platform（standalone_127a / kk_platform）精准管理无宿主自举文件；
+5. 调用 w3pack release 模式开启 1.27a 标准 MPQ 文件级加密（ENCRYPTED|FIX_KEY）、最高级别压缩、剔除 (listfile)/编辑器冗余文件、执行 Python/配表感知的安全未引用物编清理；
 6. 成功后自动递增版本号写回 project.toml，产物输出到 release\<图名>_v<版本>_<时间>\；
-7. 自动将发布版 .w3x 复制到魔兽 Maps\PyTest\TestMap.w3x 并拉起 KKWE 进魔兽验货！
+7. 自动将发布版 .w3x 复制到魔兽 Maps\PyTest\TestMap.w3x 并拉起 KKWE（或回退独立 1.27a war3.exe）进魔兽验货！
 
 【四·附、项目私有混淆插件用法（千图千面）】
-1. 在项目根目录放置本地私密脚本 obfuscate_plugin.py（仅在发布临时目录执行，绝不改动本地源码，也绝不会被打进 scripts.dll 或 .w3x）。
+1. 在项目根目录放置本地私密脚本 obfuscate_plugin.py（仅在发布临时目录执行，绝不改动本地源码，也绝不会被打进 scripts.mpak 或 .w3x）。
 2. 按需实现以下任意可选钩子函数（ctx 含 project_dir / map_name / version / seed / log）：
    - transform_python(rel_path, source, ctx) -> str   （内置 compile() 语法校验，异常自动回退）
    - transform_json(rel_path, text, ctx) -> str
    - transform_jass(jass_text, ctx) -> str
-   - on_post_stage(stage_dir, ctx) -> None            （scripts.dll 打包前，可注入本图专属解码器）
+   - on_post_stage(stage_dir, ctx) -> None            （scripts.mpak 打包前，可注入本图专属解码器）
    - on_pre_pack_map(temp_map_dir, ctx) -> None       （w3pack 打包 .w3x 前）
 3. 如需自定义路径/固定种子/临时关闭，可在 project.toml 中配置：
    [release.obfuscation]
@@ -86,7 +87,7 @@
 
 【六、常见问题】
 - Q：测试启动没反应或找不到 KKWE？
-  A：请先手动安装并运行一次 KKWE（让系统写入注册表），或在「系统设置」中手动指定 KKWE 目录。
+  A：单人启动测试在未安装 KKWE 时会自动回退到已配置的独立 1.27a war3.exe；如需本机多人测试，请安装并运行一次 KKWE，或在「系统设置」中手动指定 KKWE 目录。
 - Q：UI 设计器保存的文件和拖入的图片在哪里？项目修改后局内能实时更新吗？
   A：布局文件保存在项目 src/ui_layouts/*.ui.json，拖入的图片会自动归档到 assets/ui/（打包/F5 时同步进入地图 resource/），自定义预制件保存在软件目录 saver/ui_prefabs/。局内使用 load_all_ui_layouts(auto_watch=True) 时，在设计器按 Ctrl+S 保存后魔兽中会自动热重载；若开启右上角「局内实时联调」，拖动时无需保存即可实时同步预览。
 - Q：怎么把一整套 UI 搬到另一个新地图项目？

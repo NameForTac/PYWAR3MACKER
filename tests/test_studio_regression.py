@@ -13,7 +13,8 @@ PKG_ROOT = STUDIO_ROOT / "war3py_studio"
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
-WAR3_DIR = Path(r"G:\War3_1.27a\Warcraft III Frozen Throne 1.27a publish")
+import os
+WAR3_DIR = Path(os.environ.get("WAR3_TEST_DIR", "")) if os.environ.get("WAR3_TEST_DIR") else Path("__war3_optional_not_configured__")
 
 
 class TestCodebaseHygiene(unittest.TestCase):

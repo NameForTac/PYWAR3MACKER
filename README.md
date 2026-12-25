@@ -22,7 +22,7 @@
 ### 2. 五大可视化工作台（PySide6 + OpenGL）
 - **📁 项目工作台**：
   - 一键单人启动测试（`F5`）与本机多人联机测试（`Shift+F5`，2~12 人）。
-  - **一键打包发布并自动验货**：解析表格 → 打包 `scripts.dll`（PakCrate 字节码纯内存挂载）→ 打包 `src_assets.zip`（ImGui 皮肤与光标）→ 高压缩精简 `.w3x` → 自动滚动版本号 → 自动拉起 KKWE 进魔兽验收。
+  - **一键打包发布并自动验货**：解析表格 → 打包 `scripts.mpak`（零 LGPL 自研 MPAK v1 + Zstd 纯内存挂载）→ 打包 `src_assets.zip`（ImGui 皮肤与光标）→ 高压缩精简 `.w3x` → 自动滚动版本号 → 自动拉起 KKWE 或独立 1.27a 进魔兽验收。
   - **🗺 地图属性 4 分页弹窗**：可视化编辑地图名称/版本号、载入画面、迷雾与气候环境、12 玩家槽位与队伍结盟。
   - 实时流式执行日志 + 独立游戏内 Python 实时调试终端（支持模块热重载与配表热更新）。
 - **⚙️ 物编编辑器**：
@@ -34,7 +34,7 @@
   - **单位摆放与物编实时联动**：摆放树自动跟随物编自定义文件夹收纳；支持外部新增/移动单位及地图扩缩容实时无感刷新。
 - **🎨 可视化 UI 设计器（Dear ImGui + 15679 双向实时联调）**：
   - **1920×1080 高保真可视化画布**：支持九宫格（`bg_slice` / `bg_slice_px`）抗变形贴图渲染、16:9 / 4:3 / 21:9 比例预览、动态像素标尺、Figma 级智能吸附对齐线、多选等距分布/等宽等高、双击原地改字、`Ctrl+D` 递归克隆、右键快捷菜单（编组为面板 / 存为我的预制件 / 层级置顶置底）、**多布局叠层参考（垫底/置顶主 HUD 审工坊/弹窗）** 与 **一键碰撞重叠/越界红框检测**。
-  - **19 种原生 `war3_imgui.dll` 控件 + 7 套 RPG 预制组件**：基础控件含可多层嵌套的**面板容器与裁切滚动框（`clip_box`）**、标题横幅、文本标签、按钮、**复选框（`checkbox`）、数值滑块（`slider`）、文本输入框（`input_text`）**、进度/血条、双层槽框图标槽位、无框图片、**3D 模型（MDX）**、属性行、分隔线、折线图、按钮组、分页签、多列网格、小地图视口；所有子控件均支持真实皮肤贴图渲染；内置 7 套 RPG 预制件并支持自定义预制体（`saver/ui_prefabs/`）。
+  - **19 种原生 `mmr_engine.dll` (Dear ImGui) 控件 + 7 套 RPG 预制组件**：基础控件含可多层嵌套的**面板容器与裁切滚动框（`clip_box`）**、标题横幅、文本标签、按钮、**复选框（`checkbox`）、数值滑块（`slider`）、文本输入框（`input_text`）**、进度/血条、双层槽框图标槽位、无框图片、**3D 模型（MDX）**、属性行、分隔线、折线图、按钮组、分页签、多列网格、小地图视口；所有子控件均支持真实皮肤贴图渲染；内置 7 套 RPG 预制件并支持自定义预制体（`saver/ui_prefabs/`）。
   - **双目录选图、物编联动与单窗口编译**：选图器与打包器同时兼容 `assets/` 与 `src/assets/`，支持本地 PNG/BLP 拖入自动归档；`free` 布局编译为**单 ImGui 窗口内绝对坐标定位（`pos: [x, y]`）**，消除微窗口性能开销；内置发布前 UI 资产预检（检出 `.ui.json` 缺图与 `src/assets/` 疑似孤儿贴图）及发布版 `WAR3PY_UI_LAYOUTS_DIR` + `importlib.resources` 双保险 `.ui.json` 读取。
   - **零代码局内接入 + 15679 原地双向实时联调**：布局保存于 `src/ui_layouts/*.ui.json`，支持 `.w3ui.zip` 整套导出/导入与 `ui_bundle.py` 一键生成；局内支持 `load_all_ui_layouts(auto_watch=True)` 与 `bind_window_layout()` 原地布局绑定+磁盘热重载；15679 实时联调支持 **`📥 抓局内`（`ui_pull_live_scene` 直接把魔兽当前 `imgui_overlay._windows` 抓回画布）**、命中真实窗口时**原地更新无 `uil_live_*` 重影**、局内点击回显高亮以及一键抓取当前魔兽英雄真实血蓝/资源数据。
 - **🗂 代码结构管理器**：
@@ -50,13 +50,13 @@
 
 ### 方式一：直接使用完整绿色便携版（推荐）
 1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载最新 `War3PyStudio_vX.X.XXX_Portable.zip`。
-2. 解压到本地目录（推荐纯英文路径如 `D:\War3PyStudio\`），内置 **YDWE (MemoryHack)、`w3pack`、PakCrate、项目模板与 32 位 Python 3.14.3**。
+2. 解压到本地目录（推荐纯英文路径如 `D:\War3PyStudio\`），内置 **YDWE (MemoryHack)、`w3pack`、签名 `runtime_sdk` (`mmr_engine.dll`)、项目模板与 32 位 Python 3.14.3**。
 3. 双击 **`PY作图小助手.exe`** 启动，按需点击「✨ 新建项目」或「📂 选择目录」。
 4. 首次打开若未自动识别魔兽 1.27a 目录，在「系统设置」中指定一次即可。
 
 ### 方式二：源码运行与二次开发
 ```powershell
-cd d:\魔兽Python作图\tools\war3py_studio
+cd <War3PyStudio 源码目录>
 python main.py                    # 启动桌面 GUI
 python main.py --help             # 查看 CLI 子命令
 python -m unittest discover -s tests -v   # 运行全量自动化回归测试

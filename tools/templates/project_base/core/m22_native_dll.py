@@ -94,9 +94,13 @@ def load_native_dll(
     calling_convention: str = "stdcall",
     force: bool = False,
 ) -> Optional[Any]:
-    """Load and cache a native DLL."""
+    """Load and cache a native DLL (always prefers resident mmr_engine.dll to prevent dual-PE split-brain)."""
     if (not force) and (not in_war3() or sys.maxsize > 2**32):
         return None
+    if str(filename).strip().lower() in ("mmr_engine", "mmr_engine.dll"):
+        res_dll = load_resident_engine_dll(calling_convention=calling_convention, force=force)
+        if res_dll is not None:
+            return res_dll
     fp = find_native_dll(filename)
     if fp is None:
         return None

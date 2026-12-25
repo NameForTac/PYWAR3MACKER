@@ -182,7 +182,7 @@ class BuildController:
         self._sites: Dict[int, ConstructionSite] = {}  # building_hid -> site
         self._sim_timer: Optional[FrameTimer] = None
 
-        # 3D 预览资源（纯本地视觉，零异步）
+        # 3D 预览资源（纯本地视觉：开局对称预建池，禁止在本地悬停路径懒分配 JASS 句柄，防 DS-C3）
         self._tile_images: List[Any] = []
         self._ghost_fx: Any = None
         self._ghost_fx_model: str = ""
@@ -190,6 +190,9 @@ class BuildController:
         self._prev_down: Dict[int, bool] = {}
         self._sync_registered: bool = False
         self._destroyed: bool = False
+        if in_war3():
+            self._ensure_sync()
+            self._ensure_tile_pool(_MAX_GRID_CELLS)
 
     # ------------------------------------------------------------------
     # 注册与查询 API
@@ -344,17 +347,30 @@ class BuildController:
     # 逐格绿/红通行性判定 & 确认下单 / 取消施工
     # ------------------------------------------------------------------
     def evaluate_placement(
-        self, wx: float, wy: float, option: BuildingOption, *, builder: Any = None
+        self,
+        wx: float,
+        wy: float,
+        option: BuildingOption,
+        *,
+        builder: Any = None,
+        sync_mode: bool = False,
     ) -> Tuple[float, float, bool, List[bool]]:
-        """返回 (snapped_x, snapped_y, all_ok, per_cell_ok_list)。"""
+        """返回 (snapped_x, snapped_y, all_ok, per_cell_ok_list)。
+
+        - `sync_mode=False`: 本地选址预览，使用只读空间缓存加速；
+        - `sync_mode=True`: 联机同步落地校验，严格使用实时确定性坐标（禁止读取 time.monotonic 墙钟缓存，防 DS-C4）。
+        """
         gx, gy = snap_to_build_grid(wx, wy, option.grid_size)
         cells = build_grid_cell_centers(gx, gy, option.grid_size)
         cell_ok: List[bool] = []
         all_ok = True
 
         from combat.c05_group import query_units_in_circle_readonly
+        from core.m12_unit import Unit
 
+        sync_units: Optional[List[Any]] = ObjectManager.all_of(Unit) if sync_mode else None
         builder_hid = int(getattr(builder, "handle_id", 0) or 0) if builder is not None else self._placing_builder_hid
+        check_r2 = 42.0 * 42.0
         for cx, cy in cells:
             ok = True
             # 1. 地形建造通行性（IsTerrainPathable 返回 True 表示不可建造）
@@ -367,7 +383,10 @@ class BuildController:
                     pass
             # 2. 周围活体单位/建筑占位检测（排除建造者自身）
             if ok:
-                nearby = query_units_in_circle_readonly(cx, cy, 42.0, sort_result=False)
+                if sync_mode and sync_units is not None:
+                    nearby = sync_units
+                else:
+                    nearby = query_units_in_circle_readonly(cx, cy, 42.0, sort_result=False)
                 for nu in nearby:
                     if getattr(nu, "is_destroyed", False) or getattr(nu, "_is_loot_dummy", False):
                         continue
@@ -375,6 +394,10 @@ class BuildController:
                         continue
                     if callable(getattr(nu, "is_alive", None)) and not nu.is_alive():
                         continue
+                    if sync_mode:
+                        ux, uy = _unit_pos(nu)
+                        if (ux - cx) * (ux - cx) + (uy - cy) * (uy - cy) > check_r2:
+                            continue
                     ok = False
                     break
             cell_ok.append(ok)
@@ -519,7 +542,7 @@ class BuildController:
             return None
         if opt.lumber_cost > 0 and int(getattr(owner, "lumber", 0) or 0) < opt.lumber_cost:
             return None
-        _sx, _sy, ok, _cells = self.evaluate_placement(gx, gy, opt, builder=builder)
+        _sx, _sy, ok, _cells = self.evaluate_placement(gx, gy, opt, builder=builder, sync_mode=True)
         if not ok:
             log_warn(f"[Build] 抵达工地 ({gx:.0f}, {gy:.0f}) 时位置已被占用，取消施工 [{opt.name}]")
             return None
@@ -869,7 +892,7 @@ class BuildController:
         if not in_war3() or cj is None:
             return
         cells = build_grid_cell_centers(gx, gy, opt.grid_size)
-        self._ensure_tile_pool(len(cells))
+        # 严格复用开局对称预建的 _tile_images，绝不在本地悬停路径懒调 CreateImage / AddSpecialEffect（防 DS-C3 偏移全局 JASS 句柄池）
         for i, img in enumerate(self._tile_images):
             try:
                 if i < len(cells):
@@ -885,24 +908,6 @@ class BuildController:
                     cj.ShowImage(img, False)
             except Exception:
                 pass
-
-        # 3D 建筑虚影模型（MHEffect 绿/红染色）
-        if opt.model:
-            if self._ghost_fx is None or self._ghost_fx_model != opt.model:
-                self._destroy_ghost_fx()
-                try:
-                    self._ghost_fx = cj.AddSpecialEffect(opt.model, gx, gy)
-                    self._ghost_fx_model = opt.model
-                except Exception:
-                    self._ghost_fx = None
-            if self._ghost_fx is not None and japi is not None:
-                try:
-                    if callable(getattr(japi, "MHEffect_SetPosition", None)):
-                        japi.MHEffect_SetPosition(self._ghost_fx, gx, gy, 0.0)
-                    if callable(getattr(japi, "MHEffect_SetColorEx", None)):
-                        japi.MHEffect_SetColorEx(self._ghost_fx, 0x9966FF88 if can_build else 0x99FF4444)
-                except Exception:
-                    pass
 
     def _destroy_ghost_fx(self) -> None:
         if self._ghost_fx is not None and in_war3() and cj is not None:

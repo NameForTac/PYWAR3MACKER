@@ -202,7 +202,12 @@ z轴终点 = 5000.0000
 '''
 
 
-def _build_minimal_war3map_j(enable_console: bool = True, width: int = 64, height: int = 64) -> str:
+def _build_minimal_war3map_j(
+    enable_console: bool = True,
+    width: int = 64,
+    height: int = 64,
+    target_platform: str = "standalone_127a",
+) -> str:
     """自带 MemoryHack 与 Python 引导的空白 war3map.j（新建后不经 YDWE 保存即可直接启动控制台与 Python）。"""
     c_val = "true" if enable_console else "false"
     half_w = width * 64.0
@@ -212,6 +217,11 @@ def _build_minimal_war3map_j(enable_console: bool = True, width: int = 64, heigh
     cam_b = -half_h + 4 * 128.0
     cam_t = half_h - 8 * 128.0
     cam_bounds_args = f"{cam_l:.1f}, {cam_b:.1f}, {cam_r:.1f}, {cam_t:.1f}, {cam_l:.1f}, {cam_t:.1f}, {cam_r:.1f}, {cam_b:.1f}"
+    boot_ai_line = (
+        '    call ExecuteFunc("DoNothing") // kk_platform target: hostless callback omitted'
+        if target_platform == "kk_platform"
+        else '    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "callback")'
+    )
     return f'''globals
     constant integer MEMHACK_FLAG_DISABLE_WENHAO = 1
     constant integer MEMHACK_FLAG_DISABLE_MEMHACK = 0
@@ -241,7 +251,7 @@ function memhack_init takes nothing returns nothing
     endif
     set zMHInit___MEMHACK_INITIALIZED = true
     call ExecuteFunc("DoNothing")
-    call StartCampaignAI(Player(PLAYER_NEUTRAL_AGGRESSIVE), "callback")
+{boot_ai_line}
     call ExecuteFunc("DoNothing")
     call DoNothing()
     call I2R(MEMHACK_FLAG_DISABLE_WENHAO + MEMHACK_FLAG_DISABLE_MEMHACK + MEMHACK_FLAG_DISABLE_JAPI_DAMAGE)
@@ -323,10 +333,13 @@ def generate_blank_python_map(
     width: int = 64,
     height: int = 64,
     script_runtime: str = "python314",
+    target_platform: str = "standalone_127a",
 ) -> Path:
-    """从零生成一张全新、纯空白、零黑盒无宿主自举（callback + mmr_boot.tga）的 Lni 地图目录。"""
+    """从零生成一张全新、纯空白、零黑盒无宿主自举（standalone_127a）或 KK 平台合规（kk_platform）的 Lni 地图目录。"""
     if script_runtime not in ("python314", "lua551"):
         raise ValueError(f"Unsupported script_runtime: {script_runtime!r}")
+    if target_platform not in ("standalone_127a", "kk_platform"):
+        raise ValueError(f"Unsupported target_platform: {target_platform!r}")
     if dest_lni_dir.exists():
         shutil.rmtree(dest_lni_dir)
 
@@ -358,38 +371,45 @@ def generate_blank_python_map(
     (map_dir / "war3map.w3r").write_bytes(_build_empty_w3r())
     (map_dir / "war3map.w3c").write_bytes(_build_empty_w3c())
     (map_dir / "war3map.w3s").write_bytes(_build_empty_w3s())
-    war3map_j = _build_minimal_war3map_j(enable_console=(script_runtime != "lua551"), width=width, height=height)
+    war3map_j = _build_minimal_war3map_j(
+        enable_console=(script_runtime != "lua551"),
+        width=width,
+        height=height,
+        target_platform=target_platform,
+    )
     if script_runtime == "lua551":
         war3map_j = war3map_j.replace('call MHPython_RunScript("war3map.py")', 'call ExecuteFunc("DoNothing") // Lua 5.5.1 runtime entry: war3map.lua')
     (map_dir / "war3map.j").write_text(war3map_j, encoding="utf-8")
 
-    # 3. 写入自有零黑盒无宿主自举文件（callback + mmr_boot.tga + 脚本入口 war3map.py / war3map.lua）
-    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
-    sdk_bin_candidates = []
-    if env_sdk:
-        sdk_bin_candidates.append(Path(env_sdk) / "bin")
-    else:
-        if len(runtime_assets_dir.parents) >= 2:
-            sdk_bin_candidates.append(runtime_assets_dir.parents[1] / "runtime_sdk" / "bin")
-        sdk_bin_candidates.append(Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin")
-    cb_src = next((d / "callback" for d in sdk_bin_candidates if (d / "callback").is_file()), None)
-    if cb_src is not None:
-        shutil.copyfile(cb_src, map_dir / "callback")
-    else:
-        (map_dir / "callback").write_text(
-            "function main takes nothing returns nothing\nendfunction\n",
-            encoding="ascii",
-        )
-    boot_tga_src = next((d / "mmr_boot.tga" for d in sdk_bin_candidates if (d / "mmr_boot.tga").is_file()), None)
-    imp_entries = ["callback"]
-    if boot_tga_src is not None:
-        # Place .tga in resource/ so BOTH w2l obj and w3pack pack place it at MPQ root "mmr_boot.tga"
-        shutil.copyfile(boot_tga_src, res_dir / "mmr_boot.tga")
-        imp_entries.append("mmr_boot.tga")
+    # 3. 写入自有零黑盒无宿主自举文件（standalone_127a: callback + mmr_boot.tga；kk_platform: 严禁打入 callback）
+    imp_entries: list[str] = []
+    if target_platform != "kk_platform":
+        env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+        sdk_bin_candidates = []
+        if env_sdk:
+            sdk_bin_candidates.append(Path(env_sdk) / "bin")
+        else:
+            if len(runtime_assets_dir.parents) >= 2:
+                sdk_bin_candidates.append(runtime_assets_dir.parents[1] / "runtime_sdk" / "bin")
+            sdk_bin_candidates.append(Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin")
+        cb_src = next((d / "callback" for d in sdk_bin_candidates if (d / "callback").is_file()), None)
+        if cb_src is not None:
+            shutil.copyfile(cb_src, map_dir / "callback")
+        else:
+            (map_dir / "callback").write_text(
+                "function main takes nothing returns nothing\nendfunction\n",
+                encoding="ascii",
+            )
+        imp_entries.append("callback")
+        boot_tga_src = next((d / "mmr_boot.tga" for d in sdk_bin_candidates if (d / "mmr_boot.tga").is_file()), None)
+        if boot_tga_src is not None:
+            # Place .tga in resource/ so BOTH w2l obj and w3pack pack place it at MPQ root "mmr_boot.tga"
+            shutil.copyfile(boot_tga_src, res_dir / "mmr_boot.tga")
+            imp_entries.append("mmr_boot.tga")
 
     if script_runtime == "lua551":
         (map_dir / "war3map.lua").write_text(
-            "-- War3NZ_MMR Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+            "-- MMR Engine Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
             encoding="utf-8",
         )
         imp_entries.append("war3map.lua")

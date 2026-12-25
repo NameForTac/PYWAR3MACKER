@@ -2347,30 +2347,42 @@ def import_ui_bundle_zip(
     project_root: Path,
     zip_path: Path,
     *,
-    import_views: bool = True,
+    import_views: bool = False,
 ) -> Dict[str, Any]:
-    """将 .w3ui.zip 整套 UI 包安全解包导入到当前项目（含路径穿越防护）。"""
+    """将 .w3ui.zip 整套 UI 包安全解包导入到当前项目（含路径穿越、符号链接、Zip-Bomb 与扩展名白名单防护）。"""
     import zipfile
+
+    _MAX_ENTRIES = 1024
+    _MAX_FILE_BYTES = 16 * 1024 * 1024
+    _MAX_TOTAL_BYTES = 64 * 1024 * 1024
+    _SAFE_ASSET_EXTS = {".png", ".tga", ".blp", ".dds", ".webp", ".jpg", ".jpeg", ".bmp", ".ttf", ".otf", ".json"}
 
     proj = Path(project_root).resolve()
     layout_count = 0
     asset_count = 0
     view_count = 0
+    total_bytes = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > _MAX_ENTRIES:
+            raise ValueError(f"UI bundle exceeds max entry count ({_MAX_ENTRIES})")
+        for info in infos:
             if info.is_dir():
                 continue
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000 or (info.external_attr & 0x0400) != 0:
+                raise ValueError(f"symlink entry rejected in UI bundle: {info.filename}")
             rel = info.filename.replace("\\", "/").lstrip("/")
-            if ".." in Path(rel).parts or rel == "manifest.json":
+            if ":" in rel or ".." in Path(rel).parts or rel == "manifest.json":
                 continue
+            ext = Path(rel).suffix.lower()
             allowed = False
             if rel.startswith("src/ui_layouts/") and rel.endswith(".ui.json"):
                 allowed = True
                 layout_count += 1
-            elif rel.startswith("assets/") or rel.startswith("src/assets/"):
+            elif (rel.startswith("assets/") or rel.startswith("src/assets/")) and ext in _SAFE_ASSET_EXTS:
                 allowed = True
                 asset_count += 1
-            elif import_views and rel.startswith("src/gameplay/ui/") and rel.endswith(".py"):
+            elif import_views and rel.startswith("src/gameplay/ui/") and ext == ".py":
                 allowed = True
                 view_count += 1
             if not allowed:
@@ -2381,7 +2393,19 @@ def import_ui_bundle_zip(
             except ValueError:
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(zf.read(info.filename))
+            file_written = 0
+            chunks: List[bytes] = []
+            with zf.open(info, "r") as src:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    file_written += len(chunk)
+                    total_bytes += len(chunk)
+                    if file_written > _MAX_FILE_BYTES or total_bytes > _MAX_TOTAL_BYTES:
+                        raise ValueError("UI bundle exceeds decompression size limit (Zip-Bomb protection)")
+                    chunks.append(chunk)
+            dst.write_bytes(b"".join(chunks))
     return {"layout_count": layout_count, "asset_count": asset_count, "view_count": view_count}
 
 

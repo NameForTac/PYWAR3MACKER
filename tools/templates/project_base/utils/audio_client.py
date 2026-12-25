@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 import platform
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 BUS_MASTER  = 0
 BUS_BGM     = 1
@@ -14,6 +15,10 @@ BUS_SFX     = 2
 BUS_VOICE   = 3
 BUS_AMBIENT = 4
 BUS_COUNT   = 5
+
+MMR_AUDIO_DEVICE_LIVE            = 0
+MMR_AUDIO_DEVICE_NULL            = 1
+MMR_AUDIO_DEVICE_SIMULATE_NO_DEV = 2
 
 
 @dataclass
@@ -47,6 +52,8 @@ class MockAudioClient:
         self._gains = [1.0] * BUS_COUNT
         self._mutes = [False] * BUS_COUNT
         self._lowpass = [0.0] * BUS_COUNT
+        self._ring_enqueued = 0
+        self._reset_count = 0
 
     def play_bgm(self, path: str, fade_in_ms: int = 0, loop_start_ms: int = 0, loop_end_ms: int = 0) -> int:
         if not path:
@@ -57,9 +64,11 @@ class MockAudioClient:
         self._next_id += 1
         self._bgm_id = vid
         self._voices[vid] = path
+        self._ring_enqueued += 1
         return 0
 
     def stop_bgm(self, fade_out_ms: int = 0) -> None:
+        self._ring_enqueued += 1
         if self._bgm_id is not None:
             self._voices.pop(self._bgm_id, None)
             self._bgm_id = None
@@ -78,6 +87,7 @@ class MockAudioClient:
         vid = self._next_id
         self._next_id += 1
         self._voices[vid] = path
+        self._ring_enqueued += 1
         return vid
 
     def play_3d(
@@ -143,6 +153,38 @@ class MockAudioClient:
     def reset_match(self) -> None:
         self._voices.clear()
         self._bgm_id = None
+        self._reset_count += 1
+
+    def get_diag(self) -> Dict[str, Any]:
+        return {
+            "initialized": True,
+            "backend": "null",
+            "using_null_device": True,
+            "device_lost": False,
+            "sample_rate": 48000,
+            "max_voices": 64,
+            "active_voices": len(self._voices),
+            "bgm_voices": 1 if self._bgm_id is not None else 0,
+            "vfs_open_handles": 0,
+            "ring_capacity": 256,
+            "ring_pending": 0,
+            "ring_enqueued": int(self._ring_enqueued),
+            "ring_drops": 0,
+            "device_restarts": 0,
+            "reset_count": int(self._reset_count),
+            "decode_errors": 0,
+            "mixed_frames": 0,
+            "pressure_level": 0,
+            "hard_cap_bytes": 32 * 1024 * 1024,
+            "budget_bytes": 32 * 1024 * 1024,
+            "active_mem_bytes": 0,
+            "cache_bytes": 0,
+            "cache_entries": 0,
+            "cache_hits": 0,
+            "trim_calls": 0,
+            "trim_reclaimed_bytes": 0,
+            "budget_rejects": 0,
+        }
 
     def get_stats(self) -> AudioStats:
         return AudioStats(
@@ -218,6 +260,13 @@ class AudioClient:
             # All-or-nothing binding: avoid split live/mock state on partial exports.
             self._mock = True
         if not self._mock:
+            try:
+                fn_diag = getattr(self._dll, "mmr_audio_get_diag_json")
+                fn_diag.restype = ctypes.c_int
+                fn_diag.argtypes = [ctypes.c_char_p, ctypes.c_int]
+                self._mmr_audio_get_diag_json = fn_diag
+            except AttributeError:
+                self._mmr_audio_get_diag_json = None
             try:
                 fn = getattr(self._dll, "mmr_audio_init")
                 fn.restype = ctypes.c_int
@@ -330,6 +379,39 @@ class AudioClient:
             self._impl.reset_match()
             return
         self._mmr_audio_reset_match()
+
+    def get_diag(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_audio_get_diag_json", None)
+        if not self._mock and fn is not None:
+            buf = ctypes.create_string_buffer(1024)
+            n = int(fn(buf, len(buf)))
+            if 0 < n < len(buf):
+                try:
+                    return json.loads(buf.value.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    pass
+        if not self._mock:
+            st = self.get_stats()
+            return {
+                "initialized": True,
+                "backend": "null" if st.using_null_device else "live",
+                "using_null_device": bool(st.using_null_device),
+                "device_lost": False,
+                "sample_rate": 48000,
+                "max_voices": 64,
+                "active_voices": st.active_voices,
+                "bgm_voices": st.bgm_voices,
+                "vfs_open_handles": st.vfs_open_handles,
+                "ring_capacity": 256,
+                "ring_pending": 0,
+                "ring_enqueued": 0,
+                "ring_drops": 0,
+                "device_restarts": 0,
+                "reset_count": 0,
+                "decode_errors": 0,
+                "mixed_frames": st.mixed_frames,
+            }
+        return self._impl.get_diag()
 
     def get_stats(self) -> AudioStats:
         if self._mock:

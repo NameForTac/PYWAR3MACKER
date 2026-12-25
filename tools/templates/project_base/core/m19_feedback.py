@@ -304,11 +304,8 @@ class AudioManager:
         self._history: Deque[SoundPlayRecord] = deque(maxlen=max(16, int(history_size)))
 
     def _now_ms(self) -> int:
-        # 优先用逻辑时钟保证离线单测可控；若逻辑时钟尚未推进则回退单调时钟
-        lc = int(logic_clock_ms())
-        if lc > 0:
-            return lc
-        return int(time.monotonic() * 1000)
+        # 始终使用确定性逻辑时钟，严禁在 t=0 混用本机 time.monotonic() 污染节流时间戳（防 DS-M1）
+        return int(logic_clock_ms())
 
     def set_volume(
         self,

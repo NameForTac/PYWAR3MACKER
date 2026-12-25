@@ -377,8 +377,39 @@ def format_lni_value(val: str, vtype: str = "str") -> str:
     return f'"{escaped}"'
 
 
+def _brace_delta_outside_strings(line: str) -> int:
+    """Count net `{` minus `}` ignoring double-quoted string literals and `--` comments."""
+    delta = 0
+    in_str = False
+    esc = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == "-" and i + 1 < n and line[i + 1] == "-":
+                break
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                delta += 1
+            elif ch == "}":
+                delta -= 1
+        i += 1
+    return delta
+
+
 def parse_lni_ini(text: str) -> List[ObjectEntry]:
-    """解析 w3x2lni table/*.ini（完整支持多行 [=[...]=] 与 { ... } 块）。"""
+    """解析 w3x2lni table/*.ini（完整支持多行 [=[...]=] 与引号安全 { ... } 块）。"""
+    if len(text) > 32 * 1024 * 1024:
+        raise ValueError("Lni table INI exceeds 32 MiB safety limit")
     entries: List[ObjectEntry] = []
     current: Optional[ObjectEntry] = None
     lines = text.replace("\r\n", "\n").split("\n")
@@ -422,14 +453,14 @@ def parse_lni_ini(text: str) -> List[ObjectEntry]:
                                 break
                             i += 1
                         val = "\n".join(buf)
-                # 多行表 { ... }
-                elif val.lstrip().startswith("{") and val.count("{") > val.count("}"):
-                    depth = val.count("{") - val.count("}")
+                # 多行表 { ... }（引号感知括号计数，防止文案里的 { 或 } 破坏结构）
+                elif val.lstrip().startswith("{") and _brace_delta_outside_strings(val) > 0:
+                    depth = _brace_delta_outside_strings(val)
                     buf = [val]
                     i += 1
                     while i < total and depth > 0:
                         buf.append(lines[i])
-                        depth += lines[i].count("{") - lines[i].count("}")
+                        depth += _brace_delta_outside_strings(lines[i])
                         i += 1
                     val = "\n".join(buf)
                     current.fields[key] = val.strip()

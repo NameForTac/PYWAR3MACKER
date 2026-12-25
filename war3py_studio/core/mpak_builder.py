@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import marshal
 import os
@@ -75,11 +76,17 @@ def _compile_sources(sources: dict[str, Path], optimize: int, target_python: Pat
         return {}
     if target_python is None or Path(target_python).resolve() == Path(sys.executable).resolve():
         return {name: _pyc_bytes(path, name, optimize) for name, path in sources.items()}
-    # Use the requested interpreter directly. A version probe would cost a second process.
+    # Use the requested interpreter directly with PYTHONHASHSEED=0 so frozenset bytecode is deterministic (DS-M4).
     with tempfile.TemporaryDirectory() as directory:
         request = [directory, optimize, [(str(path), name) for name, path in sources.items()]]
-        subprocess.run([str(target_python), "-I", "-B", "-c", _BATCH_COMPILER],
-                       input=json.dumps(request).encode(), check=True)
+        env = dict(os.environ)
+        env["PYTHONHASHSEED"] = "0"
+        subprocess.run(
+            [str(target_python), "-s", "-S", "-B", "-c", _BATCH_COMPILER],
+            input=json.dumps(request).encode(),
+            env=env,
+            check=True,
+        )
         return {name: (Path(directory) / str(i)).read_bytes() for i, name in enumerate(sources)}
 
 
@@ -138,7 +145,27 @@ def _zstd_decompress_bounded(data: bytes, expected_raw_size: int) -> bytes:
                 raise ValueError("incomplete Zstd frame or trailing garbage")
         else:
             zd = backend.ZstdDecompressor(max_window_size=1 << MAX_ZSTD_WINDOW_LOG)
-            raw = zd.decompress(data, max_output_size=expected_raw_size + 1)
+            get_fp = getattr(backend, "get_frame_parameters", None)
+            if callable(get_fp):
+                fp = get_fp(data)
+                if getattr(fp, "window_size", 0) > (1 << MAX_ZSTD_WINDOW_LOG):
+                    raise ValueError("zstd window size exceeds 16 MiB cap")
+                csize = getattr(fp, "content_size", None)
+                if isinstance(csize, int) and csize >= 0 and csize != expected_raw_size:
+                    raise ValueError("zstd content size mismatch")
+                dobj = zd.decompressobj()
+                raw = dobj.decompress(data)
+                if not dobj.eof or dobj.unused_data or dobj.unconsumed_tail:
+                    raise ValueError("incomplete Zstd frame or trailing garbage")
+            else:
+                with zd.stream_reader(io.BytesIO(data), read_across_frames=False) as sr:
+                    raw = sr.read(expected_raw_size + 1)
+                if len(raw) != expected_raw_size:
+                    raise ValueError("zstd size mismatch")
+                dobj = zd.decompressobj()
+                raw = dobj.decompress(data)
+                if not dobj.eof or dobj.unused_data or dobj.unconsumed_tail:
+                    raise ValueError("incomplete Zstd frame or trailing garbage")
     except ValueError:
         raise
     except Exception as exc:

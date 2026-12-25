@@ -80,11 +80,11 @@ def _init_storm() -> bool:
             except AttributeError:
                 return storm[ordinal]
 
-        fe = _get_export("?FileExists@SFile@@SGHPBD@Z", 162)
+        fe = _get_export("?FileExists@SFile@@SGHPBD@Z", 288)
         fe.argtypes = [ctypes.c_char_p]
         fe.restype = ctypes.c_int
 
-        lf = _get_export("?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z", 171)
+        lf = _get_export("?LoadFile@SFile@@SGKPBDPAPAXPAKKPAUSOVERLAPPED@@@Z", 279)
         lf.argtypes = [
             ctypes.c_char_p,
             ctypes.POINTER(ctypes.c_void_p),
@@ -94,7 +94,7 @@ def _init_storm() -> bool:
         ]
         lf.restype = ctypes.c_uint32
 
-        ul = _get_export("?Unload@SFile@@SGHPAX@Z", 192)
+        ul = _get_export("?Unload@SFile@@SGHPAX@Z", 280)
         ul.argtypes = [ctypes.c_void_p]
         ul.restype = ctypes.c_int
 

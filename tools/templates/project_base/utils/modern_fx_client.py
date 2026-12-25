@@ -34,6 +34,112 @@ PARAM_DEFAULTS: Dict[str, float] = {
     "enabled": 1.0,
 }
 
+# ---- D3D9 Hub GPU Profile & Render Takeover ABI constants (mmr_d3d9_hub.h) ----
+MMR_D3D9_TAKEOVER_PASSTHROUGH = 0
+MMR_D3D9_TAKEOVER_ENHANCED_OVERLAY = 1
+MMR_D3D9_TAKEOVER_FULL_SCENE = 2
+
+MMR_D3D9_VENDOR_UNKNOWN = 0
+MMR_D3D9_VENDOR_AMD = 1
+MMR_D3D9_VENDOR_NVIDIA = 2
+MMR_D3D9_VENDOR_INTEL = 3
+MMR_D3D9_VENDOR_SOFTWARE = 4
+
+MMR_D3D9_LAYER_NATIVE = 0
+MMR_D3D9_LAYER_DXVK = 1
+MMR_D3D9_LAYER_D3D9ON12 = 2
+MMR_D3D9_LAYER_SOFTWARE = 3
+
+MMR_D3D9_DEPTH_FMT_NONE = 0
+MMR_D3D9_DEPTH_FMT_INTZ = 1
+MMR_D3D9_DEPTH_FMT_DF24 = 2
+MMR_D3D9_DEPTH_FMT_DF16 = 3
+MMR_D3D9_DEPTH_FMT_RAWZ = 4
+MMR_D3D9_DEPTH_FMT_R32F = 5
+MMR_D3D9_DEPTH_FMT_R16F = 6
+MMR_D3D9_DEPTH_FMT_APPROX = 7
+
+MMR_D3D9_DEPTH_BIT_INTZ = 1 << 0
+MMR_D3D9_DEPTH_BIT_DF24 = 1 << 1
+MMR_D3D9_DEPTH_BIT_DF16 = 1 << 2
+MMR_D3D9_DEPTH_BIT_RAWZ = 1 << 3
+MMR_D3D9_DEPTH_BIT_R32F = 1 << 4
+MMR_D3D9_DEPTH_BIT_R16F = 1 << 5
+
+_TAKEOVER_MODE_NAMES: Dict[int, str] = {
+    MMR_D3D9_TAKEOVER_PASSTHROUGH: "PASSTHROUGH",
+    MMR_D3D9_TAKEOVER_ENHANCED_OVERLAY: "ENHANCED_OVERLAY",
+    MMR_D3D9_TAKEOVER_FULL_SCENE: "FULL_SCENE",
+}
+
+
+class D3D9GpuProfile(ctypes.Structure):
+    """POD layout matching mmr_d3d9_gpu_profile_t in mmr_d3d9_hub.h."""
+
+    _fields_ = [
+        ("probed", ctypes.c_uint32),
+        ("vendor_id", ctypes.c_uint32),
+        ("device_id", ctypes.c_uint32),
+        ("subsys_id", ctypes.c_uint32),
+        ("revision", ctypes.c_uint32),
+        ("driver_version_high", ctypes.c_uint32),
+        ("driver_version_low", ctypes.c_uint32),
+        ("vendor", ctypes.c_int32),
+        ("driver_layer", ctypes.c_int32),
+        ("is_dxvk", ctypes.c_uint32),
+        ("is_d3d9on12", ctypes.c_uint32),
+        ("is_d3d9ex", ctypes.c_uint32),
+        ("vs_major", ctypes.c_uint32),
+        ("vs_minor", ctypes.c_uint32),
+        ("ps_major", ctypes.c_uint32),
+        ("ps_minor", ctypes.c_uint32),
+        ("vs_3_0", ctypes.c_uint32),
+        ("ps_3_0", ctypes.c_uint32),
+        ("max_vertex_shader_const", ctypes.c_uint32),
+        ("max_simultaneous_textures", ctypes.c_uint32),
+        ("max_streams", ctypes.c_uint32),
+        ("supports_stream_offset", ctypes.c_uint32),
+        ("max_texture_width", ctypes.c_uint32),
+        ("max_texture_height", ctypes.c_uint32),
+        ("num_simultaneous_rts", ctypes.c_uint32),
+        ("vtf_a32b32g32r32f", ctypes.c_uint32),
+        ("depth_format_mask", ctypes.c_uint32),
+        ("selected_depth_format", ctypes.c_int32),
+        ("selected_depth_d3dfmt", ctypes.c_uint32),
+        ("driver_name", ctypes.c_char * 128),
+        ("description", ctypes.c_char * 128),
+    ]
+
+
+class D3D9RenderInstance(ctypes.Structure):
+    """32-byte read-only render instance POD aligned with spatial_engine & crowd_instancing (ADR-08)."""
+
+    _fields_ = [
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("z", ctypes.c_float),
+        ("yaw", ctypes.c_float),
+        ("scale", ctypes.c_float),
+        ("anim_frame", ctypes.c_float),
+        ("team_color_abgr", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class D3D9FrameSnapshot(ctypes.Structure):
+    """Read-only frame snapshot header matching mmr_d3d9_frame_snapshot_t."""
+
+    _fields_ = [
+        ("snapshot_seq", ctypes.c_uint64),
+        ("logic_tick", ctypes.c_uint32),
+        ("instance_count", ctypes.c_uint32),
+        ("sim_time_sec", ctypes.c_float),
+        ("interp_alpha", ctypes.c_float),
+        ("sim_state_hash64", ctypes.c_uint64),
+        ("view_4x4", ctypes.c_float * 16),
+        ("proj_4x4", ctypes.c_float * 16),
+    ]
+
 
 class DecalDesc(ctypes.Structure):
     _fields_ = [
@@ -111,6 +217,44 @@ class MockModernFxClient:
         self.reset_count = 0
         self.match_resets = 0
         self._anon_seq = -1
+        self._takeover_mode: int = MMR_D3D9_TAKEOVER_PASSTHROUGH
+        self._gpu_profile: Dict[str, Any] = {
+            "probed": 0,
+            "vendor_id": 0,
+            "device_id": 0,
+            "vendor": "SOFTWARE",
+            "vendor_code": MMR_D3D9_VENDOR_SOFTWARE,
+            "driver_layer": "SOFTWARE",
+            "driver_layer_code": MMR_D3D9_LAYER_SOFTWARE,
+            "is_dxvk": 0,
+            "is_d3d9on12": 0,
+            "is_d3d9ex": 0,
+            "vs_major": 3,
+            "vs_minor": 0,
+            "ps_major": 3,
+            "ps_minor": 0,
+            "vs_3_0": 1,
+            "ps_3_0": 1,
+            "max_vertex_shader_const": 256,
+            "max_simultaneous_textures": 8,
+            "max_streams": 16,
+            "supports_stream_offset": 1,
+            "max_texture_width": 4096,
+            "max_texture_height": 4096,
+            "num_simultaneous_rts": 4,
+            "vtf_a32b32g32r32f": 0,
+            "depth_format_mask": 0,
+            "selected_depth_format": "APPROX",
+            "selected_depth_format_code": MMR_D3D9_DEPTH_FMT_APPROX,
+            "selected_depth_d3dfmt": 0,
+            "takeover_mode": MMR_D3D9_TAKEOVER_PASSTHROUGH,
+            "takeover_mode_name": _TAKEOVER_MODE_NAMES[MMR_D3D9_TAKEOVER_PASSTHROUGH],
+            "evict_managed_count": 0,
+            "memory_trim_calls": 0,
+            "last_trim_level": 0,
+            "driver_name": "offline_mock",
+            "description": "64-bit Studio Offline Mock GPU",
+        }
 
     def _alloc_key(self, raw_id: Any) -> int:
         iid = int(raw_id)
@@ -279,11 +423,37 @@ class MockModernFxClient:
             "frame_count": 0,
         }
 
+    def get_gpu_profile(self) -> Dict[str, Any]:
+        prof = dict(self._gpu_profile)
+        prof["takeover_mode"] = int(self._takeover_mode)
+        prof["takeover_mode_name"] = _TAKEOVER_MODE_NAMES.get(self._takeover_mode, "PASSTHROUGH")
+        return prof
+
+    def set_takeover_mode(self, mode: int) -> bool:
+        if isinstance(mode, bool):
+            return False
+        try:
+            m = int(mode)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if m not in (
+            MMR_D3D9_TAKEOVER_PASSTHROUGH,
+            MMR_D3D9_TAKEOVER_ENHANCED_OVERLAY,
+            MMR_D3D9_TAKEOVER_FULL_SCENE,
+        ):
+            return False
+        self._takeover_mode = m
+        return True
+
+    def get_takeover_mode(self) -> int:
+        return int(self._takeover_mode)
+
     def reset_match(self) -> None:
         self.decals.clear()
         self.texts.clear()
         self.bars.clear()
         self.shaders.clear()
+        self._takeover_mode = MMR_D3D9_TAKEOVER_PASSTHROUGH
         self.match_resets += 1
 
 
@@ -349,9 +519,34 @@ class ModernFxClient(MockModernFxClient):
             setattr(self, key, fn)
         self._live = True
 
+        # Optional D3D9 Hub v2 exports (two-tier binding: older DLLs keep running v1 natively)
+        hub_specs = {
+            "mmr_d3d9_get_gpu_profile_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            "mmr_d3d9_set_takeover_mode": (ctypes.c_int, [ctypes.c_int]),
+            "mmr_d3d9_get_takeover_mode": (ctypes.c_int, []),
+            "mmr_d3d9_hub_reset_match": (None, []),
+        }
+        for name, (restype, argtypes) in hub_specs.items():
+            try:
+                fn = getattr(self._dll, name)
+                fn.restype = restype
+                fn.argtypes = argtypes
+                setattr(self, "_" + name, fn)
+            except AttributeError:
+                setattr(self, "_" + name, None)
+
     @property
     def is_native(self) -> bool:
         return bool(getattr(self, "_live", False))
+
+    @property
+    def has_d3d9_hub(self) -> bool:
+        return bool(
+            self.is_native
+            and getattr(self, "_mmr_d3d9_get_gpu_profile_json", None) is not None
+            and getattr(self, "_mmr_d3d9_set_takeover_mode", None) is not None
+            and getattr(self, "_mmr_d3d9_get_takeover_mode", None) is not None
+        )
 
     def init_native(self) -> bool:
         fn = getattr(self, "_mmr_fx_init", None)
@@ -501,11 +696,63 @@ class ModernFxClient(MockModernFxClient):
                     pass
         return super().get_stats()
 
+    def get_gpu_profile(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_d3d9_get_gpu_profile_json", None)
+        if self.is_native and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        data = json.loads(buf.value.decode("utf-8"))
+                        if isinstance(data, dict):
+                            if "takeover_mode" not in data:
+                                data["takeover_mode"] = self.get_takeover_mode()
+                            return data
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        return super().get_gpu_profile()
+
+    def set_takeover_mode(self, mode: int) -> bool:
+        if isinstance(mode, bool):
+            return False
+        try:
+            m = int(mode)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if m not in (
+            MMR_D3D9_TAKEOVER_PASSTHROUGH,
+            MMR_D3D9_TAKEOVER_ENHANCED_OVERLAY,
+            MMR_D3D9_TAKEOVER_FULL_SCENE,
+        ):
+            return False
+        fn = getattr(self, "_mmr_d3d9_set_takeover_mode", None)
+        if self.is_native and fn is not None:
+            ok = bool(fn(m))
+            if ok:
+                self._takeover_mode = m
+            return ok
+        return super().set_takeover_mode(m)
+
+    def get_takeover_mode(self) -> int:
+        fn = getattr(self, "_mmr_d3d9_get_takeover_mode", None)
+        if self.is_native and fn is not None:
+            val = int(fn())
+            if val in _TAKEOVER_MODE_NAMES:
+                self._takeover_mode = val
+                return val
+        return super().get_takeover_mode()
+
     def reset_match(self) -> None:
         super().reset_match()
         fn = getattr(self, "_mmr_fx_reset_match", None)
         if fn is not None:
             fn()
+        hub_reset = getattr(self, "_mmr_d3d9_hub_reset_match", None)
+        if hub_reset is not None:
+            hub_reset()
 
 
 _DEFAULT_CLIENT: Optional[ModernFxClient] = None
@@ -517,3 +764,18 @@ def get_client(offline: bool = False) -> ModernFxClient:
     if _DEFAULT_CLIENT is None:
         _DEFAULT_CLIENT = ModernFxClient(offline=offline)
     return _DEFAULT_CLIENT
+
+
+def get_gpu_profile(*, offline: bool = False) -> Dict[str, Any]:
+    """Return the active GPU vendor/capability profile and takeover mode."""
+    return get_client(offline=offline).get_gpu_profile()
+
+
+def set_takeover_mode(mode: int, *, offline: bool = False) -> bool:
+    """Switch D3D9 render takeover mode (0=PASSTHROUGH, 1=ENHANCED_OVERLAY, 2=FULL_SCENE)."""
+    return get_client(offline=offline).set_takeover_mode(mode)
+
+
+def get_takeover_mode(*, offline: bool = False) -> int:
+    """Query the current D3D9 render takeover mode (0/1/2)."""
+    return get_client(offline=offline).get_takeover_mode()

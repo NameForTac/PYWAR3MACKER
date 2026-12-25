@@ -75,17 +75,35 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
             CheckItem("ERROR", "路径规范", "项目目录不存在", str(cfg.project_path), "请在顶部重新选择正确的项目目录")
         )
 
-    # 2. 启动测试用 KKWE（注册表）与内置工具链存在性
+    # 2. 启动测试用 KKWE 与独立 1.27a 双启动器存在性
+    war3_exe_found: Optional[Path] = None
+    if cfg.war3_dir and Path(cfg.war3_dir).is_dir():
+        for exe_name in ("war3.exe", "War3.exe", "Warcraft III.exe"):
+            cand = Path(cfg.war3_dir) / exe_name
+            if cand.is_file():
+                war3_exe_found = cand
+                break
+
     if cfg.kkwe_launch_exe.is_file():
-        items.append(CheckItem("OK", "工具链", "KKWE 启动器 就绪（注册表，用于启动测试）", str(cfg.kkwe_launch_exe)))
+        items.append(CheckItem("OK", "工具链", "KKWE 启动器 就绪（支持单人/多人启动测试）", str(cfg.kkwe_launch_exe)))
+    elif war3_exe_found is not None:
+        items.append(
+            CheckItem(
+                "WARN",
+                "工具链",
+                "未检测到 KKWE，将自动回退独立 1.27a 启动单人测试",
+                str(war3_exe_found),
+                "单人启动测试可直接通过独立 war3.exe 运行；如需本机多人联机测试，请安装 KKWE 或在系统设置中指定 KKWE 目录",
+            )
+        )
     else:
         items.append(
             CheckItem(
                 "ERROR",
                 "工具链",
-                "未在注册表中检测到 KKWE（启动测试必需）",
-                "(未找到 KKWE)",
-                "请先安装并至少运行一次 KKWE 编辑器后再使用「一键智能启动测试」",
+                "未检测到 KKWE 与魔兽 1.27a 主程序（无法启动测试）",
+                "(未找到 KKWE 与 war3.exe)",
+                "请在系统设置中配置魔兽 1.27a 目录（含 war3.exe）或安装 KKWE 编辑器",
             )
         )
 

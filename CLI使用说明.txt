@@ -1,5 +1,5 @@
 ================================================================================
-  PY作图小助手 (War3Py Studio) v1.5 CLI 命令行使用说明
+  PY作图小助手 (War3Py Studio) v1.6.0 CLI 命令行使用说明
 ================================================================================
 
 无参数运行 PY作图小助手.exe（或 python main.py）会启动桌面 GUI；
@@ -14,7 +14,7 @@
 【常用子命令】
 1. 环境与路径维护
    PY作图小助手.exe check
-       执行工具链（w3pack / YDWE / KKWE / PakCrate / Python32）、魔兽目录与项目路径体检。
+       执行工具链（w3pack / YDWE / KKWE / 独立 1.27a / Runtime SDK / Python32）、魔兽目录与项目路径体检。
 
    PY作图小助手.exe sync [--dry-run]
        同步 .venv-3.14.3/pyvenv.cfg、debug.py 与 war3map.py 中的项目路径。
@@ -31,7 +31,7 @@
 
 3. 启动测试与编辑器
    PY作图小助手.exe run [-p 1..12]
-       自动同步开关并在工程有更新时增量打包，随后调用 KKWE 启动魔兽测试。
+       自动同步开关并在工程有更新时增量打包，随后优先调用 KKWE 启动魔兽测试（单人无 KKWE 时自动回退独立 1.27a war3.exe）。
        -p 1（默认）为单人测试；-p 2~12 为本机多人联机测试。
 
    PY作图小助手.exe edit [--empty]
@@ -54,17 +54,23 @@
        更新 project.toml 并同步写入二进制 map/war3map.w3i 与 map/war3map.j。
 
    PY作图小助手.exe release
-       执行完整发布流水线（解析配表 -> PakCrate 双 DLL -> src_assets.zip -> w3pack 高压缩精简与未引用物编清理 -> 自动滚动版本号）。
+       执行完整发布流水线（解析配表 -> 零 LGPL MPAK v1 + Zstd 双内存包 -> src_assets.zip -> w3pack 高压缩精简与未引用物编清理 -> 自动滚动版本号）。
 
    PY作图小助手.exe pack
-       使用 PakCrate 单独打包 .venv-3.14.3 为 dist/resources.dll。
+       使用零 LGPL MPAK v1 单独打包 .venv-3.14.3 为 dist/resources.mpak。
 
    PY作图小助手.exe verify-pack
-       校验 PakCrate 分发包完整性。
+       校验零 LGPL MPAK v1（含 Zstd）与 Runtime SDK ABI 清单完整性。
 
-5. 新建项目
-   PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>]
-       创建全新的 6 层纯 Python 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
+5. 新建项目、模型导入与联机异步诊断
+   PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>] [--runtime python314|lua551]
+       创建全新的 6 层纯 Python / Lua 5.5.1 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
+
+   PY作图小助手.exe import-gltf <模型.glb|.gltf> [--out <输出目录>]
+       导入并校验 glTF/GLB 3D 骨骼模型资产到项目资源目录。
+
+   PY作图小助手.exe desync-diff <host_snapshot.json> <client_snapshot.json>
+       对比双方联机同步快照 JSON，自动定位首帧分叉点与根因分类（含 FPU_CW_DRIFT / RENDER_THREAD_MUTATION）。
 
 6. 地形编辑器外部 AI 联动（MCP Server + 本地 HTTP 15680 + 离线自动回退）
    PY作图小助手.exe terrain-mcp [--port 15680] [--project <目录>] [--map <图名>]

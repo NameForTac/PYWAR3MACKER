@@ -7,6 +7,7 @@ __pycache__/
 build/
 dist/
 *.spec
+/PY作图小助手.exe
 
 # 本地运行时持久化配置
 saver/

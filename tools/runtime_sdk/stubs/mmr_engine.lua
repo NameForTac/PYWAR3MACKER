@@ -59,6 +59,24 @@ function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 function mmr_engine.anim_hook_shutdown() end
 
 ---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_asset_get_perf_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_asset_get_pressure_level() end
+
+---@return integer
+---@param vendor_id integer
+---@param caps_flags integer
+---@param src_fmt integer
+function mmr_engine.mmr_asset_select_gpu_format(vendor_id, caps_flags, src_fmt) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_asset_trim_memory(pressure_level) end
+
+---@return integer
 ---@param path string
 ---@param fade_in_ms integer
 ---@param loop_start_ms integer
@@ -72,6 +90,11 @@ function mmr_engine.mmr_audio_bgm_stop(fade_out_ms) end
 ---@return number
 ---@param bus integer
 function mmr_engine.mmr_audio_get_bus_volume(bus) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_audio_get_diag_json(buf, cap) end
 
 ---@return nil
 ---@param out_stats integer
@@ -140,6 +163,57 @@ function mmr_engine.mmr_audio_shutdown() end
 ---@return integer
 ---@param voice_id integer
 function mmr_engine.mmr_audio_stop_voice(voice_id) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_audio_trim_memory(pressure_level) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_d3d9_get_gpu_profile_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_d3d9_get_takeover_mode() end
+
+---@return integer
+function mmr_engine.mmr_d3d9_hub_get_evict_managed_count() end
+
+---@return integer
+function mmr_engine.mmr_d3d9_hub_get_render_write_violations() end
+
+---@return integer
+function mmr_engine.mmr_d3d9_hub_is_in_render_phase() end
+
+---@return integer
+---@param snap integer
+---@param instances integer
+---@param instance_count integer
+function mmr_engine.mmr_d3d9_hub_publish_render_snapshot(snap, instances, instance_count) end
+
+---@return integer
+---@param cb integer
+---@param user_data integer
+function mmr_engine.mmr_d3d9_hub_register_trim_handler(cb, user_data) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_d3d9_hub_request_memory_trim(pressure_level) end
+
+---@return nil
+function mmr_engine.mmr_d3d9_hub_reset_match() end
+
+---@return nil
+---@param throttle_ms integer
+function mmr_engine.mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms) end
+
+---@return integer
+---@param handle integer
+function mmr_engine.mmr_d3d9_hub_unregister_trim_handler(handle) end
+
+---@return integer
+---@param mode integer
+function mmr_engine.mmr_d3d9_set_takeover_mode(mode) end
 
 ---@return integer
 function mmr_engine.mmr_engine_d3d9_get_device() end
@@ -254,6 +328,17 @@ function mmr_engine.mmr_engine_reset_match_full() end
 
 ---@return nil
 function mmr_engine.mmr_engine_shutdown() end
+
+---@return integer
+function mmr_engine.mmr_env_detect() end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_env_get_compat_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_env_get_flags() end
 
 ---@return integer
 ---@param desc integer
@@ -397,6 +482,12 @@ function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
 function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
 
 ---@return integer
+function mmr_engine.mmr_inline_hook_get_chained_install_count() end
+
+---@return integer
+function mmr_engine.mmr_inline_hook_get_non_lifo_bypass_count() end
+
+---@return integer
 function mmr_engine.mmr_inst_can_short_circuit_native() end
 
 ---@return integer
@@ -451,6 +542,37 @@ function mmr_engine.mmr_inst_submit_crowd(archetype_id, instances, count) end
 ---@param count integer
 function mmr_engine.mmr_inst_submit_projectiles(items, count) end
 
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_inst_trim_memory(pressure_level) end
+
+---@return integer
+---@param archetype_id integer
+function mmr_engine.mmr_inst_unregister_crowd_archetype(archetype_id) end
+
+---@return integer
+function mmr_engine.mmr_mh_get_kk_compat_mode() end
+
+---@return integer
+function mmr_engine.mmr_mh_is_kk_coexist_effective() end
+
+---@return integer
+---@param mode integer
+function mmr_engine.mmr_mh_set_kk_compat_mode(mode) end
+
+---@return integer
+---@param func_name string
+function mmr_engine.mmr_mh_should_defer_to_kk(func_name) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_py_host_get_mem_stats_json(buf, cap) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_py_host_trim_memory(pressure_level) end
+
 ---@return nil
 ---@param result integer
 function mmr_engine.mmr_skin_chunk_free(result) end
@@ -474,6 +596,11 @@ function mmr_engine.mmr_spatial_bulk_sync_units(units, count) end
 function mmr_engine.mmr_spatial_destroy_projectile(id) end
 
 ---@return integer
+---@param out_instances integer
+---@param max_instances integer
+function mmr_engine.mmr_spatial_export_render_instances(out_instances, max_instances) end
+
+---@return integer
 function mmr_engine.mmr_spatial_get_api_table() end
 
 ---@return integer
@@ -483,10 +610,28 @@ function mmr_engine.mmr_spatial_get_api_table() end
 function mmr_engine.mmr_spatial_get_hit_event_buffer(out_ptr, out_stride, out_capacity) end
 
 ---@return integer
+---@param out_stats integer
+function mmr_engine.mmr_spatial_get_perf_stats(out_stats) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_spatial_get_perf_stats_json(buf, cap) end
+
+---@return integer
 ---@param out_ptr integer
 ---@param out_stride integer
 ---@param out_capacity integer
 function mmr_engine.mmr_spatial_get_projectile_buffer(out_ptr, out_stride, out_capacity) end
+
+---@return integer
+---@param out_ptr integer
+---@param out_count integer
+---@param out_stride integer
+function mmr_engine.mmr_spatial_get_render_instance_buffer(out_ptr, out_count, out_stride) end
+
+---@return integer
+function mmr_engine.mmr_spatial_get_simd_mode() end
 
 ---@return integer
 ---@param buf integer
@@ -539,6 +684,13 @@ function mmr_engine.mmr_spatial_query_cone_sync(x, y, radius, angle, arc, out_ha
 function mmr_engine.mmr_spatial_query_local_readonly(x, y, radius, out_handles, cap) end
 
 ---@return integer
+---@param queries integer
+---@param query_count integer
+---@param out_hits integer
+---@param max_total_hits integer
+function mmr_engine.mmr_spatial_query_radius_batch(queries, query_count, out_hits, max_total_hits) end
+
+---@return integer
 ---@param x0 number
 ---@param y0 number
 ---@param x1 number
@@ -557,6 +709,10 @@ function mmr_engine.mmr_spatial_remove_unit(handle_id) end
 ---@return nil
 function mmr_engine.mmr_spatial_reset_match() end
 
+---@return integer
+---@param enable integer
+function mmr_engine.mmr_spatial_set_simd_mode(enable) end
+
 ---@return nil
 function mmr_engine.mmr_spatial_shutdown() end
 
@@ -571,8 +727,28 @@ function mmr_engine.mmr_spatial_spawn_projectile(proj) end
 function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
 
 ---@return integer
+---@param projs integer
+---@param proj_count integer
+---@param dt_q16 integer
+---@param out_hits integer
+---@param max_hits integer
+---@param out_state_hash integer
+function mmr_engine.mmr_spatial_step_projectiles_batch(projs, proj_count, dt_q16, out_hits, max_hits, out_state_hash) end
+
+---@return integer
+---@param units integer
+---@param count integer
+---@param params integer
+---@param out_state_hash integer
+function mmr_engine.mmr_spatial_step_units_kinematics_batch(units, count, params, out_state_hash) end
+
+---@return integer
 ---@param unit integer
 function mmr_engine.mmr_spatial_upsert_unit(unit) end
+
+---@return integer
+---@param op_name string
+function mmr_engine.mmr_sync_assert_sim_thread(op_name) end
 
 ---@return integer
 ---@param tick integer
@@ -583,6 +759,13 @@ function mmr_engine.mmr_sync_diag_begin_frame(tick, rng_seed) end
 ---@param tick integer
 ---@param peer_combined_hash64 integer
 function mmr_engine.mmr_sync_diag_compare_peer_frame(tick, peer_combined_hash64) end
+
+---@return integer
+---@param tick integer
+---@param peer_combined_hash64 integer
+---@param peer_rng_hash64 integer
+---@param peer_rng_calls integer
+function mmr_engine.mmr_sync_diag_compare_peer_frame_ex(tick, peer_combined_hash64, peer_rng_hash64, peer_rng_calls) end
 
 ---@return integer
 ---@param game_checksum32 integer
@@ -598,6 +781,11 @@ function mmr_engine.mmr_sync_diag_export_snapshot_json(buf, cap, last_n_frames) 
 ---@return nil
 ---@param out_stats integer
 function mmr_engine.mmr_sync_diag_get_stats(out_stats) end
+
+---@return integer
+---@param out_stats integer
+---@param struct_size integer
+function mmr_engine.mmr_sync_diag_get_stats_ex(out_stats, struct_size) end
 
 ---@return integer
 ---@param buf integer
@@ -624,12 +812,76 @@ function mmr_engine.mmr_sync_diag_record_rng(rng_value) end
 ---@return nil
 function mmr_engine.mmr_sync_diag_reset_match() end
 
+---@return string
+---@param cause_code integer
+function mmr_engine.mmr_sync_diag_root_cause_name(cause_code) end
+
 ---@return nil
 ---@param enabled integer
 function mmr_engine.mmr_sync_diag_set_enabled(enabled) end
 
 ---@return nil
 function mmr_engine.mmr_sync_diag_shutdown() end
+
+---@return integer
+---@param out_prev integer
+function mmr_engine.mmr_sync_enter_det_tick(out_prev) end
+
+---@return integer
+function mmr_engine.mmr_sync_is_render_thread_phase() end
+
+---@return nil
+---@param prev integer
+function mmr_engine.mmr_sync_leave_det_tick(prev) end
+
+---@return nil
+---@param in_render integer
+function mmr_engine.mmr_sync_set_render_thread_phase(in_render) end
+
+---@return integer
+---@param size integer
+function mmr_engine.mmr_va_guard_alloc_high(size) end
+
+---@return nil
+---@param ptr integer
+function mmr_engine.mmr_va_guard_free_high(ptr) end
+
+---@return integer
+function mmr_engine.mmr_va_guard_get_level() end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_va_guard_get_stats_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_va_guard_init() end
+
+---@return integer
+function mmr_engine.mmr_va_guard_is_laa() end
+
+---@return integer
+---@param name string
+---@param cb integer
+---@param ctx integer
+function mmr_engine.mmr_va_guard_register_trim_cb(name, cb, ctx) end
+
+---@return nil
+function mmr_engine.mmr_va_guard_reset_match() end
+
+---@return nil
+function mmr_engine.mmr_va_guard_shutdown() end
+
+---@return integer
+function mmr_engine.mmr_va_guard_tick_fast() end
+
+---@return integer
+---@param name string
+function mmr_engine.mmr_va_guard_unregister_trim_cb(name) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_w3ui_trim_memory(pressure_level) end
 
 ---@return nil
 function mmr_engine.w3ui_clear_textures() end

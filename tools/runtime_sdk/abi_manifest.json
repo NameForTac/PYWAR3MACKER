@@ -1,18 +1,24 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.2.0",
+    "sdk_version":  "0.3.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-25T03:35:00.4702187Z",
+    "generated_at_utc":  "2026-12-25T07:32:04.8056995Z",
     "capabilities":  [
                          "advanced_lighting_intz_dof",
                          "anim_hook",
+                         "asset_bcn_negotiation",
+                         "audio_spsc_lockfree",
+                         "d3d9_gpu_profile",
                          "d3d9_hub",
                          "d3d9_instancing_vat",
+                         "d3d9_render_takeover",
                          "dual_runtime",
+                         "env_compat_127a",
                          "hostless_boot",
                          "imgui_overlay",
                          "jass_vm_bridge",
+                         "kk_coexist_chain_e9",
                          "mh_compat",
                          "modern_assets_zstd",
                          "modern_audio_miniaudio",
@@ -21,21 +27,25 @@
                          "mpak_v1",
                          "process_mutex",
                          "py_host",
+                         "render_thread_watchdog",
                          "spatial_engine_v1",
-                         "sync_diag_diff"
+                         "spatial_engine_v2_simd",
+                         "sync_diag_diff",
+                         "sync_fpu_guard",
+                         "va_guard_laa_trim"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "4e4c498e20beb9e9f2a491f5a37bfe400876bfcbb09cb07b135dcc33d35e41be",
-                          "size_bytes":  1678928,
+                          "sha256":  "0fa2562e284b52c48c1c2bf02fd1f7e3cf1fb760b7046f2209b6b314c6605296",
+                          "size_bytes":  2158160,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "4e4c498e20beb9e9f2a491f5a37bfe400876bfcbb09cb07b135dcc33d35e41be",
-                          "size_bytes":  1678928,
+                          "sha256":  "0fa2562e284b52c48c1c2bf02fd1f7e3cf1fb760b7046f2209b6b314c6605296",
+                          "size_bytes":  2158160,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -2930,6 +2940,926 @@
                                            }
                                        ],
                         "doc":  "Query sync diagnostic telemetry counters as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_get_gpu_profile_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_set_takeover_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "mode",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Set render takeover mode (0=passthrough, 1=enhanced overlay, 2=full scene); returns 1 on success.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_get_takeover_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return current render takeover mode (0/1/2).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_env_detect",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Re-probe War3 version fingerprint and host platform; return MMR_ENV_* flags.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_env_get_flags",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return cached MMR_ENV_* environment compatibility flags.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_env_get_compat_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query War3 version fingerprint and KK/YDWE/DzAPI/overlay compatibility as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mh_set_kk_compat_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "mode",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mh_get_kk_compat_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return KK platform coexistence mode.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_set_simd_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "enable",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enable or disable SSE2 batch path (bit-exact with scalar path).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_simd_mode",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when SSE2 batch path is active.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_step_units_kinematics_batch",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "units",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "params",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_state_hash",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_query_radius_batch",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "queries",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "query_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_total_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic batch AoE radius queries emitting (query_idx, entity_id, dist_sq_q16).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_step_projectiles_batch",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "projs",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "proj_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "dt_q16",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_hits",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_state_hash",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Deterministic batch projectile/homing step with grid collision; returns hit count.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_export_render_instances",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_instances",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_instances",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Copy strictly read-only render instance snapshot (never mutates simulation).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_render_instance_buffer",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_stride",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Expose zero-copy read-only render instance mailbox buffer.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_perf_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query spatial v2 throughput, SIMD state and 64-bit state hash as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_enter_det_tick",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_prev",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Lock x87 53-bit RN-even and canonical MXCSR for a deterministic tick; records drift.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_leave_det_tick",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "prev",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Restore caller x87/MXCSR state saved by mmr_sync_enter_det_tick.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_set_render_thread_phase",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "in_render",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Enter/leave render phase on the current thread (nesting-aware TLS).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_is_render_thread_phase",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when the current thread is inside render phase.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_assert_sim_thread",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "op_name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_compare_peer_frame_ex",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tick",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "peer_combined_hash64",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "peer_rng_hash64",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "peer_rng_calls",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Compare peer frame digest and classify RNG_DIVERGENCE vs HASH_MISMATCH.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_get_stats_ex",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_stats",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "struct_size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query 56-byte extended sync diagnostics (fpu_drift_count, render_mutation_violations, root cause).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_get_diag_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query lock-free audio backend health and SPSC ring diagnostics as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_select_gpu_format",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vendor_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "caps_flags",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "src_fmt",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Negotiate BCn passthrough or BGRA8 fallback texture format for the GPU vendor/caps.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_get_perf_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query render-only asset/ZVFS cache telemetry as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mh_is_kk_coexist_effective",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when KK coexistence policy is effective (explicit or auto-detected).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mh_should_defer_to_kk",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "func_name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Return 1 when an MH* API should defer to the KK host native implementation.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_sync_diag_root_cause_name",
+                        "return_type":  "string",
+                        "jass_return":  "string",
+                        "parameters":  [
+                                           {
+                                               "name":  "cause_code",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Return canonical root-cause identifier (NONE/FPU_CW_DRIFT/RENDER_THREAD_MUTATION/HASH_MISMATCH/RNG_DIVERGENCE).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear match-scoped render snapshots, camera and takeover telemetry.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_get_perf_stats",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_stats",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query 96-byte spatial v2 performance and determinism telemetry struct.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_get_render_write_violations",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return count of rejected snapshot writes attempted during render phase.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_publish_render_snapshot",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "snap",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "instances",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "instance_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Publish a read-only frame snapshot into the wait-free S3 triple-buffer mailbox (rejected in render phase).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_unregister_crowd_archetype",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Unregister a crowd archetype and release its GPU mesh/VAT resources.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_is_in_render_phase",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when the current thread is inside the D3D9 hub render phase.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inline_hook_get_chained_install_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return count of cooperative chained E9/hotpatch inline hook installations.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inline_hook_get_non_lifo_bypass_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return count of Non-LIFO inline hook uninstalls switched to atomic bypass relay.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_init",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Initialize 32-bit LAA virtual-address pressure monitor and trim callback bus.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_shutdown",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Shut down VA-Guard pressure monitor and drain active trim callbacks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_reset_match",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Reset match-scoped VA pressure state back to L0 NORMAL.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_is_laa",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return 1 when process has 4GB Large-Address-Aware (\u003e2GB) virtual address space.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_get_level",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return current VA pressure level (0=NORMAL, 1=WARN, 2=HIGH, 3=CRITICAL).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_tick_fast",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "1Hz lock-free throttled VA pressure sample \u0026 hysteresis trim dispatcher.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_register_trim_cb",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "cb",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "ctx",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register a named memory-pressure trim callback.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_unregister_trim_cb",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Unregister a named memory-pressure trim callback.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_alloc_high",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Allocate VirtualAlloc memory preferring high 2GB (MEM_TOP_DOWN) when LAA is active.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_free_high",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Free a block previously allocated by mmr_va_guard_alloc_high.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_guard_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query VA-Guard LAA status, low-2GB free block, pressure level and trim telemetry as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_py_host_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Queue a simulation-safepoint Python GC \u0026 cache trim request for pressure_level (0..3).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_py_host_get_mem_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query CPython 3.14 high-2GB arena allocator and trim telemetry as JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_request_memory_trim",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Queue render-thread EvictManagedResources() and GPU trim handlers (throttled \u003e=5s).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_get_evict_managed_count",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return cumulative D3D9 EvictManagedResources() invocations.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_set_trim_throttle_ms",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "throttle_ms",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure minimum interval in milliseconds between GPU memory trims (default 5000).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_register_trim_handler",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "cb",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "user_data",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Register a render-thread GPU memory trim handler.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_unregister_trim_handler",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "handle",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Unregister a render-thread GPU memory trim handler.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Evict idle zero-instance VAT crowd archetypes under VA pressure.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_w3ui_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Dynamically shrink ZVFS LRU caches (64/16/4/0 MiB) and release idle ZSTD_DCtx pool slots.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_get_pressure_level",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return active asset_loader VA pressure level (0..3).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Non-blocking audio cache and silent-voice budget trim under VA pressure (32/24/12/4 MiB).",
                         "calling_convention":  "cdecl"
                     }
                 ]

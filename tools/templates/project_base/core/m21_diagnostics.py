@@ -84,10 +84,23 @@ class DesyncProbe:
                         ]
                     )
 
-            # 读取同步 RNG 当前内部状态指纹（绝不推进随机序列！）
+            # 读取同步 RNG 当前内部状态指纹（绝不推进随机序列！实机叠加 mmr_sync_diag 原生哈希防假绿）
             rng_state = _OFFLINE_RNG.getstate()
             rng_words = rng_state[1] if isinstance(rng_state, tuple) and len(rng_state) > 1 else ()
-            rng_hash = _fnv1a_32([int(rng_words[0]) if rng_words else 0, int(rng_words[-1]) if rng_words else 0])
+            rng_parts = [int(rng_words[0]) if rng_words else 0, int(rng_words[-1]) if rng_words else 0]
+            try:
+                from utils.sync_diag_client import SyncDiagClient
+
+                if getattr(self, "_native_sync_diag", None) is None:
+                    self._native_sync_diag = SyncDiagClient()
+                sd = self._native_sync_diag
+                if sd is not None and sd.is_native:
+                    st = sd.get_stats()
+                    lh = int(st.get("last_combined_hash64", 0) or 0)
+                    rng_parts.extend([lh & 0xFFFFFFFF, (lh >> 32) & 0xFFFFFFFF])
+            except Exception:
+                pass
+            rng_hash = _fnv1a_32(rng_parts)
 
             u_hash = _fnv1a_32(unit_parts)
             h_hash = _fnv1a_32(hero_parts)
@@ -97,7 +110,7 @@ class DesyncProbe:
             if _prof_t0:
                 profiler.record("desync.snapshot", (time.perf_counter() - _prof_t0) * 1000.0)
 
-    def start(self, interval_ms: int = 5000) -> None:
+    def start(self, interval_ms: int = 1000) -> None:
         self.init()
         if self._running:
             return

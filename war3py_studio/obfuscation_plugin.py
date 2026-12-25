@@ -141,16 +141,20 @@ def load_release_obfuscation_plugin(
     version: str = "",
     on_log: LogCallback = _default_log,
 ) -> Optional[ReleaseObfuscationPlugin]:
-    """按项目配置或默认路径加载私有混淆插件；不存在或已禁用时返回 None。"""
+    """按项目配置加载私有混淆插件（要求 project.toml 存在 [release.obfuscation] 且路径严禁逃逸项目根目录）。"""
     cfg = _read_obfuscation_config(project_dir)
-    if cfg.get("enabled") is False:
-        on_log("INFO", "已在 project.toml [release.obfuscation] 中禁用私有混淆插件")
+    if not cfg or cfg.get("enabled") is False:
+        if cfg.get("enabled") is False:
+            on_log("INFO", "已在 project.toml [release.obfuscation] 中禁用私有混淆插件")
         return None
 
     raw_plugin = str(cfg.get("plugin") or cfg.get("custom_plugin") or "obfuscate_plugin.py").strip()
-    plugin_path = Path(raw_plugin)
-    if not plugin_path.is_absolute():
-        plugin_path = (project_dir / plugin_path).resolve()
+    proj_root = project_dir.resolve()
+    raw_path = Path(raw_plugin)
+    plugin_path = raw_path.resolve() if raw_path.is_absolute() else (proj_root / raw_path).resolve()
+    if not plugin_path.is_relative_to(proj_root):
+        on_log("WARN", f"拒绝加载项目目录之外的私有混淆插件（防路径逃逸）: {raw_plugin!r}")
+        return None
 
     if not plugin_path.is_file():
         # 仅当用户在 project.toml 显式指定了不存在的插件路径时才发出警告

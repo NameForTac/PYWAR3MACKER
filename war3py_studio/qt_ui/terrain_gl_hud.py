@@ -21,6 +21,12 @@ class TerrainGLHudMixin:
         if self._w3e is None:
             return
         p = QPainter(self)
+        try:
+            self._paint_hud_overlay_body(p)
+        finally:
+            p.end()
+
+    def _paint_hud_overlay_body(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # 左上角 WE GPU 状态角标
@@ -120,8 +126,9 @@ class TerrainGLHudMixin:
                 p.setPen(QColor("#E2E8F0"))
                 p.drawText(lx + 24, iy + 9, clbl)
 
-        # 单位与区域名称标签
+        # 单位与区域名称标签（裁剪屏外标签，避免千怪场景无效绘制）
         p.setFont(_HUD_FONT_8B)
+        cw_hud, ch_hud = self.width(), self.height()
         for idx, u in enumerate(self._units):
             gx, gy = self._w3e.world_to_grid(u.x, u.y)
             gz = self.sample_ground_z(gx, gy)
@@ -129,6 +136,8 @@ class TerrainGLHudMixin:
             if proj is None:
                 continue
             sx, sy, depth = proj
+            if sx < -120.0 or sx > cw_hud + 120.0 or sy < -32.0 or sy > ch_hud + 32.0:
+                continue
             is_sel = idx == self._selected_unit_idx
             if depth < 2600.0 or is_sel or u.type_id == "sloc":
                 txt = f"★ P{u.player + 1} 出生点" if u.type_id == "sloc" else self._unit_name_map.get(u.type_id, u.type_id)
@@ -201,8 +210,6 @@ class TerrainGLHudMixin:
             p.fillRect(int(rx), int(ry), int(rw), int(rh), QColor(34, 197, 94, 48))
             p.setPen(QPen(QColor("#22C55E"), 1.6))
             p.drawRect(int(rx), int(ry), int(rw), int(rh))
-
-        p.end()
 
     # ── 鼠标交互（左键绘制/选单位、右键平移、Ctrl+右键旋转、滚轮缩放、小地图导航）─
     def _jump_minimap(self, pos: QPointF) -> None:

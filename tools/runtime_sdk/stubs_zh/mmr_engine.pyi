@@ -1,33 +1,81 @@
 """MMR Engine SDK Python 类型存根（自动生成，含中文子系统分组注释）。"""
 from typing import Any
 
-SDK_VERSION: str  # 当前版本: 0.2.0
+SDK_VERSION: str  # 当前版本: 0.3.0
 ABI_VERSION: int  # 当前 ABI: 1
-CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, d3d9_hub, d3d9_instancing_vat, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1, sync_diag_diff
+CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, asset_bcn_negotiation, audio_spsc_lockfree, d3d9_gpu_profile, d3d9_hub, d3d9_instancing_vat, d3d9_render_takeover, dual_runtime, env_compat_127a, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim
 
-# ==================== D3D9Hub：D3D9 设备中心与资源托管 ====================
+# ==================== D3D9Hub：D3D9 设备中心、GPU 画像与渲染接管 ====================
+def mmr_d3d9_get_gpu_profile_json(buf: int, cap: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_get_takeover_mode() -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return current render takeover mode (0/1/2).（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_get_evict_managed_count() -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return cumulative D3D9 EvictManagedResources() invocations.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_get_render_write_violations() -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return count of rejected snapshot writes attempted during render phase.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_is_in_render_phase() -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return 1 when the current thread is inside the D3D9 hub render phase.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_publish_render_snapshot(snap: int, instances: int, instance_count: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Publish a read-only frame snapshot into the wait-free S3 triple-buffer mailbox (rejected in render phase).（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_register_trim_handler(cb: int, user_data: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Register a render-thread GPU memory trim handler.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_request_memory_trim(pressure_level: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Queue render-thread EvictManagedResources() and GPU trim handlers (throttled >=5s).（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_reset_match() -> None:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Clear match-scoped render snapshots, camera and takeover telemetry.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms: int) -> None:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Configure minimum interval in milliseconds between GPU memory trims (default 5000).（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_unregister_trim_handler(handle: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Unregister a render-thread GPU memory trim handler.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_set_takeover_mode(mode: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Set render takeover mode (0=passthrough, 1=enhanced overlay, 2=full scene); returns 1 on success.（调用约定：cdecl）"""
+    ...
+
 def mmr_engine_d3d9_get_device() -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Return active D3D9 device pointer address.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return active D3D9 device pointer address.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_d3d9_is_ex() -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Return 1 when D3D9Ex device mode is active.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return 1 when D3D9Ex device mode is active.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_d3d9_register_observer(event_mask: int, priority: int, cb: int, user_data: int) -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Register a D3D9 frame lifecycle observer.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Register a D3D9 frame lifecycle observer.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_d3d9_register_resource(desc: int) -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Register a D3DPOOL_DEFAULT resource lifecycle descriptor.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Register a D3DPOOL_DEFAULT resource lifecycle descriptor.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_d3d9_unregister_observer(handle: int) -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Unregister a D3D9 frame lifecycle observer.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Unregister a D3D9 frame lifecycle observer.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_d3d9_unregister_resource(handle: int) -> int:
-    """[D3D9Hub | D3D9 设备中心与资源托管] Unregister a managed D3D9 resource.（调用约定：cdecl）"""
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Unregister a managed D3D9 resource.（调用约定：cdecl）"""
     ...
 
 # ==================== JASS：JASS 虚拟机桥接 ====================
@@ -39,62 +87,153 @@ def mmr_engine_jass_reset_match() -> None:
     """[JASS | JASS 虚拟机桥接] Reset match-scoped JASS callback generation.（调用约定：cdecl）"""
     ...
 
-# ==================== PyHost：嵌入式 Python 3.14 宿主与 MPAK ====================
+# ==================== PyHost：嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥 ====================
 def mmr_engine_py_exec(code_utf8: str) -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Execute a UTF-8 Python snippet under the GIL.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Execute a UTF-8 Python snippet under the GIL.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_frame_pump() -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Run throttled studio_bridge frame pump (stays alive when paused).（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Run throttled studio_bridge frame pump (stays alive when paused).（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_get_reset_count() -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Return cumulative completed match reset count.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Return cumulative completed match reset count.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_init(py_dll_path: int, py_home_dir: int, pump_interval_ms: int) -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Dynamically initialize embedded PSF CPython 3.14 host without static python314.lib linkage.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Dynamically initialize embedded PSF CPython 3.14 host without static python314.lib linkage.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_is_ready() -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Return 1 when embedded Python host is initialized.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Return 1 when embedded Python host is initialized.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_mount_mpak(tag: str, buf: int, size: int) -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Mount an in-memory MPAK v1 archive into _mmr_importer.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Mount an in-memory MPAK v1 archive into _mmr_importer.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_run_entry(module_name: str) -> int:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Import and run the map entry module (default war3map).（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Import and run the map entry module (default war3map).（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_shutdown() -> None:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Shut down embedded CPython 3.14 host cleanly.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Shut down embedded CPython 3.14 host cleanly.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_py_unmount_all_mpaks() -> None:
-    """[PyHost | 嵌入式 Python 3.14 宿主与 MPAK] Unmount all mounted MPAK archives.（调用约定：cdecl）"""
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Unmount all mounted MPAK archives.（调用约定：cdecl）"""
     ...
 
-# ==================== MHCompat：1.27a MH 兼容层与二进制 SLK ====================
+def mmr_py_host_get_mem_stats_json(buf: int, cap: int) -> int:
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Query CPython 3.14 high-2GB arena allocator and trim telemetry as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_py_host_trim_memory(pressure_level: int) -> int:
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Queue a simulation-safepoint Python GC & cache trim request for pressure_level (0..3).（调用约定：cdecl）"""
+    ...
+
+# ==================== MHCompat：1.27a MH 兼容层、KK 共存与二进制 SLK ====================
 def mmr_engine_mh_api_count() -> int:
-    """[MHCompat | 1.27a MH 兼容层与二进制 SLK] Return number of supported MH* compatibility APIs.（调用约定：cdecl）"""
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return number of supported MH* compatibility APIs.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_mh_get_tick_interval() -> float:
-    """[MHCompat | 1.27a MH 兼容层与二进制 SLK] Return calibrated MH tick interval in seconds (default 0.01).（调用约定：cdecl）"""
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return calibrated MH tick interval in seconds (default 0.01).（调用约定：cdecl）"""
     ...
 
 def mmr_engine_mh_has_api(func_name: str) -> int:
-    """[MHCompat | 1.27a MH 兼容层与二进制 SLK] Return 1 when an MH* API name is supported.（调用约定：cdecl）"""
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when an MH* API name is supported.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_mh_install_127a() -> int:
-    """[MHCompat | 1.27a MH 兼容层与二进制 SLK] Install verified 1.27a MH* and match-teardown hooks.（调用约定：cdecl）"""
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Install verified 1.27a MH* and match-teardown hooks.（调用约定：cdecl）"""
     ...
 
 def mmr_engine_mh_slk_load_binary(buf: int, size: int, has_level_col: int) -> int:
-    """[MHCompat | 1.27a MH 兼容层与二进制 SLK] Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.（调用约定：cdecl）"""
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.（调用约定：cdecl）"""
+    ...
+
+def mmr_mh_get_kk_compat_mode() -> int:
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return KK platform coexistence mode.（调用约定：cdecl）"""
+    ...
+
+def mmr_mh_is_kk_coexist_effective() -> int:
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when KK coexistence policy is effective (explicit or auto-detected).（调用约定：cdecl）"""
+    ...
+
+def mmr_mh_set_kk_compat_mode(mode: int) -> int:
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid.（调用约定：cdecl）"""
+    ...
+
+def mmr_mh_should_defer_to_kk(func_name: str) -> int:
+    """[MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when an MH* API should defer to the KK host native implementation.（调用约定：cdecl）"""
+    ...
+
+# ==================== InlineHook：x86 链式内联钩子与非 LIFO 兼容诊断 ====================
+def mmr_inline_hook_get_chained_install_count() -> int:
+    """[InlineHook | x86 链式内联钩子与非 LIFO 兼容诊断] Return count of cooperative chained E9/hotpatch inline hook installations.（调用约定：cdecl）"""
+    ...
+
+def mmr_inline_hook_get_non_lifo_bypass_count() -> int:
+    """[InlineHook | x86 链式内联钩子与非 LIFO 兼容诊断] Return count of Non-LIFO inline hook uninstalls switched to atomic bypass relay.（调用约定：cdecl）"""
+    ...
+
+# ==================== EnvCompat：War3 多版本指纹与 KK 对战平台环境探测 ====================
+def mmr_env_detect() -> int:
+    """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Re-probe War3 version fingerprint and host platform; return MMR_ENV_* flags.（调用约定：cdecl）"""
+    ...
+
+def mmr_env_get_compat_json(buf: int, cap: int) -> int:
+    """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Query War3 version fingerprint and KK/YDWE/DzAPI/overlay compatibility as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_env_get_flags() -> int:
+    """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Return cached MMR_ENV_* environment compatibility flags.（调用约定：cdecl）"""
+    ...
+
+# ==================== VAGuard：32 位 LAA 虚拟地址水位监控与长局压力瘦身 ====================
+def mmr_va_guard_alloc_high(size: int) -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Allocate VirtualAlloc memory preferring high 2GB (MEM_TOP_DOWN) when LAA is active.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_free_high(ptr: int) -> None:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Free a block previously allocated by mmr_va_guard_alloc_high.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_get_level() -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Return current VA pressure level (0=NORMAL, 1=WARN, 2=HIGH, 3=CRITICAL).（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_get_stats_json(buf: int, cap: int) -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Query VA-Guard LAA status, low-2GB free block, pressure level and trim telemetry as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_init() -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Initialize 32-bit LAA virtual-address pressure monitor and trim callback bus.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_is_laa() -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Return 1 when process has 4GB Large-Address-Aware (>2GB) virtual address space.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_register_trim_cb(name: str, cb: int, ctx: int) -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Register a named memory-pressure trim callback.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_reset_match() -> None:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Reset match-scoped VA pressure state back to L0 NORMAL.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_shutdown() -> None:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Shut down VA-Guard pressure monitor and drain active trim callbacks.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_tick_fast() -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] 1Hz lock-free throttled VA pressure sample & hysteresis trim dispatcher.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_guard_unregister_trim_cb(name: str) -> int:
+    """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Unregister a named memory-pressure trim callback.（调用约定：cdecl）"""
     ...
 
 # ==================== AdvancedLighting：高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾） ====================
@@ -150,199 +289,292 @@ def mmr_fx_adv_shutdown() -> None:
     """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Shut down advanced lighting subsystem and release all D3D9 targets and shaders.（调用约定：cdecl）"""
     ...
 
-# ==================== SyncDiag：联机异步 Diff 诊断环形缓冲 ====================
+# ==================== SyncDiag：联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断 ====================
+def mmr_sync_assert_sim_thread(op_name: str) -> int:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase.（调用约定：cdecl）"""
+    ...
+
 def mmr_sync_diag_begin_frame(tick: int, rng_seed: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Start recording a deterministic tick frame with initial RNG seed.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Start recording a deterministic tick frame with initial RNG seed.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_compare_peer_frame(tick: int, peer_combined_hash64: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted).（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted).（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_diag_compare_peer_frame_ex(tick: int, peer_combined_hash64: int, peer_rng_hash64: int, peer_rng_calls: int) -> int:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Compare peer frame digest and classify RNG_DIVERGENCE vs HASH_MISMATCH.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_end_frame(game_checksum32: int, spatial_checksum64: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_export_snapshot_json(buf: int, cap: int, last_n_frames: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small).（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small).（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_get_stats(out_stats: int) -> None:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Query sync diagnostic frame count, total events and first diverged tick.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query sync diagnostic frame count, total events and first diverged tick.（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_diag_get_stats_ex(out_stats: int, struct_size: int) -> int:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query 56-byte extended sync diagnostics (fpu_drift_count, render_mutation_violations, root cause).（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_get_stats_json(buf: int, cap: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Query sync diagnostic telemetry counters as JSON.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query sync diagnostic telemetry counters as JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_init() -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Initialize 256-frame multiplayer desync diagnostic ring buffer.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Initialize 256-frame multiplayer desync diagnostic ring buffer.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_is_enabled() -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Return 1 when multiplayer desync recording is enabled.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 when multiplayer desync recording is enabled.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_record_event(tag: str, arg0: int, arg1: int, arg2: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Record one sanitized sync event (up to 32 per frame) into the active frame.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Record one sanitized sync event (up to 32 per frame) into the active frame.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_record_rng(rng_value: int) -> int:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash.（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_reset_match() -> None:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Clear buffered sync frames, events and divergence latches on match reset.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Clear buffered sync frames, events and divergence latches on match reset.（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_diag_root_cause_name(cause_code: int) -> str:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return canonical root-cause identifier (NONE/FPU_CW_DRIFT/RENDER_THREAD_MUTATION/HASH_MISMATCH/RNG_DIVERGENCE).（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_set_enabled(enabled: int) -> None:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Enable or disable per-frame desync diagnostic recording (zero-impact when disabled).（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Enable or disable per-frame desync diagnostic recording (zero-impact when disabled).（调用约定：cdecl）"""
     ...
 
 def mmr_sync_diag_shutdown() -> None:
-    """[SyncDiag | 联机异步 Diff 诊断环形缓冲] Shut down multiplayer desync diagnostic subsystem.（调用约定：cdecl）"""
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Shut down multiplayer desync diagnostic subsystem.（调用约定：cdecl）"""
     ...
 
-# ==================== Spatial：C 层确定性空间网格与零 Handle 弹幕 ====================
+def mmr_sync_enter_det_tick(out_prev: int) -> int:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Lock x87 53-bit RN-even and canonical MXCSR for a deterministic tick; records drift.（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_is_render_thread_phase() -> int:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 when the current thread is inside render phase.（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_leave_det_tick(prev: int) -> None:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Restore caller x87/MXCSR state saved by mmr_sync_enter_det_tick.（调用约定：cdecl）"""
+    ...
+
+def mmr_sync_set_render_thread_phase(in_render: int) -> None:
+    """[SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Enter/leave render phase on the current thread (nesting-aware TLS).（调用约定：cdecl）"""
+    ...
+
+# ==================== Spatial：C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕 ====================
 def mmr_spatial_bulk_sync_units(units: int, count: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Transactionally replace unit positions from a flat array and rebuild the spatial grid.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Transactionally replace unit positions from a flat array and rebuild the spatial grid.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_destroy_projectile(id: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Destroy an active zero-Handle projectile by ID.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Destroy an active zero-Handle projectile by ID.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_export_render_instances(out_instances: int, max_instances: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Copy strictly read-only render instance snapshot (never mutates simulation).（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_api_table() -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_hit_event_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Expose persistent flat hit-event POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat hit-event POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_get_perf_stats(out_stats: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query 96-byte spatial v2 performance and determinism telemetry struct.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_get_perf_stats_json(buf: int, cap: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query spatial v2 throughput, SIMD state and 64-bit state hash as JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_projectile_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Expose persistent flat projectile POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat projectile POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_get_render_instance_buffer(out_ptr: int, out_count: int, out_stride: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose zero-copy read-only render instance mailbox buffer.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_get_simd_mode() -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return 1 when SSE2 batch path is active.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_stats_json(buf: int, cap: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Query spatial engine telemetry and sync checksum as JSON.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query spatial engine telemetry and sync checksum as JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_sync_checksum() -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS).（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS).（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_unit_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Expose persistent flat unit POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat unit POD buffer for zero-copy Python memoryview.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_init(cfg: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Initialize deterministic 2D spatial grid and zero-Handle projectile engine.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Initialize deterministic 2D spatial grid and zero-Handle projectile engine.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_pick_nearest_local(x: float, y: float, out_handle: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Local read-only nearest unit pick that never mutates sync state.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Local read-only nearest unit pick that never mutates sync state.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_query_circle_sync(x: float, y: float, radius: float, out_handles: int, cap: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Deterministic sync circle query returning ascending HandleID list.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync circle query returning ascending HandleID list.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_query_cone_sync(x: float, y: float, radius: float, angle: float, arc: float, out_handles: int, cap: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Deterministic sync cone query returning ascending HandleID list.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync cone query returning ascending HandleID list.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_query_local_readonly(x: float, y: float, radius: float, out_handles: int, cap: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Local read-only circle query for UI/hover that never mutates sync state.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Local read-only circle query for UI/hover that never mutates sync state.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_query_radius_batch(queries: int, query_count: int, out_hits: int, max_total_hits: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic batch AoE radius queries emitting (query_idx, entity_id, dist_sq_q16).（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_query_rect_sync(x0: float, y0: float, x1: float, y1: float, out_handles: int, cap: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Deterministic sync AABB query returning ascending HandleID list.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync AABB query returning ascending HandleID list.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_rebuild_grid() -> None:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Rebuild the uniform 2D spatial grid explicitly.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Rebuild the uniform 2D spatial grid explicitly.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_remove_unit(handle_id: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Remove a unit from the spatial index by HandleID.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Remove a unit from the spatial index by HandleID.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_reset_match() -> None:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Clear all spatial units, projectiles, hit rings and sync checksum on match reset.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Clear all spatial units, projectiles, hit rings and sync checksum on match reset.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_set_simd_mode(enable: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Enable or disable SSE2 batch path (bit-exact with scalar path).（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_shutdown() -> None:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Shut down spatial and projectile engine.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Shut down spatial and projectile engine.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_spawn_projectile(proj: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Spawn a zero-Handle projectile into the C simulation pool.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Spawn a zero-Handle projectile into the C simulation pool.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_step_projectiles(dt: float, out_hits: int, max_hits: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Step all projectiles deterministically and emit sorted collision events.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Step all projectiles deterministically and emit sorted collision events.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_step_projectiles_batch(projs: int, proj_count: int, dt_q16: int, out_hits: int, max_hits: int, out_state_hash: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic batch projectile/homing step with grid collision; returns hit count.（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_step_units_kinematics_batch(units: int, count: int, params: int, out_state_hash: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count.（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_upsert_unit(unit: int) -> int:
-    """[Spatial | C 层确定性空间网格与零 Handle 弹幕] Insert or update a unit in the deterministic spatial index.（调用约定：cdecl）"""
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Insert or update a unit in the deterministic spatial index.（调用约定：cdecl）"""
     ...
 
-# ==================== Audio：独立 5 轨流式音频与 3D 空间音效 ====================
+# ==================== Audio：独立 5 轨无锁 SPSC 流式音频与 3D 空间音效 ====================
 def mmr_audio_bgm_play(path: str, fade_in_ms: int, loop_start_ms: int, loop_end_ms: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Crossfade and loop a streaming BGM track with custom loop points.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Crossfade and loop a streaming BGM track with custom loop points.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_bgm_stop(fade_out_ms: int) -> None:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Fade out and stop active BGM tracks.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Fade out and stop active BGM tracks.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_get_bus_volume(bus: int) -> float:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Get current linear gain for an audio bus.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Get current linear gain for an audio bus.（调用约定：cdecl）"""
+    ...
+
+def mmr_audio_get_diag_json(buf: int, cap: int) -> int:
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Query lock-free audio backend health and SPSC ring diagnostics as JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_get_stats(out_stats: int) -> None:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Query active audio voice counts, bus gains and VFS streaming counters.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Query active audio voice counts, bus gains and VFS streaming counters.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_init(config: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Initialize 5-bus miniaudio streaming audio subsystem.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Initialize 5-bus miniaudio streaming audio subsystem.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_play_2d(bus: int, path: str, volume: float, pitch_min: float, pitch_max: float, loop: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Play a 2D streaming sound with random pitch jitter.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Play a 2D streaming sound with random pitch jitter.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_play_3d(bus: int, path: str, x: float, y: float, z: float, min_dist: float, max_dist: float, volume: float, pitch_min: float, pitch_max: float, enable_distance_lpf: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Play a 3D spatialized sound with equal-power panning and distance attenuation/LPF.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Play a 3D spatialized sound with equal-power panning and distance attenuation/LPF.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_reset_match() -> None:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Stop all active audio voices and clear bus filter state on match teardown.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Stop all active audio voices and clear bus filter state on match teardown.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_set_bus_lowpass(bus: int, cutoff_hz: float) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables).（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables).（调用约定：cdecl）"""
     ...
 
 def mmr_audio_set_bus_mute(bus: int, muted: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Mute or unmute an audio bus.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Mute or unmute an audio bus.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_set_bus_volume(bus: int, volume: float) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Set linear gain (0.0..4.0) for one of the 5 audio buses.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Set linear gain (0.0..4.0) for one of the 5 audio buses.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_set_listener(x: float, y: float, z: float, fx: float, fy: float, fz: float, ux: float, uy: float, uz: float) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Update 3D audio listener position and orientation vectors.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Update 3D audio listener position and orientation vectors.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_shutdown() -> None:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Shut down audio subsystem and release all streaming voices.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Shut down audio subsystem and release all streaming voices.（调用约定：cdecl）"""
     ...
 
 def mmr_audio_stop_voice(voice_id: int) -> int:
-    """[Audio | 独立 5 轨流式音频与 3D 空间音效] Stop and release an active voice by handle.（调用约定：cdecl）"""
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Stop and release an active voice by handle.（调用约定：cdecl）"""
+    ...
+
+def mmr_audio_trim_memory(pressure_level: int) -> int:
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Non-blocking audio cache and silent-voice budget trim under VA pressure (32/24/12/4 MiB).（调用约定：cdecl）"""
+    ...
+
+# ==================== AssetLoader：高速资源流式解码与多厂商 GPU 纹理格式适配 ====================
+def mmr_asset_get_perf_stats_json(buf: int, cap: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Query render-only asset/ZVFS cache telemetry as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_get_pressure_level() -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Return active asset_loader VA pressure level (0..3).（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_select_gpu_format(vendor_id: int, caps_flags: int, src_fmt: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Negotiate BCn passthrough or BGRA8 fallback texture format for the GPU vendor/caps.（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_trim_memory(pressure_level: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Dynamically shrink ZVFS LRU caches (64/16/4/0 MiB) and release idle ZSTD_DCtx pool slots.（调用约定：cdecl）"""
     ...
 
 # ==================== Instancing：D3D9Ex SM3.0 硬件实例化与千怪 VAT ====================
@@ -396,6 +628,14 @@ def mmr_inst_submit_crowd(archetype_id: int, instances: int, count: int) -> int:
 
 def mmr_inst_submit_projectiles(items: int, count: int) -> int:
     """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Submit up to 2048 hardware-instanced projectiles/particles for batch draw.（调用约定：cdecl）"""
+    ...
+
+def mmr_inst_trim_memory(pressure_level: int) -> int:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Evict idle zero-instance VAT crowd archetypes under VA pressure.（调用约定：cdecl）"""
+    ...
+
+def mmr_inst_unregister_crowd_archetype(archetype_id: int) -> int:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Unregister a crowd archetype and release its GPU mesh/VAT resources.（调用约定：cdecl）"""
     ...
 
 def mmr_skin_chunk_free(result: int) -> None:
@@ -574,6 +814,10 @@ def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
     ...
 
 # ==================== ImGui：Dear ImGui 现代界面叠加层 ====================
+def mmr_w3ui_trim_memory(pressure_level: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).（调用约定：cdecl）"""
+    ...
+
 def w3ui_clear_textures() -> None:
     """[ImGui | Dear ImGui 现代界面叠加层] Schedule render-thread release of cached UI textures.（调用约定：stdcall）"""
     ...

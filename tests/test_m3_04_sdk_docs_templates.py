@@ -157,7 +157,7 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
         manifest_path = STUDIO_ROOT / "tools" / "runtime_sdk" / "abi_manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         exports_by_name = {e["name"]: e for e in manifest["exports"]}
-        self.assertEqual(len(exports_by_name), 167, "expected 167 public exports (+ 2 hostless = 169)")
+        self.assertGreaterEqual(len(exports_by_name), 167, "expected >= 167 public exports (+ 2 hostless)")
 
         # Validate lua_entry.lua is executable (NOT ---@meta, NOT shadowing mmr_engine = {}) & every call matches ABI!
         lua_src = (STUDIO_ROOT / "examples" / "modern_engine_demo" / "src" / "lua_entry.lua").read_text(encoding="utf-8")
@@ -224,8 +224,8 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
             # Validate every single JASS native line and Lua function line syntax
             jass_natives = [ln for ln in jass_text.splitlines() if ln.startswith("native ")]
             lua_fns = [ln for ln in lua_text.splitlines() if ln.startswith("function mmr_engine.")]
-            self.assertEqual(len(jass_natives), 167)
-            self.assertEqual(len(lua_fns), 167)
+            self.assertEqual(len(jass_natives), len(exports_by_name))
+            self.assertEqual(len(lua_fns), len(exports_by_name))
             for ln in jass_natives:
                 self.assertRegex(ln, JASS_NATIVE_RE)
             self.assertIn("integer p_loop", jass_text)

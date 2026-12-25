@@ -1,8 +1,8 @@
 from typing import Any, List
 
-SDK_VERSION: str = '0.2.0'
+SDK_VERSION: str = '0.3.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['advanced_lighting_intz_dof', 'anim_hook', 'd3d9_hub', 'd3d9_instancing_vat', 'dual_runtime', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'spatial_engine_v1', 'sync_diag_diff']
+CAPABILITIES: List[str] = ['advanced_lighting_intz_dof', 'anim_hook', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'd3d9_gpu_profile', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_render_takeover', 'dual_runtime', 'env_compat_127a', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'process_mutex', 'py_host', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'sync_diag_diff', 'sync_fpu_guard', 'va_guard_laa_trim']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -60,6 +60,22 @@ def anim_hook_shutdown() -> None:
     """Uninstall animation hooks and clear managed sprites."""
     ...
 
+def mmr_asset_get_perf_stats_json(buf: int, cap: int) -> int:
+    """Query render-only asset/ZVFS cache telemetry as JSON."""
+    ...
+
+def mmr_asset_get_pressure_level() -> int:
+    """Return active asset_loader VA pressure level (0..3)."""
+    ...
+
+def mmr_asset_select_gpu_format(vendor_id: int, caps_flags: int, src_fmt: int) -> int:
+    """Negotiate BCn passthrough or BGRA8 fallback texture format for the GPU vendor/caps."""
+    ...
+
+def mmr_asset_trim_memory(pressure_level: int) -> int:
+    """Dynamically shrink ZVFS LRU caches (64/16/4/0 MiB) and release idle ZSTD_DCtx pool slots."""
+    ...
+
 def mmr_audio_bgm_play(path: str, fade_in_ms: int, loop_start_ms: int, loop_end_ms: int) -> int:
     """Crossfade and loop a streaming BGM track with custom loop points."""
     ...
@@ -70,6 +86,10 @@ def mmr_audio_bgm_stop(fade_out_ms: int) -> None:
 
 def mmr_audio_get_bus_volume(bus: int) -> float:
     """Get current linear gain for an audio bus."""
+    ...
+
+def mmr_audio_get_diag_json(buf: int, cap: int) -> int:
+    """Query lock-free audio backend health and SPSC ring diagnostics as JSON."""
     ...
 
 def mmr_audio_get_stats(out_stats: int) -> None:
@@ -114,6 +134,58 @@ def mmr_audio_shutdown() -> None:
 
 def mmr_audio_stop_voice(voice_id: int) -> int:
     """Stop and release an active voice by handle."""
+    ...
+
+def mmr_audio_trim_memory(pressure_level: int) -> int:
+    """Non-blocking audio cache and silent-voice budget trim under VA pressure (32/24/12/4 MiB)."""
+    ...
+
+def mmr_d3d9_get_gpu_profile_json(buf: int, cap: int) -> int:
+    """Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON."""
+    ...
+
+def mmr_d3d9_get_takeover_mode() -> int:
+    """Return current render takeover mode (0/1/2)."""
+    ...
+
+def mmr_d3d9_hub_get_evict_managed_count() -> int:
+    """Return cumulative D3D9 EvictManagedResources() invocations."""
+    ...
+
+def mmr_d3d9_hub_get_render_write_violations() -> int:
+    """Return count of rejected snapshot writes attempted during render phase."""
+    ...
+
+def mmr_d3d9_hub_is_in_render_phase() -> int:
+    """Return 1 when the current thread is inside the D3D9 hub render phase."""
+    ...
+
+def mmr_d3d9_hub_publish_render_snapshot(snap: int, instances: int, instance_count: int) -> int:
+    """Publish a read-only frame snapshot into the wait-free S3 triple-buffer mailbox (rejected in render phase)."""
+    ...
+
+def mmr_d3d9_hub_register_trim_handler(cb: int, user_data: int) -> int:
+    """Register a render-thread GPU memory trim handler."""
+    ...
+
+def mmr_d3d9_hub_request_memory_trim(pressure_level: int) -> int:
+    """Queue render-thread EvictManagedResources() and GPU trim handlers (throttled >=5s)."""
+    ...
+
+def mmr_d3d9_hub_reset_match() -> None:
+    """Clear match-scoped render snapshots, camera and takeover telemetry."""
+    ...
+
+def mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms: int) -> None:
+    """Configure minimum interval in milliseconds between GPU memory trims (default 5000)."""
+    ...
+
+def mmr_d3d9_hub_unregister_trim_handler(handle: int) -> int:
+    """Unregister a render-thread GPU memory trim handler."""
+    ...
+
+def mmr_d3d9_set_takeover_mode(mode: int) -> int:
+    """Set render takeover mode (0=passthrough, 1=enhanced overlay, 2=full scene); returns 1 on success."""
     ...
 
 def mmr_engine_d3d9_get_device() -> int:
@@ -234,6 +306,18 @@ def mmr_engine_reset_match_full() -> int:
 
 def mmr_engine_shutdown() -> None:
     """Release resources and process ownership."""
+    ...
+
+def mmr_env_detect() -> int:
+    """Re-probe War3 version fingerprint and host platform; return MMR_ENV_* flags."""
+    ...
+
+def mmr_env_get_compat_json(buf: int, cap: int) -> int:
+    """Query War3 version fingerprint and KK/YDWE/DzAPI/overlay compatibility as JSON."""
+    ...
+
+def mmr_env_get_flags() -> int:
+    """Return cached MMR_ENV_* environment compatibility flags."""
     ...
 
 def mmr_fx_add_decal(desc: int) -> int:
@@ -364,6 +448,14 @@ def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
     """Advance batched floating combat text pool and emit active glyph transforms."""
     ...
 
+def mmr_inline_hook_get_chained_install_count() -> int:
+    """Return count of cooperative chained E9/hotpatch inline hook installations."""
+    ...
+
+def mmr_inline_hook_get_non_lifo_bypass_count() -> int:
+    """Return count of Non-LIFO inline hook uninstalls switched to atomic bypass relay."""
+    ...
+
 def mmr_inst_can_short_circuit_native() -> int:
     """Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed."""
     ...
@@ -416,6 +508,38 @@ def mmr_inst_submit_projectiles(items: int, count: int) -> int:
     """Submit up to 2048 hardware-instanced projectiles/particles for batch draw."""
     ...
 
+def mmr_inst_trim_memory(pressure_level: int) -> int:
+    """Evict idle zero-instance VAT crowd archetypes under VA pressure."""
+    ...
+
+def mmr_inst_unregister_crowd_archetype(archetype_id: int) -> int:
+    """Unregister a crowd archetype and release its GPU mesh/VAT resources."""
+    ...
+
+def mmr_mh_get_kk_compat_mode() -> int:
+    """Return KK platform coexistence mode."""
+    ...
+
+def mmr_mh_is_kk_coexist_effective() -> int:
+    """Return 1 when KK coexistence policy is effective (explicit or auto-detected)."""
+    ...
+
+def mmr_mh_set_kk_compat_mode(mode: int) -> int:
+    """Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid."""
+    ...
+
+def mmr_mh_should_defer_to_kk(func_name: str) -> int:
+    """Return 1 when an MH* API should defer to the KK host native implementation."""
+    ...
+
+def mmr_py_host_get_mem_stats_json(buf: int, cap: int) -> int:
+    """Query CPython 3.14 high-2GB arena allocator and trim telemetry as JSON."""
+    ...
+
+def mmr_py_host_trim_memory(pressure_level: int) -> int:
+    """Queue a simulation-safepoint Python GC & cache trim request for pressure_level (0..3)."""
+    ...
+
 def mmr_skin_chunk_free(result: int) -> None:
     """Free a mesh chunking result allocated by mmr_skin_chunk_mesh."""
     ...
@@ -432,6 +556,10 @@ def mmr_spatial_destroy_projectile(id: int) -> int:
     """Destroy an active zero-Handle projectile by ID."""
     ...
 
+def mmr_spatial_export_render_instances(out_instances: int, max_instances: int) -> int:
+    """Copy strictly read-only render instance snapshot (never mutates simulation)."""
+    ...
+
 def mmr_spatial_get_api_table() -> int:
     """Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls."""
     ...
@@ -440,8 +568,24 @@ def mmr_spatial_get_hit_event_buffer(out_ptr: int, out_stride: int, out_capacity
     """Expose persistent flat hit-event POD buffer for zero-copy Python memoryview."""
     ...
 
+def mmr_spatial_get_perf_stats(out_stats: int) -> int:
+    """Query 96-byte spatial v2 performance and determinism telemetry struct."""
+    ...
+
+def mmr_spatial_get_perf_stats_json(buf: int, cap: int) -> int:
+    """Query spatial v2 throughput, SIMD state and 64-bit state hash as JSON."""
+    ...
+
 def mmr_spatial_get_projectile_buffer(out_ptr: int, out_stride: int, out_capacity: int) -> int:
     """Expose persistent flat projectile POD buffer for zero-copy Python memoryview."""
+    ...
+
+def mmr_spatial_get_render_instance_buffer(out_ptr: int, out_count: int, out_stride: int) -> int:
+    """Expose zero-copy read-only render instance mailbox buffer."""
+    ...
+
+def mmr_spatial_get_simd_mode() -> int:
+    """Return 1 when SSE2 batch path is active."""
     ...
 
 def mmr_spatial_get_stats_json(buf: int, cap: int) -> int:
@@ -476,6 +620,10 @@ def mmr_spatial_query_local_readonly(x: float, y: float, radius: float, out_hand
     """Local read-only circle query for UI/hover that never mutates sync state."""
     ...
 
+def mmr_spatial_query_radius_batch(queries: int, query_count: int, out_hits: int, max_total_hits: int) -> int:
+    """Deterministic batch AoE radius queries emitting (query_idx, entity_id, dist_sq_q16)."""
+    ...
+
 def mmr_spatial_query_rect_sync(x0: float, y0: float, x1: float, y1: float, out_handles: int, cap: int) -> int:
     """Deterministic sync AABB query returning ascending HandleID list."""
     ...
@@ -492,6 +640,10 @@ def mmr_spatial_reset_match() -> None:
     """Clear all spatial units, projectiles, hit rings and sync checksum on match reset."""
     ...
 
+def mmr_spatial_set_simd_mode(enable: int) -> int:
+    """Enable or disable SSE2 batch path (bit-exact with scalar path)."""
+    ...
+
 def mmr_spatial_shutdown() -> None:
     """Shut down spatial and projectile engine."""
     ...
@@ -504,8 +656,20 @@ def mmr_spatial_step_projectiles(dt: float, out_hits: int, max_hits: int) -> int
     """Step all projectiles deterministically and emit sorted collision events."""
     ...
 
+def mmr_spatial_step_projectiles_batch(projs: int, proj_count: int, dt_q16: int, out_hits: int, max_hits: int, out_state_hash: int) -> int:
+    """Deterministic batch projectile/homing step with grid collision; returns hit count."""
+    ...
+
+def mmr_spatial_step_units_kinematics_batch(units: int, count: int, params: int, out_state_hash: int) -> int:
+    """Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count."""
+    ...
+
 def mmr_spatial_upsert_unit(unit: int) -> int:
     """Insert or update a unit in the deterministic spatial index."""
+    ...
+
+def mmr_sync_assert_sim_thread(op_name: str) -> int:
+    """Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase."""
     ...
 
 def mmr_sync_diag_begin_frame(tick: int, rng_seed: int) -> int:
@@ -514,6 +678,10 @@ def mmr_sync_diag_begin_frame(tick: int, rng_seed: int) -> int:
 
 def mmr_sync_diag_compare_peer_frame(tick: int, peer_combined_hash64: int) -> int:
     """Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted)."""
+    ...
+
+def mmr_sync_diag_compare_peer_frame_ex(tick: int, peer_combined_hash64: int, peer_rng_hash64: int, peer_rng_calls: int) -> int:
+    """Compare peer frame digest and classify RNG_DIVERGENCE vs HASH_MISMATCH."""
     ...
 
 def mmr_sync_diag_end_frame(game_checksum32: int, spatial_checksum64: int) -> int:
@@ -526,6 +694,10 @@ def mmr_sync_diag_export_snapshot_json(buf: int, cap: int, last_n_frames: int) -
 
 def mmr_sync_diag_get_stats(out_stats: int) -> None:
     """Query sync diagnostic frame count, total events and first diverged tick."""
+    ...
+
+def mmr_sync_diag_get_stats_ex(out_stats: int, struct_size: int) -> int:
+    """Query 56-byte extended sync diagnostics (fpu_drift_count, render_mutation_violations, root cause)."""
     ...
 
 def mmr_sync_diag_get_stats_json(buf: int, cap: int) -> int:
@@ -552,12 +724,80 @@ def mmr_sync_diag_reset_match() -> None:
     """Clear buffered sync frames, events and divergence latches on match reset."""
     ...
 
+def mmr_sync_diag_root_cause_name(cause_code: int) -> str:
+    """Return canonical root-cause identifier (NONE/FPU_CW_DRIFT/RENDER_THREAD_MUTATION/HASH_MISMATCH/RNG_DIVERGENCE)."""
+    ...
+
 def mmr_sync_diag_set_enabled(enabled: int) -> None:
     """Enable or disable per-frame desync diagnostic recording (zero-impact when disabled)."""
     ...
 
 def mmr_sync_diag_shutdown() -> None:
     """Shut down multiplayer desync diagnostic subsystem."""
+    ...
+
+def mmr_sync_enter_det_tick(out_prev: int) -> int:
+    """Lock x87 53-bit RN-even and canonical MXCSR for a deterministic tick; records drift."""
+    ...
+
+def mmr_sync_is_render_thread_phase() -> int:
+    """Return 1 when the current thread is inside render phase."""
+    ...
+
+def mmr_sync_leave_det_tick(prev: int) -> None:
+    """Restore caller x87/MXCSR state saved by mmr_sync_enter_det_tick."""
+    ...
+
+def mmr_sync_set_render_thread_phase(in_render: int) -> None:
+    """Enter/leave render phase on the current thread (nesting-aware TLS)."""
+    ...
+
+def mmr_va_guard_alloc_high(size: int) -> int:
+    """Allocate VirtualAlloc memory preferring high 2GB (MEM_TOP_DOWN) when LAA is active."""
+    ...
+
+def mmr_va_guard_free_high(ptr: int) -> None:
+    """Free a block previously allocated by mmr_va_guard_alloc_high."""
+    ...
+
+def mmr_va_guard_get_level() -> int:
+    """Return current VA pressure level (0=NORMAL, 1=WARN, 2=HIGH, 3=CRITICAL)."""
+    ...
+
+def mmr_va_guard_get_stats_json(buf: int, cap: int) -> int:
+    """Query VA-Guard LAA status, low-2GB free block, pressure level and trim telemetry as JSON."""
+    ...
+
+def mmr_va_guard_init() -> int:
+    """Initialize 32-bit LAA virtual-address pressure monitor and trim callback bus."""
+    ...
+
+def mmr_va_guard_is_laa() -> int:
+    """Return 1 when process has 4GB Large-Address-Aware (>2GB) virtual address space."""
+    ...
+
+def mmr_va_guard_register_trim_cb(name: str, cb: int, ctx: int) -> int:
+    """Register a named memory-pressure trim callback."""
+    ...
+
+def mmr_va_guard_reset_match() -> None:
+    """Reset match-scoped VA pressure state back to L0 NORMAL."""
+    ...
+
+def mmr_va_guard_shutdown() -> None:
+    """Shut down VA-Guard pressure monitor and drain active trim callbacks."""
+    ...
+
+def mmr_va_guard_tick_fast() -> int:
+    """1Hz lock-free throttled VA pressure sample & hysteresis trim dispatcher."""
+    ...
+
+def mmr_va_guard_unregister_trim_cb(name: str) -> int:
+    """Unregister a named memory-pressure trim callback."""
+    ...
+
+def mmr_w3ui_trim_memory(pressure_level: int) -> int:
+    """Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB)."""
     ...
 
 def w3ui_clear_textures() -> None:

@@ -1,6 +1,6 @@
 {
-    "version": "1.5.028",
+    "version": "1.6.0",
     "app": "PY作图小助手",
-    "exe_sha256": "ffc1473b29fcbdeab8ed4fa4ea925d0e133ed32df6ee591325e4689fd7dbab41",
-    "changelog": "PY作图小助手 v1.5.028：修复地形编辑器加载自定义物编（objects/*.json 与 table/*.ini）中的魔兽原生 MPQ 模型路径时未反转义双反斜杠，导致原生英雄/单位模型退化为红黄占位方块的问题；并在 War3AssetLoader 资源查找入口补充重复反斜杠自动折叠兜底及回归测试。"
+    "exe_sha256": "94c4a8eb39e5c6dce833df3334615ad38d9a6f3468a24d0bb9c7d5a3d0cdfe1f",
+    "changelog": "PY作图小助手 v1.6.0：全面升级无宿主自研引擎 mmr_engine.dll（CN=MMR 签名 + 零 pakcrate/tiara 外部依赖）、MPAK v1 + Zstd 原生打包、1.27a 纯原生 DzFrameHideInterface/物品栏盖板隐藏与常驻引擎直连、M1~M3 现代画质/音频/确定性空间/千怪实例化/glTF/异步 Diff 仪全套件。"
 }

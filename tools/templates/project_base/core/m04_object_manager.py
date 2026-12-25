@@ -22,12 +22,14 @@ class ObjectManager:
 
     _instances: dict[int, GameObject] = {}
     _by_type: dict[type, dict[int, GameObject]] = {}
+    _sorted_cache: dict[type, list[GameObject]] = {}
     _cleanup_installed: bool = False
     _cleanup_triggers: list[Any] = []
 
     @classmethod
     def _index_add(cls, obj_id: int, obj: GameObject) -> None:
         by_type = cls._by_type
+        sorted_cache = cls._sorted_cache
         for t in type(obj).__mro__:
             if t is object:
                 break
@@ -36,16 +38,19 @@ class ObjectManager:
                 bucket = {}
                 by_type[t] = bucket
             bucket[obj_id] = obj
+            sorted_cache.pop(t, None)
 
     @classmethod
     def _index_remove(cls, obj_id: int, obj: GameObject) -> None:
         by_type = cls._by_type
+        sorted_cache = cls._sorted_cache
         for t in type(obj).__mro__:
             if t is object:
                 break
             bucket = by_type.get(t)
             if bucket is not None and bucket.get(obj_id) is obj:
                 del bucket[obj_id]
+                sorted_cache.pop(t, None)
 
     @classmethod
     def register(cls, obj: GameObject) -> None:
@@ -114,11 +119,15 @@ class ObjectManager:
 
     @classmethod
     def all_of(cls, obj_type: Type[T]) -> list[T]:
-        """返回指定类型的所有存活托管对象快照列表（按类型分桶 O(同类数量)，跳过无关对象）。"""
-        bucket = cls._by_type.get(obj_type)
-        if not bucket:
-            return []
-        return [o for o in bucket.values() if not o._destroyed]  # type: ignore[misc]
+        """返回指定类型的所有存活托管对象确定性快照（严格按 handle_id 升序，杜绝插入序异步）。"""
+        cached = cls._sorted_cache.get(obj_type)
+        if cached is None:
+            bucket = cls._by_type.get(obj_type)
+            if not bucket:
+                return []
+            cached = [bucket[k] for k in sorted(bucket.keys())]
+            cls._sorted_cache[obj_type] = cached
+        return [o for o in cached if not o._destroyed]  # type: ignore[misc]
 
     @classmethod
     def count(cls, obj_type: Optional[Type[GameObject]] = None) -> int:
@@ -148,6 +157,7 @@ class ObjectManager:
             obj._cleanup_attachments()
         cls._instances.clear()
         cls._by_type.clear()
+        cls._sorted_cache.clear()
 
     @classmethod
     def reset_all(cls) -> None:

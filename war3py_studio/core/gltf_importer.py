@@ -96,7 +96,7 @@ def _chunks(data: bytes) -> Tuple[Dict[str, Any], bytes]:
         raise ValueError("missing GLB JSON chunk")
     try:
         doc = json.loads(js_str)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid GLB JSON: {exc}") from exc
     if not isinstance(doc, dict):
         raise ValueError("GLB JSON root must be an object")
@@ -185,7 +185,7 @@ def _view_slice(
         needed = (count - 1) * eff_stride + elem_size
         if needed > length - ao:
             raise ValueError("accessor range exceeds bufferView")
-    return blob[off + ao : off + length], eff_stride
+    return memoryview(blob)[off + ao : off + length], eff_stride
 
 
 def _read_bounded_file(path: Union[os.PathLike[str], str]) -> bytes:
@@ -228,7 +228,14 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
     accessors = doc.get("accessors", [])
     views = doc.get("bufferViews", [])
     summary.meshes = len(meshes)
-    summary.bones = sum(len(s.get("joints", [])) for s in doc.get("skins", []) if isinstance(s, dict))
+    bone_total = 0
+    for s in doc.get("skins", []):
+        if isinstance(s, dict):
+            joints = s.get("joints", [])
+            if not isinstance(joints, list):
+                raise ValueError("skin.joints must be a list")
+            bone_total += len(joints)
+    summary.bones = bone_total
     summary.skins = len(doc.get("skins", []))
     summary.materials = len(doc.get("materials", []))
 

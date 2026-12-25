@@ -190,6 +190,19 @@ class MockCrowdInstancingClient:
         self.crowd.setdefault(aid, [])
         return True
 
+    def unregister_crowd_archetype(self, archetype_id: int) -> bool:
+        if self._closed:
+            return False
+        aid = _u32(archetype_id, "archetype_id")
+        fn = getattr(self, "_mmr_inst_unregister_crowd_archetype", None)
+        if self._live and fn is not None:
+            ok = bool(fn(aid))
+            if ok:
+                self.archetype_frames.pop(aid, None)
+                self.crowd.pop(aid, None)
+            return ok
+        return super().unregister_crowd_archetype(aid)
+
     def probe_vtf_support(self, device_ptr: int = 0) -> bool:
         return bool(device_ptr)
 
@@ -261,6 +274,14 @@ class MockCrowdInstancingClient:
             raise ValueError("max 2048 projectiles")
         self.projectiles = out
         return len(out)
+
+    def unregister_crowd_archetype(self, archetype_id: int) -> bool:
+        if self._closed:
+            return False
+        aid = _u32(archetype_id, "archetype_id")
+        existed = self.archetype_frames.pop(aid, None) is not None
+        self.crowd.pop(aid, None)
+        return existed
 
     def submit_crowd(self, archetype_id: int, instances: Iterable[Any]) -> int:
         if self._closed:
@@ -370,6 +391,14 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
             self._live = False
         else:
             self._live = True
+            # Optional v2 export (two-tier binding: older DLLs keep working natively)
+            try:
+                fn = getattr(self._dll, "mmr_inst_unregister_crowd_archetype")
+                fn.restype = ctypes.c_int
+                fn.argtypes = [ctypes.c_uint32]
+                self._mmr_inst_unregister_crowd_archetype = fn
+            except AttributeError:
+                self._mmr_inst_unregister_crowd_archetype = None
 
     @property
     def is_native(self) -> bool:
@@ -401,6 +430,19 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         self.archetype_frames[aid] = fc
         self.crowd.setdefault(aid, [])
         return True
+
+    def unregister_crowd_archetype(self, archetype_id: int) -> bool:
+        if self._closed:
+            return False
+        aid = _u32(archetype_id, "archetype_id")
+        fn = getattr(self, "_mmr_inst_unregister_crowd_archetype", None)
+        if self._live and fn is not None:
+            ok = bool(fn(aid))
+            if ok:
+                self.archetype_frames.pop(aid, None)
+                self.crowd.pop(aid, None)
+            return ok
+        return super().unregister_crowd_archetype(aid)
 
     def probe_vtf_support(self, device_ptr: int = 0) -> bool:
         if self._live:
@@ -450,6 +492,14 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
                 return 0
         self.projectiles = out
         return len(out)
+
+    def unregister_crowd_archetype(self, archetype_id: int) -> bool:
+        if self._closed:
+            return False
+        aid = _u32(archetype_id, "archetype_id")
+        existed = self.archetype_frames.pop(aid, None) is not None
+        self.crowd.pop(aid, None)
+        return existed
 
     def submit_crowd(self, archetype_id: int, instances: Iterable[Any]) -> int:
         if self._closed:

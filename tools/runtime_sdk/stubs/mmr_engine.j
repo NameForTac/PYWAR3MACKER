@@ -1,7 +1,7 @@
 // mmr_engine SDK stub
-// SDK_VERSION: 0.2.0
+// SDK_VERSION: 0.3.0
 // ABI_VERSION: 1
-// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, d3d9_hub, d3d9_instancing_vat, dual_runtime, hostless_boot, imgui_overlay, jass_vm_bridge, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, spatial_engine_v1, sync_diag_diff
+// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, asset_bcn_negotiation, audio_spsc_lockfree, d3d9_gpu_profile, d3d9_hub, d3d9_instancing_vat, d3d9_render_takeover, dual_runtime, env_compat_127a, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim
 
 native anim_hook_begin_bypass takes nothing returns nothing
 native anim_hook_bind_handle_sprite takes integer handle_id, integer sprite_ptr returns nothing
@@ -17,9 +17,14 @@ native anim_hook_is_active takes nothing returns integer
 native anim_hook_set_managed_handle takes integer handle_id, integer managed returns integer
 native anim_hook_set_managed_sprite takes integer sprite_ptr, integer managed returns integer
 native anim_hook_shutdown takes nothing returns nothing
+native mmr_asset_get_perf_stats_json takes integer buf, integer cap returns integer
+native mmr_asset_get_pressure_level takes nothing returns integer
+native mmr_asset_select_gpu_format takes integer vendor_id, integer caps_flags, integer src_fmt returns integer
+native mmr_asset_trim_memory takes integer pressure_level returns integer
 native mmr_audio_bgm_play takes string path, integer fade_in_ms, integer loop_start_ms, integer loop_end_ms returns integer
 native mmr_audio_bgm_stop takes integer fade_out_ms returns nothing
 native mmr_audio_get_bus_volume takes integer bus returns real
+native mmr_audio_get_diag_json takes integer buf, integer cap returns integer
 native mmr_audio_get_stats takes integer out_stats returns nothing
 native mmr_audio_init takes integer config returns integer
 native mmr_audio_play_2d takes integer bus, string path, real volume, real pitch_min, real pitch_max, integer loop_ returns integer
@@ -31,6 +36,19 @@ native mmr_audio_set_bus_volume takes integer bus, real volume returns integer
 native mmr_audio_set_listener takes real x, real y, real z, real fx, real fy, real fz, real ux, real uy, real uz returns integer
 native mmr_audio_shutdown takes nothing returns nothing
 native mmr_audio_stop_voice takes integer voice_id returns integer
+native mmr_audio_trim_memory takes integer pressure_level returns integer
+native mmr_d3d9_get_gpu_profile_json takes integer buf, integer cap returns integer
+native mmr_d3d9_get_takeover_mode takes nothing returns integer
+native mmr_d3d9_hub_get_evict_managed_count takes nothing returns integer
+native mmr_d3d9_hub_get_render_write_violations takes nothing returns integer
+native mmr_d3d9_hub_is_in_render_phase takes nothing returns integer
+native mmr_d3d9_hub_publish_render_snapshot takes integer snap, integer instances, integer instance_count returns integer
+native mmr_d3d9_hub_register_trim_handler takes integer cb, integer user_data returns integer
+native mmr_d3d9_hub_request_memory_trim takes integer pressure_level returns integer
+native mmr_d3d9_hub_reset_match takes nothing returns nothing
+native mmr_d3d9_hub_set_trim_throttle_ms takes integer throttle_ms returns nothing
+native mmr_d3d9_hub_unregister_trim_handler takes integer handle_ returns integer
+native mmr_d3d9_set_takeover_mode takes integer mode returns integer
 native mmr_engine_d3d9_get_device takes nothing returns integer
 native mmr_engine_d3d9_is_ex takes nothing returns integer
 native mmr_engine_d3d9_register_observer takes integer event_mask, integer priority, integer cb, integer user_data returns integer
@@ -61,6 +79,9 @@ native mmr_engine_py_shutdown takes nothing returns nothing
 native mmr_engine_py_unmount_all_mpaks takes nothing returns nothing
 native mmr_engine_reset_match_full takes nothing returns integer
 native mmr_engine_shutdown takes nothing returns nothing
+native mmr_env_detect takes nothing returns integer
+native mmr_env_get_compat_json takes integer buf, integer cap returns integer
+native mmr_env_get_flags takes nothing returns integer
 native mmr_fx_add_decal takes integer desc returns integer
 native mmr_fx_add_text takes integer desc returns integer
 native mmr_fx_adv_add_heat_emitter takes integer emitter returns integer
@@ -93,6 +114,8 @@ native mmr_fx_set_shader_effect takes integer unit, integer effect, real intensi
 native mmr_fx_shutdown takes nothing returns nothing
 native mmr_fx_step_bars takes real dt, integer out, integer cap returns integer
 native mmr_fx_step_texts takes real dt, integer out, integer cap returns integer
+native mmr_inline_hook_get_chained_install_count takes nothing returns integer
+native mmr_inline_hook_get_non_lifo_bypass_count takes nothing returns integer
 native mmr_inst_can_short_circuit_native takes nothing returns integer
 native mmr_inst_get_stats_json takes integer buf, integer cap returns integer
 native mmr_inst_init takes nothing returns integer
@@ -106,13 +129,26 @@ native mmr_inst_set_takeover_policy takes integer policy returns nothing
 native mmr_inst_shutdown takes nothing returns nothing
 native mmr_inst_submit_crowd takes integer archetype_id, integer instances, integer count returns integer
 native mmr_inst_submit_projectiles takes integer items, integer count returns integer
+native mmr_inst_trim_memory takes integer pressure_level returns integer
+native mmr_inst_unregister_crowd_archetype takes integer archetype_id returns integer
+native mmr_mh_get_kk_compat_mode takes nothing returns integer
+native mmr_mh_is_kk_coexist_effective takes nothing returns integer
+native mmr_mh_set_kk_compat_mode takes integer mode returns integer
+native mmr_mh_should_defer_to_kk takes string func_name returns integer
+native mmr_py_host_get_mem_stats_json takes integer buf, integer cap returns integer
+native mmr_py_host_trim_memory takes integer pressure_level returns integer
 native mmr_skin_chunk_free takes integer result returns nothing
 native mmr_skin_chunk_mesh takes integer verts, integer vcount, integer indices, integer icount, integer max_bones_per_chunk, integer out_result returns integer
 native mmr_spatial_bulk_sync_units takes integer units, integer count returns integer
 native mmr_spatial_destroy_projectile takes integer id returns integer
+native mmr_spatial_export_render_instances takes integer out_instances, integer max_instances returns integer
 native mmr_spatial_get_api_table takes nothing returns integer
 native mmr_spatial_get_hit_event_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
+native mmr_spatial_get_perf_stats takes integer out_stats returns integer
+native mmr_spatial_get_perf_stats_json takes integer buf, integer cap returns integer
 native mmr_spatial_get_projectile_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
+native mmr_spatial_get_render_instance_buffer takes integer out_ptr, integer out_count, integer out_stride returns integer
+native mmr_spatial_get_simd_mode takes nothing returns integer
 native mmr_spatial_get_stats_json takes integer buf, integer cap returns integer
 native mmr_spatial_get_sync_checksum takes nothing returns integer
 native mmr_spatial_get_unit_buffer takes integer out_ptr, integer out_stride, integer out_capacity returns integer
@@ -121,27 +157,51 @@ native mmr_spatial_pick_nearest_local takes real x, real y, integer out_handle r
 native mmr_spatial_query_circle_sync takes real x, real y, real radius, integer out_handles, integer cap returns integer
 native mmr_spatial_query_cone_sync takes real x, real y, real radius, real angle, real arc, integer out_handles, integer cap returns integer
 native mmr_spatial_query_local_readonly takes real x, real y, real radius, integer out_handles, integer cap returns integer
+native mmr_spatial_query_radius_batch takes integer queries, integer query_count, integer out_hits, integer max_total_hits returns integer
 native mmr_spatial_query_rect_sync takes real x0, real y0, real x1, real y1, integer out_handles, integer cap returns integer
 native mmr_spatial_rebuild_grid takes nothing returns nothing
 native mmr_spatial_remove_unit takes integer handle_id returns integer
 native mmr_spatial_reset_match takes nothing returns nothing
+native mmr_spatial_set_simd_mode takes integer enable returns integer
 native mmr_spatial_shutdown takes nothing returns nothing
 native mmr_spatial_spawn_projectile takes integer proj returns integer
 native mmr_spatial_step_projectiles takes real dt, integer out_hits, integer max_hits returns integer
+native mmr_spatial_step_projectiles_batch takes integer projs, integer proj_count, integer dt_q16, integer out_hits, integer max_hits, integer out_state_hash returns integer
+native mmr_spatial_step_units_kinematics_batch takes integer units, integer count, integer params, integer out_state_hash returns integer
 native mmr_spatial_upsert_unit takes integer unit returns integer
+native mmr_sync_assert_sim_thread takes string op_name returns integer
 native mmr_sync_diag_begin_frame takes integer tick, integer rng_seed returns integer
 native mmr_sync_diag_compare_peer_frame takes integer tick, integer peer_combined_hash64 returns integer
+native mmr_sync_diag_compare_peer_frame_ex takes integer tick, integer peer_combined_hash64, integer peer_rng_hash64, integer peer_rng_calls returns integer
 native mmr_sync_diag_end_frame takes integer game_checksum32, integer spatial_checksum64 returns integer
 native mmr_sync_diag_export_snapshot_json takes integer buf, integer cap, integer last_n_frames returns integer
 native mmr_sync_diag_get_stats takes integer out_stats returns nothing
+native mmr_sync_diag_get_stats_ex takes integer out_stats, integer struct_size returns integer
 native mmr_sync_diag_get_stats_json takes integer buf, integer cap returns integer
 native mmr_sync_diag_init takes nothing returns integer
 native mmr_sync_diag_is_enabled takes nothing returns integer
 native mmr_sync_diag_record_event takes string tag, integer arg0, integer arg1, integer arg2 returns integer
 native mmr_sync_diag_record_rng takes integer rng_value returns integer
 native mmr_sync_diag_reset_match takes nothing returns nothing
+native mmr_sync_diag_root_cause_name takes integer cause_code returns string
 native mmr_sync_diag_set_enabled takes integer enabled returns nothing
 native mmr_sync_diag_shutdown takes nothing returns nothing
+native mmr_sync_enter_det_tick takes integer out_prev returns integer
+native mmr_sync_is_render_thread_phase takes nothing returns integer
+native mmr_sync_leave_det_tick takes integer prev returns nothing
+native mmr_sync_set_render_thread_phase takes integer in_render returns nothing
+native mmr_va_guard_alloc_high takes integer size returns integer
+native mmr_va_guard_free_high takes integer ptr returns nothing
+native mmr_va_guard_get_level takes nothing returns integer
+native mmr_va_guard_get_stats_json takes integer buf, integer cap returns integer
+native mmr_va_guard_init takes nothing returns integer
+native mmr_va_guard_is_laa takes nothing returns integer
+native mmr_va_guard_register_trim_cb takes string name, integer cb, integer ctx returns integer
+native mmr_va_guard_reset_match takes nothing returns nothing
+native mmr_va_guard_shutdown takes nothing returns nothing
+native mmr_va_guard_tick_fast takes nothing returns integer
+native mmr_va_guard_unregister_trim_cb takes string name returns integer
+native mmr_w3ui_trim_memory takes integer pressure_level returns integer
 native w3ui_clear_textures takes nothing returns nothing
 native w3ui_decode_image_test takes string path, integer out_w, integer out_h returns integer
 native w3ui_get_backend takes nothing returns integer

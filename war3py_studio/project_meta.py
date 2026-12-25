@@ -278,6 +278,7 @@ class ProjectMeta:
     players: str = "1-4"
     description: str = ""
     script_runtime: str = "python314"
+    target_platform: str = "standalone_127a"  # standalone_127a | kk_platform
     # 载入画面
     loading_mode: str = "default"  # default | campaign | custom
     loading_index: int = -1
@@ -320,6 +321,8 @@ class ProjectMeta:
     def __post_init__(self) -> None:
         if self.script_runtime not in ("python314", "lua551"):
             raise ValueError("script_runtime must be python314 or lua551")
+        if self.target_platform not in ("standalone_127a", "kk_platform"):
+            raise ValueError("target_platform must be standalone_127a or kk_platform")
 
 
 def bump_version(version: str, part: str = "patch") -> str:
@@ -648,6 +651,8 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
 
             raw_rt = str(map_sec.get("script_runtime", "python314") or "python314").strip().lower()
             safe_rt = raw_rt if raw_rt in ("python314", "lua551") else "python314"
+            raw_tp = str(map_sec.get("target_platform", data.get("target_platform", "standalone_127a")) or "standalone_127a").strip().lower()
+            safe_tp = raw_tp if raw_tp in ("standalone_127a", "kk_platform") else "standalone_127a"
 
             return ProjectMeta(
                 real_name=str(map_sec.get("real_name", default_name)),
@@ -657,6 +662,7 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
                 players=str(map_sec.get("players", "1-4")),
                 description=str(map_sec.get("description", "")),
                 script_runtime=safe_rt,
+                target_platform=safe_tp,
                 loading_mode=str(load_sec.get("mode", default_load_mode)),
                 loading_index=int(load_sec.get("index", w3i_load_idx)),
                 loading_title=str(load_sec.get("title", map_sec.get("loading_title", ""))),
@@ -777,6 +783,7 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
         f'players = "{_toml_escape(meta.players)}"',
         f'description = "{_toml_escape(meta.description)}"',
         f'script_runtime = "{_toml_escape(meta.script_runtime)}"',
+        f'target_platform = "{_toml_escape(meta.target_platform)}"',
         f'loading_title = "{_toml_escape(meta.loading_title or meta.real_name)}"',
         "",
         "[loading]",
@@ -866,7 +873,12 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
     if toml_path.is_file():
         old = toml_path.read_text(encoding="utf-8", errors="ignore")
         known = {"map", "loading", "options", "fog", "environment", "skin", "skin.entries", "zones", "player", "team"}
+        known_map_keys = {
+            "real_name", "version", "auto_bump_version", "author",
+            "players", "description", "script_runtime", "target_platform", "loading_title",
+        }
         preserved_root: List[str] = []
+        preserved_map_keys: List[str] = []
         preserved_tables: List[str] = []
         current: Optional[str] = None
         for line in old.splitlines():
@@ -877,8 +889,17 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
             if current is None:
                 if stripped and not stripped.startswith("#") and "=" in stripped:
                     preserved_root.append(line)
+            elif current == "map":
+                if stripped and not stripped.startswith("#") and not stripped.startswith("[") and "=" in stripped:
+                    k_name = stripped.split("=", 1)[0].strip()
+                    if k_name not in known_map_keys:
+                        preserved_map_keys.append(line)
             elif current not in known:
                 preserved_tables.append(line)
+        if preserved_map_keys:
+            loading_idx = next((idx for idx, ln in enumerate(lines) if ln.strip() == "[loading]"), len(lines))
+            insert_map_at = max(0, loading_idx - 1)
+            lines[insert_map_at:insert_map_at] = preserved_map_keys
         if preserved_root:
             # Root-level keys must appear before the first [table] header in TOML.
             insert_at = next((idx for idx, ln in enumerate(lines) if ln.strip().startswith("[")), len(lines))

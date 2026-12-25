@@ -20,7 +20,7 @@ if "_suggestions" not in sys.modules:
     _m._generate_suggestions = lambda *args, **kwargs: []
     sys.modules["_suggestions"] = _m
 
-module_dir = "D:/PY项目0001/src"
+module_dir = os.path.abspath("./src")
 if module_dir not in sys.path:
     sys.path.insert(0, module_dir)
 

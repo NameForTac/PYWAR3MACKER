@@ -100,6 +100,12 @@ class Win32Input:
             user32.IsWindowVisible.argtypes = [wintypes.HWND]
             user32.IsWindowVisible.restype = wintypes.BOOL
 
+            user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+            user32.IsWindowEnabled.restype = wintypes.BOOL
+
+            user32.GetClassNameW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+            user32.GetClassNameW.restype = ctypes.c_int
+
             user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
             user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 
@@ -141,11 +147,19 @@ class Win32Input:
             if not self._user32.IsWindowVisible(fg):
                 self._cache_hwnd = 0
                 return 0
+            if not self._user32.IsWindowEnabled(fg):
+                self._cache_hwnd = 0
+                return 0
             fg_pid = wintypes.DWORD(0)
             self._user32.GetWindowThreadProcessId(fg, ctypes.byref(fg_pid))
             if int(fg_pid.value) != self._cur_pid:
                 self._cache_hwnd = 0
                 return 0
+            cls_buf = ctypes.create_unicode_buffer(64)
+            if self._user32.GetClassNameW(fg, cls_buf, 64) > 0:
+                if cls_buf.value != "Warcraft III":
+                    self._cache_hwnd = 0
+                    return 0
             self._cache_hwnd = int(fg)
             return self._cache_hwnd
         except Exception:

@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
 import struct
 import time
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import numpy as np
+import OpenGL
+if os.environ.get("WAR3PY_GL_DEBUG", "").strip() != "1":
+    OpenGL.ERROR_CHECKING = False
 from OpenGL import GL
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal

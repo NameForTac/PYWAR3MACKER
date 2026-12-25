@@ -632,6 +632,21 @@ def stage_map_to_war3_pytest(
     return target_w3x
 
 
+def _resolve_standalone_war3_exe(cfg: StudioConfig) -> Optional[Path]:
+    """定位独立 1.27a 魔兽主程序（war3.exe / War3.exe / Warcraft III.exe），用于无 KKWE 时的单人回退启动。"""
+    war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
+    if not war3_str or not Path(war3_str).is_dir():
+        war3_str = detect_war3_dir()
+    if not war3_str or not Path(war3_str).is_dir():
+        return None
+    war3_root = Path(war3_str)
+    for exe_name in ("war3.exe", "War3.exe", "Warcraft III.exe"):
+        cand = war3_root / exe_name
+        if cand.is_file():
+            return cand
+    return None
+
+
 def launch_staged_map_multiplayer_with_kkwe(
     staged_map: Path,
     cfg: StudioConfig,
@@ -640,11 +655,12 @@ def launch_staged_map_multiplayer_with_kkwe(
 ) -> bool:
     """参考 War3BuilderExtensionM：直接通过 KKWE 的 YDWEConfig.exe -launchwar3 透传 -host / -join 启动本机多人测试。"""
     n = max(2, min(12, int(player_count)))
-    cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
+    if getattr(cfg, "kkwe_dir", "") and not Path(cfg.kkwe_dir).is_dir():
+        cfg.kkwe_dir = ""
     kkwe_dir = cfg.kkwe_path
     kkwe_launcher = cfg.kkwe_launch_exe
     if kkwe_dir is None or not kkwe_launcher.is_file():
-        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动本机多人测试（请先安装并运行一次 KKWE）。")
+        on_log("ERROR", "未检测到 KKWE 启动器，无法启动本机多人测试（请先安装 KKWE 或在系统设置中手动指定 KKWE 目录）。")
         return False
 
     war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
@@ -744,10 +760,16 @@ def smart_run_map(
         return False
 
     is_multiplayer = int(player_count) >= 2
-    cfg.kkwe_dir = ""  # 实时从注册表核验 KKWE
+    if getattr(cfg, "kkwe_dir", "") and not Path(cfg.kkwe_dir).is_dir():
+        cfg.kkwe_dir = ""
     kkwe_launcher = cfg.kkwe_launch_exe
-    if not kkwe_launcher.is_file():
-        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动测试（请先安装并运行一次 KKWE）。")
+    has_kkwe = kkwe_launcher.is_file()
+    standalone_war3_exe = None if has_kkwe else _resolve_standalone_war3_exe(cfg)
+    if is_multiplayer and not has_kkwe:
+        on_log("ERROR", "未检测到 KKWE 启动器，无法启动本机多人测试（请先安装 KKWE 或在系统设置中手动指定 KKWE 目录）。")
+        return False
+    if not has_kkwe and standalone_war3_exe is None:
+        on_log("ERROR", "未检测到 KKWE 或魔兽 1.27a 主程序（war3.exe），无法启动测试。")
         return False
 
     force_rebuild_obj = False
@@ -996,8 +1018,20 @@ def smart_run_map(
             on_log=on_log,
         )
 
-    cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
-    launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
+    if not war3_str or not Path(war3_str).is_dir():
+        war3_str = detect_war3_dir()
+    if war3_str and Path(war3_str).is_dir():
+        _sync_war3_registry_install_path(Path(war3_str), on_log=on_log)
+
+    if has_kkwe:
+        cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
+        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    else:
+        assert standalone_war3_exe is not None
+        on_log("INFO", f"未检测到 KKWE，已自动回退独立 1.27a 启动单人测试: {standalone_war3_exe}")
+        cmd = [str(standalone_war3_exe), "-window", "-loadfile", str(staged_map)]
+        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log)
     return True
 
 
@@ -1123,19 +1157,30 @@ def _resolve_sdk_bin_file(cfg: StudioConfig, filename: str) -> Optional[Path]:
 
 def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
     """零 LGPL 自研 MPAK v1 打包链路与 Runtime SDK ABI 清单自检（零外部 .exe 依赖）。"""
-    from .core.mpak_builder import build_mpak, parse_mpak
+    from .core.mpak_builder import _zstd_backend, build_mpak, parse_mpak
     from .core.runtime_sdk_manifest import validate_runtime_sdk_manifest
 
     on_log("INFO", "开始校验零 LGPL MPAK v1 内存包引擎与 Runtime SDK 清单完整性...")
+    zstd_label = "unavailable"
     try:
         with tempfile.TemporaryDirectory(prefix="war3py_mpak_chk_") as td:
             probe = Path(td) / "probe.py"
-            probe.write_text("VALUE = 42\n", encoding="utf-8")
+            probe.write_text("VALUE = 42\nPAYLOAD = 'MPAK_ZSTD_CHECK_' * 32\n", encoding="utf-8")
             raw = build_mpak(Path(td), optimize=1, compress=True, include_source=False)
             entries = parse_mpak(raw, verify_crc=True)
             if not any(name.endswith("probe.pyc") for name in entries):
                 on_log("ERROR", "MPAK v1 自检失败：未找到编译后的 probe.pyc 条目")
                 return 1
+            zstd_mod = _zstd_backend()
+            if zstd_mod is not None:
+                raw_z = build_mpak(Path(td), optimize=1, compress=True, compression="zstd", include_source=False)
+                entries_z = parse_mpak(raw_z, verify_crc=True)
+                if not any(name.endswith("probe.pyc") for name in entries_z):
+                    on_log("ERROR", "MPAK v1 Zstd 自检失败：未找到编译后的 probe.pyc 条目")
+                    return 1
+                zstd_label = f"OK({zstd_mod.__name__})"
+            else:
+                on_log("WARN", "当前 Python 运行时缺少 Zstd 后端（compression.zstd / zstandard），MPAK Zstd 不可用")
     except Exception as exc:
         on_log("ERROR", f"MPAK v1 内存包自检异常: {exc}")
         return 1
@@ -1150,14 +1195,14 @@ def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> in
         on_log("ERROR", f"找不到 Runtime SDK ABI 清单: {manifest_path}")
         return 1
 
-    report = validate_runtime_sdk_manifest(manifest_path, require_binaries=False, verify_hashes=True)
+    report = validate_runtime_sdk_manifest(manifest_path, require_binaries=True, verify_hashes=True)
     if not report.ok:
         on_log("ERROR", "Runtime SDK 清单校验失败: " + "; ".join(report.errors))
         return 1
 
     on_log(
         "OK",
-        f"零 LGPL MPAK v1 与 Runtime SDK 校验通过 (SDK={report.manifest.sdk_version if report.manifest else '?'}, ABI={report.manifest.abi_version if report.manifest else '?'})",
+        f"零 LGPL MPAK v1 与 Runtime SDK 校验通过 (SDK={report.manifest.sdk_version if report.manifest else '?'}, ABI={report.manifest.abi_version if report.manifest else '?'}, Zstd={zstd_label})",
     )
     return 0
 
@@ -1483,16 +1528,8 @@ def pack_release_mpak(
             "INFO",
             f"开始零 LGPL MPAK v1 内存包打包（运行时={script_runtime} -> scripts.mpak）...",
         )
-        target_py = _resolve_script_python(cfg) if not is_lua_rt else None
-        mpak_comp = "zlib"
-        proj_toml = cfg.project_path / "project.toml"
-        if proj_toml.is_file():
-            try:
-                raw_comp = __import__("tomllib").loads(proj_toml.read_text(encoding="utf-8")).get("mpak_compression", "zlib")
-                if raw_comp in {"raw", "zlib", "zstd"}:
-                    mpak_comp = raw_comp
-            except Exception:
-                mpak_comp = "zlib"
+        target_py = _resolve_mpak_target_python(cfg) if not is_lua_rt else None
+        mpak_comp = _read_project_mpak_compression(cfg.project_path)
         build_mpak(
             staging_dir,
             output=scripts_mpak,
@@ -1592,6 +1629,12 @@ def pack_venv_dll(
     if not site_dir.is_dir():
         on_log("ERROR", f"找不到 site-packages: {site_dir}")
         return 1
+    try:
+        target_py = _resolve_mpak_target_python(cfg)
+    except RuntimeError as exc:
+        on_log("ERROR", str(exc))
+        return 1
+    mpak_comp = _read_project_mpak_compression(cfg.project_path)
     res_stage = target.parent / "_tmp_venv_mpak_stage"
     shutil.rmtree(res_stage, ignore_errors=True)
     res_stage.mkdir(parents=True, exist_ok=True)
@@ -1605,11 +1648,95 @@ def pack_venv_dll(
                 shutil.copytree(item, res_stage / item.name, dirs_exist_ok=True)
             elif item.is_file() and item.suffix.lower() in {".py", ".pyd"}:
                 shutil.copy2(item, res_stage / item.name)
-        build_mpak(res_stage, output=target, optimize=1, compress=True, include_source=False)
+        build_mpak(
+            res_stage,
+            output=target,
+            optimize=1,
+            compress=True,
+            compression=mpak_comp,
+            include_source=False,
+            target_python=target_py,
+        )
     finally:
         shutil.rmtree(res_stage, ignore_errors=True)
     on_log("OK", f"已生成 MPAK 依赖包: {target}")
     return 0
+
+
+_PYTHON_MINOR_CACHE: Dict[str, str] = {}
+
+
+def _probe_python_minor(py_exe: Path) -> str:
+    key = str(py_exe.resolve()).lower()
+    if key in _PYTHON_MINOR_CACHE:
+        return _PYTHON_MINOR_CACHE[key]
+    try:
+        res = subprocess.run(
+            [str(py_exe), "-I", "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        ver = res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        ver = ""
+    _PYTHON_MINOR_CACHE[key] = ver
+    return ver
+
+
+def _read_project_mpak_compression(project_path: Path) -> str:
+    """读取 project.toml 中根表或 [map] 下的 mpak_compression（支持 raw/none/zlib/zstd）。"""
+    proj_toml = project_path / "project.toml"
+    if not proj_toml.is_file():
+        return "zlib"
+    try:
+        data = __import__("tomllib").loads(proj_toml.read_text(encoding="utf-8"))
+        raw_comp = data.get("mpak_compression")
+        if raw_comp is None and isinstance(data.get("map"), dict):
+            raw_comp = data["map"].get("mpak_compression")
+        val = str(raw_comp or "zlib").strip().lower()
+        if val in {"raw", "none", "zlib", "zstd"}:
+            return "none" if val == "raw" else val
+    except Exception:
+        pass
+    return "zlib"
+
+
+def _read_project_target_platform(project_path: Path) -> str:
+    """读取 project.toml 中的发布目标平台（standalone_127a 或 kk_platform）。"""
+    proj_toml = project_path / "project.toml"
+    if not proj_toml.is_file():
+        return "standalone_127a"
+    try:
+        data = __import__("tomllib").loads(proj_toml.read_text(encoding="utf-8"))
+        raw_tp = data.get("target_platform")
+        if raw_tp is None and isinstance(data.get("map"), dict):
+            raw_tp = data["map"].get("target_platform")
+        val = str(raw_tp or "standalone_127a").strip().lower()
+        if val in {"standalone_127a", "kk_platform"}:
+            return val
+    except Exception:
+        pass
+    return "standalone_127a"
+
+
+def _resolve_mpak_target_python(cfg: StudioConfig) -> Optional[Path]:
+    """严格定位 32 位 Python 3.14 解释器用于编译 MPAK .pyc，杜绝 Python 3.13 字节码混入致 3.14 运行时崩溃。"""
+    candidates = [
+        Path(cfg.python32_dir) / "python.exe" if cfg.python32_dir else Path(),
+        cfg.tools_path / "python314-32" / "python.exe",
+        Path(__file__).resolve().parents[1] / "tools" / "python314-32" / "python.exe",
+    ]
+    for cand in candidates:
+        if cand and cand.is_file() and _probe_python_minor(cand) == "3.14":
+            return cand
+    if sys.version_info[:2] == (3, 14):
+        return None
+    raise RuntimeError(
+        "编译 Python 3.14 MPAK 字节码需要内置 32 位 Python 3.14 (tools/python314-32/python.exe)，"
+        f"当前宿主为 Python {sys.version_info[0]}.{sys.version_info[1]}，已中止以防跨版本 .pyc 崩溃。"
+    )
 
 
 def _resolve_script_python(cfg: StudioConfig) -> str:
@@ -1722,7 +1849,7 @@ def _build_release_war3map_lua(map_name: str, ver_tag: str, build_fingerprint: s
     safe_ver = _lua_escape_str(ver_tag)
     safe_fp = _lua_escape_str(build_fingerprint or "")
     return (
-        "-- War3NZ_MMR Lua 5.5.1 Release Entry (Auto-generated by War3Py Studio)\n"
+        "-- MMR Engine Lua 5.5.1 Release Entry (Auto-generated by War3Py Studio)\n"
         f'local MAP_NAME = "{safe_map}"\n'
         f'local MAP_VERSION = "{safe_ver}"\n'
         f'local BUILD_FP = "{safe_fp}"\n'
@@ -1867,9 +1994,9 @@ def _mount_internal_packages() -> None:
         if len(buf) < hdr.size:
             raise ValueError("truncated MPAK")
         magic, ver, flags, cnt, toc_off, toc_sz = hdr.unpack_from(buf)
-        if magic != b"MPAK" or ver != 1 or flags != 0 or cnt > 65536 or toc_off < hdr.size or toc_off + toc_sz > len(buf):
+        if magic != b"MPAK" or ver != 1 or flags != 0 or cnt > 65536 or toc_off < hdr.size or toc_off > len(buf) or toc_sz > len(buf) - toc_off or toc_off + toc_sz != len(buf):
             raise ValueError("invalid MPAK")
-        pos, end, out, total_raw = toc_off, toc_off + toc_sz, {{}}, 0
+        pos, end, out, total_raw, spans, entries = toc_off, toc_off + toc_sz, {{}}, 0, [], []
         for _ in range(cnt):
             if end - pos < toc_s.size:
                 raise ValueError("truncated TOC")
@@ -1888,11 +2015,21 @@ def _mount_internal_packages() -> None:
             total_raw += rsz
             if total_raw > 256 * 1024 * 1024:
                 raise ValueError("MPAK total raw size exceeds 256 MiB")
+            if csz:
+                spans.append((off, off + csz))
+            out[name] = b""
+            entries.append((name, method, off, csz, rsz, crc))
+        if pos != end:
+            raise ValueError("TOC size mismatch")
+        spans.sort()
+        if any(r[0] < l[1] for l, r in zip(spans, spans[1:])):
+            raise ValueError("overlapping MPAK payload spans")
+        for name, method, off, csz, rsz, crc in entries:
             chunk = buf[off : off + csz]
             if method == 1:
                 dec = _zlib.decompressobj()
                 raw = dec.decompress(chunk, rsz + 1)
-                if not dec.eof or dec.unconsumed_tail or len(raw) != rsz:
+                if not dec.eof or dec.unconsumed_tail or dec.unused_data or len(raw) != rsz:
                     raise ValueError(f"zlib size mismatch: {{name}}")
             elif method == 2:
                 import compression.zstd as _zstd
@@ -1905,8 +2042,6 @@ def _mount_internal_packages() -> None:
             if len(raw) != rsz or (_zlib.crc32(raw) & 0xFFFFFFFF) != crc:
                 raise ValueError(f"MPAK CRC mismatch: {{name}}")
             out[name] = raw
-        if pos != end:
-            raise ValueError("TOC size mismatch")
         return out
 
     class _TravNode(_Trav):
@@ -1955,12 +2090,18 @@ def _mount_internal_packages() -> None:
                 exec(self.get_code(self._fn), mod.__dict__)
         def get_code(self, fn):
             raw = self._e[self._p]
-            return _marshal.loads(raw[16:]) if self._p.endswith(".pyc") else compile(raw.decode("utf-8"), f"<mpak>/{{self._p}}", "exec")
+            if self._p.endswith(".pyc"):
+                if len(raw) < 16 or raw[:4] != _iutil.MAGIC_NUMBER:
+                    raise ImportError(f"MPAK pyc magic mismatch: {{self._p}}")
+                return _marshal.loads(raw[16:])
+            return compile(raw.decode("utf-8"), f"<mpak>/{{self._p}}", "exec")
         def get_source(self, fn): return None
         def is_package(self, fn): return self._pkg
         def get_resource_reader(self, fn): return _ResReader(self._e, fn) if self._pkg else None
 
     class _MpakFinder(_iabc.MetaPathFinder):
+        _war3py_mpak_finder = True
+
         def __init__(self, entries: dict):
             self._e = entries
             self._pyds = {{}}
@@ -2001,19 +2142,47 @@ def _mount_internal_packages() -> None:
                 return _iutil.spec_from_loader(fullname, _MpakLoader(self._e, fullname, "", True), is_package=True)
             return None
 
-    pak_specs = [("scripts.mpak", True)]
+    # 清理跨局残留的旧 _MpakFinder，避免 sys.meta_path 无限叠加（ADR-06/11）
+    sys.meta_path[:] = [f for f in sys.meta_path if not getattr(f, "_war3py_mpak_finder", False)]
+
+    # 优先检测 C 侧 _mmr_importer 是否已零落盘纯内存挂载 scripts.mpak（ADR-11）
+    _c_mpak_mounted = any(
+        getattr(f, "__module__", "") == "_mmr_importer"
+        or type(f).__name__ == "_MmrMpakFinder"
+        or getattr(f, "_mmr_mpak_mounted", False)
+        for f in sys.meta_path
+    )
+
+    def _read_mpq_mem(mpq_name: str):
+        for reader in (
+            getattr(utils, "read_file", None),
+            getattr(sys.modules.get("_mmr_native"), "read_mpq_file", None),
+        ):
+            if callable(reader):
+                try:
+                    raw = reader(mpq_name)
+                    if isinstance(raw, (bytes, bytearray)) and len(raw) >= 24:
+                        return bytes(raw)
+                except Exception:
+                    pass
+        return None
+
+    pak_specs = [] if _c_mpak_mounted else [("scripts.mpak", True)]
     if _HAS_RESOURCES_DLL:
         pak_specs.append(("resources.mpak", False))
 
     insert_pos = 0
     for pak_name, required in pak_specs:
-        pak_dst = os.path.join(runtime_root, pak_name)
-        if not _extract_atomic_once(pak_name, pak_dst):
-            if required:
-                raise RuntimeError(f"无法从地图 MPQ 内提取 {{pak_name}}")
-            continue
-        with open(pak_dst, "rb") as rf:
-            entries = _parse_mpak_bytes(rf.read())
+        raw_pak = _read_mpq_mem(pak_name)
+        if raw_pak is None:
+            pak_dst = os.path.join(runtime_root, pak_name)
+            if not _extract_atomic_once(pak_name, pak_dst):
+                if required:
+                    raise RuntimeError(f"无法从地图 MPQ 内提取 {{pak_name}}")
+                continue
+            with open(pak_dst, "rb") as rf:
+                raw_pak = rf.read()
+        entries = _parse_mpak_bytes(raw_pak)
         sys.meta_path.insert(insert_pos, _MpakFinder(entries))
         insert_pos += 1
 
@@ -2116,6 +2285,17 @@ def _migrate_jass_boot_call(jass_text: str) -> Tuple[str, int]:
     return out, n1 + n2
 
 
+_RE_ANY_HOSTLESS_BOOT = re.compile(
+    r'call\s+StartCampaignAI\s*\([^)]*,\s*"(?:callback|tiara\.ai)"\s*\)',
+    re.IGNORECASE,
+)
+
+
+def _strip_jass_callback_boot_call(jass_text: str) -> Tuple[str, int]:
+    """KK 平台打包红线：彻底剥离无宿主 JASS 字节码引导调用（StartCampaignAI callback/tiara.ai）。"""
+    return _RE_ANY_HOSTLESS_BOOT.subn('call ExecuteFunc("DoNothing") // kk_platform: hostless boot omitted', jass_text)
+
+
 def _sync_jass_runtime_entry(war3map_j: Path, script_runtime: str) -> bool:
     """在 python314 与 lua551 间双向同步 war3map.j 脚本启动入口与控制台设置。"""
     if not war3map_j.is_file():
@@ -2214,23 +2394,38 @@ def launch_w3x_with_kkwe(
     cfg: StudioConfig,
     on_log: LogCallback = _default_log,
 ) -> bool:
-    """将指定 .w3x（如正式发布版地图）复制到魔兽 Maps\\PyTest\\TestMap.w3x 并用本机 KKWE 启动验货。"""
+    """将指定 .w3x（如正式发布版地图）复制到魔兽 Maps\\PyTest\\TestMap.w3x 并用本机 KKWE 或回退独立 1.27a 启动验货。"""
     if not w3x_path.is_file():
         on_log("ERROR", f"找不到待测试地图文件: {w3x_path}")
         return False
-    cfg.kkwe_dir = ""
+    if getattr(cfg, "kkwe_dir", "") and not Path(cfg.kkwe_dir).is_dir():
+        cfg.kkwe_dir = ""
     kkwe_launcher = cfg.kkwe_launch_exe
-    if not kkwe_launcher.is_file():
-        on_log("ERROR", "未在系统注册表中找到 KKWE 启动器，无法启动魔兽验货（请先安装并运行一次 KKWE）。")
+    has_kkwe = kkwe_launcher.is_file()
+    standalone_war3_exe = None if has_kkwe else _resolve_standalone_war3_exe(cfg)
+    if not has_kkwe and standalone_war3_exe is None:
+        on_log("ERROR", "未检测到 KKWE 或魔兽 1.27a 主程序（war3.exe），无法启动魔兽验货。")
         return False
 
     staged_map = stage_map_to_war3_pytest(w3x_path, cfg, on_log=on_log)
     if staged_map is None:
         return False
 
-    on_log("INFO", f"正在使用 KKWE 启动正式发布版地图进入魔兽验货: {w3x_path.name}")
-    cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
-    launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    war3_str = cfg.war3_dir.strip() if cfg.war3_dir else ""
+    if not war3_str or not Path(war3_str).is_dir():
+        war3_str = detect_war3_dir()
+    if war3_str and Path(war3_str).is_dir():
+        _sync_war3_registry_install_path(Path(war3_str), on_log=on_log)
+
+    if has_kkwe:
+        on_log("INFO", f"正在使用 KKWE 启动正式发布版地图进入魔兽验货: {w3x_path.name}")
+        cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
+        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    else:
+        assert standalone_war3_exe is not None
+        on_log("INFO", f"未检测到 KKWE，正在使用独立 1.27a 启动正式发布版地图验货: {w3x_path.name}")
+        cmd = [str(standalone_war3_exe), "-window", "-loadfile", str(staged_map)]
+        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log)
     return True
 
 
@@ -2475,23 +2670,41 @@ def build_release(
                 legacy_f.unlink(missing_ok=True)
     _prune_imp_entries(temp_lni / "table" / "imp.ini", legacy_names)
 
-    # 写入自有零黑盒无宿主自举文件（callback 放 map/，mmr_boot.tga 放 resource/ 保证 w2l 与 w3pack 均落 MPQ 根），并将遗留 tiara.ai 引导切至 callback
+    # 写入或剔除无宿主自举文件：standalone_127a 打入 callback + mmr_boot.tga；kk_platform 严禁打入 callback 引导器
+    target_platform = _read_project_target_platform(cfg.project_path)
+    if target_platform == "standalone_127a" and getattr(meta, "target_platform", "standalone_127a") == "kk_platform":
+        target_platform = "kk_platform"
     imp_additions: List[str] = []
-    for boot_name, target_dir in (("callback", map_dir), ("mmr_boot.tga", res_dir)):
-        if boot_name == "mmr_boot.tga" and (map_dir / boot_name).is_file():
-            (map_dir / boot_name).unlink(missing_ok=True)
-        sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
-        if sdk_boot is not None:
-            target_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(sdk_boot, target_dir / boot_name)
-            imp_additions.append(boot_name)
-            on_log("INFO", f"已打入自有无宿主自举文件: {boot_name} ({sdk_boot.stat().st_size // 1024} KB)")
+    boot_tga_packed_path: Optional[Path] = None
     jass_boot_f = map_dir / "war3map.j"
-    if jass_boot_f.is_file():
-        j_raw = jass_boot_f.read_text(encoding="utf-8", errors="ignore")
-        j_new, n_mig = _migrate_jass_boot_call(j_raw)
-        if n_mig > 0:
-            jass_boot_f.write_text(j_new, encoding="utf-8")
+    if target_platform == "kk_platform":
+        for kk_forbid in ("callback", "mmr_boot.tga"):
+            for clean_dir in (map_dir, res_dir):
+                (clean_dir / kk_forbid).unlink(missing_ok=True)
+        _prune_imp_entries(temp_lni / "table" / "imp.ini", ["callback", "mmr_boot.tga"])
+        if jass_boot_f.is_file():
+            j_raw = jass_boot_f.read_text(encoding="utf-8", errors="ignore")
+            j_new, n_strip = _strip_jass_callback_boot_call(j_raw)
+            if n_strip > 0:
+                jass_boot_f.write_text(j_new, encoding="utf-8")
+        on_log("INFO", "目标平台=kk_platform：已严格剔除无宿主 callback/mmr_boot.tga 引导载荷（零 RWX 引导）。")
+    else:
+        for boot_name, target_dir in (("callback", map_dir), ("mmr_boot.tga", res_dir)):
+            if boot_name == "mmr_boot.tga" and (map_dir / boot_name).is_file():
+                (map_dir / boot_name).unlink(missing_ok=True)
+            sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
+            if sdk_boot is not None:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(sdk_boot, target_dir / boot_name)
+                imp_additions.append(boot_name)
+                if boot_name == "mmr_boot.tga":
+                    boot_tga_packed_path = target_dir / boot_name
+                on_log("INFO", f"已打入自有无宿主自举文件: {boot_name} ({sdk_boot.stat().st_size // 1024} KB)")
+        if jass_boot_f.is_file():
+            j_raw = jass_boot_f.read_text(encoding="utf-8", errors="ignore")
+            j_new, n_mig = _migrate_jass_boot_call(j_raw)
+            if n_mig > 0:
+                jass_boot_f.write_text(j_new, encoding="utf-8")
 
     scripts_pkg_name = scripts_dll.name
     imp_additions.append(scripts_pkg_name)
@@ -2514,10 +2727,24 @@ def build_release(
     if not any(n.lower() == "mmr_engine.dll" for n in native_dll_names):
         sdk_engine = _resolve_sdk_bin_file(cfg, "mmr_engine.dll")
         if sdk_engine is not None:
-            shutil.copyfile(sdk_engine, map_dir / "mmr_engine.dll")
-            imp_additions.append("mmr_engine.dll")
-            native_dll_names.append("mmr_engine.dll")
-            on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
+            # 当 standalone_127a 已打入与 mmr_engine.dll 字节完全一致的 mmr_boot.tga 且项目支持常驻引擎直连时，避免 ~890 KB 重复打入
+            m22_file = src_root / "core" / "m22_native_dll.py"
+            supports_resident = (runtime_mode == "lua551") or (not m22_file.is_file()) or (
+                "load_resident_engine_dll" in m22_file.read_text(encoding="utf-8", errors="ignore")
+            )
+            skip_dup_engine = (
+                boot_tga_packed_path is not None
+                and boot_tga_packed_path.is_file()
+                and supports_resident
+                and boot_tga_packed_path.read_bytes() == sdk_engine.read_bytes()
+            )
+            if skip_dup_engine:
+                on_log("INFO", "mmr_boot.tga 已常驻提供全部 mmr_engine.dll 导出，已跳过重复打入 mmr_engine.dll。")
+            else:
+                shutil.copyfile(sdk_engine, map_dir / "mmr_engine.dll")
+                imp_additions.append("mmr_engine.dll")
+                native_dll_names.append("mmr_engine.dll")
+                on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
 
     # 发布前 UI 资产预检（校验 .ui.json 缺图 + 提示 src/assets/ 下疑似未被任何 .py/.ui.json 引用的孤儿贴图）
     preflight_check_ui_assets(cfg.project_path, src_root, on_log=on_log)
@@ -2537,7 +2764,11 @@ def build_release(
         azip_path = map_dir / "src_assets.zip"
         with zipfile.ZipFile(azip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for af in asset_files:
-                zf.write(af, arcname=str(af.relative_to(src_assets_dir)).replace("\\", "/"))
+                arcname = str(af.relative_to(src_assets_dir)).replace("\\", "/")
+                zi = zipfile.ZipInfo(arcname, date_time=(2026, 1, 1, 0, 0, 0))
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = 0o644 << 16
+                zf.writestr(zi, af.read_bytes())
         imp_additions.append("src_assets.zip")
         has_src_assets = True
         on_log(
@@ -2813,7 +3044,7 @@ def init_new_project(
     )
     if script_runtime == "lua551" and not (src_root_out / "main.lua").is_file():
         (src_root_out / "main.lua").write_text(
-            "-- War3NZ_MMR Lua 5.5.1 Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+            "-- MMR Engine Lua 5.5.1 Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
             encoding="utf-8",
         )
     save_project_meta(target_dir, ProjectMeta(real_name=map_name, loading_title=map_name, script_runtime=script_runtime))
@@ -2885,7 +3116,7 @@ def init_new_project(
         if script_runtime == "lua551":
             (dest_lni / "map" / "war3map.py").unlink(missing_ok=True)
             (dest_lni / "map" / "war3map.lua").write_text(
-                "-- War3NZ_MMR Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
+                "-- MMR Engine Lua 5.5.1 Map Entry\nlocal M = {}\nfunction M.main()\nend\nreturn M\n",
                 encoding="utf-8",
             )
             _prune_imp_entries(dest_lni / "table" / "imp.ini", ["war3map.py"])

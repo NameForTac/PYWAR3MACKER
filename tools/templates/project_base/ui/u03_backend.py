@@ -913,7 +913,7 @@ class War3UIBackend(UIBackend):
         """
         try:
             if self._has("DzFrameEditBlackBorders"):
-                self._japi.DzFrameEditBlackBorders(0.0, 0.125)
+                self._japi.DzFrameEditBlackBorders(0.0, 0.0)
             if not keep_minimap and self._has("DzFrameHideInterface"):
                 self._japi.DzFrameHideInterface()
         except Exception as exc:
