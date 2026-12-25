@@ -106,8 +106,29 @@ class D3D9GpuProfile(ctypes.Structure):
         ("depth_format_mask", ctypes.c_uint32),
         ("selected_depth_format", ctypes.c_int32),
         ("selected_depth_d3dfmt", ctypes.c_uint32),
+        ("creation_behavior_flags", ctypes.c_uint32),
+        ("fpu_preserve", ctypes.c_uint32),
+        ("pure_device", ctypes.c_uint32),
+        ("backbuffer_msaa", ctypes.c_uint32),
         ("driver_name", ctypes.c_char * 128),
         ("description", ctypes.c_char * 128),
+    ]
+
+
+class D3D9GpuTiming(ctypes.Structure):
+    """Frozen 40-byte POD matching mmr_d3d9_gpu_timing_t in mmr_d3d9_hub.h (@232)."""
+
+    _fields_ = [
+        ("supported", ctypes.c_uint32),
+        ("gpu_pass_us_last", ctypes.c_uint32),
+        ("gpu_pass_us_p50", ctypes.c_uint32),
+        ("gpu_pass_us_p95", ctypes.c_uint32),
+        ("sample_count", ctypes.c_uint32),
+        ("disjoint_drops", ctypes.c_uint32),
+        ("query_not_ready_skips", ctypes.c_uint32),
+        ("state_guard_get_calls", ctypes.c_uint32),
+        ("state_guard_saved_gets", ctypes.c_uint32),
+        ("state_guard_reduction_pct", ctypes.c_uint32),
     ]
 
 
@@ -252,6 +273,8 @@ class MockModernFxClient:
             "evict_managed_count": 0,
             "memory_trim_calls": 0,
             "last_trim_level": 0,
+            "gpu_pass_us_p50": 0.0,
+            "gpu_pass_us_p95": 0.0,
             "driver_name": "offline_mock",
             "description": "64-bit Studio Offline Mock GPU",
         }
@@ -519,12 +542,16 @@ class ModernFxClient(MockModernFxClient):
             setattr(self, key, fn)
         self._live = True
 
-        # Optional D3D9 Hub v2 exports (two-tier binding: older DLLs keep running v1 natively)
+        # Optional D3D9 Hub v2 & Plan B pipeline exports (two-tier binding: older DLLs keep running v1 natively)
         hub_specs = {
             "mmr_d3d9_get_gpu_profile_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
             "mmr_d3d9_set_takeover_mode": (ctypes.c_int, [ctypes.c_int]),
             "mmr_d3d9_get_takeover_mode": (ctypes.c_int, []),
             "mmr_d3d9_hub_reset_match": (None, []),
+            "mmr_d3d9_hub_get_gpu_timing": (ctypes.c_int, [ctypes.POINTER(D3D9GpuTiming)]),
+            "mmr_d3d9_get_perf_telemetry_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            "mmr_d3d9_set_split_compare": (ctypes.c_int, [ctypes.c_float]),
+            "mmr_d3d9_get_pipeline_stats_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
         }
         for name, (restype, argtypes) in hub_specs.items():
             try:
@@ -745,8 +772,100 @@ class ModernFxClient(MockModernFxClient):
                 return val
         return super().get_takeover_mode()
 
+    def get_perf_telemetry(self) -> Dict[str, Any]:
+        """Query Wave 2 @232 GPU TIMESTAMP & StateGuard telemetry (mmr_d3d9_hub_get_gpu_timing)."""
+        fn_t = getattr(self, "_mmr_d3d9_hub_get_gpu_timing", None)
+        if self.is_native and fn_t is not None:
+            out = D3D9GpuTiming()
+            if fn_t(ctypes.byref(out)):
+                return {
+                    "supported": int(out.supported),
+                    "gpu_pass_us_last": int(out.gpu_pass_us_last),
+                    "gpu_pass_us_p50": int(out.gpu_pass_us_p50),
+                    "gpu_pass_us_p95": int(out.gpu_pass_us_p95),
+                    "sample_count": int(out.sample_count),
+                    "disjoint_drops": int(out.disjoint_drops),
+                    "query_not_ready_skips": int(out.query_not_ready_skips),
+                    "state_guard_get_calls": int(out.state_guard_get_calls),
+                    "state_guard_saved_gets": int(out.state_guard_saved_gets),
+                    "state_guard_reduction_pct": int(out.state_guard_reduction_pct),
+                }
+        fn = getattr(self, "_mmr_d3d9_get_perf_telemetry_json", None)
+        if self.is_native and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        data = json.loads(buf.value.decode("utf-8"))
+                        if isinstance(data, dict):
+                            return data
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        return {
+            "supported": 0,
+            "gpu_pass_us_last": 0,
+            "gpu_pass_us_p50": 0,
+            "gpu_pass_us_p95": 0,
+            "sample_count": 0,
+            "disjoint_drops": 0,
+            "query_not_ready_skips": 0,
+            "state_guard_get_calls": 0,
+            "state_guard_saved_gets": 0,
+            "state_guard_reduction_pct": 0,
+        }
+
+    def set_split_compare(self, split_x: float) -> bool:
+        val = _finite(split_x)
+        if val is None or val >= 1.0:
+            return False
+        clamped = 0.0 if val <= 0.0 else float(val)
+        fn = getattr(self, "_mmr_d3d9_set_split_compare", None)
+        if self.is_native and fn is not None:
+            ok = bool(fn(clamped))
+            if ok:
+                self._split_compare_x = clamped
+            return ok
+        self._split_compare_x = clamped
+        return True
+
+    def get_pipeline_stats(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_d3d9_get_pipeline_stats_json", None)
+        if self.is_native and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        data = json.loads(buf.value.decode("utf-8"))
+                        if isinstance(data, dict):
+                            return data
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        mode = self.get_takeover_mode()
+        return {
+            "takeover_mode": mode,
+            "intercept_hooks_active": 1 if mode > MMR_D3D9_TAKEOVER_PASSTHROUGH else 0,
+            "world_opaque_draws": 0,
+            "replaced_shader_draws": 0,
+            "short_circuited_draws": 0,
+            "ui_draws_untouched": 0,
+            "hdr_rt_active": 1 if mode == MMR_D3D9_TAKEOVER_FULL_SCENE else 0,
+            "hdr_format": "A16B16G16R16F" if mode == MMR_D3D9_TAKEOVER_FULL_SCENE else "NONE",
+            "split_compare_x": float(getattr(self, "_split_compare_x", 0.0)),
+            "active_point_lights": 0,
+            "active_short_circuit_zones": 0,
+            "gpu_pass_us_p50": 0.0,
+            "gpu_pass_us_p95": 0.0,
+        }
+
     def reset_match(self) -> None:
         super().reset_match()
+        self._split_compare_x = 0.0
         fn = getattr(self, "_mmr_fx_reset_match", None)
         if fn is not None:
             fn()
@@ -779,3 +898,13 @@ def set_takeover_mode(mode: int, *, offline: bool = False) -> bool:
 def get_takeover_mode(*, offline: bool = False) -> int:
     """Query the current D3D9 render takeover mode (0/1/2)."""
     return get_client(offline=offline).get_takeover_mode()
+
+
+def set_split_compare(split_x: float, *, offline: bool = False) -> bool:
+    """Set Plan B split-screen compare ratio (0.0=full takeover, 0.5=left vanilla / right Plan B)."""
+    return get_client(offline=offline).set_split_compare(split_x)
+
+
+def get_pipeline_stats(*, offline: bool = False) -> Dict[str, Any]:
+    """Return Plan B D3D9 world shader replacement & short-circuit pipeline stats."""
+    return get_client(offline=offline).get_pipeline_stats()

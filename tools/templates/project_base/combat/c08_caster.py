@@ -56,14 +56,27 @@ class SkillCaster:
         """供 HUD 监听：当某单位成功释放技能进入冷却时刷新对应技能格 CD 动画。"""
         self._on_cast_executed = fn
 
-    @staticmethod
-    def _uid(unit: Any) -> int:
+    _det_seq: int = 0
+
+    @classmethod
+    def _uid(cls, unit: Any) -> int:
         get_id = getattr(unit, "get_id", None)
         if callable(get_id):
             uid = int(get_id() or 0)
             if uid:
                 return uid
-        return id(unit)
+        hid = int(getattr(unit, "handle_id", 0) or 0)
+        if hid:
+            return hid
+        det = int(getattr(unit, "_det_sync_uid", 0) or 0)
+        if not det:
+            cls._det_seq += 1
+            det = -cls._det_seq
+            try:
+                setattr(unit, "_det_sync_uid", det)
+            except Exception:
+                pass
+        return det
 
     def emit_local_cast(
         self,

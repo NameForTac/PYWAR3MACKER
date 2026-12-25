@@ -110,10 +110,25 @@ class MoverManager:
     def active_count(self) -> int:
         return len(self._tasks)
 
+    @classmethod
+    def _unit_key(cls, unit: Any) -> int:
+        hid = int(getattr(unit, "handle_id", 0) or 0)
+        if hid:
+            return hid
+        det = int(getattr(unit, "_det_sync_uid", 0) or 0)
+        if not det:
+            cls._det_uid_seq = getattr(cls, "_det_uid_seq", 0) + 1
+            det = -cls._det_uid_seq
+            try:
+                setattr(unit, "_det_sync_uid", det)
+            except Exception:
+                pass
+        return det
+
     def is_moving(self, unit: Any) -> bool:
         if unit is None:
             return False
-        return int(getattr(unit, "handle_id", id(unit))) in self._tasks
+        return self._unit_key(unit) in self._tasks
 
     def _ensure_timer(self) -> None:
         if self._timer is None and self._tasks:
@@ -134,7 +149,7 @@ class MoverManager:
         if task.involuntary and task.priority < MotionPriority.FORCED and unit_has_state(u, UnitState.UNSTOPPABLE):
             return None
 
-        uid = int(getattr(u, "handle_id", id(u)))
+        uid = self._unit_key(u)
         existing = self._tasks.get(uid)
         if existing is not None:
             if task.priority < existing.priority:
@@ -308,7 +323,7 @@ class MoverManager:
     def cancel(self, unit: Any, *, interrupted: bool = False) -> bool:
         if unit is None:
             return False
-        uid = int(getattr(unit, "handle_id", id(unit)))
+        uid = self._unit_key(unit)
         task = self._tasks.pop(uid, None)
         if task is None:
             return False
@@ -367,7 +382,7 @@ class MoverManager:
                     for target in cands:
                         if target is u:
                             continue
-                        thid = int(getattr(target, "handle_id", id(target)))
+                        thid = self._unit_key(target)
                         if thid in task.hit_ids:
                             continue
                         task.hit_ids.add(thid)

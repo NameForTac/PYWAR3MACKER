@@ -762,8 +762,9 @@ class InventorySync:
     def cancel_pending_transfer(self, unit: Any) -> None:
         if unit is None:
             return
-        hid = int(getattr(unit, "handle_id", id(unit)))
-        self._pending_transfers.pop(hid, None)
+        hid = int(getattr(unit, "handle_id", 0) or getattr(unit, "_det_sync_uid", 0) or 0)
+        if hid:
+            self._pending_transfers.pop(hid, None)
         if not self._pending_transfers and self._transfer_timer is not None:
             self._transfer_timer.remove()
             self._transfer_timer = None

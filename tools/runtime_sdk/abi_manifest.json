@@ -1,24 +1,33 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.3.0",
+    "sdk_version":  "0.4.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-25T07:32:04.8056995Z",
+    "generated_at_utc":  "2026-12-25T12:48:41.0055908Z",
     "capabilities":  [
                          "advanced_lighting_intz_dof",
                          "anim_hook",
+                         "asset_async_simd_bleed",
                          "asset_bcn_negotiation",
                          "audio_spsc_lockfree",
+                         "audio_stream_bgm_3d",
                          "d3d9_gpu_profile",
+                         "d3d9_hdr_aces_bloom",
                          "d3d9_hub",
                          "d3d9_instancing_vat",
+                         "d3d9_planb_world_replace",
                          "d3d9_render_takeover",
+                         "d3d9_split_compare",
+                         "d3d9_stateguard_mask_opt",
+                         "d3d9_timestamp_nonblocking",
                          "dual_runtime",
                          "env_compat_127a",
+                         "env_compat_deep_diag",
                          "hostless_boot",
                          "imgui_overlay",
                          "jass_vm_bridge",
                          "kk_coexist_chain_e9",
+                         "mdx_glb_blend_vat_bake",
                          "mh_compat",
                          "modern_assets_zstd",
                          "modern_audio_miniaudio",
@@ -27,25 +36,30 @@
                          "mpak_v1",
                          "process_mutex",
                          "py_host",
+                         "py_ro_buffer_view",
                          "render_thread_watchdog",
                          "spatial_engine_v1",
                          "spatial_engine_v2_simd",
+                         "spatial_zerocopy_pod32",
                          "sync_diag_diff",
                          "sync_fpu_guard",
-                         "va_guard_laa_trim"
+                         "va_guard_laa_trim",
+                         "va_vault_pagefile_2gb",
+                         "vfx_modern_4in1",
+                         "w3ui_hidpi_telemetry_hud"
                      ],
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "0fa2562e284b52c48c1c2bf02fd1f7e3cf1fb760b7046f2209b6b314c6605296",
-                          "size_bytes":  2158160,
+                          "sha256":  "271e753e06f1fc8434b962f18200a583b10b4bc1f92a2298049ed4efd671b7e5",
+                          "size_bytes":  2672208,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "0fa2562e284b52c48c1c2bf02fd1f7e3cf1fb760b7046f2209b6b314c6605296",
-                          "size_bytes":  2158160,
+                          "sha256":  "271e753e06f1fc8434b962f18200a583b10b4bc1f92a2298049ed4efd671b7e5",
+                          "size_bytes":  2672208,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
@@ -3860,6 +3874,1170 @@
                                            }
                                        ],
                         "doc":  "Non-blocking audio cache and silent-voice budget trim under VA pressure (32/24/12/4 MiB).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_spatial_export_render_instances_32b",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_pod32",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "archetype_filter",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_submit_crowd_raw32",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "pod32_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit up to 16384 pre-packed 32-byte POD crowd instances directly to VAT instancing.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_hub_get_gpu_timing",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_timing",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query 40-byte non-blocking D3DQUERYTYPE_TIMESTAMP GPU latency and StateGuard reduction stats.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_set_split_compare",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "split_x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Set Plan B real-time split-screen compare divider (\u003c=0 off, 0..1 left vanilla vs right Plan B).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_d3d9_get_pipeline_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query Plan B mid-layer D3D9 draw interception, HDR RT, split-compare and GPU timing telemetry JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_register_short_circuit_zone",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "zone_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "radius",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Register a 3D world zone where native War3 unit draws are short-circuited by VAT instancing.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_clear_short_circuit_zones",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all registered native draw short-circuit zones.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_set_point_light",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "light",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Upsert a 40-byte dynamic world/screen point light for Plan B Mode 2 lighting (max 64).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_fx_adv_remove_point_light",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "light_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Remove a dynamic point light by id (id=0 clears all lights).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_put",
+                        "return_type":  "uint64",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "data",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "byte_size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "lifetime",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spill cold non-sensitive visual data into anonymous pagefile VaVault with 0 bytes resident VA.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_read",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vault_handle",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rel_offset",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "dst",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "byte_len",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Read cold payload from VaVault via transient 64 KiB-aligned sliding mapping window.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_get_size",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vault_handle",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query byte size of a VaVault generation-tagged handle (0 if invalid/freed).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_free",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vault_handle",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Release a VaVault cold blob handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Apply VA-Guard pressure level (0..3) to VaVault sliding window and reclaim empty chunks.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_va_vault_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query Wait-Free VaVault pagefile commitment and mapped-view telemetry JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_env_get_deep_diag_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query read-only KK/OBS/RTSS/ReShade/DXVK overlay and 12-anchor deep compatibility diagnostics JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_w3ui_reset_match_state",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Reset per-match ImGui overlay windows and textures without detaching D3D9 hub.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_w3ui_set_perf_hud_visible",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "visible",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Set built-in Render-Only telemetry HUD visibility mode (0=OFF, 1=COMPACT, 2=FULL).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_w3ui_get_perf_hud_visible",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return active Render-Only telemetry HUD mode (0/1/2).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_w3ui_set_perf_hud_hotkey",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "vk_code",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Configure toggle virtual-key for built-in telemetry HUD (default VK_F11=0x7A, 0 disables).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_get_telemetry_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query unified Wait-Free mmr.telemetry.v2 snapshot JSON (VA/GPU/PlanB/BGM/Sync).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_get_simd_tier",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Return active asset_loader runtime SIMD tier (0=Scalar, 1=SSE2, 2=AVX2).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_alpha_bleed_rgba32",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pixels",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "width",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "height",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Apply in-place SSE2 2-pass RGB alpha-bleed on transparent edges (eliminates bilinear dark halos).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_async_submit",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "req",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Submit a Render-Only background async texture/icon/decal pre-decode request.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_async_poll_ready",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "out_result",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Poll one decoded Render-Only texture payload from the async ready queue.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_asset_async_release_result",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "result",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Release pixel memory owned by a polled mmr_asset_async_result_t.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_cull_and_lod_batch",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "frustum_planes",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "camera_xyz",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "lod_dist_sq",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_cull_dist_sq",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "aabbs_6f",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_lod_tier",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "4-wide SSE2 batch frustum culling and exact double squared-distance LOD tiering.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_eval_lod_q16_batch",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "cam_x_q16",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cam_y_q16",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cam_z_q16",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "thresholds_sq_q16",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_cull_dist_sq_q16",
+                                               "type":  "uint64",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "positions_xyz_q16",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_lod_tier",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Pure-integer Q16.16 4-wide SSE2 deterministic distance-squared LOD tiering.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_py_host_create_ro_buffer_view",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf_name",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "byte_size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "elem_size",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "elem_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "fmt_code",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           }
+                                       ],
+                        "doc":  "Register a generation-tagged read-only zero-copy SoA memoryview buffer handle for Python.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_3d_config",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "rolloff_model",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "rolloff_factor",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "pan_spread",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Configure Render-Only 3D audio distance attenuation model, rolloff factor and stereo pan spread.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_audio_set_voice_position",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "voice_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Smoothly update world position of an active 3D audio voice (Render-Only).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_parse_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "data",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "byte_len",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_model",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Parse a .glb or .mdx model from memory with bounded anti-DoS budget.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_destroy",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+                                           {
+                                               "name":  "model",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Destroy a model handle returned by mmr_mdx_parse_memory.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_eval_pose_blend",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "model",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "seq_a",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "time_a_ms",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "seq_b",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "time_b_ms",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "blend_alpha",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_mat4x4",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_bones",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Evaluate shortest-arc SLERP dual-clip bone pose cross-fade with zero per-frame heap alloc.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_eval_skinned_mesh_blend",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "model",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "mesh_index",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "seq_a",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "time_a_ms",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "seq_b",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "time_b_ms",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "blend_alpha",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "out_xyz_3f",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_verts",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Evaluate skinned vertex positions for a dual-clip blended skeletal pose.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_mdx_get_mesh_geometry",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "model",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "mesh_index",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_pos_norm_uv",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_verts",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_vert_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_indices",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "max_indices",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "out_index_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Extract read-only interleaved static mesh vertices (8 floats/vert) and uint32 triangle indices.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_inst_bake_vat_from_frames",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "base_pos_norm_uv",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "vert_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "indices",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "idx_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "baked_frames_xyz",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "frame_count",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "duration_sec",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Register a morph-VAT crowd archetype from pre-baked vertex frames (\u003c=120 frames, \u003c=16 MiB).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_engine_bake_glb_vat_archetype",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "archetype_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "glb_bytes",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "glb_len",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "mesh_index",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "seq_index",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "sample_fps",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "max_frames",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "One-step .glb skeletal parse, frame bake and VAT crowd archetype registration (\u003c=16 MiB / 120 frames).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_spawn_emitter",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn a GPU soft-flipbook particle emitter (140-byte mmr_vfx_emitter_desc_t).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_stop_emitter",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "emitter_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Stop an active particle emitter by handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_ribbon_create",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Create a 3D blade-arc Catmull-Rom or projectile camera-facing ribbon trail (52-byte desc).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_ribbon_push_sample",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "ribbon_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "ax",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "ay",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "az",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "bx",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "by",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "bz",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "width_override",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Append a world-space point or dual-anchor blade sample to a 3D ribbon trail.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_ribbon_destroy",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "ribbon_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Destroy a 3D ribbon trail handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_spawn_beam",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "desc",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Spawn a 3D procedural energy beam or fractal branching lightning bolt (76-byte desc).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_stop_beam",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "beam_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Stop an active 3D beam or lightning bolt by handle.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_load_asset_memory",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "tag",
+                                               "type":  "string",
+                                               "jass_type":  "string"
+                                           },
+                                           {
+                                               "name":  "bytes_ptr",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "byte_len",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Load a composite .mmrfx JSON or Effekseer .efk/.efkefc VFX asset from memory (\u003c=4 MiB).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_unload_asset",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "asset_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Unload a previously loaded VFX composite asset.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_spawn_asset",
+                        "return_type":  "uint32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "asset_id",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "x",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "y",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "z",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "yaw",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           },
+                                           {
+                                               "name":  "scale",
+                                               "type":  "float",
+                                               "jass_type":  "real"
+                                           }
+                                       ],
+                        "doc":  "Spawn a multi-layer composite .mmrfx or .efk VFX instance at a world transform.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_trim_memory",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "pressure_level",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Apply VA-Guard pressure level (0..3) to trim cold VFX textures and assets (\u003c=12 MiB cap).",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_get_stats_json",
+                        "return_type":  "int32",
+                        "jass_return":  "integer",
+                        "parameters":  [
+                                           {
+                                               "name":  "buf",
+                                               "type":  "uint32",
+                                               "jass_type":  "integer"
+                                           },
+                                           {
+                                               "name":  "cap",
+                                               "type":  "int32",
+                                               "jass_type":  "integer"
+                                           }
+                                       ],
+                        "doc":  "Query Wait-Free VFX active particle/ribbon/beam/asset counts and step latency JSON.",
+                        "calling_convention":  "cdecl"
+                    },
+                    {
+                        "name":  "mmr_vfx_clear_all",
+                        "return_type":  "void",
+                        "jass_return":  "nothing",
+                        "parameters":  [
+
+                                       ],
+                        "doc":  "Clear all active VFX particles, emitters, ribbons, beams and asset instances.",
                         "calling_convention":  "cdecl"
                     }
                 ]

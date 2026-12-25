@@ -438,7 +438,7 @@ class TerrainManager:
             or self.load_static_height_grid() is not None or bool(self._runtime_z_functions(True))
         )
 
-    def get_static_terrain_z(self, x: float, y: float) -> float:
+    def get_static_terrain_z(self, x: float, y: float, *, allow_dynamic_fallback: bool = False) -> float:
         x, y = float(x), float(y)
         if self._static_z_checker is not None:
             return float(self._static_z_checker(x, y))
@@ -448,11 +448,16 @@ class TerrainManager:
         if grid is not None:
             return grid.sample(x, y)
         z = self._runtime_z(x, y, static=True)
-        return z if z is not None else self.get_terrain_z(x, y)
+        if z is not None:
+            return z
+        if allow_dynamic_fallback:
+            return self.get_terrain_z(x, y)
+        # 联机零异步保护（W2-RT09-B3）：缺失静态高度表时默认不静默回退动态 GetLocationZ
+        return 0.0
 
-    def get_ground_z(self, x: float, y: float) -> float:
-        """获取地面高度，优先使用确定性静态地形。"""
-        return self.get_static_terrain_z(x, y)
+    def get_ground_z(self, x: float, y: float, *, allow_dynamic_fallback: bool = False) -> float:
+        """获取地面高度，优先使用确定性静态地形（联机默认不回退动态 GetLocationZ）。"""
+        return self.get_static_terrain_z(x, y, allow_dynamic_fallback=allow_dynamic_fallback)
 
     def get_terrain_z(self, x: float, y: float) -> float:
         x, y = float(x), float(y)

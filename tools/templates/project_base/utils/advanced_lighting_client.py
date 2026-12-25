@@ -18,6 +18,24 @@ DEPTH_MRT_R16F = 2
 DEPTH_APPROX = 3
 
 MAX_HEAT_EMITTERS = 64
+MMR_FX_MAX_POINT_LIGHTS = 64
+
+
+class FxPointLight(ctypes.Structure):
+    """Frozen 40-byte Mode-2 / Plan B dynamic point light descriptor (mmr_fx_point_light_t)."""
+
+    _fields_ = [
+        ("id", ctypes.c_uint32),
+        ("x", ctypes.c_float),
+        ("y", ctypes.c_float),
+        ("z", ctypes.c_float),
+        ("radius", ctypes.c_float),
+        ("r", ctypes.c_float),
+        ("g", ctypes.c_float),
+        ("b", ctypes.c_float),
+        ("intensity", ctypes.c_float),
+        ("flags", ctypes.c_uint32),
+    ]
 
 
 class AdvConfig(ctypes.Structure):
@@ -112,6 +130,19 @@ def _validate_emitter(em: HeatEmitter) -> bool:
     return True
 
 
+def _validate_point_light(pl: FxPointLight) -> bool:
+    if int(pl.id) == 0:
+        return False
+    vals = (pl.x, pl.y, pl.z, pl.radius, pl.r, pl.g, pl.b, pl.intensity)
+    if not all(math.isfinite(float(v)) for v in vals):
+        return False
+    if pl.radius <= 0.0 or not (0.0 <= pl.intensity <= 4.0):
+        return False
+    if any(not (0.0 <= c <= 4.0) for c in (pl.r, pl.g, pl.b)):
+        return False
+    return True
+
+
 def eval_day_night(time_of_day: float) -> DayNightState:
     if isinstance(time_of_day, bool) or not math.isfinite(float(time_of_day)):
         raise ValueError("time_of_day must be finite")
@@ -152,7 +183,9 @@ class AdvancedLightingClient:
     def __init__(self, dll_path: Optional[str] = None, offline: bool = False) -> None:
         self._dll: Optional[ctypes.CDLL] = None
         self._funcs: Dict[str, Any] = {}
+        self._opt_funcs: Dict[str, Any] = {}
         self.emitters: Dict[int, HeatEmitter] = {}
+        self.point_lights: Dict[int, FxPointLight] = {}
         self.config = AdvConfig(1, 10.0, 5.0, 1.0, 1, 0.35, 0, 512, 0.002, 0.75, 1, 12.0, 0.02)
         self._force_tier = DEPTH_NONE
         self._active_tier = DEPTH_APPROX
@@ -205,6 +238,19 @@ class AdvancedLightingClient:
             fn.argtypes = argtypes
             bound[name] = fn
         self._funcs = bound
+        # Optional Wave 2 / Plan B exports (@237..@238)
+        opt_specs = (
+            ("mmr_fx_adv_set_point_light", ctypes.c_int, [ctypes.POINTER(FxPointLight)]),
+            ("mmr_fx_adv_remove_point_light", ctypes.c_int, [ctypes.c_uint32]),
+        )
+        for name, restype, argtypes in opt_specs:
+            try:
+                fn = getattr(self._dll, name)
+                fn.restype = restype
+                fn.argtypes = argtypes
+                self._opt_funcs[name] = fn
+            except AttributeError:
+                pass
 
     def init(self) -> bool:
         if self.is_native:
@@ -215,12 +261,14 @@ class AdvancedLightingClient:
         if self.is_native:
             self._funcs["mmr_fx_adv_shutdown"]()
         self.emitters.clear()
+        self.point_lights.clear()
         self._pass_count = 0
 
     def reset_match(self) -> None:
         if self.is_native:
             self._funcs["mmr_fx_adv_reset_match"]()
         self.emitters.clear()
+        self.point_lights.clear()
         self._pass_count = 0
 
     def set_config(self, cfg: AdvConfig) -> bool:
@@ -278,6 +326,44 @@ class AdvancedLightingClient:
         if self.is_native:
             return bool(self._funcs["mmr_fx_adv_remove_heat_emitter"](ctypes.c_uint32(eid)))
         return self.emitters.pop(eid, None) is not None
+
+    def set_point_light(self, light: FxPointLight) -> bool:
+        """Upsert a Wave 2 / Plan B dynamic world/screen point light (@237)."""
+        if not _validate_point_light(light):
+            return False
+        copied = FxPointLight.from_buffer_copy(light)
+        lid = int(copied.id)
+        fn = self._opt_funcs.get("mmr_fx_adv_set_point_light")
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.byref(copied)))
+            if ok:
+                self.point_lights[lid] = copied
+            return ok
+        if lid not in self.point_lights and len(self.point_lights) >= MMR_FX_MAX_POINT_LIGHTS:
+            return False
+        self.point_lights[lid] = copied
+        return True
+
+    def remove_point_light(self, light_id: int) -> bool:
+        """Remove point light by id; light_id == 0 clears ALL active point lights (@238)."""
+        if isinstance(light_id, bool):
+            return False
+        lid = int(light_id)
+        if lid < 0 or lid > 0xFFFFFFFF:
+            return False
+        fn = self._opt_funcs.get("mmr_fx_adv_remove_point_light")
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.c_uint32(lid)))
+            if ok:
+                if lid == 0:
+                    self.point_lights.clear()
+                else:
+                    self.point_lights.pop(lid, None)
+            return ok
+        if lid == 0:
+            self.point_lights.clear()
+            return True
+        return self.point_lights.pop(lid, None) is not None
 
     def eval_day_night(self, time_of_day: float) -> DayNightState:
         if isinstance(time_of_day, bool) or not math.isfinite(float(time_of_day)):

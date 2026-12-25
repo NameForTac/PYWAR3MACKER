@@ -1,6 +1,6 @@
 {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "app": "PY作图小助手",
-    "exe_sha256": "94c4a8eb39e5c6dce833df3334615ad38d9a6f3468a24d0bb9c7d5a3d0cdfe1f",
-    "changelog": "PY作图小助手 v1.6.0：全面升级无宿主自研引擎 mmr_engine.dll（CN=MMR 签名 + 零 pakcrate/tiara 外部依赖）、MPAK v1 + Zstd 原生打包、1.27a 纯原生 DzFrameHideInterface/物品栏盖板隐藏与常驻引擎直连、M1~M3 现代画质/音频/确定性空间/千怪实例化/glTF/异步 Diff 仪全套件。"
+    "exe_sha256": "8992819c84ef49bc4546bbcecf8a23dae1e749a1707ec51b48dac457d9047d39",
+    "changelog": "PY作图小助手 v1.6.1：集成 mmr_engine.dll v0.4.0（280导出 / 42能力集：方案B真D3D9中层光影替换+HDR ACES+50/50金线分屏+原生短路、四合一现代GPU特效系统含.mmrfx/.efk、.glb骨骼融合与一键VAT烘焙、22M+ ops/s零拷贝32B POD空间引擎、2GB非LAA匿名VaVault、Storm真流式BGM、HiDPI字体与F11遥测HUD）+ w3pack v0.2.0 BLAKE3 <10ms增量缓存与资产预检 + Studio Render Profiler与模板全链路零异步升级。"
 }

@@ -147,7 +147,7 @@ class TargetIndicator:
         tex.follow_mouse(True, center=True, offset_x=0.0, offset_y=0.0, clamp_screen=False)
 
     def _set_cursor_state(self, state: str, *, force: bool = False) -> None:
-        """切换准星状态：32 位实机激活 war3_imgui.dll 时由原生 60FPS 光标接管（杜绝双准星重叠），离线/降级走 DzUI。"""
+        """切换准星状态：32 位实机激活常驻 mmr_engine.dll (mmr_w3ui) 时由原生 60FPS 光标接管（杜绝双准星重叠），离线/降级走 DzUI。"""
         if imgui_overlay.is_loaded:
             if self._cursor_tex is not None and not self._cursor_tex.destroyed:
                 self._cursor_tex.hide()

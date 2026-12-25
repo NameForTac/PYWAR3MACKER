@@ -1,0 +1,62 @@
+{
+  "name": "blade_slash_trail",
+  "duration": 0.75,
+  "loop": false,
+  "layers": [
+    {
+      "type": "ribbon",
+      "mode": "blade_arc",
+      "blend": "additive",
+      "delay": 0.0,
+      "life": 0.34,
+      "width": 32.0,
+      "width_tail": 4.0,
+      "uv_scroll": 3.5,
+      "hdr_intensity": 3.8,
+      "subdiv": 4,
+      "offset": [0.0, 0.0, 48.0],
+      "color_head": "#FFF8CCFF",
+      "color_tail": "#FF4C1400"
+    },
+    {
+      "type": "emitter",
+      "blend": "additive",
+      "delay": 0.02,
+      "duration": 0.32,
+      "burst": 36,
+      "rate": 40.0,
+      "spread_deg": 120.0,
+      "speed": [110.0, 290.0],
+      "life": [0.22, 0.55],
+      "size": [16.0, 4.0],
+      "gravity": -90.0,
+      "drag": 1.8,
+      "vortex": 42.0,
+      "hdr_intensity": 3.5,
+      "soft_range": 32.0,
+      "soft_depth": true,
+      "offset": [45.0, 0.0, 48.0],
+      "dir": [1.0, 0.0, 0.25],
+      "colors": ["#FFF4C0FF", "#FFAE38EE", "#E0381488", "#30080400"]
+    },
+    {
+      "type": "ring",
+      "blend": "additive",
+      "delay": 0.04,
+      "duration": 0.28,
+      "burst": 28,
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "speed": [160.0, 240.0],
+      "life": [0.16, 0.3],
+      "size": [18.0, 46.0],
+      "gravity": 0.0,
+      "drag": 4.0,
+      "hdr_intensity": 4.0,
+      "soft_range": 28.0,
+      "soft_depth": true,
+      "offset": [64.0, 0.0, 46.0],
+      "colors": ["#FFFBE0FF", "#FFD060C0", "#FF682040", "#18060000"]
+    }
+  ]
+}

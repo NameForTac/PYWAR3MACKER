@@ -927,7 +927,7 @@ class CustomWar3HUD(HUDPortraitInfoMixin, HUDMinimapMixin, HUDActionBarMixin):
         skill_caster.set_cast_hook(self._on_skill_caster_executed)
         self._inv_change_sub = bus.on("inventory:changed", self._on_inventory_changed)
 
-        # 若 32 位魔兽内 war3_imgui.dll 已激活，彻底清除魔兽原生 UI 与上下黑边，全量切换为 Dear ImGui 主 HUD
+        # 若 32 位魔兽内常驻 mmr_engine.dll (mmr_w3ui) 已激活，彻底清除魔兽原生 UI 与上下黑边，全量切换为 Dear ImGui 主 HUD
         self._imgui_hud: Optional[ImGuiBottomHUDRenderer] = None
         if imgui_overlay.is_loaded:
             self._imgui_hud = ImGuiBottomHUDRenderer(self)

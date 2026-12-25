@@ -133,10 +133,54 @@ def emit_profiler_sample(force: bool = False) -> None:
     except Exception:
         raw_sample = {}
     fields = ("va_mb", "vram_mb", "draw_calls", "frame_ms", "fps", "handles", "audio_voices")
+    int_fields = {
+        "draw_calls",
+        "handles",
+        "audio_voices",
+        "fpu_drift_count",
+        "render_mutation_violations",
+        "va_guard_level",
+        "arena_high2gb_count",
+        "trim_exec_count",
+        "evict_managed_count",
+        "spatial_units",
+        "spatial_projectiles",
+    }
+    opt_num_fields = (
+        "fpu_drift_count",
+        "render_mutation_violations",
+        "va_guard_level",
+        "low_2gb_free_mb",
+        "largest_low_free_mb",
+        "va_vault_active_mb",
+        "arena_high2gb_count",
+        "arena_active_mb",
+        "arena_peak_mb",
+        "trim_exec_count",
+        "gpu_pass_us_p50",
+        "gpu_pass_us_p95",
+        "evict_managed_count",
+        "spatial_units",
+        "spatial_projectiles",
+        "spatial_ops_per_sec",
+        "stream_bgm_kb",
+    )
+    opt_bool_fields = ("is_laa", "arena_installed")
+    opt_str_fields = ("gpu_vendor", "depth_format", "takeover_mode", "va_guard_level_name", "sync_checksum_hex")
     cleaned: Dict[str, Any] = {"type": "profiler_sample", "ts_ms": int(time.time() * 1000)}
     for k in fields:
         v = _finite_float(raw_sample.get(k, 0), 0.0)
-        cleaned[k] = int(v) if k in ("draw_calls", "handles", "audio_voices") and v is not None else (v if v is not None else 0.0)
+        cleaned[k] = int(v) if k in int_fields and v is not None else (v if v is not None else 0.0)
+    for k in opt_num_fields:
+        if k in raw_sample:
+            v = _finite_float(raw_sample.get(k), 0.0)
+            cleaned[k] = int(v) if k in int_fields and v is not None else (v if v is not None else 0.0)
+    for k in opt_bool_fields:
+        if k in raw_sample:
+            cleaned[k] = bool(raw_sample.get(k))
+    for k in opt_str_fields:
+        if k in raw_sample and raw_sample[k] is not None:
+            cleaned[k] = str(raw_sample[k])[:32]
     _broadcast(cleaned)
 
 
@@ -605,7 +649,7 @@ def _reload_module_in_main_thread(mod_name: str) -> None:
 
 
 def _handle_ui_live_update(msg: Dict[str, Any]) -> None:
-    """15679 局内 UI 实时联调：将设计器传来的 .ui.json 文档即时渲染到 war3_imgui.dll，并开启点击回显。"""
+    """15679 局内 UI 实时联调：将设计器传来的 .ui.json 文档即时渲染到常驻 mmr_engine.dll (mmr_w3ui)，并开启点击回显。"""
     try:
         from ui.u16_layout_loader import apply_live_preview, set_live_event_echo
 

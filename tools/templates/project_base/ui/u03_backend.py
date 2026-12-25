@@ -261,12 +261,34 @@ class War3UIBackend(UIBackend):
         # 强引用保活所有注册给 C++ 的回调闭包，防止 Python GC 回收引发闪退
         self._kept_handlers: Dict[Tuple[int, int], Callable[[], None]] = {}
         self._callbacks: Dict[Tuple[int, int], FrameEventCallback] = {}
-        # MHAPI 兜底 Trigger 缓存（仅在无 KKAPI 时使用）
+        # MHAPI 兜底 Trigger 缓存（仅在无 KKAPI 时使用；开局对称预热 1..16 避免单端打开面板懒调 CreateTrigger 偏移全局句柄池）
         self._event_triggers: Dict[int, Any] = {}
         self._registered_pairs: set[Tuple[int, int]] = set()
         self._sprite_frames: set[int] = set()
         self._unit_tip_jail: int = 0
         self._unit_tip_jailed: bool = False
+        if (not self._use_dz) and self._cj is not None and self._has("MHFrameEvent_Register"):
+            for _ev_id in range(1, 17):
+                self._ensure_mh_event_trigger(_ev_id)
+
+    def _ensure_mh_event_trigger(self, event_id: int) -> Any:
+        trig = self._event_triggers.get(event_id)
+        if trig is not None or self._cj is None:
+            return trig
+        trig = self._cj.CreateTrigger()
+
+        def _mh_cb(ev_id: int = int(event_id)) -> None:
+            try:
+                fid = int(self._japi.MHEvent_GetFrame() or 0)
+                cb = self._callbacks.get((fid, ev_id))
+                if cb is not None:
+                    cb(fid, ev_id)
+            except Exception as exc:
+                log_error(f"[UI.Event] MHFrame 回调异常 (ev={ev_id}): {exc}")
+
+        self._cj.TriggerAddAction(trig, _mh_cb)
+        self._event_triggers[event_id] = trig
+        return trig
 
     def _has(self, name: str) -> bool:
         return self._japi is not None and callable(getattr(self._japi, name, None))
@@ -1158,25 +1180,12 @@ class War3UIBackend(UIBackend):
                 log_warn(f"[UI.Event] DzFrameSetScriptByCode 失败 (fid={frame}, dz_ev={dz_ev}): {exc}")
             return
 
-        # 无 KKAPI 时回退 MHFrameEvent_Register + TriggerAddAction
+        # 无 KKAPI 时回退 MHFrameEvent_Register（复用初始化阶段对称预热的 Trigger，防单端懒调 CreateTrigger 异步）
         if pair not in self._registered_pairs and self._has("MHFrameEvent_Register"):
-            trig = self._event_triggers.get(event_id)
-            if trig is None:
-                trig = self._cj.CreateTrigger()
-
-                def _mh_cb(ev_id: int = int(event_id)) -> None:
-                    try:
-                        fid = int(self._japi.MHEvent_GetFrame() or 0)
-                        cb = self._callbacks.get((fid, ev_id))
-                        if cb is not None:
-                            cb(fid, ev_id)
-                    except Exception as exc:
-                        log_error(f"[UI.Event] MHFrame 回调异常 (ev={ev_id}): {exc}")
-
-                self._cj.TriggerAddAction(trig, _mh_cb)
-                self._event_triggers[event_id] = trig
-            self._japi.MHFrameEvent_Register(trig, int(frame), int(event_id))
-            self._registered_pairs.add(pair)
+            trig = self._ensure_mh_event_trigger(int(event_id))
+            if trig is not None:
+                self._japi.MHFrameEvent_Register(trig, int(frame), int(event_id))
+                self._registered_pairs.add(pair)
 
     def unregister_all_events(self, frame: int) -> None:
         if not frame:

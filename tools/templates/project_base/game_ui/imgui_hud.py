@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 game_ui/imgui_hud.py — 通用引擎框架层 Dear ImGui 魔兽重制版（Reforged）主 HUD 渲染器
-当 war3_imgui.dll 在 32 位魔兽实机激活时，由 CustomWar3HUD 自动挂载并接管：
+当常驻 mmr_engine.dll (mmr_w3ui，兼容回退 war3_imgui.dll) 在 32 位魔兽实机激活时，由 CustomWar3HUD 自动挂载并接管：
 1. 顶部居中一体化石雕顶栏（左 F9~F12 系统菜单 · 中央昼夜时钟 · 右侧金木资源条）
 2. 底部居中一体化城堡石雕控制台（x=264..1656，零缝隙无缝拼接，左右两翼带城垛对称）：
    - 左翼：244×244 BLP 地形雷达小地图（含白色梯形镜头视口框 + 单位点位 + 拖拽/右键）+ 右侧 5 个竖排小地图功能键
@@ -154,6 +154,10 @@ class ImGuiBottomHUDRenderer:
                 "button_active": "#684F22FF",
                 "frame_bg": "#151820F2",
                 "separator": "#9E824866",
+                "scrollbar_bg": "#0E1016D4",
+                "scrollbar_grab": "#8A6D38E6",
+                "scrollbar_grab_hover": "#B8914AF2",
+                "scrollbar_grab_active": "#D9AE5CFF",
             },
         })
 

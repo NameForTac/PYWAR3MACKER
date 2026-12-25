@@ -270,8 +270,8 @@ class MockCrowdInstancingClient:
         if self._closed:
             return 0
         out = self._parse_projectiles(items)
-        if len(out) > 2048:
-            raise ValueError("max 2048 projectiles")
+        if len(out) > 4096:
+            raise ValueError("max 4096 projectiles")
         self.projectiles = out
         return len(out)
 
@@ -282,6 +282,52 @@ class MockCrowdInstancingClient:
         existed = self.archetype_frames.pop(aid, None) is not None
         self.crowd.pop(aid, None)
         return existed
+
+    def submit_crowd_raw32(self, archetype_id: int, pod32_buf: Any, count: int) -> int:
+        if self._closed:
+            return 0
+        aid = _u32(archetype_id, "archetype_id")
+        cnt = int(count)
+        if cnt < 0 or cnt > 16384:
+            raise ValueError("count must be in [0, 16384]")
+        if aid not in self.archetype_frames:
+            return 0
+        if cnt == 0:
+            self.crowd[aid] = []
+            return 0
+        mv = memoryview(pod32_buf).cast("B")
+        if len(mv) < cnt * 32:
+            raise ValueError("pod32_buf too small for count * 32 bytes")
+        import struct
+
+        out: List[CrowdInstance] = []
+        for x, y, z, yaw, scale, anim_frame, col, flags in struct.iter_unpack("<ffffffII", mv[: cnt * 32]):
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z) and math.isfinite(yaw) and math.isfinite(scale) and math.isfinite(anim_frame)):
+                raise ValueError("non-finite float in pod32_buf")
+            if scale < 0.0:
+                raise ValueError("scale must be >= 0")
+            out.append(CrowdInstance(x, y, z, yaw, scale, anim_frame, col, flags))
+        self.crowd[aid] = out
+        return len(out)
+
+    def register_short_circuit_zone(self, zone_id: int, x: float, y: float, z: float, radius: float) -> bool:
+        if self._closed:
+            return False
+        zid = _u32(zone_id, "zone_id")
+        r = _finite(radius, "radius")
+        if r <= 0.0:
+            return False
+        zones = getattr(self, "_short_circuit_zones", None)
+        if zones is None:
+            zones = {}
+            self._short_circuit_zones = zones
+        zones[zid] = (_finite(x, "x"), _finite(y, "y"), _finite(z, "z"), r)
+        return True
+
+    def clear_short_circuit_zones(self) -> None:
+        zones = getattr(self, "_short_circuit_zones", None)
+        if zones is not None:
+            zones.clear()
 
     def submit_crowd(self, archetype_id: int, instances: Iterable[Any]) -> int:
         if self._closed:
@@ -391,14 +437,50 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
             self._live = False
         else:
             self._live = True
-            # Optional v2 export (two-tier binding: older DLLs keep working natively)
-            try:
-                fn = getattr(self._dll, "mmr_inst_unregister_crowd_archetype")
-                fn.restype = ctypes.c_int
-                fn.argtypes = [ctypes.c_uint32]
-                self._mmr_inst_unregister_crowd_archetype = fn
-            except AttributeError:
-                self._mmr_inst_unregister_crowd_archetype = None
+            # Optional v2/Wave 2 exports (two-tier binding: older DLLs keep working natively)
+            opt_specs = {
+                "mmr_inst_unregister_crowd_archetype": (ctypes.c_int, [ctypes.c_uint32]),
+                "mmr_inst_trim_memory": (ctypes.c_int, [ctypes.c_int]),
+                "mmr_inst_submit_crowd_raw32": (ctypes.c_int, [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]),
+                "mmr_inst_register_short_circuit_zone": (
+                    ctypes.c_int,
+                    [ctypes.c_uint32, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float],
+                ),
+                "mmr_inst_clear_short_circuit_zones": (None, []),
+                "mmr_inst_bake_vat_from_frames": (
+                    ctypes.c_int,
+                    [
+                        ctypes.c_uint32,
+                        ctypes.POINTER(ctypes.c_float),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(ctypes.c_uint32),
+                        ctypes.c_uint32,
+                        ctypes.POINTER(ctypes.c_float),
+                        ctypes.c_uint32,
+                        ctypes.c_float,
+                    ],
+                ),
+                "mmr_engine_bake_glb_vat_archetype": (
+                    ctypes.c_int,
+                    [
+                        ctypes.c_uint32,
+                        ctypes.c_void_p,
+                        ctypes.c_uint32,
+                        ctypes.c_uint32,
+                        ctypes.c_uint32,
+                        ctypes.c_float,
+                        ctypes.c_uint32,
+                    ],
+                ),
+            }
+            for oname, (orest, oargs) in opt_specs.items():
+                try:
+                    ofn = getattr(self._dll, oname)
+                    ofn.restype = orest
+                    ofn.argtypes = oargs
+                    setattr(self, "_" + oname, ofn)
+                except AttributeError:
+                    setattr(self, "_" + oname, None)
 
     @property
     def is_native(self) -> bool:
@@ -478,8 +560,8 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         if self._closed:
             return 0
         out = self._parse_projectiles(items)
-        if len(out) > 2048:
-            raise ValueError("max 2048 projectiles")
+        if len(out) > 4096:
+            raise ValueError("max 4096 projectiles")
         if self._live:
             if out:
                 if self._projectile_scratch is None or len(self._projectile_scratch) < len(out):
@@ -493,13 +575,122 @@ class CrowdInstancingClient(MockCrowdInstancingClient):
         self.projectiles = out
         return len(out)
 
-    def unregister_crowd_archetype(self, archetype_id: int) -> bool:
+    def submit_crowd_raw32(self, archetype_id: int, pod32_buf: Any, count: int) -> int:
+        if self._closed:
+            return 0
+        aid = _u32(archetype_id, "archetype_id")
+        cnt = int(count)
+        if cnt < 0 or cnt > 16384:
+            raise ValueError("count must be in [0, 16384]")
+        fn = getattr(self, "_mmr_inst_submit_crowd_raw32", None)
+        if self._live and fn is not None:
+            if cnt == 0:
+                ok = int(fn(aid, None, 0))
+                if ok:
+                    self.crowd[aid] = []
+                return 0 if ok else 0
+            mv = memoryview(pod32_buf).cast("B")
+            if len(mv) < cnt * 32:
+                raise ValueError("pod32_buf too small for count * 32 bytes")
+            if isinstance(pod32_buf, (ctypes.Array, ctypes._SimpleCData)):
+                ptr = ctypes.cast(pod32_buf, ctypes.c_void_p)
+            else:
+                c_buf = (ctypes.c_ubyte * (cnt * 32)).from_buffer(mv) if not mv.readonly else (ctypes.c_ubyte * (cnt * 32)).from_buffer_copy(mv[: cnt * 32])
+                ptr = ctypes.cast(c_buf, ctypes.c_void_p)
+            ok = int(fn(aid, ptr, cnt))
+            if ok:
+                self.archetype_frames.setdefault(aid, 8)
+                return cnt
+            return 0
+        return super().submit_crowd_raw32(aid, pod32_buf, cnt)
+
+    def register_short_circuit_zone(self, zone_id: int, x: float, y: float, z: float, radius: float) -> bool:
+        if self._closed:
+            return False
+        zid = _u32(zone_id, "zone_id")
+        fx, fy, fz, fr = _finite(x, "x"), _finite(y, "y"), _finite(z, "z"), _finite(radius, "radius")
+        if fr <= 0.0:
+            return False
+        fn = getattr(self, "_mmr_inst_register_short_circuit_zone", None)
+        if self._live and fn is not None:
+            ok = bool(fn(zid, fx, fy, fz, fr))
+            if ok:
+                super().register_short_circuit_zone(zid, fx, fy, fz, fr)
+            return ok
+        return super().register_short_circuit_zone(zid, fx, fy, fz, fr)
+
+    def clear_short_circuit_zones(self) -> None:
+        fn = getattr(self, "_mmr_inst_clear_short_circuit_zones", None)
+        if self._live and fn is not None:
+            fn()
+        super().clear_short_circuit_zones()
+
+    def bake_vat_from_frames(
+        self,
+        archetype_id: int,
+        base_pos_norm_uv: Sequence[float],
+        vert_count: int,
+        indices: Sequence[int],
+        baked_frames_xyz: Sequence[float],
+        frame_count: int,
+        duration_sec: float = 1.0,
+    ) -> bool:
+        """Wave 2 @261 direct pre-baked VAT frame registration (<=120 frames, <=16 MiB)."""
         if self._closed:
             return False
         aid = _u32(archetype_id, "archetype_id")
-        existed = self.archetype_frames.pop(aid, None) is not None
-        self.crowd.pop(aid, None)
-        return existed
+        vc, fc = int(vert_count), int(frame_count)
+        ic = len(indices)
+        dur = _finite(duration_sec, "duration_sec")
+        if vc <= 0 or vc > 65535 or ic <= 0 or (ic % 3) != 0 or fc <= 0 or fc > 120 or dur <= 0.0:
+            return False
+        if len(base_pos_norm_uv) < vc * 8 or len(baked_frames_xyz) < fc * vc * 3:
+            return False
+        if fc * vc * 12 > 16 * 1024 * 1024:
+            return False
+        fn = getattr(self, "_mmr_inst_bake_vat_from_frames", None)
+        if self._live and fn is not None:
+            v_arr = (ctypes.c_float * (vc * 8))(*[float(x) for x in base_pos_norm_uv[: vc * 8]])
+            i_arr = (ctypes.c_uint32 * ic)(*[int(x) & 0xFFFFFFFF for x in indices])
+            f_arr = (ctypes.c_float * (fc * vc * 3))(*[float(x) for x in baked_frames_xyz[: fc * vc * 3]])
+            ok = bool(fn(aid, v_arr, vc, i_arr, ic, f_arr, fc, dur))
+            if ok:
+                self.archetype_frames[aid] = fc
+                self.crowd.setdefault(aid, [])
+            return ok
+        self.archetype_frames[aid] = fc
+        self.crowd.setdefault(aid, [])
+        return True
+
+    def bake_glb_vat_archetype(
+        self,
+        archetype_id: int,
+        glb_bytes: bytes,
+        mesh_index: int = 0,
+        seq_index: int = 0,
+        sample_fps: float = 30.0,
+        max_frames: int = 60,
+    ) -> bool:
+        """Wave 2 @262 one-step .glb skeletal animation -> VAT crowd archetype bake."""
+        if self._closed:
+            return False
+        aid = _u32(archetype_id, "archetype_id")
+        raw = bytes(glb_bytes)
+        fps = _finite(sample_fps, "sample_fps")
+        mf = int(max_frames)
+        if len(raw) < 12 or raw[:4] != b"glTF" or fps <= 0.0 or mf <= 0 or mf > 120:
+            return False
+        fn = getattr(self, "_mmr_engine_bake_glb_vat_archetype", None)
+        if self._live and fn is not None:
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            ok = bool(fn(aid, ctypes.cast(buf, ctypes.c_void_p), len(raw), int(mesh_index), int(seq_index), fps, mf))
+            if ok:
+                self.archetype_frames[aid] = mf
+                self.crowd.setdefault(aid, [])
+            return ok
+        self.archetype_frames[aid] = mf
+        self.crowd.setdefault(aid, [])
+        return True
 
     def submit_crowd(self, archetype_id: int, instances: Iterable[Any]) -> int:
         if self._closed:

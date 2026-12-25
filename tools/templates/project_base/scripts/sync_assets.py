@@ -63,7 +63,7 @@ def main() -> int:
             # imp.ini 使用反斜杠或正斜杠均可，魔兽习惯反斜杠（TOML/Lua 双反斜杠转义）
             synced.append(str(rel).replace("/", "\\"))
 
-    # 合并内置必备导入项 + 美术资源项（零 tiara / 零 _pakcrate；兼容 map/ 与 resource/ 中的 mmr_boot.tga）
+    # 合并内置必备导入项 + 美术资源项（纯自研零黑盒，兼容 map/ 与 resource/ 中的 mmr_boot.tga）
     all_imports: List[str] = []
     for item in BUILTIN_IMPORTS:
         if (lni_dir / "map" / item).is_file() or (lni_dir / "resource" / item).is_file():

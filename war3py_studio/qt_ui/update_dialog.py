@@ -34,17 +34,18 @@ from ..config import get_app_base_dir
 class _CheckWorker(QObject):
     done = Signal(object, object)
 
-    def __init__(self, channel_idx: int, url: str, branch: str):
+    def __init__(self, channel_idx: int, url: str, branch: str, current_sdk_version: Optional[str] = None):
         super().__init__()
         self.channel_idx = channel_idx
         self.url = url
         self.branch = branch
+        self.current_sdk_version = current_sdk_version
 
     @Slot()
     def run(self):
         try:
             if self.channel_idx == 0:
-                value = check_sdk_package_update(self.url)
+                value = check_sdk_package_update(self.url, current_sdk_version=self.current_sdk_version)
             else:
                 value = check_app_update(self.url, self.branch)
             self.done.emit(value, None)
@@ -188,13 +189,31 @@ class QtUpdateDialog(QDialog):
             if app is not None:
                 app.quit()
 
+    def _read_local_sdk_version(self) -> Optional[str]:
+        manifest = self._resolve_sdk_dir() / "abi_manifest.json"
+        if not manifest.is_file():
+            return None
+        try:
+            import json as _json
+
+            data = _json.loads(manifest.read_text(encoding="utf-8"))
+            ver = str(data.get("sdk_version") or "").strip()
+            return ver or None
+        except Exception:
+            return None
+
     def check_update(self) -> None:
         if self._is_busy():
             return
         self._pkg = None
         self._git_res = None
         self._log("正在异步检查更新...")
-        worker = _CheckWorker(self.channel.currentIndex(), self.url.text().strip(), self.branch.text().strip())
+        worker = _CheckWorker(
+            self.channel.currentIndex(),
+            self.url.text().strip(),
+            self.branch.text().strip(),
+            current_sdk_version=self._read_local_sdk_version(),
+        )
         worker.done.connect(self._checked)
         self._start_worker(worker)
 

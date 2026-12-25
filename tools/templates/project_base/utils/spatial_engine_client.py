@@ -555,6 +555,14 @@ class SpatialEngineClient(SpatialBackendMixin):
             except AttributeError:
                 setattr(self, "_" + name, None)
         self._live_v2 = v2_bound == len(v2_specs)
+        # Optional Wave 2 Zero-Copy 32B POD filtered export (independent of v2_specs so v0.3.0 stays has_native_v2=True)
+        try:
+            fn32 = getattr(self._dll, "mmr_spatial_export_render_instances_32b")
+            fn32.restype = ctypes.c_uint32
+            fn32.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+            self._mmr_spatial_export_render_instances_32b = fn32
+        except AttributeError:
+            self._mmr_spatial_export_render_instances_32b = None
 
     @property
     def is_native(self) -> bool:
@@ -1601,6 +1609,61 @@ class SpatialEngineClient(SpatialBackendMixin):
         res = alloc_render_instance_buffer(n)
         if n > 0:
             memoryview(res).cast("B")[: n * 32] = memoryview(self._v2_render_buf)[: n * 32]
+        return res
+
+    def export_render_instances_32b(
+        self,
+        out_instances: Any = None,
+        max_instances: int = 16384,
+        archetype_filter: int = 0xFFFFFFFF,
+    ) -> Any:
+        """Wave 2 Zero-Copy 32B POD filtered export for mmr_inst_submit_crowd_raw32 (0xFFFFFFFF = all archetypes)."""
+        af = int(archetype_filter) & 0xFFFFFFFF
+        fn32 = getattr(self, "_mmr_spatial_export_render_instances_32b", None)
+        if out_instances is not None:
+            if isinstance(out_instances, ctypes.Array):
+                mv = memoryview(out_instances).cast("B")
+                cap = len(mv) // 32
+                ptr = ctypes.cast(out_instances, ctypes.c_void_p)
+            elif isinstance(out_instances, (bytearray, memoryview)):
+                mv = memoryview(out_instances).cast("B")
+                if mv.readonly:
+                    raise TypeError("out_instances must be writable")
+                cap = len(mv) // 32
+                c_buf = (ctypes.c_ubyte * (cap * 32)).from_buffer(mv)
+                ptr = ctypes.cast(c_buf, ctypes.c_void_p)
+            else:
+                raise TypeError("out_instances must be a ctypes Array or writable buffer")
+            if cap <= 0:
+                return 0
+            if self._live and fn32 is not None:
+                return int(fn32(ptr, cap, af))
+            if af == 0xFFFFFFFF:
+                n = min(cap, self._v2_render_count)
+                if n > 0:
+                    mv[: n * 32] = memoryview(self._v2_render_buf)[: n * 32]
+                return n
+            # Offline filter by archetype_id recorded on _v2_units in deterministic ascending entity_id order
+            matched = 0
+            ordered_ids = sorted(self._v2_units.keys())
+            for idx, eid in enumerate(ordered_ids):
+                if idx >= self._v2_render_count or matched >= cap:
+                    break
+                u = self._v2_units[eid]
+                u_arch = int(u[13]) & 0xFFFFFFFF if isinstance(u, (tuple, list)) and len(u) > 13 else int(getattr(u, "archetype_id", 0)) & 0xFFFFFFFF
+                if u_arch == af:
+                    mv[matched * 32 : (matched + 1) * 32] = memoryview(self._v2_render_buf)[idx * 32 : (idx + 1) * 32]
+                    matched += 1
+            return matched
+
+        cap = max(0, min(16384, int(max_instances)))
+        tmp = alloc_render_instance_buffer(cap)
+        n = int(self.export_render_instances_32b(tmp, max_instances=cap, archetype_filter=af))
+        if n == cap:
+            return tmp
+        res = alloc_render_instance_buffer(n)
+        if n > 0:
+            memoryview(res).cast("B")[: n * 32] = memoryview(tmp).cast("B")[: n * 32]
         return res
 
     def get_render_instance_memoryview(self) -> Tuple[memoryview, int, int]:

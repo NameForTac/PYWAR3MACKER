@@ -85,16 +85,104 @@ def start(
         bus.emit(Events.GAME_START)
     try:
         from utils import studio_bridge
+
         def _default_profiler() -> dict:
-            out = {}
-            fx = __import__("utils.modern_fx_client", fromlist=["get_client"])
-            fs = fx.get_client().get_stats()
-            out["draw_calls"] = fs.get("decal_vertices", fs.get("decals", 0))
-            out["audio_voices"] = 0
+            out: dict = {}
+            # 1. 优先尝试 Wave 2 单次无锁统一遥测导出 mmr_engine_get_telemetry_json（向后兼容 v0.3.0 回退）
+            try:
+                import ctypes
+                import json as _json
+                from core.m22_native_dll import load_resident_engine_dll
+
+                eng = load_resident_engine_dll(calling_convention="cdecl")
+                if eng is not None and hasattr(eng, "mmr_engine_get_telemetry_json"):
+                    fn = eng.mmr_engine_get_telemetry_json
+                    fn.argtypes = [ctypes.c_char_p, ctypes.c_int]
+                    fn.restype = ctypes.c_int
+                    buf = ctypes.create_string_buffer(2048)
+                    n = int(fn(buf, len(buf)))
+                    if 0 < n < len(buf):
+                        parsed = _json.loads(buf.value.decode("utf-8"))
+                        if isinstance(parsed, dict):
+                            out.update(parsed)
+            except Exception:
+                pass
+
+            # 2. ModernFX / D3D9 GPU 画像与帧时遥测（修正：不再将 decal_vertices 误作 draw_calls）
+            try:
+                fx = __import__("utils.modern_fx_client", fromlist=["get_client"])
+                cli = fx.get_client()
+                fs = cli.get_stats() or {}
+                out.setdefault("draw_calls", int(fs.get("draw_calls", fs.get("frame_draw_calls", fs.get("decals", 0))) or 0))
+                gp = cli.get_gpu_profile() or {}
+                if gp:
+                    out.setdefault("gpu_vendor", str(gp.get("vendor_name") or gp.get("vendor") or ""))
+                    out.setdefault("depth_format", str(gp.get("selected_depth_format") or ""))
+                    out.setdefault("takeover_mode", str(gp.get("takeover_mode_name") or gp.get("takeover_mode", "")))
+                    out.setdefault("evict_managed_count", int(gp.get("evict_managed_count", 0) or 0))
+                    if "gpu_pass_us_p50" in gp:
+                        out.setdefault("gpu_pass_us_p50", float(gp.get("gpu_pass_us_p50", 0.0) or 0.0))
+                    if "gpu_pass_us_p95" in gp:
+                        out.setdefault("gpu_pass_us_p95", float(gp.get("gpu_pass_us_p95", 0.0) or 0.0))
+            except Exception:
+                pass
+
+            # 3. 音频声部与流式 BGM 遥测
+            try:
+                aud_mod = __import__("utils.audio_client", fromlist=["AudioClient"])
+                ac = aud_mod.AudioClient()
+                ad = ac.get_diag() or {}
+                out.setdefault("audio_voices", int(ad.get("active_voices", 0) or 0))
+                if "streaming_bgm_resident_bytes" in ad:
+                    out.setdefault("stream_bgm_kb", round(float(ad.get("streaming_bgm_resident_bytes", 0) or 0) / 1024.0, 1))
+            except Exception:
+                out.setdefault("audio_voices", 0)
+
+            # 4. VA-Guard & High-2GB Python Arena 内存遥测
+            try:
+                va_mod = __import__("utils.va_guard_client", fromlist=["get_va_guard_client"])
+                vc = va_mod.get_va_guard_client()
+                vs = vc.get_stats() or {}
+                pm = vc.get_py_mem_stats() or {}
+                out.setdefault("va_guard_level", int(vs.get("pressure_level", 0) or 0))
+                out.setdefault("va_guard_level_name", str(vs.get("level_name") or "NORMAL"))
+                out.setdefault("is_laa", bool(vs.get("is_laa", False)))
+                out.setdefault("low_2gb_free_mb", round(float(vs.get("low_2gb_free_bytes", 0) or 0) / (1024.0 * 1024.0), 1))
+                out.setdefault("largest_low_free_mb", round(float(vs.get("largest_low_free_bytes", 0) or 0) / (1024.0 * 1024.0), 1))
+                if "vault_active_bytes" in vs:
+                    out.setdefault("va_vault_active_mb", round(float(vs.get("vault_active_bytes", 0) or 0) / (1024.0 * 1024.0), 2))
+                out.setdefault("arena_installed", bool(pm.get("arena_installed", 0)))
+                out.setdefault("arena_high2gb_count", int(pm.get("arena_high2gb_count", 0) or 0))
+                out.setdefault("arena_active_mb", round(float(pm.get("arena_active_bytes", 0) or 0) / (1024.0 * 1024.0), 2))
+                out.setdefault("arena_peak_mb", round(float(pm.get("arena_peak_bytes", 0) or 0) / (1024.0 * 1024.0), 2))
+                out.setdefault("trim_exec_count", int(pm.get("trim_exec_count", 0) or 0))
+            except Exception:
+                pass
+
+            # 5. SyncDiag FPU/渲染越界/无损 64-bit 校验和遥测
+            try:
+                sd_mod = __import__("utils.sync_diag_client", fromlist=["SyncDiagClient"])
+                sd = sd_mod.SyncDiagClient()
+                sx = sd.get_stats_ex() or {}
+                out.setdefault("fpu_drift_count", int(sx.get("fpu_drift_count", 0) or 0))
+                out.setdefault("render_mutation_violations", int(sx.get("render_mutation_violations", 0) or 0))
+                lh = int(sx.get("last_combined_hash64", 0) or 0)
+                if lh:
+                    out.setdefault("sync_checksum_hex", f"0x{lh & 0xFFFFFFFFFFFFFFFF:016X}")
+            except Exception:
+                pass
+
+            # 6. ImGui 覆盖层性能统计
             ib = sys.modules.get("ui.u14_imgui_bridge")
-            if ib is not None:
-                out.update({k: v for k, v in getattr(ib, "imgui_overlay", object()).get_perf_stats().items()} if hasattr(getattr(ib, "imgui_overlay", None), "get_perf_stats") else {})
+            if ib is not None and hasattr(getattr(ib, "imgui_overlay", None), "get_perf_stats"):
+                try:
+                    perf = getattr(ib, "imgui_overlay").get_perf_stats() or {}
+                    if isinstance(perf, dict):
+                        out.update({k: v for k, v in perf.items() if k not in out})
+                except Exception:
+                    pass
             return out
+
         studio_bridge.register_profiler_provider(_default_profiler)
     except Exception:
         pass
@@ -197,10 +285,11 @@ def reset_runtime() -> None:
         for mod_name, attrs in (
             ("core.m07_sync", ("sync",)),
             ("core.m23_animator", ("animator_manager",)),
-            ("core.m21_diagnostics", ("desync_probe", "profiler", "health_monitor")),
+            ("core.m21_diagnostics", ("desync_probe", "profiler", "health_monitor", "gc_scheduler")),
             ("utils.modern_fx_client", ("_DEFAULT_CLIENT",)),
             ("utils.audio_client", ("_DEFAULT_AUDIO",)),
             ("utils.crowd_instancing_client", ("_DEFAULT_CROWD",)),
+            ("utils.vfx_system_client", ("_DEFAULT_VFX",)),
         ):
             mod = sys.modules.get(mod_name)
             if mod is None:

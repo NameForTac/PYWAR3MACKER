@@ -465,7 +465,14 @@ class WorldLootManager:
             self.cancel_approach(unit)
             return self.try_pickup(unit, loot_id, check_distance=False)
 
-        hid = int(getattr(unit, "handle_id", id(unit)))
+        hid = int(getattr(unit, "handle_id", 0) or getattr(unit, "_det_sync_uid", 0) or 0)
+        if not hid:
+            self._det_approach_seq = getattr(self, "_det_approach_seq", 0) + 1
+            hid = -self._det_approach_seq
+            try:
+                setattr(unit, "_det_sync_uid", hid)
+            except Exception:
+                pass
         self._approaches[hid] = (unit, loot.loot_id)
         if in_war3() and getattr(unit, "game_ref", None) is not None:
             try:
@@ -479,8 +486,9 @@ class WorldLootManager:
     def cancel_approach(self, unit: Any) -> None:
         if unit is None:
             return
-        hid = int(getattr(unit, "handle_id", id(unit)))
-        self._approaches.pop(hid, None)
+        hid = int(getattr(unit, "handle_id", 0) or getattr(unit, "_det_sync_uid", 0) or 0)
+        if hid:
+            self._approaches.pop(hid, None)
 
     def pickup_nearby(self, unit: Any, *, radius: float = 260.0) -> List[GroundLoot]:
         """一键拾取单位周围所有合法掉落物（按距离由近及远）。"""

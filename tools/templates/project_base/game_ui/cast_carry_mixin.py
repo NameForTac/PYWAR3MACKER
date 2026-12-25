@@ -57,7 +57,7 @@ class ItemCarryMixin:
             return
         try:
             # 切勿调用 cj.EnableSelect(False, True)：魔兽 1.27a 会在 Game.dll 内部直接清空玩家当前选区！
-            # 底部控制台点击已由 war3_imgui.dll 的 HookedWndProc 硬拦截，仅需关闭框选即可。
+            # 底部控制台点击已由常驻 mmr_engine.dll (mmr_w3ui) 的 HookedWndProc 硬拦截，仅需关闭框选即可。
             if hasattr(cj, "EnableDragSelect"):
                 cj.EnableDragSelect(bool(enabled), bool(enabled))
         except Exception:

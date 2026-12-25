@@ -232,6 +232,67 @@ def _run_w2l_to_w3x(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+_W3PACK_CACHE_FLAG_PROBE: Dict[Tuple[str, int, int], str] = {}
+
+
+def _detect_w3pack_cache_flag(w3pack_exe: Path) -> str:
+    """探测 w3pack.exe 支持的增量缓存 CLI 参数（Wave 2 优先 --cache-dir，向后兼容 Wave 1 --cache）。"""
+    try:
+        st = w3pack_exe.stat()
+        key = (str(w3pack_exe.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return "--cache"
+    cached = _W3PACK_CACHE_FLAG_PROBE.get(key)
+    if cached is not None:
+        return cached
+    flag = "--cache"
+    try:
+        res = subprocess.run(
+            [str(w3pack_exe), "pack", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        help_text = (res.stdout or "") + "\n" + (res.stderr or "")
+        if "--cache-dir" in help_text:
+            flag = "--cache-dir"
+        elif "--cache" in help_text:
+            flag = "--cache"
+        else:
+            flag = ""
+    except Exception:
+        flag = "--cache"
+    _W3PACK_CACHE_FLAG_PROBE[key] = flag
+    return flag
+
+
+def _validate_safe_cache_dir(cache_dir: Optional[Path], *, base_dir: Optional[Path] = None) -> Optional[Path]:
+    """校验增量缓存目录安全性（拒绝前导 '-' 参数注入、UNC 远程路径、符号链接与目录联接点，且相对路径绑定至工程根目录防污染 tools/w3pack）。"""
+    if cache_dir is None:
+        return None
+    raw = str(cache_dir).strip()
+    if not raw or raw.startswith("-") or raw.startswith("\\\\") or raw.startswith("//"):
+        return None
+    candidate = cache_dir
+    if not candidate.is_absolute():
+        anchor = base_dir if base_dir is not None else Path.cwd()
+        candidate = anchor / candidate
+    raw_c = str(candidate)
+    if candidate.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(raw_c)):
+        return None
+    # Check parent chain for symlinks / junctions if parent already exists
+    try:
+        parent = candidate.parent
+        if parent.exists() and (parent.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(str(parent)))):
+            return None
+    except OSError:
+        return None
+    return candidate.resolve()
+
+
 def _run_w3pack_pack(
     w3pack_exe: Path,
     src_dir: Path,
@@ -243,8 +304,9 @@ def _run_w3pack_pack(
     prune_objects: bool = False,
     scan_dirs: Optional[List[Path]] = None,
     on_log: LogCallback = _default_log,
+    incremental_cache: bool = True,
 ) -> int:
-    """调用高速 Rust 内核 w3pack.exe 打包 1.27a .w3x（原生中文路径 + BLAKE3 增量缓存）。"""
+    """调用高速 Rust 内核 w3pack.exe 打包 1.27a .w3x（原生中文路径 + BLAKE3 增量缓存，自动适配 --cache-dir/--cache）。"""
     from .object_editor.store import migrate_lni_table_to_json
 
     if not (src_dir / "objects").is_dir() and (src_dir / "table").is_dir():
@@ -252,27 +314,46 @@ def _run_w3pack_pack(
         if migrated > 0:
             on_log("INFO", f"已自动将 {migrated} 个旧版 Lni 物编表迁移为 JSON (objects/*.json)。")
 
-    cmd = [
-        str(w3pack_exe),
-        "pack",
-        str(src_dir),
-        str(dst_w3x),
-        "--mode",
-        mode,
-    ]
-    if cache_dir is not None:
-        cmd.extend(["--cache", str(cache_dir)])
-    for ed in extra_dirs or []:
-        if ed.is_dir():
-            cmd.extend(["--extra-dir", str(ed)])
-    for arc, host in injects or []:
-        cmd.extend(["--inject", f"{arc}={host}"])
-    if prune_objects:
-        cmd.append("--prune-objects")
-        for sd in scan_dirs or []:
-            if sd.is_dir():
-                cmd.extend(["--scan-dir", str(sd)])
-    return run_process_stream(cmd, cwd=w3pack_exe.parent, on_log=on_log)
+    def _build_cmd(active_cache: Optional[Path], cache_flag: str) -> List[str]:
+        c = [
+            str(w3pack_exe),
+            "pack",
+            str(src_dir),
+            str(dst_w3x),
+            "--mode",
+            mode,
+        ]
+        if active_cache is not None and cache_flag:
+            c.extend([cache_flag, str(active_cache)])
+        for ed in extra_dirs or []:
+            if ed.is_dir():
+                c.extend(["--extra-dir", str(ed)])
+        for arc, host in injects or []:
+            c.extend(["--inject", f"{arc}={host}"])
+        if prune_objects:
+            c.append("--prune-objects")
+            for sd in scan_dirs or []:
+                if sd.is_dir():
+                    c.extend(["--scan-dir", str(sd)])
+        return c
+
+    safe_cache = _validate_safe_cache_dir(cache_dir, base_dir=src_dir.parent) if incremental_cache else None
+    if cache_dir is not None and incremental_cache and safe_cache is None:
+        on_log("WARN", f"已跳过不安全的 w3pack 增量缓存目录（参数注入/UNC/符号链接）: {cache_dir}")
+    cache_flag = _detect_w3pack_cache_flag(w3pack_exe) if safe_cache is not None else ""
+    cmd = _build_cmd(safe_cache, cache_flag)
+    rc = run_process_stream(cmd, cwd=w3pack_exe.parent, on_log=on_log)
+    # 缓存损坏自动自愈回退：若带增量缓存打包失败且缓存目录已有残留，清空缓存并洁净重试一次
+    if rc != 0 and safe_cache is not None and safe_cache.is_dir():
+        try:
+            has_entries = any(safe_cache.iterdir())
+        except OSError:
+            has_entries = False
+        if has_entries:
+            on_log("WARN", f"w3pack 增量缓存打包返回 {rc}，正在清理受损缓存并执行洁净重建自愈: {safe_cache}")
+            shutil.rmtree(safe_cache, ignore_errors=True)
+            rc = run_process_stream(_build_cmd(safe_cache, cache_flag), cwd=w3pack_exe.parent, on_log=on_log)
+    return rc
 
 
 def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log) -> int:

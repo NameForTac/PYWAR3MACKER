@@ -403,6 +403,13 @@ def _compile_leaf(
             _attach_slice_and_uv(out, props)
         if props.get("icon"):
             out["icon"] = _resolve_asset(str(props["icon"]))
+        # 防 CJK 标题胶囊（如 left_guide_header_pill）在 720p~1440p 宽度过窄发生文字溢框/裁切
+        if bool(props.get("auto_cjk_width", False)) or "header_pill" in wid.lower() or "guide_pill" in wid.lower():
+            from ui.u14_imgui_bridge import estimate_cjk_pill_width
+
+            fs = float(props.get("font_size") or 17.0)
+            combined_txt = out["left"] + ("  " + out["right"] if out["right"] else "")
+            w = max(w, estimate_cjk_pill_width(combined_txt, font_size=fs, pad_x=36.0, min_width=w))
         out["w"] = w
         out["h"] = h
     elif wtype == "separator":

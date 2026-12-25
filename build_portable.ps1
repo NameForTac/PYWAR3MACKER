@@ -1,6 +1,7 @@
 ﻿# 一键构建 War3Py Studio 完整绿色软件包与 ZIP 分发包
 param(
-    [switch]$SkipExeBuild
+    [switch]$SkipExeBuild,
+    [switch]$AllowSkipDefender
 )
 $ErrorActionPreference = 'Stop'
 
@@ -90,16 +91,21 @@ foreach ($tool in @('ydwe', 'runtime_sdk', 'templates', 'python314-32')) {
     }
 }
 # 清理 runtime_sdk 临时目录、debug_pkgs（含注入器与 .pdb）、全部 __pycache__/*.pyc（防本机路径泄露）、.gitkeep 与 distlib 可执行桩
+# 注意：Windows PowerShell 5.1 中 Get-ChildItem -LiteralPath 与 -Include 混用会忽略 -Include 匹配全目录，必须统一用 Where-Object 精确按扩展名过滤！
 Get-ChildItem -LiteralPath "$PortableDir\tools\runtime_sdk" -Directory -Filter '.publish-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath "$PortableDir\tools\runtime_sdk" -Recurse -File -Filter '.gitkeep' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Directory -Recurse -Filter 'debug_pkgs' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Directory -Recurse -Filter 'pydevd_attach_to_process' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Recurse -File -Include '*.pyc','*.pyo','*.pdb' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Extension -in @('.pyc', '.pyo', '.pdb')
+} | Remove-Item -Force -ErrorAction SilentlyContinue
 Get-ChildItem -LiteralPath "$PortableDir\tools\python314-32" -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-Get-ChildItem -LiteralPath "$PortableDir\tools\python314-32" -Recurse -File -Include '*.pyc','*.pyo','*.pdb' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-Get-ChildItem -LiteralPath "$PortableDir\tools\python314-32" -Recurse -File -Include '*.exe' -ErrorAction SilentlyContinue | Where-Object {
-    $_.FullName -like '*\distlib\*'
+Get-ChildItem -LiteralPath "$PortableDir\tools\python314-32" -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Extension -in @('.pyc', '.pyo', '.pdb')
+} | Remove-Item -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath "$PortableDir\tools\python314-32" -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Extension -eq '.exe' -and $_.FullName -like '*\distlib\*'
 } | Remove-Item -Force -ErrorAction SilentlyContinue
 
 # 校验自研签名 Runtime SDK 清单完整性（require_binaries=True + verify_hashes=True）
@@ -108,15 +114,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "Runtime SDK manifest integrity check failed in portable bundle."
 }
 
-# 校验自研签名 Runtime SDK 必备文件与零旧黑盒/注入器红线
+# 校验自研签名 Runtime SDK、工程模板与 32 位 Python 3.14 必备文件与零旧黑盒/注入器红线
 foreach ($req in @(
     'tools\runtime_sdk\abi_manifest.json',
     'tools\runtime_sdk\bin\mmr_engine.dll',
     'tools\runtime_sdk\bin\mmr_boot.tga',
-    'tools\runtime_sdk\bin\callback'
+    'tools\runtime_sdk\bin\callback',
+    'tools\templates\project_base\bootstrap.py',
+    'tools\templates\project_base\utils\vfx_system_client.py',
+    'tools\templates\project_base\assets\vfx\fireball_explosion.mmrfx',
+    'tools\templates\defense_rpg\src\gameplay\wave_spawner.py',
+    'tools\python314-32\python.exe',
+    'tools\python314-32\python314.dll'
 )) {
     if (-not (Test-Path -LiteralPath (Join-Path $PortableDir $req))) {
-        throw "Required Runtime SDK artifact missing from portable bundle: $req"
+        throw "Required portable artifact missing from bundle: $req"
     }
 }
 $forbiddenHits = Get-ChildItem -LiteralPath $PortableDir -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
@@ -131,7 +143,7 @@ if ($forbiddenHits) {
 $jassScanDirs = @("$PortableDir\tools\ydwe\ui\memory_hack", "$PortableDir\tools\templates") | Where-Object { Test-Path -LiteralPath $_ }
 $tiaraTextHits = @()
 foreach ($scanDir in $jassScanDirs) {
-    $hits = Get-ChildItem -LiteralPath $scanDir -Recurse -Include '*.j' -File -ErrorAction SilentlyContinue | Select-String -Pattern '"tiara\.ai"' -ErrorAction SilentlyContinue
+    $hits = Get-ChildItem -LiteralPath $scanDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.j' } | Select-String -Pattern '"tiara\.ai"' -ErrorAction SilentlyContinue
     if ($hits) { $tiaraTextHits += $hits }
 }
 if ($tiaraTextHits.Count -gt 0) {
@@ -139,7 +151,7 @@ if ($tiaraTextHits.Count -gt 0) {
     throw "Forbidden tiara.ai JASS reference leaked into portable bundle: $locs"
 }
 # 模板硬编码个人开发路径门禁
-$tplPathHits = Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Recurse -Include '*.py','*.md','*.toml' -File -ErrorAction SilentlyContinue | Select-String -Pattern 'D:/PY项目0001|D:\\PY项目0001|C:\\Users\\Aa123123' -ErrorAction SilentlyContinue
+$tplPathHits = Get-ChildItem -LiteralPath "$PortableDir\tools\templates" -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.py', '.md', '.toml') } | Select-String -Pattern 'D:/PY项目0001|D:\\PY项目0001|C:\\Users\\Aa123123' -ErrorAction SilentlyContinue
 if ($tplPathHits) {
     $locs = ($tplPathHits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join '; '
     throw "Hardcoded local dev path leaked into templates: $locs"
@@ -193,9 +205,15 @@ Move-Item -LiteralPath $ZipTmpPath -Destination $ZipPath -Force
 $ZipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText("${ZipPath}.sha256", "$ZipHash  $(Split-Path -Leaf $ZipPath)`n", (New-Object System.Text.UTF8Encoding($false)))
 
-# Windows Defender 零威胁实扫门禁（拷贝至纯 ASCII 临时路径规避 MpCmdRun 代码页跳过中文路径问题）
+# Windows Defender 零威胁实扫门禁（拷贝至纯 ASCII 临时路径规避 MpCmdRun 代码页跳过中文路径问题；缺失时 Fail-Closed）
 $MpCmd = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
-if (Test-Path -LiteralPath $MpCmd) {
+if (-not (Test-Path -LiteralPath $MpCmd)) {
+    if ($AllowSkipDefender) {
+        Write-Host "[3.5/4] WARN: MpCmdRun.exe missing, skipped due to -AllowSkipDefender."
+    } else {
+        throw "Windows Defender MpCmdRun.exe not found at $MpCmd (Fail-Closed; pass -AllowSkipDefender for local offline dev only)."
+    }
+} else {
     Write-Host "[3.5/4] Scanning EXE & portable ZIP with Windows Defender (ASCII copy) ..."
     $scanTemp = Join-Path $env:TEMP ("war3py_defscan_" + $PID)
     New-Item -ItemType Directory -Force -Path $scanTemp | Out-Null

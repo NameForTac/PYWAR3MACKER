@@ -657,6 +657,83 @@ class TestAudioAssetAndQAHardening(unittest.TestCase):
         self.assertEqual(classify_group("mmr_inst_unregister_crowd_archetype"), "Instancing")
         self.assertEqual(classify_group("mmr_inline_hook_get_chained_install_count"), "InlineHook")
         self.assertEqual(classify_group("mmr_inline_hook_get_non_lifo_bypass_count"), "InlineHook")
+        self.assertEqual(classify_group("mmr_vfx_spawn_asset"), "VfxSystem")
+
+    def test_vfx_system_client_and_mmrfx_sample_assets(self) -> None:
+        vfx_mod = _load_mod("utils/vfx_system_client.py", "test_v160_vfx_system")
+
+        # 1. Exact x86-32 POD struct sizes locked against mmr_vfx_system.h
+        self.assertEqual(ctypes.sizeof(vfx_mod.VfxEmitterDesc), 140)
+        self.assertEqual(ctypes.sizeof(vfx_mod.VfxRibbonDesc), 52)
+        self.assertEqual(ctypes.sizeof(vfx_mod.VfxBeamDesc), 76)
+
+        # 2. All 3 built-in composite .mmrfx showcase assets exist, validate & spawn cleanly
+        client = vfx_mod.VfxSystemClient(offline=True)
+        for sample_name in ("fireball_explosion.mmrfx", "chain_lightning.mmrfx", "blade_slash_trail.mmrfx"):
+            sample_path = PROJECT_BASE / "assets" / "vfx" / sample_name
+            self.assertTrue(sample_path.is_file(), f"missing sample asset: {sample_path}")
+            doc = json.loads(sample_path.read_text(encoding="utf-8"))
+            self.assertTrue(doc.get("name"))
+            self.assertGreater(float(doc.get("duration", 0.0)), 0.0)
+            self.assertGreaterEqual(len(doc.get("layers", [])), 3)
+            aid = client.load_builtin_sample(sample_name)
+            self.assertGreater(aid, 0)
+            iid = client.spawn_asset(aid, 100.0, 200.0, 32.0, yaw=0.5, scale=1.0)
+            self.assertGreater(iid, 0)
+
+        # 3. Emitter, Blade-Arc Ribbon, Fractal Lightning Beam, Effekseer SKFE/EFKE & Fuzz guard
+        eid = client.spawn_emitter(vfx_mod.make_emitter_desc((10.0, 20.0, 30.0), initial_burst=24))
+        self.assertGreater(eid, 0)
+        rid = client.create_ribbon(vfx_mod.make_ribbon_desc(mode=vfx_mod.MMR_VFX_RIBBON_BLADE_ARC))
+        self.assertGreater(rid, 0)
+        self.assertTrue(client.push_ribbon_blade(rid, 0.0, 0.0, 40.0, 80.0, 0.0, 60.0))
+        bid = client.spawn_beam(vfx_mod.make_beam_desc((0.0, 0.0, 50.0), (300.0, 0.0, 50.0)))
+        self.assertGreater(bid, 0)
+        efk_id = client.load_asset_memory("test_efk", b"SKFE\x00\x00\x00\x00")
+        self.assertGreater(efk_id, 0)
+        self.assertEqual(client.load_asset_memory("bad_traversal", b'{"layers":[{"type":"emitter","texture":"../evil.png"}]}'), 0)
+        self.assertEqual(client.load_asset_memory("bad_json", b"{not_json"), 0)
+
+        st = client.get_stats()
+        self.assertTrue(st["render_only_isolated"])
+        self.assertEqual(st["loaded_mmrfx_assets"], 3)
+        self.assertEqual(st["loaded_efk_assets"], 1)
+        self.assertEqual(st["active_emitters"], 1)
+        self.assertEqual(st["active_ribbons"], 1)
+        self.assertEqual(st["active_beams"], 1)
+        self.assertGreater(client.trim_memory(vfx_mod.MMR_VFX_PRESSURE_L3), 0)
+        self.assertTrue(client.stop_emitter(eid))
+        self.assertTrue(client.destroy_ribbon(rid))
+        self.assertTrue(client.stop_beam(bid))
+        self.assertTrue(client.unload_asset(efk_id))
+        client.clear_all()
+        self.assertEqual(client.get_stats()["active_asset_instances"], 0)
+
+        # 4. All 13 @268..@280 exports bind natively when present on CDLL mock
+        import types
+
+        live = vfx_mod.VfxSystemClient(offline=True)
+        live._dll = types.SimpleNamespace(
+            mmr_vfx_spawn_emitter=lambda p: 11,
+            mmr_vfx_stop_emitter=lambda i: 1,
+            mmr_vfx_ribbon_create=lambda p: 22,
+            mmr_vfx_ribbon_push_sample=lambda i, ax, ay, az, bx, by, bz, w: 1,
+            mmr_vfx_ribbon_destroy=lambda i: 1,
+            mmr_vfx_spawn_beam=lambda p: 33,
+            mmr_vfx_stop_beam=lambda i: 1,
+            mmr_vfx_load_asset_memory=lambda t, b, n: 44,
+            mmr_vfx_unload_asset=lambda i: 1,
+            mmr_vfx_spawn_asset=lambda i, x, y, z, yaw, s: 55,
+            mmr_vfx_trim_memory=lambda lvl: 128,
+            mmr_vfx_get_stats_json=lambda buf, cap: 0,
+            mmr_vfx_clear_all=lambda: None,
+        )
+        live._bind_exports()
+        self.assertTrue(live.is_native)
+        self.assertEqual(live.spawn_emitter(vfx_mod.make_emitter_desc()), 11)
+        self.assertEqual(live.create_ribbon(vfx_mod.make_ribbon_desc()), 22)
+        self.assertEqual(live.spawn_beam(vfx_mod.make_beam_desc()), 33)
+        self.assertEqual(live.trim_memory(2), 128)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 gameplay/ui/imgui_views.py — 《暗黑圣域防线》全套 Dear ImGui 暗黑奇幻现代 UI 视图管理器
-当 war3_imgui.dll 在魔兽 32 位进程内激活时，全面接管：
+优先挂载常驻 mmr_engine.dll (mmr_w3ui，兼容回退 war3_imgui.dll)，在魔兽 32 位进程内全面接管：
 1. 顶部防守战况与多阶段 Boss 大血条 (ImGuiMatchInfoHUD)
 2. 右上角常驻快捷指令栏与秘境抽屉 (ImGuiQuickActionBar)
 3. 3×5 全员选英雄大厅（含属性筛选与 6 技能预览）(ImGuiHeroSelectView)
@@ -24,7 +24,7 @@ from gameplay.shop_craft import BASIC_UPGRADE_OFFERS, EXCLUSIVE_WEAPONS, shop_cr
 from gameplay.talent_draft import TalentCard, talent_draft_manager
 from ui.u01_constants import format_big_number
 from ui.u11_sync_bridge import ui_sync
-from ui.u14_imgui_bridge import imgui_overlay
+from ui.u14_imgui_bridge import estimate_cjk_pill_width, imgui_overlay
 
 _ATTR_COLOR: Dict[str, str] = {
     "力量": "#E05545",
@@ -243,20 +243,40 @@ class ImGuiQuickActionBar:
             self._mem_history.pop(0)
         vals = self._mem_history if len(self._mem_history) >= 2 else [priv_mb, priv_mb]
 
+        backend_tag = f"{r['backend']}(常驻)" if r.get("is_resident_engine") else str(r["backend"])
+        va_lvl = int(r.get("va_guard_level", 0) or 0)
+        va_name = str(r.get("va_guard_level_name") or "NORMAL")
+        va_col = "#55EE88" if va_lvl == 0 else ("#FFCC33" if va_lvl == 1 else "#FF5555")
+        laa_tag = "4GB-LAA" if r.get("va_is_laa") else "2GB"
+        low2g_mb = float(r.get("low_2gb_free_mb", 0.0) or 0.0)
+        arena_hi = int(r.get("py_arena_high2gb_count", 0) or 0)
+        arena_mb = float(r.get("py_arena_active_mb", 0.0) or 0.0)
+        gpu_v = str(r.get("gpu_vendor") or "DX9")
+        gpu_d = str(r.get("depth_format") or "AUTO")
+        gpu_p50 = float(r.get("gpu_pass_us_p50", 0.0) or 0.0)
+        sp_u = int(r.get("spatial_units", 0) or 0)
+
         widgets: List[Dict[str, Any]] = [
             {
                 "type": "header_banner",
                 "left": f"引擎健康体检 · {r['grade']} ({r['score']}分)",
-                "right": f"{r['backend']} | {r['fps']:.0f} FPS",
+                "right": f"{backend_tag} | {r['fps']:.0f} FPS",
                 "accent": r["grade_color"],
                 "h": 26,
             },
             {
                 "type": "stat_row",
-                "left": f"渲染: {r['render_us']:.0f}us  |  解析: {r['parse_us']:.0f}us",
+                "left": f"渲染:{r['render_us']:.0f}us GPU:{gpu_p50:.0f}us ({gpu_v}/{gpu_d})",
                 "left_color": "#66FFCC",
-                "right": f"窗口:{r['window_count']}  顶点:{r['vtx_count']}",
+                "right": f"窗口:{r['window_count']} 批算:{sp_u}u",
                 "right_color": "#FFE066",
+            },
+            {
+                "type": "stat_row",
+                "left": f"VA-Guard L{va_lvl}({va_name}) {laa_tag} 低2G余:{low2g_mb:.0f}MB",
+                "left_color": va_col,
+                "right": f"高2G Arena:{arena_hi} ({arena_mb:.1f}MB)",
+                "right_color": "#88DDFF",
             },
             {
                 "type": "stat_row",
@@ -297,7 +317,7 @@ class ImGuiQuickActionBar:
             "id": "perf_ops_row",
             "h": 26,
             "buttons": [
-                {"id": "perf_clean_all", "label": "一键释放", "action": "qb:health_cleanup", "color": "#266846", "tooltip": "释放GPU纹理/3D缓存 + Python全代GC + 收缩进程工作集"},
+                {"id": "perf_clean_all", "label": "一键释放", "action": "qb:health_cleanup", "color": "#266846", "tooltip": "释放GPU纹理/3D缓存 + VA-Guard全子系统瘦身 + Python全代GC"},
                 {"id": "perf_clear_tex", "label": "仅清显存", "action": "qb:clear_tex", "color": "#2A4D7A", "tooltip": "清空DX9/OpenGL纹理与MDX模型缓存（按需自动重建）"},
                 {"id": "perf_dump", "label": "打印报告", "action": "qb:health_dump", "color": "#4A3C26", "tooltip": "将完整健康体检报告输出至控制台日志"},
                 {"id": "perf_hide", "label": "收起", "action": "qb:perf_toggle"},
@@ -306,7 +326,7 @@ class ImGuiQuickActionBar:
 
         imgui_overlay.set_window(self.PERF_ID, {
             "title": "引擎健康体检",
-            "x": 1524, "y": 224 if self._drawer_open else 144, "w": 382, "h": 266 if (r["warnings"] or r["last_cleanup"]) else 244,
+            "x": 1486, "y": 224 if self._drawer_open else 144, "w": 420, "h": 292 if (r["warnings"] or r["last_cleanup"]) else 270,
             "no_titlebar": True, "no_scrollbar": True,
             "bg_alpha": 0.93, "border_color": r["grade_color"], "accent_color": r["grade_color"], "visible": True,
             "widgets": widgets,
@@ -500,7 +520,13 @@ class ImGuiHeroSelectView:
         sel_excl = EXCLUSIVE_WEAPONS.get(self._selected_id)
         excl_line = f"  |  专属橙武：{sel_excl[0]}（{sel_excl[3]}）" if sel_excl else ""
         tabs = [
-            {"id": f"hf_{k}", "label": lbl, "active": self._attr_filter == k, "action": f"hero:filter:{k}", "w": 130}
+            {
+                "id": f"hf_{k}",
+                "label": lbl,
+                "active": self._attr_filter == k,
+                "action": f"hero:filter:{k}",
+                "w": estimate_cjk_pill_width(lbl, min_width=136),
+            }
             for k, lbl in (("全部", "全部英雄 (15)"), ("力量", "力量系"), ("敏捷", "敏捷系"), ("智力", "智力系"))
         ]
         widgets: List[Dict[str, Any]] = [
@@ -603,11 +629,11 @@ class ImGuiShopCraftView:
         self._last_res = (int(p.gold), int(p.lumber), slot0)
 
         tabs = [
-            {"id": "st_all", "label": "全部条目", "active": self._tab == "all", "action": "shop:tab:all", "w": 118},
-            {"id": "st_wpn", "label": "武器升阶", "active": self._tab == "weapon", "action": "shop:tab:weapon", "w": 118},
-            {"id": "st_arm", "label": "护甲升阶", "active": self._tab == "armor", "action": "shop:tab:armor", "w": 118},
-            {"id": "st_svc", "label": "魔核与洗练", "active": self._tab == "service", "action": "shop:tab:service", "w": 130},
-            {"id": "st_exc", "label": "专属橙武图鉴", "active": self._tab == "exclusive", "action": "shop:tab:exclusive", "w": 140},
+            {"id": "st_all", "label": "全部条目", "active": self._tab == "all", "action": "shop:tab:all", "w": estimate_cjk_pill_width("全部条目", min_width=126)},
+            {"id": "st_wpn", "label": "武器升阶", "active": self._tab == "weapon", "action": "shop:tab:weapon", "w": estimate_cjk_pill_width("武器升阶", min_width=126)},
+            {"id": "st_arm", "label": "护甲升阶", "active": self._tab == "armor", "action": "shop:tab:armor", "w": estimate_cjk_pill_width("护甲升阶", min_width=126)},
+            {"id": "st_svc", "label": "魔核与洗练", "active": self._tab == "service", "action": "shop:tab:service", "w": estimate_cjk_pill_width("魔核与洗练", min_width=140)},
+            {"id": "st_exc", "label": "专属橙武图鉴", "active": self._tab == "exclusive", "action": "shop:tab:exclusive", "w": estimate_cjk_pill_width("专属橙武图鉴", min_width=158)},
         ]
 
         cards = []
@@ -744,10 +770,12 @@ class ImGuiTalentDraftView:
             return
         if self._minimized:
             imgui_overlay.remove_window(self.WIN_ID)
+            badge_lbl = "★ 待选天赋进化 (点击展开)"
+            btn_w = estimate_cjk_pill_width(badge_lbl, pad_x=34.0, min_width=256)
             imgui_overlay.set_window(self.BADGE_ID, {
-                "title": "待选进化", "x": 16, "y": 54, "w": 250, "h": 50,
+                "title": "待选进化", "x": 16, "y": 54, "w": btn_w + 24, "h": 52,
                 "no_titlebar": True, "no_scrollbar": True, "accent_color": "#FF9922", "visible": True,
-                "widgets": [{"type": "button", "id": "t_res", "label": "★ 待选天赋进化 (点击展开)", "action": "talent:restore", "w": 226, "h": 34, "color": "#8A5A18"}],
+                "widgets": [{"type": "button", "id": "t_res", "label": badge_lbl, "action": "talent:restore", "w": btn_w, "h": 34, "color": "#8A5A18"}],
             })
             return
         imgui_overlay.remove_window(self.BADGE_ID)
@@ -782,8 +810,8 @@ class ImGuiTalentDraftView:
                     "accent": "#FFAA33",
                     "h": 34,
                 },
-                {"type": "button", "id": "t_rr", "label": "免费刷新词条", "action": "talent:reroll", "w": 140, "h": 32, "color": "#2A4D7A"},
-                {"type": "button", "id": "t_min", "label": "最小化至右上角", "action": "talent:min", "w": 150, "h": 32, "same_line": True},
+                {"type": "button", "id": "t_rr", "label": "免费刷新词条", "action": "talent:reroll", "w": estimate_cjk_pill_width("免费刷新词条", min_width=156), "h": 32, "color": "#2A4D7A"},
+                {"type": "button", "id": "t_min", "label": "最小化至左上角", "action": "talent:min", "w": estimate_cjk_pill_width("最小化至左上角", min_width=172), "h": 32, "same_line": True},
                 {"type": "separator"},
                 {"type": "grid", "id": "talent_grid", "cols": 3, "cards": cards},
             ],

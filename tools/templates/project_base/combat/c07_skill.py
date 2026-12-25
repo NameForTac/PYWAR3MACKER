@@ -226,6 +226,8 @@ class SkillBook:
         self._slots: List[Optional[SkillInstance]] = [None] * 12
         self._version: int = 0
 
+    _det_seq: int = 0
+
     @classmethod
     def _unit_id(cls, unit: Any) -> int:
         get_id = getattr(unit, "get_id", None)
@@ -233,7 +235,18 @@ class SkillBook:
             uid = int(get_id() or 0)
             if uid:
                 return uid
-        return id(unit)
+        hid = int(getattr(unit, "handle_id", 0) or 0)
+        if hid:
+            return hid
+        det = int(getattr(unit, "_det_sync_uid", 0) or 0)
+        if not det:
+            cls._det_seq += 1
+            det = -cls._det_seq
+            try:
+                setattr(unit, "_det_sync_uid", det)
+            except Exception:
+                pass
+        return det
 
     @classmethod
     def of(cls, unit: Any) -> "SkillBook":

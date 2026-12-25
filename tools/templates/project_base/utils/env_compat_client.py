@@ -59,7 +59,11 @@ class EnvCompatClient:
             "mmr_env_detect": (ctypes.c_uint32, []),
             "mmr_env_get_flags": (ctypes.c_uint32, []),
             "mmr_env_get_compat_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+        }
+        opt_env_specs = {
             "mmr_env_is_war3_127a_verified": (ctypes.c_int, []),
+            "mmr_env_get_deep_diag_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            "mmr_env_get_overlay_diag_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
         }
         kk_specs = {
             "mmr_mh_set_kk_compat_mode": (ctypes.c_int, [ctypes.c_int]),
@@ -79,6 +83,14 @@ class EnvCompatClient:
             except AttributeError:
                 setattr(self, "_" + name, None)
         self._live_env = env_bound == len(env_specs)
+        for name, (restype, argtypes) in opt_env_specs.items():
+            try:
+                fn = getattr(self._dll, name)
+                fn.restype = restype
+                fn.argtypes = argtypes
+                setattr(self, "_" + name, fn)
+            except AttributeError:
+                setattr(self, "_" + name, None)
 
         kk_bound = 0
         for name, (restype, argtypes) in kk_specs.items():
@@ -112,7 +124,33 @@ class EnvCompatClient:
         fn = getattr(self, "_mmr_env_is_war3_127a_verified", None)
         if self._live_env and fn is not None:
             return bool(fn())
-        return bool(self._offline_flags & MMR_ENV_WAR3_127A_VERIFIED)
+        return bool(self.get_env_flags() & MMR_ENV_WAR3_127A_VERIFIED)
+
+    def get_deep_diag(self) -> Dict[str, Any]:
+        """Wave 2 @245 read-only KK/OBS/RTSS/ReShade/YDWE/DZAPI deep coexistence diagnostics."""
+        fn = getattr(self, "_mmr_env_get_deep_diag_json", None) or getattr(self, "_mmr_env_get_overlay_diag_json", None)
+        if self._live_env and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        return json.loads(buf.value.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        flags = self.get_env_flags()
+        return {
+            "flags": flags,
+            "coexistence_tier": 2 if (flags & MMR_ENV_KK_PLATFORM) else (1 if (flags & MMR_ENV_YDWE) else 0),
+            "overlay_mask": 0,
+            "late_overlay_mask": 0,
+            "recommended_kk_compat_mode": KK_COMPAT_KK_COEXIST if (flags & MMR_ENV_KK_PLATFORM) else KK_COMPAT_AUTO,
+            "detected_overlays": [],
+        }
+
+    get_overlay_diag = get_deep_diag
 
     def get_env_compat(self) -> Dict[str, Any]:
         fn = getattr(self, "_mmr_env_get_compat_json", None)
@@ -137,9 +175,9 @@ class EnvCompatClient:
             "game_dll_present": bool(flags & MMR_ENV_GAMEDLL_PRESENT),
             "game_size_of_image": 0xCD8000 if verified else 0,
             "game_file_version": "1.27.0.52240" if verified else "",
-            "anchor_matched": 8 if verified else 0,
+            "anchor_matched": 12 if verified else 0,
             "anchor_chained_e9": 0,
-            "anchor_total": 8,
+            "anchor_total": 12,
             "kk_platform": bool(flags & MMR_ENV_KK_PLATFORM),
             "ydwe": bool(flags & MMR_ENV_YDWE),
             "dzapi": bool(flags & MMR_ENV_DZAPI),

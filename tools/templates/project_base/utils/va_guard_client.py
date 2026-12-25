@@ -12,6 +12,10 @@ MMR_VA_LEVEL_WARN = 1
 MMR_VA_LEVEL_HIGH = 2
 MMR_VA_LEVEL_CRITICAL = 3
 
+MMR_VA_VAULT_TRANSIENT = 0
+MMR_VA_VAULT_MATCH = 1
+MMR_VA_VAULT_PERSISTENT = 2
+
 _LEVEL_NAMES: Dict[int, str] = {
     MMR_VA_LEVEL_NORMAL: "NORMAL",
     MMR_VA_LEVEL_WARN: "WARN",
@@ -30,6 +34,8 @@ class VaGuardClient:
         self._offline_is_laa = platform.architecture()[0] == "64bit"
         self._offline_tick_count = 0
         self._offline_trim_calls = 0
+        self._offline_vault: Dict[int, tuple[int, bytes]] = {}
+        self._offline_vault_gen = 1
 
         if not offline and platform.architecture()[0] == "32bit":
             if dll_path is None:
@@ -70,6 +76,14 @@ class VaGuardClient:
             "mmr_asset_trim_memory": (ctypes.c_int, [ctypes.c_int]),
             "mmr_asset_get_pressure_level": (ctypes.c_int, []),
             "mmr_audio_trim_memory": (ctypes.c_int, [ctypes.c_int]),
+            # Optional Wave 2 VaVault 64-bit generation-handle exports (@239..@244)
+            "mmr_va_vault_put": (ctypes.c_uint64, [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]),
+            "mmr_va_vault_read": (ctypes.c_size_t, [ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]),
+            "mmr_va_vault_get_size": (ctypes.c_size_t, [ctypes.c_uint64]),
+            "mmr_va_vault_free": (ctypes.c_int32, [ctypes.c_uint64]),
+            "mmr_va_vault_trim_memory": (ctypes.c_int32, [ctypes.c_int32]),
+            "mmr_va_vault_get_stats_json": (ctypes.c_int32, [ctypes.c_char_p, ctypes.c_int32]),
+            "mmr_vfx_trim_memory": (ctypes.c_int32, [ctypes.c_int32]),
         }
         for name, (restype, argtypes) in specs.items():
             try:
@@ -109,6 +123,102 @@ class VaGuardClient:
         if self._live and fn is not None:
             fn()
         self._offline_level = MMR_VA_LEVEL_NORMAL
+        # Keep PERSISTENT vault entries across match resets, drop TRANSIENT & MATCH
+        self._offline_vault = {
+            h: (lt, payload)
+            for h, (lt, payload) in self._offline_vault.items()
+            if lt == MMR_VA_VAULT_PERSISTENT
+        }
+
+    def vault_put(self, data: bytes, lifetime: int = MMR_VA_VAULT_MATCH) -> int:
+        raw = bytes(data)
+        if not raw:
+            return 0
+        lt = int(lifetime)
+        if lt not in (MMR_VA_VAULT_TRANSIENT, MMR_VA_VAULT_MATCH, MMR_VA_VAULT_PERSISTENT):
+            return 0
+        fn = getattr(self, "_mmr_va_vault_put", None)
+        if self._live and fn is not None:
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            return int(fn(ctypes.cast(buf, ctypes.c_void_p), len(raw), lt))
+        h = ((self._offline_vault_gen & 0xFFFFFFFF) << 32) | ((len(self._offline_vault) + 1) & 0xFFFFFFFF)
+        self._offline_vault_gen += 1
+        self._offline_vault[h] = (lt, raw)
+        return h
+
+    def vault_get_size(self, vault_handle: int) -> int:
+        h = int(vault_handle)
+        if h <= 0:
+            return 0
+        fn = getattr(self, "_mmr_va_vault_get_size", None)
+        if self._live and fn is not None:
+            return int(fn(ctypes.c_uint64(h)))
+        rec = self._offline_vault.get(h)
+        return len(rec[1]) if rec is not None else 0
+
+    def vault_read(self, vault_handle: int, rel_offset: int = 0, length: Optional[int] = None) -> bytes:
+        h = int(vault_handle)
+        off = max(0, int(rel_offset))
+        if h <= 0:
+            return b""
+        sz = self.vault_get_size(h)
+        if sz <= 0 or off >= sz:
+            return b""
+        req = (sz - off) if length is None else max(0, min(int(length), sz - off))
+        if req <= 0:
+            return b""
+        fn = getattr(self, "_mmr_va_vault_read", None)
+        if self._live and fn is not None:
+            dst = ctypes.create_string_buffer(req)
+            got = int(fn(ctypes.c_uint64(h), off, dst, req))
+            return dst.raw[: max(0, min(got, req))]
+        rec = self._offline_vault.get(h)
+        return rec[1][off : off + req] if rec is not None else b""
+
+    def vault_free(self, vault_handle: int) -> bool:
+        h = int(vault_handle)
+        if h <= 0:
+            return False
+        fn = getattr(self, "_mmr_va_vault_free", None)
+        if self._live and fn is not None:
+            return bool(fn(ctypes.c_uint64(h)))
+        return self._offline_vault.pop(h, None) is not None
+
+    def vault_trim_memory(self, pressure_level: int) -> int:
+        lvl = max(MMR_VA_LEVEL_NORMAL, min(MMR_VA_LEVEL_CRITICAL, int(pressure_level)))
+        fn = getattr(self, "_mmr_va_vault_trim_memory", None)
+        if self._live and fn is not None:
+            return int(fn(lvl))
+        if lvl >= MMR_VA_LEVEL_HIGH:
+            reclaimed = sum(len(p) for lt, p in self._offline_vault.values() if lt == MMR_VA_VAULT_TRANSIENT)
+            self._offline_vault = {
+                h: (lt, p) for h, (lt, p) in self._offline_vault.items() if lt != MMR_VA_VAULT_TRANSIENT
+            }
+            return reclaimed
+        return 0
+
+    def get_vault_stats(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_va_vault_get_stats_json", None)
+        if self._live and fn is not None:
+            for cap in (1024, 4096):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        return json.loads(buf.value.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        active_bytes = sum(len(p) for _lt, p in self._offline_vault.values())
+        return {
+            "initialized": True,
+            "active_handles": len(self._offline_vault),
+            "active_bytes": active_bytes,
+            "budget_bytes": 256 * 1024 * 1024,
+            "active_mapped_views": 0,
+            "slab_count": 1 if active_bytes > 0 else 0,
+        }
 
     def request_trim(self, pressure_level: int) -> Dict[str, int]:
         if isinstance(pressure_level, bool):
@@ -124,10 +234,14 @@ class VaGuardClient:
             ("w3ui", "_mmr_w3ui_trim_memory"),
             ("asset_loader", "_mmr_asset_trim_memory"),
             ("audio", "_mmr_audio_trim_memory"),
+            ("va_vault", "_mmr_va_vault_trim_memory"),
+            ("vfx_system", "_mmr_vfx_trim_memory"),
         ):
             fn = getattr(self, fn_name, None)
             if self._live and fn is not None:
                 results[key] = int(fn(lvl))
+            elif key == "va_vault":
+                results[key] = self.vault_trim_memory(lvl)
             else:
                 results[key] = 0
         return results

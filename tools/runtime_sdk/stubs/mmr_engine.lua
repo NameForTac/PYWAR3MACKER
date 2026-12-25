@@ -59,12 +59,33 @@ function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 function mmr_engine.anim_hook_shutdown() end
 
 ---@return integer
+---@param pixels integer
+---@param width integer
+---@param height integer
+function mmr_engine.mmr_asset_alpha_bleed_rgba32(pixels, width, height) end
+
+---@return integer
+---@param out_result integer
+function mmr_engine.mmr_asset_async_poll_ready(out_result) end
+
+---@return nil
+---@param result integer
+function mmr_engine.mmr_asset_async_release_result(result) end
+
+---@return integer
+---@param req integer
+function mmr_engine.mmr_asset_async_submit(req) end
+
+---@return integer
 ---@param buf integer
 ---@param cap integer
 function mmr_engine.mmr_asset_get_perf_stats_json(buf, cap) end
 
 ---@return integer
 function mmr_engine.mmr_asset_get_pressure_level() end
+
+---@return integer
+function mmr_engine.mmr_asset_get_simd_tier() end
 
 ---@return integer
 ---@param vendor_id integer
@@ -131,6 +152,12 @@ function mmr_engine.mmr_audio_play_3d(bus, path, x, y, z, min_dist, max_dist, vo
 function mmr_engine.mmr_audio_reset_match() end
 
 ---@return integer
+---@param rolloff_model integer
+---@param rolloff_factor number
+---@param pan_spread number
+function mmr_engine.mmr_audio_set_3d_config(rolloff_model, rolloff_factor, pan_spread) end
+
+---@return integer
 ---@param bus integer
 ---@param cutoff_hz number
 function mmr_engine.mmr_audio_set_bus_lowpass(bus, cutoff_hz) end
@@ -157,6 +184,13 @@ function mmr_engine.mmr_audio_set_bus_volume(bus, volume) end
 ---@param uz number
 function mmr_engine.mmr_audio_set_listener(x, y, z, fx, fy, fz, ux, uy, uz) end
 
+---@return integer
+---@param voice_id integer
+---@param x number
+---@param y number
+---@param z number
+function mmr_engine.mmr_audio_set_voice_position(voice_id, x, y, z) end
+
 ---@return nil
 function mmr_engine.mmr_audio_shutdown() end
 
@@ -174,10 +208,19 @@ function mmr_engine.mmr_audio_trim_memory(pressure_level) end
 function mmr_engine.mmr_d3d9_get_gpu_profile_json(buf, cap) end
 
 ---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_d3d9_get_pipeline_stats_json(buf, cap) end
+
+---@return integer
 function mmr_engine.mmr_d3d9_get_takeover_mode() end
 
 ---@return integer
 function mmr_engine.mmr_d3d9_hub_get_evict_managed_count() end
+
+---@return integer
+---@param out_timing integer
+function mmr_engine.mmr_d3d9_hub_get_gpu_timing(out_timing) end
 
 ---@return integer
 function mmr_engine.mmr_d3d9_hub_get_render_write_violations() end
@@ -212,8 +255,22 @@ function mmr_engine.mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms) end
 function mmr_engine.mmr_d3d9_hub_unregister_trim_handler(handle) end
 
 ---@return integer
+---@param split_x number
+function mmr_engine.mmr_d3d9_set_split_compare(split_x) end
+
+---@return integer
 ---@param mode integer
 function mmr_engine.mmr_d3d9_set_takeover_mode(mode) end
+
+---@return integer
+---@param archetype_id integer
+---@param glb_bytes integer
+---@param glb_len integer
+---@param mesh_index integer
+---@param seq_index integer
+---@param sample_fps number
+---@param max_frames integer
+function mmr_engine.mmr_engine_bake_glb_vat_archetype(archetype_id, glb_bytes, glb_len, mesh_index, seq_index, sample_fps, max_frames) end
 
 ---@return integer
 function mmr_engine.mmr_engine_d3d9_get_device() end
@@ -254,6 +311,11 @@ function mmr_engine.mmr_engine_get_owner_info(out_owner_kind, out_abi_version, o
 
 ---@return string
 function mmr_engine.mmr_engine_get_sdk_version() end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_engine_get_telemetry_json(buf, cap) end
 
 ---@return integer
 function mmr_engine.mmr_engine_init() end
@@ -338,6 +400,11 @@ function mmr_engine.mmr_env_detect() end
 function mmr_engine.mmr_env_get_compat_json(buf, cap) end
 
 ---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_env_get_deep_diag_json(buf, cap) end
+
+---@return integer
 function mmr_engine.mmr_env_get_flags() end
 
 ---@return integer
@@ -383,6 +450,10 @@ function mmr_engine.mmr_fx_adv_probe_depth_tier(device, msaa_active) end
 function mmr_engine.mmr_fx_adv_remove_heat_emitter(id) end
 
 ---@return integer
+---@param light_id integer
+function mmr_engine.mmr_fx_adv_remove_point_light(light_id) end
+
+---@return integer
 ---@param device integer
 ---@param dt number
 function mmr_engine.mmr_fx_adv_render_d3d9(device, dt) end
@@ -397,6 +468,10 @@ function mmr_engine.mmr_fx_adv_set_config(cfg) end
 ---@return nil
 ---@param tier integer
 function mmr_engine.mmr_fx_adv_set_force_depth_tier(tier) end
+
+---@return integer
+---@param light integer
+function mmr_engine.mmr_fx_adv_set_point_light(light) end
 
 ---@return nil
 function mmr_engine.mmr_fx_adv_shutdown() end
@@ -488,7 +563,21 @@ function mmr_engine.mmr_inline_hook_get_chained_install_count() end
 function mmr_engine.mmr_inline_hook_get_non_lifo_bypass_count() end
 
 ---@return integer
+---@param archetype_id integer
+---@param base_pos_norm_uv integer
+---@param vert_count integer
+---@param indices integer
+---@param idx_count integer
+---@param baked_frames_xyz integer
+---@param frame_count integer
+---@param duration_sec number
+function mmr_engine.mmr_inst_bake_vat_from_frames(archetype_id, base_pos_norm_uv, vert_count, indices, idx_count, baked_frames_xyz, frame_count, duration_sec) end
+
+---@return integer
 function mmr_engine.mmr_inst_can_short_circuit_native() end
+
+---@return nil
+function mmr_engine.mmr_inst_clear_short_circuit_zones() end
 
 ---@return integer
 ---@param buf integer
@@ -506,6 +595,14 @@ function mmr_engine.mmr_inst_probe_vtf_support(device) end
 ---@param archetype_id integer
 ---@param desc integer
 function mmr_engine.mmr_inst_register_crowd_archetype(archetype_id, desc) end
+
+---@return integer
+---@param zone_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param radius number
+function mmr_engine.mmr_inst_register_short_circuit_zone(zone_id, x, y, z, radius) end
 
 ---@return integer
 ---@param device integer
@@ -538,6 +635,12 @@ function mmr_engine.mmr_inst_shutdown() end
 function mmr_engine.mmr_inst_submit_crowd(archetype_id, instances, count) end
 
 ---@return integer
+---@param archetype_id integer
+---@param pod32_ptr integer
+---@param count integer
+function mmr_engine.mmr_inst_submit_crowd_raw32(archetype_id, pod32_ptr, count) end
+
+---@return integer
 ---@param items integer
 ---@param count integer
 function mmr_engine.mmr_inst_submit_projectiles(items, count) end
@@ -549,6 +652,71 @@ function mmr_engine.mmr_inst_trim_memory(pressure_level) end
 ---@return integer
 ---@param archetype_id integer
 function mmr_engine.mmr_inst_unregister_crowd_archetype(archetype_id) end
+
+---@return integer
+---@param frustum_planes integer
+---@param camera_xyz integer
+---@param lod_dist_sq integer
+---@param max_cull_dist_sq number
+---@param aabbs_6f integer
+---@param count integer
+---@param out_lod_tier integer
+function mmr_engine.mmr_mdx_cull_and_lod_batch(frustum_planes, camera_xyz, lod_dist_sq, max_cull_dist_sq, aabbs_6f, count, out_lod_tier) end
+
+---@return nil
+---@param model integer
+function mmr_engine.mmr_mdx_destroy(model) end
+
+---@return integer
+---@param cam_x_q16 integer
+---@param cam_y_q16 integer
+---@param cam_z_q16 integer
+---@param thresholds_sq_q16 integer
+---@param max_cull_dist_sq_q16 integer
+---@param positions_xyz_q16 integer
+---@param count integer
+---@param out_lod_tier integer
+function mmr_engine.mmr_mdx_eval_lod_q16_batch(cam_x_q16, cam_y_q16, cam_z_q16, thresholds_sq_q16, max_cull_dist_sq_q16, positions_xyz_q16, count, out_lod_tier) end
+
+---@return integer
+---@param model integer
+---@param seq_a integer
+---@param time_a_ms number
+---@param seq_b integer
+---@param time_b_ms number
+---@param blend_alpha number
+---@param out_mat4x4 integer
+---@param max_bones integer
+function mmr_engine.mmr_mdx_eval_pose_blend(model, seq_a, time_a_ms, seq_b, time_b_ms, blend_alpha, out_mat4x4, max_bones) end
+
+---@return integer
+---@param model integer
+---@param mesh_index integer
+---@param seq_a integer
+---@param time_a_ms number
+---@param seq_b integer
+---@param time_b_ms number
+---@param blend_alpha number
+---@param out_xyz_3f integer
+---@param max_verts integer
+function mmr_engine.mmr_mdx_eval_skinned_mesh_blend(model, mesh_index, seq_a, time_a_ms, seq_b, time_b_ms, blend_alpha, out_xyz_3f, max_verts) end
+
+---@return integer
+---@param model integer
+---@param mesh_index integer
+---@param out_pos_norm_uv integer
+---@param max_verts integer
+---@param out_vert_count integer
+---@param out_indices integer
+---@param max_indices integer
+---@param out_index_count integer
+function mmr_engine.mmr_mdx_get_mesh_geometry(model, mesh_index, out_pos_norm_uv, max_verts, out_vert_count, out_indices, max_indices, out_index_count) end
+
+---@return integer
+---@param data integer
+---@param byte_len integer
+---@param out_model integer
+function mmr_engine.mmr_mdx_parse_memory(data, byte_len, out_model) end
 
 ---@return integer
 function mmr_engine.mmr_mh_get_kk_compat_mode() end
@@ -563,6 +731,15 @@ function mmr_engine.mmr_mh_set_kk_compat_mode(mode) end
 ---@return integer
 ---@param func_name string
 function mmr_engine.mmr_mh_should_defer_to_kk(func_name) end
+
+---@return integer
+---@param buf_name string
+---@param ptr integer
+---@param byte_size integer
+---@param elem_size integer
+---@param elem_count integer
+---@param fmt_code string
+function mmr_engine.mmr_py_host_create_ro_buffer_view(buf_name, ptr, byte_size, elem_size, elem_count, fmt_code) end
 
 ---@return integer
 ---@param buf integer
@@ -599,6 +776,12 @@ function mmr_engine.mmr_spatial_destroy_projectile(id) end
 ---@param out_instances integer
 ---@param max_instances integer
 function mmr_engine.mmr_spatial_export_render_instances(out_instances, max_instances) end
+
+---@return integer
+---@param out_pod32 integer
+---@param max_count integer
+---@param archetype_filter integer
+function mmr_engine.mmr_spatial_export_render_instances_32b(out_pod32, max_count, archetype_filter) end
 
 ---@return integer
 function mmr_engine.mmr_spatial_get_api_table() end
@@ -878,6 +1061,116 @@ function mmr_engine.mmr_va_guard_tick_fast() end
 ---@return integer
 ---@param name string
 function mmr_engine.mmr_va_guard_unregister_trim_cb(name) end
+
+---@return integer
+---@param vault_handle integer
+function mmr_engine.mmr_va_vault_free(vault_handle) end
+
+---@return integer
+---@param vault_handle integer
+function mmr_engine.mmr_va_vault_get_size(vault_handle) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_va_vault_get_stats_json(buf, cap) end
+
+---@return integer
+---@param data integer
+---@param byte_size integer
+---@param lifetime integer
+function mmr_engine.mmr_va_vault_put(data, byte_size, lifetime) end
+
+---@return integer
+---@param vault_handle integer
+---@param rel_offset integer
+---@param dst integer
+---@param byte_len integer
+function mmr_engine.mmr_va_vault_read(vault_handle, rel_offset, dst, byte_len) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_va_vault_trim_memory(pressure_level) end
+
+---@return nil
+function mmr_engine.mmr_vfx_clear_all() end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_vfx_get_stats_json(buf, cap) end
+
+---@return integer
+---@param tag string
+---@param bytes_ptr integer
+---@param byte_len integer
+function mmr_engine.mmr_vfx_load_asset_memory(tag, bytes_ptr, byte_len) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_vfx_ribbon_create(desc) end
+
+---@return integer
+---@param ribbon_id integer
+function mmr_engine.mmr_vfx_ribbon_destroy(ribbon_id) end
+
+---@return integer
+---@param ribbon_id integer
+---@param ax number
+---@param ay number
+---@param az number
+---@param bx number
+---@param by number
+---@param bz number
+---@param width_override number
+function mmr_engine.mmr_vfx_ribbon_push_sample(ribbon_id, ax, ay, az, bx, by, bz, width_override) end
+
+---@return integer
+---@param asset_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param yaw number
+---@param scale number
+function mmr_engine.mmr_vfx_spawn_asset(asset_id, x, y, z, yaw, scale) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_vfx_spawn_beam(desc) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_vfx_spawn_emitter(desc) end
+
+---@return integer
+---@param beam_id integer
+function mmr_engine.mmr_vfx_stop_beam(beam_id) end
+
+---@return integer
+---@param emitter_id integer
+function mmr_engine.mmr_vfx_stop_emitter(emitter_id) end
+
+---@return integer
+---@param pressure_level integer
+function mmr_engine.mmr_vfx_trim_memory(pressure_level) end
+
+---@return integer
+---@param asset_id integer
+function mmr_engine.mmr_vfx_unload_asset(asset_id) end
+
+---@return integer
+function mmr_engine.mmr_w3ui_get_perf_hud_visible() end
+
+---@return nil
+function mmr_engine.mmr_w3ui_reset_match_state() end
+
+---@return integer
+---@param vk_code integer
+function mmr_engine.mmr_w3ui_set_perf_hud_hotkey(vk_code) end
+
+---@return integer
+---@param visible integer
+function mmr_engine.mmr_w3ui_set_perf_hud_visible(visible) end
 
 ---@return integer
 ---@param pressure_level integer

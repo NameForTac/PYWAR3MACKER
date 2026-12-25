@@ -166,6 +166,76 @@ class DefenseWaveManager:
         self._tick_timer: Optional[FrameTimer] = None
         self._kill_sub: Any = None
         self._current_spec: Optional[WaveSpec] = None
+        self._spatial: Any = None
+        self._init_spatial_engine()
+
+    def _init_spatial_engine(self) -> None:
+        try:
+            from utils.spatial_engine_client import SpatialEngineClient
+
+            self._spatial = SpatialEngineClient()
+        except Exception:
+            self._spatial = None
+
+    def _sync_mob_spatial(self, unit: Unit) -> None:
+        sp = self._spatial
+        if sp is None:
+            return
+        try:
+            hid = int(getattr(unit, "handle_id", 0) or 0)
+            if hid <= 0:
+                return
+            sp.upsert_unit(
+                hid,
+                float(getattr(unit, "x", 0.0)),
+                float(getattr(unit, "y", 0.0)),
+                radius=32.0,
+                team_mask=1 << (int(self.enemy_player_id) & 31),
+                flags=1,
+            )
+        except Exception:
+            pass
+
+    def _remove_mob_spatial(self, unit: Unit) -> None:
+        sp = self._spatial
+        if sp is None:
+            return
+        try:
+            hid = int(getattr(unit, "handle_id", 0) or 0)
+            if hid > 0:
+                sp.remove_unit(hid)
+        except Exception:
+            pass
+
+    def query_mobs_in_radius(self, x: float, y: float, radius: float) -> List[Unit]:
+        """确定性空间网格范围查询（优先走 C/SSE2 spatial_engine v2，回退线性扫描）。"""
+        r = max(0.0, float(radius))
+        if self._spatial is not None:
+            try:
+                hits = self._spatial.query_radius(float(x), float(y), r, team_mask=1 << (int(self.enemy_player_id) & 31))
+                by_id = {int(getattr(u, "handle_id", 0) or 0): u for u in self.active_mobs if not u.is_destroyed and u.is_alive()}
+                return [by_id[eid] for eid in hits if eid in by_id]
+            except Exception:
+                pass
+        r2 = r * r
+        out: List[Unit] = []
+        for u in sorted(self.active_mobs, key=lambda m: int(getattr(m, "handle_id", 0) or 0)):
+            if u.is_destroyed or not u.is_alive():
+                continue
+            dx = float(u.x) - float(x)
+            dy = float(u.y) - float(y)
+            if dx * dx + dy * dy <= r2:
+                out.append(u)
+        return out
+
+    def export_mob_render_instances(self) -> Any:
+        """导出只读 32B 渲染实例视图，供 d3d9_instancing VAT 批量渲染直连。"""
+        if self._spatial is None:
+            return None
+        try:
+            return self._spatial.export_render_instances()
+        except Exception:
+            return None
 
     @property
     def hp_scale(self) -> float:
@@ -178,6 +248,11 @@ class DefenseWaveManager:
     def start(self) -> None:
         if self._tick_timer is not None:
             return
+        if self._spatial is not None:
+            try:
+                self._spatial.reset()
+            except Exception:
+                pass
         self._enter_prep(0)
         self._kill_sub = bus.on("combat:unit_killed", self._on_wave_mob_killed)
         self._tick_timer = timer_loop(200, self._on_tick)
@@ -193,9 +268,15 @@ class DefenseWaveManager:
             self.active_boss.stop()
             self.active_boss = None
         for u in list(self.active_mobs):
+            self._remove_mob_spatial(u)
             if not u.is_destroyed:
                 unit_pool.release(u)
         self.active_mobs.clear()
+        if self._spatial is not None:
+            try:
+                self._spatial.reset()
+            except Exception:
+                pass
         self.state = "idle"
 
     def trigger_pause_wave(self, duration_ms: int = 120_000) -> bool:
@@ -265,6 +346,7 @@ class DefenseWaveManager:
         u._wave_exp = int(max(35, spec.wave_no * 30))  # type: ignore[attr-defined]
         self._order_attack_base(u)
         self.active_mobs.append(u)
+        self._sync_mob_spatial(u)
         return u
 
     def _on_wave_mob_killed(self, killer: Any, victim: Any = None, *_args: Any) -> None:
@@ -287,13 +369,16 @@ class DefenseWaveManager:
         alive: List[Unit] = []
         for u in self.active_mobs:
             if u.is_destroyed:
+                self._remove_mob_spatial(u)
                 continue
             if not u.is_alive():
+                self._remove_mob_spatial(u)
                 # 精英/小怪极小概率掉随机词缀装，回收进池
                 if rand_int(1, 100) <= 6:
                     default_boss_loot_table.drop_at(u.x, u.y, tier=max(1, (self.current_wave_idx + 1) // 3), count=1)
                 unit_pool.release(u)
                 continue
+            self._sync_mob_spatial(u)
             alive.append(u)
         self.active_mobs = alive
 

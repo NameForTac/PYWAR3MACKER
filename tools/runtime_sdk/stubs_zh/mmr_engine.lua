@@ -1,5 +1,5 @@
 ---@meta
--- MMR Engine SDK v0.3.0 (ABI v1) LuaLS 中文类型提示包
+-- MMR Engine SDK v0.4.0 (ABI v1) LuaLS 中文类型提示包
 ---@class mmr_engine
 ---@field SDK_VERSION string
 ---@field ABI_VERSION integer
@@ -13,6 +13,12 @@ local mmr_engine = {}
 ---@return integer
 function mmr_engine.mmr_d3d9_get_gpu_profile_json(buf, cap) end
 
+--- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query Plan B mid-layer D3D9 draw interception, HDR RT, split-compare and GPU timing telemetry JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_d3d9_get_pipeline_stats_json(buf, cap) end
+
 --- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return current render takeover mode (0/1/2).（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_d3d9_get_takeover_mode() end
@@ -20,6 +26,11 @@ function mmr_engine.mmr_d3d9_get_takeover_mode() end
 --- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return cumulative D3D9 EvictManagedResources() invocations.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_d3d9_hub_get_evict_managed_count() end
+
+--- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query 40-byte non-blocking D3DQUERYTYPE_TIMESTAMP GPU latency and StateGuard reduction stats.（调用约定：cdecl）
+---@param out_timing integer
+---@return integer
+function mmr_engine.mmr_d3d9_hub_get_gpu_timing(out_timing) end
 
 --- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return count of rejected snapshot writes attempted during render phase.（调用约定：cdecl）
 ---@return integer
@@ -60,6 +71,11 @@ function mmr_engine.mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms) end
 ---@param handle integer
 ---@return integer
 function mmr_engine.mmr_d3d9_hub_unregister_trim_handler(handle) end
+
+--- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Set Plan B real-time split-screen compare divider (<=0 off, 0..1 left vanilla vs right Plan B).（调用约定：cdecl）
+---@param split_x number
+---@return integer
+function mmr_engine.mmr_d3d9_set_split_compare(split_x) end
 
 --- [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Set render takeover mode (0=passthrough, 1=enhanced overlay, 2=full scene); returns 1 on success.（调用约定：cdecl）
 ---@param mode integer
@@ -153,6 +169,16 @@ function mmr_engine.mmr_engine_py_shutdown() end
 ---@return nil
 function mmr_engine.mmr_engine_py_unmount_all_mpaks() end
 
+--- [PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Register a generation-tagged read-only zero-copy SoA memoryview buffer handle for Python.（调用约定：cdecl）
+---@param buf_name string
+---@param ptr integer
+---@param byte_size integer
+---@param elem_size integer
+---@param elem_count integer
+---@param fmt_code string
+---@return integer
+function mmr_engine.mmr_py_host_create_ro_buffer_view(buf_name, ptr, byte_size, elem_size, elem_count, fmt_code) end
+
 --- [PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Query CPython 3.14 high-2GB arena allocator and trim telemetry as JSON.（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
@@ -227,9 +253,52 @@ function mmr_engine.mmr_env_detect() end
 ---@return integer
 function mmr_engine.mmr_env_get_compat_json(buf, cap) end
 
+--- [EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Query read-only KK/OBS/RTSS/ReShade/DXVK overlay and 12-anchor deep compatibility diagnostics JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_env_get_deep_diag_json(buf, cap) end
+
 --- [EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Return cached MMR_ENV_* environment compatibility flags.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_env_get_flags() end
+
+--- ==================== VaVault：2GB 非 LAA 页文件冷备份泄洪池 ====================
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Release a VaVault cold blob handle.（调用约定：cdecl）
+---@param vault_handle integer
+---@return integer
+function mmr_engine.mmr_va_vault_free(vault_handle) end
+
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Query byte size of a VaVault generation-tagged handle (0 if invalid/freed).（调用约定：cdecl）
+---@param vault_handle integer
+---@return integer
+function mmr_engine.mmr_va_vault_get_size(vault_handle) end
+
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Query Wait-Free VaVault pagefile commitment and mapped-view telemetry JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_va_vault_get_stats_json(buf, cap) end
+
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Spill cold non-sensitive visual data into anonymous pagefile VaVault with 0 bytes resident VA.（调用约定：cdecl）
+---@param data integer
+---@param byte_size integer
+---@param lifetime integer
+---@return integer
+function mmr_engine.mmr_va_vault_put(data, byte_size, lifetime) end
+
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Read cold payload from VaVault via transient 64 KiB-aligned sliding mapping window.（调用约定：cdecl）
+---@param vault_handle integer
+---@param rel_offset integer
+---@param dst integer
+---@param byte_len integer
+---@return integer
+function mmr_engine.mmr_va_vault_read(vault_handle, rel_offset, dst, byte_len) end
+
+--- [VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Apply VA-Guard pressure level (0..3) to VaVault sliding window and reclaim empty chunks.（调用约定：cdecl）
+---@param pressure_level integer
+---@return integer
+function mmr_engine.mmr_va_vault_trim_memory(pressure_level) end
 
 --- ==================== VAGuard：32 位 LAA 虚拟地址水位监控与长局压力瘦身 ====================
 --- [VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Allocate VirtualAlloc memory preferring high 2GB (MEM_TOP_DOWN) when LAA is active.（调用约定：cdecl）
@@ -284,6 +353,159 @@ function mmr_engine.mmr_va_guard_tick_fast() end
 ---@return integer
 function mmr_engine.mmr_va_guard_unregister_trim_cb(name) end
 
+--- ==================== MdxAlgo：MDX 骨骼蒙皮与批量视锥 LOD 算法 ====================
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] 4-wide SSE2 batch frustum culling and exact double squared-distance LOD tiering.（调用约定：cdecl）
+---@param frustum_planes integer
+---@param camera_xyz integer
+---@param lod_dist_sq integer
+---@param max_cull_dist_sq number
+---@param aabbs_6f integer
+---@param count integer
+---@param out_lod_tier integer
+---@return integer
+function mmr_engine.mmr_mdx_cull_and_lod_batch(frustum_planes, camera_xyz, lod_dist_sq, max_cull_dist_sq, aabbs_6f, count, out_lod_tier) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Destroy a model handle returned by mmr_mdx_parse_memory.（调用约定：cdecl）
+---@param model integer
+---@return nil
+function mmr_engine.mmr_mdx_destroy(model) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Pure-integer Q16.16 4-wide SSE2 deterministic distance-squared LOD tiering.（调用约定：cdecl）
+---@param cam_x_q16 integer
+---@param cam_y_q16 integer
+---@param cam_z_q16 integer
+---@param thresholds_sq_q16 integer
+---@param max_cull_dist_sq_q16 integer
+---@param positions_xyz_q16 integer
+---@param count integer
+---@param out_lod_tier integer
+---@return integer
+function mmr_engine.mmr_mdx_eval_lod_q16_batch(cam_x_q16, cam_y_q16, cam_z_q16, thresholds_sq_q16, max_cull_dist_sq_q16, positions_xyz_q16, count, out_lod_tier) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Evaluate shortest-arc SLERP dual-clip bone pose cross-fade with zero per-frame heap alloc.（调用约定：cdecl）
+---@param model integer
+---@param seq_a integer
+---@param time_a_ms number
+---@param seq_b integer
+---@param time_b_ms number
+---@param blend_alpha number
+---@param out_mat4x4 integer
+---@param max_bones integer
+---@return integer
+function mmr_engine.mmr_mdx_eval_pose_blend(model, seq_a, time_a_ms, seq_b, time_b_ms, blend_alpha, out_mat4x4, max_bones) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Evaluate skinned vertex positions for a dual-clip blended skeletal pose.（调用约定：cdecl）
+---@param model integer
+---@param mesh_index integer
+---@param seq_a integer
+---@param time_a_ms number
+---@param seq_b integer
+---@param time_b_ms number
+---@param blend_alpha number
+---@param out_xyz_3f integer
+---@param max_verts integer
+---@return integer
+function mmr_engine.mmr_mdx_eval_skinned_mesh_blend(model, mesh_index, seq_a, time_a_ms, seq_b, time_b_ms, blend_alpha, out_xyz_3f, max_verts) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Extract read-only interleaved static mesh vertices (8 floats/vert) and uint32 triangle indices.（调用约定：cdecl）
+---@param model integer
+---@param mesh_index integer
+---@param out_pos_norm_uv integer
+---@param max_verts integer
+---@param out_vert_count integer
+---@param out_indices integer
+---@param max_indices integer
+---@param out_index_count integer
+---@return integer
+function mmr_engine.mmr_mdx_get_mesh_geometry(model, mesh_index, out_pos_norm_uv, max_verts, out_vert_count, out_indices, max_indices, out_index_count) end
+
+--- [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Parse a .glb or .mdx model from memory with bounded anti-DoS budget.（调用约定：cdecl）
+---@param data integer
+---@param byte_len integer
+---@param out_model integer
+---@return integer
+function mmr_engine.mmr_mdx_parse_memory(data, byte_len, out_model) end
+
+--- ==================== VfxSystem：四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk） ====================
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Clear all active VFX particles, emitters, ribbons, beams and asset instances.（调用约定：cdecl）
+---@return nil
+function mmr_engine.mmr_vfx_clear_all() end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Query Wait-Free VFX active particle/ribbon/beam/asset counts and step latency JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_vfx_get_stats_json(buf, cap) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Load a composite .mmrfx JSON or Effekseer .efk/.efkefc VFX asset from memory (<=4 MiB).（调用约定：cdecl）
+---@param tag string
+---@param bytes_ptr integer
+---@param byte_len integer
+---@return integer
+function mmr_engine.mmr_vfx_load_asset_memory(tag, bytes_ptr, byte_len) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Create a 3D blade-arc Catmull-Rom or projectile camera-facing ribbon trail (52-byte desc).（调用约定：cdecl）
+---@param desc integer
+---@return integer
+function mmr_engine.mmr_vfx_ribbon_create(desc) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Destroy a 3D ribbon trail handle.（调用约定：cdecl）
+---@param ribbon_id integer
+---@return integer
+function mmr_engine.mmr_vfx_ribbon_destroy(ribbon_id) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Append a world-space point or dual-anchor blade sample to a 3D ribbon trail.（调用约定：cdecl）
+---@param ribbon_id integer
+---@param ax number
+---@param ay number
+---@param az number
+---@param bx number
+---@param by number
+---@param bz number
+---@param width_override number
+---@return integer
+function mmr_engine.mmr_vfx_ribbon_push_sample(ribbon_id, ax, ay, az, bx, by, bz, width_override) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a multi-layer composite .mmrfx or .efk VFX instance at a world transform.（调用约定：cdecl）
+---@param asset_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param yaw number
+---@param scale number
+---@return integer
+function mmr_engine.mmr_vfx_spawn_asset(asset_id, x, y, z, yaw, scale) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a 3D procedural energy beam or fractal branching lightning bolt (76-byte desc).（调用约定：cdecl）
+---@param desc integer
+---@return integer
+function mmr_engine.mmr_vfx_spawn_beam(desc) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a GPU soft-flipbook particle emitter (140-byte mmr_vfx_emitter_desc_t).（调用约定：cdecl）
+---@param desc integer
+---@return integer
+function mmr_engine.mmr_vfx_spawn_emitter(desc) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active 3D beam or lightning bolt by handle.（调用约定：cdecl）
+---@param beam_id integer
+---@return integer
+function mmr_engine.mmr_vfx_stop_beam(beam_id) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active particle emitter by handle.（调用约定：cdecl）
+---@param emitter_id integer
+---@return integer
+function mmr_engine.mmr_vfx_stop_emitter(emitter_id) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Apply VA-Guard pressure level (0..3) to trim cold VFX textures and assets (<=12 MiB cap).（调用约定：cdecl）
+---@param pressure_level integer
+---@return integer
+function mmr_engine.mmr_vfx_trim_memory(pressure_level) end
+
+--- [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Unload a previously loaded VFX composite asset.（调用约定：cdecl）
+---@param asset_id integer
+---@return integer
+function mmr_engine.mmr_vfx_unload_asset(asset_id) end
+
 --- ==================== AdvancedLighting：高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾） ====================
 --- [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Upsert a localized heat haze screen-space distortion emitter (max 64).（调用约定：cdecl）
 ---@param emitter integer
@@ -327,6 +549,11 @@ function mmr_engine.mmr_fx_adv_probe_depth_tier(device, msaa_active) end
 ---@return integer
 function mmr_engine.mmr_fx_adv_remove_heat_emitter(id) end
 
+--- [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Remove a dynamic point light by id (id=0 clears all lights).（调用约定：cdecl）
+---@param light_id integer
+---@return integer
+function mmr_engine.mmr_fx_adv_remove_point_light(light_id) end
+
 --- [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Execute StateBlock-guarded advanced lighting passes on the active D3D9 device.（调用约定：cdecl）
 ---@param device integer
 ---@param dt number
@@ -346,6 +573,11 @@ function mmr_engine.mmr_fx_adv_set_config(cfg) end
 ---@param tier integer
 ---@return nil
 function mmr_engine.mmr_fx_adv_set_force_depth_tier(tier) end
+
+--- [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Upsert a 40-byte dynamic world/screen point light for Plan B Mode 2 lighting (max 64).（调用约定：cdecl）
+---@param light integer
+---@return integer
+function mmr_engine.mmr_fx_adv_set_point_light(light) end
 
 --- [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Shut down advanced lighting subsystem and release all D3D9 targets and shaders.（调用约定：cdecl）
 ---@return nil
@@ -482,6 +714,13 @@ function mmr_engine.mmr_spatial_destroy_projectile(id) end
 ---@param max_instances integer
 ---@return integer
 function mmr_engine.mmr_spatial_export_render_instances(out_instances, max_instances) end
+
+--- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim).（调用约定：cdecl）
+---@param out_pod32 integer
+---@param max_count integer
+---@param archetype_filter integer
+---@return integer
+function mmr_engine.mmr_spatial_export_render_instances_32b(out_pod32, max_count, archetype_filter) end
 
 --- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.（调用约定：cdecl）
 ---@return integer
@@ -720,6 +959,13 @@ function mmr_engine.mmr_audio_play_3d(bus, path, x, y, z, min_dist, max_dist, vo
 ---@return nil
 function mmr_engine.mmr_audio_reset_match() end
 
+--- [Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Configure Render-Only 3D audio distance attenuation model, rolloff factor and stereo pan spread.（调用约定：cdecl）
+---@param rolloff_model integer
+---@param rolloff_factor number
+---@param pan_spread number
+---@return integer
+function mmr_engine.mmr_audio_set_3d_config(rolloff_model, rolloff_factor, pan_spread) end
+
 --- [Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables).（调用约定：cdecl）
 ---@param bus integer
 ---@param cutoff_hz number
@@ -751,6 +997,14 @@ function mmr_engine.mmr_audio_set_bus_volume(bus, volume) end
 ---@return integer
 function mmr_engine.mmr_audio_set_listener(x, y, z, fx, fy, fz, ux, uy, uz) end
 
+--- [Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Smoothly update world position of an active 3D audio voice (Render-Only).（调用约定：cdecl）
+---@param voice_id integer
+---@param x number
+---@param y number
+---@param z number
+---@return integer
+function mmr_engine.mmr_audio_set_voice_position(voice_id, x, y, z) end
+
 --- [Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Shut down audio subsystem and release all streaming voices.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_audio_shutdown() end
@@ -766,6 +1020,28 @@ function mmr_engine.mmr_audio_stop_voice(voice_id) end
 function mmr_engine.mmr_audio_trim_memory(pressure_level) end
 
 --- ==================== AssetLoader：高速资源流式解码与多厂商 GPU 纹理格式适配 ====================
+--- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Apply in-place SSE2 2-pass RGB alpha-bleed on transparent edges (eliminates bilinear dark halos).（调用约定：cdecl）
+---@param pixels integer
+---@param width integer
+---@param height integer
+---@return integer
+function mmr_engine.mmr_asset_alpha_bleed_rgba32(pixels, width, height) end
+
+--- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Poll one decoded Render-Only texture payload from the async ready queue.（调用约定：cdecl）
+---@param out_result integer
+---@return integer
+function mmr_engine.mmr_asset_async_poll_ready(out_result) end
+
+--- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Release pixel memory owned by a polled mmr_asset_async_result_t.（调用约定：cdecl）
+---@param result integer
+---@return nil
+function mmr_engine.mmr_asset_async_release_result(result) end
+
+--- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Submit a Render-Only background async texture/icon/decal pre-decode request.（调用约定：cdecl）
+---@param req integer
+---@return integer
+function mmr_engine.mmr_asset_async_submit(req) end
+
 --- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Query render-only asset/ZVFS cache telemetry as JSON.（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
@@ -775,6 +1051,10 @@ function mmr_engine.mmr_asset_get_perf_stats_json(buf, cap) end
 --- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Return active asset_loader VA pressure level (0..3).（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_asset_get_pressure_level() end
+
+--- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Return active asset_loader runtime SIMD tier (0=Scalar, 1=SSE2, 2=AVX2).（调用约定：cdecl）
+---@return integer
+function mmr_engine.mmr_asset_get_simd_tier() end
 
 --- [AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Negotiate BCn passthrough or BGRA8 fallback texture format for the GPU vendor/caps.（调用约定：cdecl）
 ---@param vendor_id integer
@@ -789,9 +1069,25 @@ function mmr_engine.mmr_asset_select_gpu_format(vendor_id, caps_flags, src_fmt) 
 function mmr_engine.mmr_asset_trim_memory(pressure_level) end
 
 --- ==================== Instancing：D3D9Ex SM3.0 硬件实例化与千怪 VAT ====================
+--- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a morph-VAT crowd archetype from pre-baked vertex frames (<=120 frames, <=16 MiB).（调用约定：cdecl）
+---@param archetype_id integer
+---@param base_pos_norm_uv integer
+---@param vert_count integer
+---@param indices integer
+---@param idx_count integer
+---@param baked_frames_xyz integer
+---@param frame_count integer
+---@param duration_sec number
+---@return integer
+function mmr_engine.mmr_inst_bake_vat_from_frames(archetype_id, base_pos_norm_uv, vert_count, indices, idx_count, baked_frames_xyz, frame_count, duration_sec) end
+
 --- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_inst_can_short_circuit_native() end
+
+--- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Clear all registered native draw short-circuit zones.（调用约定：cdecl）
+---@return nil
+function mmr_engine.mmr_inst_clear_short_circuit_zones() end
 
 --- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Query hardware instancing and VAT telemetry counters as JSON.（调用约定：cdecl）
 ---@param buf integer
@@ -813,6 +1109,15 @@ function mmr_engine.mmr_inst_probe_vtf_support(device) end
 ---@param desc integer
 ---@return integer
 function mmr_engine.mmr_inst_register_crowd_archetype(archetype_id, desc) end
+
+--- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a 3D world zone where native War3 unit draws are short-circuited by VAT instancing.（调用约定：cdecl）
+---@param zone_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param radius number
+---@return integer
+function mmr_engine.mmr_inst_register_short_circuit_zone(zone_id, x, y, z, radius) end
 
 --- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Render submitted crowd archetypes via Tier A VAT VTF or Tier B legacy fallback.（调用约定：cdecl）
 ---@param device integer
@@ -850,6 +1155,13 @@ function mmr_engine.mmr_inst_shutdown() end
 ---@param count integer
 ---@return integer
 function mmr_engine.mmr_inst_submit_crowd(archetype_id, instances, count) end
+
+--- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Submit up to 16384 pre-packed 32-byte POD crowd instances directly to VAT instancing.（调用约定：cdecl）
+---@param archetype_id integer
+---@param pod32_ptr integer
+---@param count integer
+---@return integer
+function mmr_engine.mmr_inst_submit_crowd_raw32(archetype_id, pod32_ptr, count) end
 
 --- [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Submit up to 2048 hardware-instanced projectiles/particles for batch draw.（调用约定：cdecl）
 ---@param items integer
@@ -950,6 +1262,17 @@ function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 function mmr_engine.anim_hook_shutdown() end
 
 --- ==================== Core：核心引擎与生命周期 ====================
+--- [Core | 核心引擎与生命周期] One-step .glb skeletal parse, frame bake and VAT crowd archetype registration (<=16 MiB / 120 frames).（调用约定：cdecl）
+---@param archetype_id integer
+---@param glb_bytes integer
+---@param glb_len integer
+---@param mesh_index integer
+---@param seq_index integer
+---@param sample_fps number
+---@param max_frames integer
+---@return integer
+function mmr_engine.mmr_engine_bake_glb_vat_archetype(archetype_id, glb_bytes, glb_len, mesh_index, seq_index, sample_fps, max_frames) end
+
 --- [Core | 核心引擎与生命周期] Return engine ABI version.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_engine_get_abi_version() end
@@ -968,6 +1291,12 @@ function mmr_engine.mmr_engine_get_owner_info(out_owner_kind, out_abi_version, o
 --- [Core | 核心引擎与生命周期] Return engine SDK semantic version.（调用约定：cdecl）
 ---@return string
 function mmr_engine.mmr_engine_get_sdk_version() end
+
+--- [Core | 核心引擎与生命周期] Query unified Wait-Free mmr.telemetry.v2 snapshot JSON (VA/GPU/PlanB/BGM/Sync).（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_engine_get_telemetry_json(buf, cap) end
 
 --- [Core | 核心引擎与生命周期] Claim process ownership and initialize mmr_engine runtime.（调用约定：cdecl）
 ---@return integer
@@ -1094,6 +1423,24 @@ function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
 function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
 
 --- ==================== ImGui：Dear ImGui 现代界面叠加层 ====================
+--- [ImGui | Dear ImGui 现代界面叠加层] Return active Render-Only telemetry HUD mode (0/1/2).（调用约定：cdecl）
+---@return integer
+function mmr_engine.mmr_w3ui_get_perf_hud_visible() end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Reset per-match ImGui overlay windows and textures without detaching D3D9 hub.（调用约定：cdecl）
+---@return nil
+function mmr_engine.mmr_w3ui_reset_match_state() end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Configure toggle virtual-key for built-in telemetry HUD (default VK_F11=0x7A, 0 disables).（调用约定：cdecl）
+---@param vk_code integer
+---@return integer
+function mmr_engine.mmr_w3ui_set_perf_hud_hotkey(vk_code) end
+
+--- [ImGui | Dear ImGui 现代界面叠加层] Set built-in Render-Only telemetry HUD visibility mode (0=OFF, 1=COMPACT, 2=FULL).（调用约定：cdecl）
+---@param visible integer
+---@return integer
+function mmr_engine.mmr_w3ui_set_perf_hud_visible(visible) end
+
 --- [ImGui | Dear ImGui 现代界面叠加层] Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).（调用约定：cdecl）
 ---@param pressure_level integer
 ---@return integer

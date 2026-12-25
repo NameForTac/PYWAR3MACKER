@@ -218,7 +218,7 @@ class UnitOverheadBarManager:
 
         wanted_ids = {id(u) for u in candidates}
 
-        # 32 位魔兽实机启用 war3_imgui.dll 时：
+        # 32 位魔兽实机启用常驻 mmr_engine.dll (mmr_w3ui) 时：
         # 优先走「Python 10Hz 推白名单 + DLL 每帧 60FPS 原生直读坐标/血蓝/悬停阵营」（支持 512 单位，Python 零高频轮询）
         if imgui_overlay.is_loaded:
             if imgui_overlay.has_native_unit_reader:

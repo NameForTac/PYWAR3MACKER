@@ -20,6 +20,13 @@ MMR_AUDIO_DEVICE_LIVE            = 0
 MMR_AUDIO_DEVICE_NULL            = 1
 MMR_AUDIO_DEVICE_SIMULATE_NO_DEV = 2
 
+MMR_AUDIO_STREAM_BGM_THRESHOLD   = 1024 * 1024
+MMR_AUDIO_STREAM_RESIDENT_CAP    = 256 * 1024
+
+MMR_AUDIO_ROLLOFF_LINEAR         = 0
+MMR_AUDIO_ROLLOFF_INVERSE        = 1
+MMR_AUDIO_ROLLOFF_EXPONENTIAL    = 2
+
 
 @dataclass
 class AudioStats:
@@ -54,6 +61,9 @@ class MockAudioClient:
         self._lowpass = [0.0] * BUS_COUNT
         self._ring_enqueued = 0
         self._reset_count = 0
+        self._rolloff_model = MMR_AUDIO_ROLLOFF_LINEAR
+        self._rolloff_factor = 1.0
+        self._pan_spread = 1.0
 
     def play_bgm(self, path: str, fade_in_ms: int = 0, loop_start_ms: int = 0, loop_end_ms: int = 0) -> int:
         if not path:
@@ -154,6 +164,22 @@ class MockAudioClient:
         self._voices.clear()
         self._bgm_id = None
         self._reset_count += 1
+        self._rolloff_model = MMR_AUDIO_ROLLOFF_LINEAR
+
+    def set_3d_config(self, model: int = MMR_AUDIO_ROLLOFF_LINEAR, rolloff_factor: float = 1.0, pan_spread: float = 1.0) -> int:
+        m = int(model)
+        if m not in (MMR_AUDIO_ROLLOFF_LINEAR, MMR_AUDIO_ROLLOFF_INVERSE, MMR_AUDIO_ROLLOFF_EXPONENTIAL):
+            return -1
+        rf = float(rolloff_factor)
+        ps = float(pan_spread)
+        self._rolloff_model = m
+        self._rolloff_factor = max(0.1, min(8.0, rf)) if math.isfinite(rf) else 1.0
+        self._pan_spread = max(0.0, min(1.0, ps)) if math.isfinite(ps) else 1.0
+        return 0
+
+    def set_voice_position(self, voice_id: int, x: float, y: float, z: float) -> int:
+        vid = int(voice_id)
+        return 0 if vid > 0 else -1
 
     def get_diag(self) -> Dict[str, Any]:
         return {
@@ -184,6 +210,10 @@ class MockAudioClient:
             "trim_calls": 0,
             "trim_reclaimed_bytes": 0,
             "budget_rejects": 0,
+            "streaming_bgm_voices": 0,
+            "streaming_bgm_resident_bytes": 0,
+            "streaming_bgm_refills": 0,
+            "spatial_rolloff_model": int(self._rolloff_model),
         }
 
     def get_stats(self) -> AudioStats:
@@ -260,13 +290,19 @@ class AudioClient:
             # All-or-nothing binding: avoid split live/mock state on partial exports.
             self._mock = True
         if not self._mock:
-            try:
-                fn_diag = getattr(self._dll, "mmr_audio_get_diag_json")
-                fn_diag.restype = ctypes.c_int
-                fn_diag.argtypes = [ctypes.c_char_p, ctypes.c_int]
-                self._mmr_audio_get_diag_json = fn_diag
-            except AttributeError:
-                self._mmr_audio_get_diag_json = None
+            opt_specs = {
+                "mmr_audio_get_diag_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+                "mmr_audio_set_3d_config": (ctypes.c_int, [ctypes.c_int, ctypes.c_float, ctypes.c_float]),
+                "mmr_audio_set_voice_position": (ctypes.c_int, [ctypes.c_uint32, ctypes.c_float, ctypes.c_float, ctypes.c_float]),
+            }
+            for oname, (orest, oargs) in opt_specs.items():
+                try:
+                    ofn = getattr(self._dll, oname)
+                    ofn.restype = orest
+                    ofn.argtypes = oargs
+                    setattr(self, "_" + oname, ofn)
+                except AttributeError:
+                    setattr(self, "_" + oname, None)
             try:
                 fn = getattr(self._dll, "mmr_audio_init")
                 fn.restype = ctypes.c_int
@@ -380,16 +416,34 @@ class AudioClient:
             return
         self._mmr_audio_reset_match()
 
+    def set_3d_config(self, model: int = MMR_AUDIO_ROLLOFF_LINEAR, rolloff_factor: float = 1.0, pan_spread: float = 1.0) -> int:
+        fn = getattr(self, "_mmr_audio_set_3d_config", None)
+        if not self._mock and fn is not None:
+            return int(fn(int(model), float(rolloff_factor), float(pan_spread)))
+        return self._impl.set_3d_config(model, rolloff_factor, pan_spread)
+
+    def set_voice_position(self, voice_id: int, x: float, y: float, z: float) -> int:
+        vid = self._u32_clamped(voice_id)
+        if vid == 0:
+            return -1
+        fn = getattr(self, "_mmr_audio_set_voice_position", None)
+        if not self._mock and fn is not None:
+            return int(fn(vid, float(x), float(y), float(z)))
+        return self._impl.set_voice_position(vid, x, y, z)
+
     def get_diag(self) -> Dict[str, Any]:
         fn = getattr(self, "_mmr_audio_get_diag_json", None)
         if not self._mock and fn is not None:
-            buf = ctypes.create_string_buffer(1024)
-            n = int(fn(buf, len(buf)))
-            if 0 < n < len(buf):
-                try:
-                    return json.loads(buf.value.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    pass
+            for cap in (2048, 4096):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        return json.loads(buf.value.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
         if not self._mock:
             st = self.get_stats()
             return {

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple
 
 from core.m01_platform import cj, in_war3
-from core.m05_timer import FrameTimer, loop as timer_loop
+from core.m05_timer import FrameTimer, clock as logic_clock_ms, loop as timer_loop
 
 
 @dataclass
@@ -79,7 +79,12 @@ class CameraController:
     def last_shake_offset(self) -> Tuple[float, float]:
         return self._last_shake_offset
 
+    @staticmethod
+    def _now_ms() -> float:
+        return float(logic_clock_ms()) if in_war3() else (time.monotonic() * 1000.0)
+
     def _ensure_timer(self) -> None:
+        # 始终对称复用单一定时器（绝不按本地镜头距离在单端条件挂载同步定时器，防 W2-RT09-B2）
         if self._timer is None and (self._shakes or self._pan is not None):
             self._timer = timer_loop(20, self._tick)
 
@@ -129,7 +134,7 @@ class CameraController:
             if amp < 0.5:
                 return False
 
-        now = time.monotonic() * 1000.0
+        now = self._now_ms()
         self._shakes.append(
             _ShakeTask(
                 intensity=amp,
@@ -187,7 +192,7 @@ class CameraController:
             start_y=sy,
             target_x=tx,
             target_y=ty,
-            start_ms=time.monotonic() * 1000.0,
+            start_ms=self._now_ms(),
             duration_ms=float(dur),
             start_dist=start_dist if distance is not None else None,
             target_dist=float(distance) if distance is not None else None,
@@ -202,8 +207,8 @@ class CameraController:
         self._stop_timer_if_idle()
 
     def step(self, now_ms: Optional[float] = None) -> None:
-        """推进一帧本地镜头插值与震动（离线单测可直接传 now_ms 推进）。"""
-        now = (time.monotonic() * 1000.0) if now_ms is None else float(now_ms)
+        """推进一帧本地镜头插值与震动（实机走确定性逻辑时钟，离线单测可直接传 now_ms 推进）。"""
+        now = self._now_ms() if now_ms is None else float(now_ms)
 
         # 1. 运镜插值
         if self._pan is not None:

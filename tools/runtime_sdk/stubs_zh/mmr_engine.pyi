@@ -1,13 +1,17 @@
 """MMR Engine SDK Python 类型存根（自动生成，含中文子系统分组注释）。"""
 from typing import Any
 
-SDK_VERSION: str  # 当前版本: 0.3.0
+SDK_VERSION: str  # 当前版本: 0.4.0
 ABI_VERSION: int  # 当前 ABI: 1
-CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, asset_bcn_negotiation, audio_spsc_lockfree, d3d9_gpu_profile, d3d9_hub, d3d9_instancing_vat, d3d9_render_takeover, dual_runtime, env_compat_127a, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim
+CAPABILITIES: tuple[str, ...]  # 能力集: advanced_lighting_intz_dof, anim_hook, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_hidpi_telemetry_hud
 
 # ==================== D3D9Hub：D3D9 设备中心、GPU 画像与渲染接管 ====================
 def mmr_d3d9_get_gpu_profile_json(buf: int, cap: int) -> int:
     """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_get_pipeline_stats_json(buf: int, cap: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query Plan B mid-layer D3D9 draw interception, HDR RT, split-compare and GPU timing telemetry JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_d3d9_get_takeover_mode() -> int:
@@ -16,6 +20,10 @@ def mmr_d3d9_get_takeover_mode() -> int:
 
 def mmr_d3d9_hub_get_evict_managed_count() -> int:
     """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return cumulative D3D9 EvictManagedResources() invocations.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_hub_get_gpu_timing(out_timing: int) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query 40-byte non-blocking D3DQUERYTYPE_TIMESTAMP GPU latency and StateGuard reduction stats.（调用约定：cdecl）"""
     ...
 
 def mmr_d3d9_hub_get_render_write_violations() -> int:
@@ -48,6 +56,10 @@ def mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms: int) -> None:
 
 def mmr_d3d9_hub_unregister_trim_handler(handle: int) -> int:
     """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Unregister a render-thread GPU memory trim handler.（调用约定：cdecl）"""
+    ...
+
+def mmr_d3d9_set_split_compare(split_x: float) -> int:
+    """[D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Set Plan B real-time split-screen compare divider (<=0 off, 0..1 left vanilla vs right Plan B).（调用约定：cdecl）"""
     ...
 
 def mmr_d3d9_set_takeover_mode(mode: int) -> int:
@@ -124,6 +136,10 @@ def mmr_engine_py_unmount_all_mpaks() -> None:
     """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Unmount all mounted MPAK archives.（调用约定：cdecl）"""
     ...
 
+def mmr_py_host_create_ro_buffer_view(buf_name: str, ptr: int, byte_size: int, elem_size: int, elem_count: int, fmt_code: str) -> int:
+    """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Register a generation-tagged read-only zero-copy SoA memoryview buffer handle for Python.（调用约定：cdecl）"""
+    ...
+
 def mmr_py_host_get_mem_stats_json(buf: int, cap: int) -> int:
     """[PyHost | 嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥] Query CPython 3.14 high-2GB arena allocator and trim telemetry as JSON.（调用约定：cdecl）"""
     ...
@@ -187,8 +203,37 @@ def mmr_env_get_compat_json(buf: int, cap: int) -> int:
     """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Query War3 version fingerprint and KK/YDWE/DzAPI/overlay compatibility as JSON.（调用约定：cdecl）"""
     ...
 
+def mmr_env_get_deep_diag_json(buf: int, cap: int) -> int:
+    """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Query read-only KK/OBS/RTSS/ReShade/DXVK overlay and 12-anchor deep compatibility diagnostics JSON.（调用约定：cdecl）"""
+    ...
+
 def mmr_env_get_flags() -> int:
     """[EnvCompat | War3 多版本指纹与 KK 对战平台环境探测] Return cached MMR_ENV_* environment compatibility flags.（调用约定：cdecl）"""
+    ...
+
+# ==================== VaVault：2GB 非 LAA 页文件冷备份泄洪池 ====================
+def mmr_va_vault_free(vault_handle: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Release a VaVault cold blob handle.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_vault_get_size(vault_handle: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Query byte size of a VaVault generation-tagged handle (0 if invalid/freed).（调用约定：cdecl）"""
+    ...
+
+def mmr_va_vault_get_stats_json(buf: int, cap: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Query Wait-Free VaVault pagefile commitment and mapped-view telemetry JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_vault_put(data: int, byte_size: int, lifetime: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Spill cold non-sensitive visual data into anonymous pagefile VaVault with 0 bytes resident VA.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_vault_read(vault_handle: int, rel_offset: int, dst: int, byte_len: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Read cold payload from VaVault via transient 64 KiB-aligned sliding mapping window.（调用约定：cdecl）"""
+    ...
+
+def mmr_va_vault_trim_memory(pressure_level: int) -> int:
+    """[VaVault | 2GB 非 LAA 页文件冷备份泄洪池] Apply VA-Guard pressure level (0..3) to VaVault sliding window and reclaim empty chunks.（调用约定：cdecl）"""
     ...
 
 # ==================== VAGuard：32 位 LAA 虚拟地址水位监控与长局压力瘦身 ====================
@@ -236,6 +281,88 @@ def mmr_va_guard_unregister_trim_cb(name: str) -> int:
     """[VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Unregister a named memory-pressure trim callback.（调用约定：cdecl）"""
     ...
 
+# ==================== MdxAlgo：MDX 骨骼蒙皮与批量视锥 LOD 算法 ====================
+def mmr_mdx_cull_and_lod_batch(frustum_planes: int, camera_xyz: int, lod_dist_sq: int, max_cull_dist_sq: float, aabbs_6f: int, count: int, out_lod_tier: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] 4-wide SSE2 batch frustum culling and exact double squared-distance LOD tiering.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_destroy(model: int) -> None:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Destroy a model handle returned by mmr_mdx_parse_memory.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_eval_lod_q16_batch(cam_x_q16: int, cam_y_q16: int, cam_z_q16: int, thresholds_sq_q16: int, max_cull_dist_sq_q16: int, positions_xyz_q16: int, count: int, out_lod_tier: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Pure-integer Q16.16 4-wide SSE2 deterministic distance-squared LOD tiering.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_eval_pose_blend(model: int, seq_a: int, time_a_ms: float, seq_b: int, time_b_ms: float, blend_alpha: float, out_mat4x4: int, max_bones: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Evaluate shortest-arc SLERP dual-clip bone pose cross-fade with zero per-frame heap alloc.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_eval_skinned_mesh_blend(model: int, mesh_index: int, seq_a: int, time_a_ms: float, seq_b: int, time_b_ms: float, blend_alpha: float, out_xyz_3f: int, max_verts: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Evaluate skinned vertex positions for a dual-clip blended skeletal pose.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_get_mesh_geometry(model: int, mesh_index: int, out_pos_norm_uv: int, max_verts: int, out_vert_count: int, out_indices: int, max_indices: int, out_index_count: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Extract read-only interleaved static mesh vertices (8 floats/vert) and uint32 triangle indices.（调用约定：cdecl）"""
+    ...
+
+def mmr_mdx_parse_memory(data: int, byte_len: int, out_model: int) -> int:
+    """[MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Parse a .glb or .mdx model from memory with bounded anti-DoS budget.（调用约定：cdecl）"""
+    ...
+
+# ==================== VfxSystem：四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk） ====================
+def mmr_vfx_clear_all() -> None:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Clear all active VFX particles, emitters, ribbons, beams and asset instances.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_get_stats_json(buf: int, cap: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Query Wait-Free VFX active particle/ribbon/beam/asset counts and step latency JSON.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_load_asset_memory(tag: str, bytes_ptr: int, byte_len: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Load a composite .mmrfx JSON or Effekseer .efk/.efkefc VFX asset from memory (<=4 MiB).（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_ribbon_create(desc: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Create a 3D blade-arc Catmull-Rom or projectile camera-facing ribbon trail (52-byte desc).（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_ribbon_destroy(ribbon_id: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Destroy a 3D ribbon trail handle.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_ribbon_push_sample(ribbon_id: int, ax: float, ay: float, az: float, bx: float, by: float, bz: float, width_override: float) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Append a world-space point or dual-anchor blade sample to a 3D ribbon trail.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_spawn_asset(asset_id: int, x: float, y: float, z: float, yaw: float, scale: float) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a multi-layer composite .mmrfx or .efk VFX instance at a world transform.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_spawn_beam(desc: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a 3D procedural energy beam or fractal branching lightning bolt (76-byte desc).（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_spawn_emitter(desc: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a GPU soft-flipbook particle emitter (140-byte mmr_vfx_emitter_desc_t).（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_stop_beam(beam_id: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active 3D beam or lightning bolt by handle.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_stop_emitter(emitter_id: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active particle emitter by handle.（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_trim_memory(pressure_level: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Apply VA-Guard pressure level (0..3) to trim cold VFX textures and assets (<=12 MiB cap).（调用约定：cdecl）"""
+    ...
+
+def mmr_vfx_unload_asset(asset_id: int) -> int:
+    """[VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Unload a previously loaded VFX composite asset.（调用约定：cdecl）"""
+    ...
+
 # ==================== AdvancedLighting：高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾） ====================
 def mmr_fx_adv_add_heat_emitter(emitter: int) -> int:
     """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Upsert a localized heat haze screen-space distortion emitter (max 64).（调用约定：cdecl）"""
@@ -269,6 +396,10 @@ def mmr_fx_adv_remove_heat_emitter(id: int) -> int:
     """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Remove an active heat haze emitter by ID.（调用约定：cdecl）"""
     ...
 
+def mmr_fx_adv_remove_point_light(light_id: int) -> int:
+    """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Remove a dynamic point light by id (id=0 clears all lights).（调用约定：cdecl）"""
+    ...
+
 def mmr_fx_adv_render_d3d9(device: int, dt: float) -> int:
     """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Execute StateBlock-guarded advanced lighting passes on the active D3D9 device.（调用约定：cdecl）"""
     ...
@@ -283,6 +414,10 @@ def mmr_fx_adv_set_config(cfg: int) -> int:
 
 def mmr_fx_adv_set_force_depth_tier(tier: int) -> None:
     """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Override depth tier selection (0=auto, 1=INTZ, 2=R16F, 3=APPROX).（调用约定：cdecl）"""
+    ...
+
+def mmr_fx_adv_set_point_light(light: int) -> int:
+    """[AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Upsert a 40-byte dynamic world/screen point light for Plan B Mode 2 lighting (max 64).（调用约定：cdecl）"""
     ...
 
 def mmr_fx_adv_shutdown() -> None:
@@ -385,6 +520,10 @@ def mmr_spatial_destroy_projectile(id: int) -> int:
 
 def mmr_spatial_export_render_instances(out_instances: int, max_instances: int) -> int:
     """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Copy strictly read-only render instance snapshot (never mutates simulation).（调用约定：cdecl）"""
+    ...
+
+def mmr_spatial_export_render_instances_32b(out_pod32: int, max_count: int, archetype_filter: int) -> int:
+    """[Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim).（调用约定：cdecl）"""
     ...
 
 def mmr_spatial_get_api_table() -> int:
@@ -532,6 +671,10 @@ def mmr_audio_reset_match() -> None:
     """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Stop all active audio voices and clear bus filter state on match teardown.（调用约定：cdecl）"""
     ...
 
+def mmr_audio_set_3d_config(rolloff_model: int, rolloff_factor: float, pan_spread: float) -> int:
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Configure Render-Only 3D audio distance attenuation model, rolloff factor and stereo pan spread.（调用约定：cdecl）"""
+    ...
+
 def mmr_audio_set_bus_lowpass(bus: int, cutoff_hz: float) -> int:
     """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Configure single-pole IIR lowpass cutoff frequency in Hz (0 disables).（调用约定：cdecl）"""
     ...
@@ -548,6 +691,10 @@ def mmr_audio_set_listener(x: float, y: float, z: float, fx: float, fy: float, f
     """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Update 3D audio listener position and orientation vectors.（调用约定：cdecl）"""
     ...
 
+def mmr_audio_set_voice_position(voice_id: int, x: float, y: float, z: float) -> int:
+    """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Smoothly update world position of an active 3D audio voice (Render-Only).（调用约定：cdecl）"""
+    ...
+
 def mmr_audio_shutdown() -> None:
     """[Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Shut down audio subsystem and release all streaming voices.（调用约定：cdecl）"""
     ...
@@ -561,12 +708,32 @@ def mmr_audio_trim_memory(pressure_level: int) -> int:
     ...
 
 # ==================== AssetLoader：高速资源流式解码与多厂商 GPU 纹理格式适配 ====================
+def mmr_asset_alpha_bleed_rgba32(pixels: int, width: int, height: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Apply in-place SSE2 2-pass RGB alpha-bleed on transparent edges (eliminates bilinear dark halos).（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_async_poll_ready(out_result: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Poll one decoded Render-Only texture payload from the async ready queue.（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_async_release_result(result: int) -> None:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Release pixel memory owned by a polled mmr_asset_async_result_t.（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_async_submit(req: int) -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Submit a Render-Only background async texture/icon/decal pre-decode request.（调用约定：cdecl）"""
+    ...
+
 def mmr_asset_get_perf_stats_json(buf: int, cap: int) -> int:
     """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Query render-only asset/ZVFS cache telemetry as JSON.（调用约定：cdecl）"""
     ...
 
 def mmr_asset_get_pressure_level() -> int:
     """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Return active asset_loader VA pressure level (0..3).（调用约定：cdecl）"""
+    ...
+
+def mmr_asset_get_simd_tier() -> int:
+    """[AssetLoader | 高速资源流式解码与多厂商 GPU 纹理格式适配] Return active asset_loader runtime SIMD tier (0=Scalar, 1=SSE2, 2=AVX2).（调用约定：cdecl）"""
     ...
 
 def mmr_asset_select_gpu_format(vendor_id: int, caps_flags: int, src_fmt: int) -> int:
@@ -578,8 +745,16 @@ def mmr_asset_trim_memory(pressure_level: int) -> int:
     ...
 
 # ==================== Instancing：D3D9Ex SM3.0 硬件实例化与千怪 VAT ====================
+def mmr_inst_bake_vat_from_frames(archetype_id: int, base_pos_norm_uv: int, vert_count: int, indices: int, idx_count: int, baked_frames_xyz: int, frame_count: int, duration_sec: float) -> int:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a morph-VAT crowd archetype from pre-baked vertex frames (<=120 frames, <=16 MiB).（调用约定：cdecl）"""
+    ...
+
 def mmr_inst_can_short_circuit_native() -> int:
     """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed.（调用约定：cdecl）"""
+    ...
+
+def mmr_inst_clear_short_circuit_zones() -> None:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Clear all registered native draw short-circuit zones.（调用约定：cdecl）"""
     ...
 
 def mmr_inst_get_stats_json(buf: int, cap: int) -> int:
@@ -596,6 +771,10 @@ def mmr_inst_probe_vtf_support(device: int) -> int:
 
 def mmr_inst_register_crowd_archetype(archetype_id: int, desc: int) -> int:
     """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a skinned crowd archetype mesh and VAT bone matrix table.（调用约定：cdecl）"""
+    ...
+
+def mmr_inst_register_short_circuit_zone(zone_id: int, x: float, y: float, z: float, radius: float) -> int:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a 3D world zone where native War3 unit draws are short-circuited by VAT instancing.（调用约定：cdecl）"""
     ...
 
 def mmr_inst_render_crowd_d3d9(device: int, view_proj_4x4: int) -> int:
@@ -624,6 +803,10 @@ def mmr_inst_shutdown() -> None:
 
 def mmr_inst_submit_crowd(archetype_id: int, instances: int, count: int) -> int:
     """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Submit up to 4096 crowd instances for a registered archetype.（调用约定：cdecl）"""
+    ...
+
+def mmr_inst_submit_crowd_raw32(archetype_id: int, pod32_ptr: int, count: int) -> int:
+    """[Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Submit up to 16384 pre-packed 32-byte POD crowd instances directly to VAT instancing.（调用约定：cdecl）"""
     ...
 
 def mmr_inst_submit_projectiles(items: int, count: int) -> int:
@@ -704,6 +887,10 @@ def anim_hook_shutdown() -> None:
     ...
 
 # ==================== Core：核心引擎与生命周期 ====================
+def mmr_engine_bake_glb_vat_archetype(archetype_id: int, glb_bytes: int, glb_len: int, mesh_index: int, seq_index: int, sample_fps: float, max_frames: int) -> int:
+    """[Core | 核心引擎与生命周期] One-step .glb skeletal parse, frame bake and VAT crowd archetype registration (<=16 MiB / 120 frames).（调用约定：cdecl）"""
+    ...
+
 def mmr_engine_get_abi_version() -> int:
     """[Core | 核心引擎与生命周期] Return engine ABI version.（调用约定：cdecl）"""
     ...
@@ -718,6 +905,10 @@ def mmr_engine_get_owner_info(out_owner_kind: int, out_abi_version: int, out_pid
 
 def mmr_engine_get_sdk_version() -> str:
     """[Core | 核心引擎与生命周期] Return engine SDK semantic version.（调用约定：cdecl）"""
+    ...
+
+def mmr_engine_get_telemetry_json(buf: int, cap: int) -> int:
+    """[Core | 核心引擎与生命周期] Query unified Wait-Free mmr.telemetry.v2 snapshot JSON (VA/GPU/PlanB/BGM/Sync).（调用约定：cdecl）"""
     ...
 
 def mmr_engine_init() -> int:
@@ -814,6 +1005,22 @@ def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
     ...
 
 # ==================== ImGui：Dear ImGui 现代界面叠加层 ====================
+def mmr_w3ui_get_perf_hud_visible() -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Return active Render-Only telemetry HUD mode (0/1/2).（调用约定：cdecl）"""
+    ...
+
+def mmr_w3ui_reset_match_state() -> None:
+    """[ImGui | Dear ImGui 现代界面叠加层] Reset per-match ImGui overlay windows and textures without detaching D3D9 hub.（调用约定：cdecl）"""
+    ...
+
+def mmr_w3ui_set_perf_hud_hotkey(vk_code: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Configure toggle virtual-key for built-in telemetry HUD (default VK_F11=0x7A, 0 disables).（调用约定：cdecl）"""
+    ...
+
+def mmr_w3ui_set_perf_hud_visible(visible: int) -> int:
+    """[ImGui | Dear ImGui 现代界面叠加层] Set built-in Render-Only telemetry HUD visibility mode (0=OFF, 1=COMPACT, 2=FULL).（调用约定：cdecl）"""
+    ...
+
 def mmr_w3ui_trim_memory(pressure_level: int) -> int:
     """[ImGui | Dear ImGui 现代界面叠加层] Queue render-thread dynamic UI texture LRU budget shrink (64/32/16/8 MiB).（调用约定：cdecl）"""
     ...

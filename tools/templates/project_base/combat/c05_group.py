@@ -131,6 +131,7 @@ class SpatialGrid:
                     if predicate is not None and not predicate(u):
                         continue
                     out.append(u)
+        out.sort(key=lambda u: int(getattr(u, "handle_id", 0) or 0))
         return out
 
 

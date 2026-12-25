@@ -74,15 +74,18 @@ for i, (source, name) in enumerate(sources):
 def _compile_sources(sources: dict[str, Path], optimize: int, target_python: Path | None):
     if not sources:
         return {}
-    if target_python is None or Path(target_python).resolve() == Path(sys.executable).resolve():
+    is_frozen = bool(getattr(sys, "frozen", False))
+    same_interp = target_python is None or Path(target_python).resolve() == Path(sys.executable).resolve()
+    if same_interp and (os.environ.get("PYTHONHASHSEED") == "0" or is_frozen):
         return {name: _pyc_bytes(path, name, optimize) for name, path in sources.items()}
-    # Use the requested interpreter directly with PYTHONHASHSEED=0 so frozenset bytecode is deterministic (DS-M4).
+    # Always compile under PYTHONHASHSEED=0 so frozenset / dict constant order in .pyc is 100% deterministic (DS-M4 / W2-RT09-B6).
+    interp = Path(sys.executable) if same_interp else Path(target_python)  # type: ignore[arg-type]
     with tempfile.TemporaryDirectory() as directory:
         request = [directory, optimize, [(str(path), name) for name, path in sources.items()]]
         env = dict(os.environ)
         env["PYTHONHASHSEED"] = "0"
         subprocess.run(
-            [str(target_python), "-s", "-S", "-B", "-c", _BATCH_COMPILER],
+            [str(interp), "-s", "-S", "-B", "-c", _BATCH_COMPILER],
             input=json.dumps(request).encode(),
             env=env,
             check=True,

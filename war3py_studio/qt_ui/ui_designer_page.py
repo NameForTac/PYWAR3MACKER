@@ -6066,7 +6066,19 @@ class QtUIDesignerPage(QWidget):
         )
         if not fp:
             return
-        res = import_ui_bundle_zip(Path(self._cfg.project_path), Path(fp), import_views=True)
+        ans = QMessageBox.question(
+            self,
+            "导入安全确认",
+            "是否同时导入界面包中的 Python 视图代码（src/gameplay/ui/*.py）？\n"
+            "仅在来源完全可信时选择「是」；默认选「否」只安全导入 .ui.json 布局与图片素材。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        res = import_ui_bundle_zip(
+            Path(self._cfg.project_path),
+            Path(fp),
+            import_views=(ans == QMessageBox.StandardButton.Yes),
+        )
         self._tex_cache._cache.clear()
         self._refresh_file_list(select_first=True)
         self.status_hint_lbl.setText(f"已导入 UI 包: {res['layout_count']} 布局, {res['asset_count']} 素材")

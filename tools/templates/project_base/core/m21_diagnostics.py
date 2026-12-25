@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import gc
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -84,10 +85,11 @@ class DesyncProbe:
                         ]
                     )
 
-            # 读取同步 RNG 当前内部状态指纹（绝不推进随机序列！实机叠加 mmr_sync_diag 原生哈希防假绿）
-            rng_state = _OFFLINE_RNG.getstate()
-            rng_words = rng_state[1] if isinstance(rng_state, tuple) and len(rng_state) > 1 else ()
-            rng_parts = [int(rng_words[0]) if rng_words else 0, int(rng_words[-1]) if rng_words else 0]
+            # 读取同步 RNG 当前内部状态指纹（绝不推进随机序列！实机优先原生 mmr_sync_diag 真哈希，杜绝假绿盲区）
+            from core.m01_platform import in_war3
+
+            rng_parts: List[int] = []
+            used_native_rng = False
             try:
                 from utils.sync_diag_client import SyncDiagClient
 
@@ -97,9 +99,15 @@ class DesyncProbe:
                 if sd is not None and sd.is_native:
                     st = sd.get_stats()
                     lh = int(st.get("last_combined_hash64", 0) or 0)
-                    rng_parts.extend([lh & 0xFFFFFFFF, (lh >> 32) & 0xFFFFFFFF])
+                    rh = int(st.get("last_rng_hash64", st.get("rng_hash64", 0)) or 0)
+                    rng_parts.extend([lh & 0xFFFFFFFF, (lh >> 32) & 0xFFFFFFFF, rh & 0xFFFFFFFF, (rh >> 32) & 0xFFFFFFFF])
+                    used_native_rng = True
             except Exception:
                 pass
+            if not (in_war3() and used_native_rng):
+                rng_state = _OFFLINE_RNG.getstate()
+                rng_words = rng_state[1] if isinstance(rng_state, tuple) and len(rng_state) > 1 else ()
+                rng_parts.extend([int(rng_words[0]) if rng_words else 0, int(rng_words[-1]) if rng_words else 0])
             rng_hash = _fnv1a_32(rng_parts)
 
             u_hash = _fnv1a_32(unit_parts)
@@ -312,12 +320,46 @@ class EngineHealthMonitor:
 
         st: Dict[str, Any] = {}
         backend_name = "Offline"
+        is_resident_engine = False
         try:
             from ui.u14_imgui_bridge import imgui_overlay
 
             if imgui_overlay.is_loaded:
                 st = imgui_overlay.get_perf_stats() or {}
                 backend_name = imgui_overlay.backend_name
+                is_resident_engine = bool(getattr(imgui_overlay, "is_resident_engine", False))
+        except Exception:
+            pass
+
+        # 采集 Wave 1.5 / Wave 2 原生常驻子系统遥测（VA-Guard / High-2GB Arena / GPU Profile / Spatial v2）
+        va_stats: Dict[str, Any] = {}
+        py_mem_stats: Dict[str, Any] = {}
+        try:
+            from utils.va_guard_client import get_va_guard_client
+
+            vc = get_va_guard_client()
+            va_stats = vc.get_stats() or {}
+            py_mem_stats = vc.get_py_mem_stats() or {}
+        except Exception:
+            pass
+
+        gpu_profile: Dict[str, Any] = {}
+        try:
+            from utils.modern_fx_client import ModernFxClient
+
+            if getattr(self, "_fx_client", None) is None:
+                self._fx_client = ModernFxClient()
+            gpu_profile = self._fx_client.get_gpu_profile() or {}
+        except Exception:
+            pass
+
+        spatial_stats: Dict[str, Any] = {}
+        try:
+            from utils.spatial_engine_client import SpatialEngineClient
+
+            if getattr(self, "_spatial_client", None) is None:
+                self._spatial_client = SpatialEngineClient()
+            spatial_stats = self._spatial_client.get_perf_stats() or {}
         except Exception:
             pass
 
@@ -385,9 +427,42 @@ class EngineHealthMonitor:
         fps = float(st.get("fps", 0.0) or 0.0)
         render_us = float(st.get("render_us", 0.0) or 0.0)
 
+        va_guard_level = int(va_stats.get("pressure_level", 0) or 0)
+        va_guard_level_name = str(va_stats.get("level_name") or ("NORMAL", "WARN", "HIGH", "CRITICAL")[max(0, min(3, va_guard_level))])
+        va_is_laa = bool(va_stats.get("is_laa", False))
+        low_2gb_free_mb = round(float(va_stats.get("low_2gb_free_bytes", 0) or 0) / (1024.0 * 1024.0), 1)
+        largest_low_free_mb = round(float(va_stats.get("largest_low_free_bytes", 0) or 0) / (1024.0 * 1024.0), 1)
+        va_trim_cb_count = int(va_stats.get("trim_cb_count", 0) or 0)
+        va_vault_active_mb = round(float(va_stats.get("vault_active_bytes", 0) or 0) / (1024.0 * 1024.0), 2)
+        py_arena_installed = bool(py_mem_stats.get("arena_installed", 0))
+        py_arena_high2gb_count = int(py_mem_stats.get("arena_high2gb_count", 0) or 0)
+        py_arena_active_mb = round(float(py_mem_stats.get("arena_active_bytes", 0) or 0) / (1024.0 * 1024.0), 2)
+        py_arena_peak_mb = round(float(py_mem_stats.get("arena_peak_bytes", 0) or 0) / (1024.0 * 1024.0), 2)
+        py_trim_exec_count = int(py_mem_stats.get("trim_exec_count", 0) or 0)
+
+        gpu_vendor = str(gpu_profile.get("vendor_name") or gpu_profile.get("vendor") or "")[:32]
+        depth_format = str(gpu_profile.get("selected_depth_format") or gpu_profile.get("depth_format") or "")[:32]
+        takeover_mode = str(gpu_profile.get("takeover_mode_name") or gpu_profile.get("takeover_mode", ""))[:32]
+        evict_managed_count = int(gpu_profile.get("evict_managed_count", 0) or 0)
+        gpu_pass_us_p50 = round(float(gpu_profile.get("gpu_pass_us_p50", 0.0) or 0.0), 1)
+        gpu_pass_us_p95 = round(float(gpu_profile.get("gpu_pass_us_p95", 0.0) or 0.0), 1)
+
+        spatial_units = int(spatial_stats.get("active_units", 0) or 0)
+        spatial_projectiles = int(spatial_stats.get("active_projectiles", 0) or 0)
+        spatial_simd_mode = int(spatial_stats.get("simd_mode", 0) or 0)
+
         # 综合健康评级与异常提示
         warnings: List[str] = []
         score = 100
+        if va_guard_level >= 3:
+            warnings.append(f"VA-Guard 严重水位 L3(低2GB余{low_2gb_free_mb:.0f}MB)")
+            score -= 35
+        elif va_guard_level == 2:
+            warnings.append(f"VA-Guard 高压水位 L2(低2GB余{low_2gb_free_mb:.0f}MB)")
+            score -= 18
+        elif va_guard_level == 1:
+            warnings.append(f"VA-Guard 预警水位 L1(低2GB余{low_2gb_free_mb:.0f}MB)")
+            score -= 8
         if priv_mb >= 1200.0:
             warnings.append(f"进程私有内存过高({priv_mb:.0f}MB)")
             score -= 35
@@ -424,6 +499,7 @@ class EngineHealthMonitor:
             "grade_color": grade_color,
             "warnings": warnings,
             "backend": backend_name,
+            "is_resident_engine": is_resident_engine,
             "fps": fps,
             "render_us": render_us,
             "parse_us": float(st.get("parse_us", 0.0) or 0.0),
@@ -448,21 +524,49 @@ class EngineHealthMonitor:
             "dz_widgets": dz_widgets,
             "w3_handle_max": w3_handle_max,
             "gc_counts": gc_gen,
+            "va_guard_level": va_guard_level,
+            "va_guard_level_name": va_guard_level_name,
+            "va_is_laa": va_is_laa,
+            "low_2gb_free_mb": low_2gb_free_mb,
+            "largest_low_free_mb": largest_low_free_mb,
+            "va_trim_cb_count": va_trim_cb_count,
+            "va_vault_active_mb": va_vault_active_mb,
+            "py_arena_installed": py_arena_installed,
+            "py_arena_high2gb_count": py_arena_high2gb_count,
+            "py_arena_active_mb": py_arena_active_mb,
+            "py_arena_peak_mb": py_arena_peak_mb,
+            "py_trim_exec_count": py_trim_exec_count,
+            "gpu_vendor": gpu_vendor,
+            "depth_format": depth_format,
+            "takeover_mode": takeover_mode,
+            "evict_managed_count": evict_managed_count,
+            "gpu_pass_us_p50": gpu_pass_us_p50,
+            "gpu_pass_us_p95": gpu_pass_us_p95,
+            "spatial_units": spatial_units,
+            "spatial_projectiles": spatial_projectiles,
+            "spatial_simd_mode": spatial_simd_mode,
             "last_cleanup": self._last_cleanup_summary,
             "cleanup_count": self._cleanup_count,
         }
 
     def run_cleanup(self, *, clear_gpu: bool = True, trim_working_set: bool = True) -> Dict[str, Any]:
-        """执行一键深度清理：释放 GPU 纹理/MDX 缓存 + Python 全代 GC + 收缩物理工作集。"""
+        """执行一键深度清理：释放 GPU 纹理/MDX 缓存 + VA-Guard 全子系统瘦身 + Python 全代 GC + 收缩物理工作集。"""
         import gc
 
         before_priv, before_ws = self._read_process_mem_mb()
+        va_trim_res: Dict[str, int] = {}
         if clear_gpu:
             try:
                 from ui.u14_imgui_bridge import imgui_overlay
 
                 if imgui_overlay.is_loaded:
                     imgui_overlay.clear_textures()
+            except Exception:
+                pass
+            try:
+                from utils.va_guard_client import MMR_VA_LEVEL_HIGH, get_va_guard_client
+
+                va_trim_res = get_va_guard_client().request_trim(MMR_VA_LEVEL_HIGH)
             except Exception:
                 pass
         collected = int(gc.collect())
@@ -487,6 +591,7 @@ class EngineHealthMonitor:
             "before_ws_mb": round(before_ws, 2),
             "after_ws_mb": round(after_ws, 2),
             "freed_ws_mb": round(freed_ws, 2),
+            "va_trim": va_trim_res,
             "summary": self._last_cleanup_summary,
         }
 
@@ -494,8 +599,10 @@ class EngineHealthMonitor:
         r = self.collect()
         lines = [
             f"========== 引擎健康体检报告 [{r['grade']} {r['score']}分] ==========",
-            f"  后端: {r['backend']} | FPS: {r['fps']:.0f} | 渲染: {r['render_us']:.0f}us | 解析: {r['parse_us']:.0f}us",
+            f"  后端: {r['backend']}{' (mmr_engine常驻)' if r.get('is_resident_engine') else ''} | FPS: {r['fps']:.0f} | 渲染: {r['render_us']:.0f}us | 解析: {r['parse_us']:.0f}us",
             f"  内存: 私有 {r['private_mb']:.1f}MB (基线 {r['delta_mb']:+.1f}MB) | 工作集 {r['working_set_mb']:.1f}MB",
+            f"  VA-Guard: L{r['va_guard_level']}({r['va_guard_level_name']}) | LAA={'ON' if r['va_is_laa'] else 'OFF'} | 低2GB空闲 {r['low_2gb_free_mb']:.0f}MB (最大块 {r['largest_low_free_mb']:.0f}MB) | 高2GB Arena {r['py_arena_high2gb_count']} ({r['py_arena_active_mb']:.1f}MB)",
+            f"  GPU/Spatial: {r['gpu_vendor'] or 'N/A'} | Depth={r['depth_format'] or 'N/A'} | Takeover={r['takeover_mode'] or 'N/A'} | GPU帧时 P50/P95={r['gpu_pass_us_p50']:.0f}/{r['gpu_pass_us_p95']:.0f}us | Spatial={r['spatial_units']}u/{r['spatial_projectiles']}p",
             f"  显存: 纹理 {r['tex_count']}/256 ({r['tex_vram_mb']:.2f}MB, 命中 {r['tex_hit_rate']:.1f}%, 队列 {r['tex_in_flight']}) | 3D MDX {r['mdx_models']}/24 模型 · {r['mdx_slots']}/4 RT ({r['mdx_vram_mb']:.2f}MB)",
             f"  对象: 托管 {r['obj_total']} (活体单位 {r['unit_alive']}) | 定时器 {r['timer_count']} | 事件订阅 {r['bus_subs']} | DzFrame {r['dz_widgets']} | War3句柄峰值 {r['w3_handle_max']}",
             f"  Python GC 分代: {r['gc_counts']}",
@@ -507,16 +614,68 @@ class EngineHealthMonitor:
         return "\n".join(lines)
 
 
+class DeterministicGcScheduler:
+    """Wave 2 HD-R4 确定性分代 GC 调度器（gc.freeze + gc.disable + tick%20==19: c(0) + tick%300==299: c(2)）。
+
+    实测消除长局自动 GC 抖动且彻底避免 CPython 3.14 仅 collect(0)/collect(1) 导致的老生代线性泄漏；
+    跨局 reset() 时配对执行 gc.unfreeze() + gc.enable() 防内存滞留。
+    """
+
+    def __init__(self, gen0_period: int = 20, gen2_period: int = 300) -> None:
+        self._gen0_period = max(1, int(gen0_period))
+        self._gen2_period = max(self._gen0_period, int(gen2_period))
+        self._active = False
+        self._gen0_runs = 0
+        self._gen2_runs = 0
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def enable(self) -> None:
+        if self._active:
+            return
+        gc.collect()
+        if hasattr(gc, "freeze"):
+            gc.freeze()
+        gc.disable()
+        self._active = True
+
+    def on_tick(self, tick: int) -> int:
+        if not self._active:
+            return 0
+        t = int(tick)
+        if t % self._gen2_period == (self._gen2_period - 1):
+            self._gen2_runs += 1
+            return int(gc.collect(2))
+        if t % self._gen0_period == (self._gen0_period - 1):
+            self._gen0_runs += 1
+            return int(gc.collect(0))
+        return 0
+
+    def reset(self) -> None:
+        if self._active:
+            if hasattr(gc, "unfreeze"):
+                gc.unfreeze()
+            gc.enable()
+            self._active = False
+        self._gen0_runs = 0
+        self._gen2_runs = 0
+
+
 desync_probe = DesyncProbe()
 profiler = TickProfiler()
 health_monitor = EngineHealthMonitor()
+gc_scheduler = DeterministicGcScheduler()
 
 __all__ = [
     "DESYNC_SYNC_KEY",
     "DesyncProbe",
+    "DeterministicGcScheduler",
     "EngineHealthMonitor",
     "TickProfiler",
     "desync_probe",
+    "gc_scheduler",
     "health_monitor",
     "profiler",
 ]

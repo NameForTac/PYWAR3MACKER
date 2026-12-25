@@ -60,6 +60,34 @@ class TrackedUnitBin(ctypes.Structure):
 
 _ABGR_CACHE: Dict[str, int] = {}
 
+DEFAULT_SCROLLBAR_COLORS: Dict[str, str] = {
+    "scrollbar_bg": "#0E1016D4",
+    "scrollbar_grab": "#8A6D38E6",
+    "scrollbar_grab_hover": "#B8914AF2",
+    "scrollbar_grab_active": "#D9AE5CFF",
+}
+
+
+def estimate_cjk_pill_width(
+    text: str,
+    *,
+    font_size: float = 17.0,
+    pad_x: float = 32.0,
+    min_width: float = 0.0,
+) -> int:
+    """估算含 CJK/ASCII 文本的标题胶囊（如 left_guide_header_pill）安全像素宽度，杜绝 720p~1440p 裁切。"""
+    fs = max(10.0, float(font_size or 17.0))
+    px = 0.0
+    for ch in str(text or ""):
+        o = ord(ch)
+        if o > 0x7F:
+            px += fs * 1.10
+        elif ch.isupper():
+            px += fs * 0.66
+        else:
+            px += fs * 0.56
+    return int(round(max(float(min_width or 0.0), px + max(16.0, float(pad_x)))))
+
 
 def hex_to_abgr_u32(hex_color: str, fallback: int = 0xFF3333EE) -> int:
     cached = _ABGR_CACHE.get(hex_color)
@@ -109,6 +137,10 @@ class ImGuiOverlayBridge:
         return self._dll is not None and self._inited
 
     @property
+    def is_resident_engine(self) -> bool:
+        return self.is_loaded and hasattr(self._dll, "mmr_engine_get_abi_version")
+
+    @property
     def has_native_unit_reader(self) -> bool:
         return self.is_loaded and self._has_native_unit_reader
 
@@ -137,7 +169,7 @@ class ImGuiOverlayBridge:
         self._modal_select_blocked = want
         if in_war3() and cj is not None:
             try:
-                # 模态弹窗期间已由 war3_imgui.dll HookedWndProc 100% 吞掉鼠键，切勿调用 EnableSelect(False) 导致关闭商店后丢失选区
+                # 模态弹窗期间已由常驻 mmr_engine.dll (mmr_w3ui) HookedWndProc 100% 吞掉鼠键，切勿调用 EnableSelect(False) 导致关闭商店后丢失选区
                 if hasattr(cj, "EnableDragSelect"):
                     cj.EnableDragSelect(not want, not want)
             except Exception:
@@ -286,8 +318,9 @@ class ImGuiOverlayBridge:
                 hasattr(dll, "w3ui_has_native_unit_reader") and int(dll.w3ui_has_native_unit_reader()) != 0
             )
             self._poll_timer = timer_loop(20, self._on_poll_tick)
+            engine_kind = "resident mmr_engine.dll" if self.is_resident_engine else dll_path.name
             log_info(
-                f"[ImGuiBridge] {dll_path.name} 加载成功 (mask={mask}, native_unit_reader={self._has_native_unit_reader}, 路径={dll_path.name})"
+                f"[ImGuiBridge] {engine_kind} 加载成功 (mask={mask}, native_unit_reader={self._has_native_unit_reader}, 路径={dll_path.name})"
             )
             # 第 0 毫秒提前隐藏魔兽原生控制台与上下黑边，根治进图第一帧闪一下原生石雕
             try:
@@ -342,9 +375,22 @@ class ImGuiOverlayBridge:
                 pass
         if self._dll is not None:
             try:
-                # 常驻 mmr_engine.dll 跨局复位严禁拆毁 D3D9 钩子，改走 w3ui_reset_match_state
-                if hasattr(self._dll, "mmr_engine_get_abi_version") and hasattr(self._dll, "w3ui_reset_match_state"):
-                    self._dll.w3ui_reset_match_state()
+                # W2-ABI-B1: 常驻 mmr_engine.dll（含 mmr_engine_get_abi_version）跨局严禁拆毁 D3D9 钩子：
+                # 1) Wave 2 v0.4.0 走 @246 __cdecl mmr_w3ui_reset_match_state
+                # 2) 若测试/自定义桩提供 w3ui_reset_match_state 则调用
+                # 3) 旧版 v0.3.0 常驻引擎退化为逐窗 w3ui_remove_window + w3ui_clear_textures，永不调 w3ui_shutdown
+                if hasattr(self._dll, "mmr_engine_get_abi_version"):
+                    cdll = self._get_resident_cdecl_dll()
+                    if cdll is not None and hasattr(cdll, "mmr_w3ui_reset_match_state"):
+                        cdll.mmr_w3ui_reset_match_state()
+                    elif hasattr(self._dll, "w3ui_reset_match_state"):
+                        self._dll.w3ui_reset_match_state()
+                    else:
+                        if hasattr(self._dll, "w3ui_remove_window"):
+                            for wid in list(self._windows.keys()):
+                                self._dll.w3ui_remove_window(str(wid).encode("utf-8"))
+                        if hasattr(self._dll, "w3ui_clear_textures"):
+                            self._dll.w3ui_clear_textures()
                 else:
                     self._dll.w3ui_shutdown()
             except Exception:
@@ -620,11 +666,19 @@ class ImGuiOverlayBridge:
                 pass
 
     def set_theme(self, theme: Dict[str, Any]) -> bool:
-        """通用主题热切换：支持 window_rounding/frame_rounding/border/padding/spacing/colors 全量动态配置。"""
+        """通用主题热切换：兼容顶层与 colors 嵌套色表，自动补齐高对比度暗金滚动条配色。"""
         if not self.is_loaded or not isinstance(theme, dict) or not hasattr(self._dll, "w3ui_set_theme_json"):
             return False
         try:
-            raw = json.dumps(theme, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            merged = dict(theme)
+            colors = dict(merged.get("colors") or {}) if isinstance(merged.get("colors"), dict) else {}
+            for k, v in DEFAULT_SCROLLBAR_COLORS.items():
+                colors.setdefault(k, v)
+            merged["colors"] = colors
+            # 同步展平颜色键至根级，确保兼容只读根级颜色键的 mmr_w3ui v0.3.0 与读 colors 嵌套的 v0.4.0
+            for ck, cv in colors.items():
+                merged.setdefault(ck, cv)
+            raw = json.dumps(merged, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             return bool(self._dll.w3ui_set_theme_json(raw))
         except Exception:
             return False
@@ -697,6 +751,107 @@ class ImGuiOverlayBridge:
         except Exception:
             pass
         return {}
+
+    def _get_resident_cdecl_dll(self) -> Optional[Any]:
+        if not self.is_resident_engine:
+            return None
+        cached = getattr(self, "_resident_cdecl_dll", None)
+        if cached is not None:
+            return cached
+        try:
+            from core.m22_native_dll import load_resident_engine_dll
+
+            dll = load_resident_engine_dll(calling_convention="cdecl")
+            self._resident_cdecl_dll = dll
+            return dll
+        except Exception:
+            return None
+
+    def set_telemetry_hud(self, mode: int) -> bool:
+        """Wave 2 内置 Render-Only 遥测浮层开关（0=OFF, 1=COMPACT/ON, 2=DETAILED，@247 mmr_w3ui_set_perf_hud_visible）。"""
+        m = max(0, min(2, int(mode)))
+        self._telemetry_hud_mode = m
+        cdll = self._get_resident_cdecl_dll()
+        if cdll is not None:
+            for sym in ("mmr_w3ui_set_perf_hud_visible", "mmr_w3ui_set_telemetry_hud"):
+                if hasattr(cdll, sym):
+                    try:
+                        fn = getattr(cdll, sym)
+                        fn.argtypes = [ctypes.c_int]
+                        fn.restype = ctypes.c_int
+                        return bool(fn(m))
+                    except Exception:
+                        return False
+        return True
+
+    def get_telemetry_hud(self) -> int:
+        cdll = self._get_resident_cdecl_dll()
+        if cdll is not None:
+            for sym in ("mmr_w3ui_get_perf_hud_visible", "mmr_w3ui_get_telemetry_hud"):
+                if hasattr(cdll, sym):
+                    try:
+                        fn = getattr(cdll, sym)
+                        fn.argtypes = []
+                        fn.restype = ctypes.c_int
+                        return int(fn())
+                    except Exception:
+                        pass
+        return int(getattr(self, "_telemetry_hud_mode", 0))
+
+    def set_telemetry_hotkey(self, vk_code: int, mod_mask: int = 0) -> bool:
+        cdll = self._get_resident_cdecl_dll()
+        if cdll is not None:
+            if hasattr(cdll, "mmr_w3ui_set_perf_hud_hotkey"):
+                try:
+                    fn = cdll.mmr_w3ui_set_perf_hud_hotkey
+                    fn.argtypes = [ctypes.c_uint32]
+                    fn.restype = ctypes.c_int
+                    return bool(fn(int(vk_code) & 0xFFFFFFFF))
+                except Exception:
+                    return False
+            if hasattr(cdll, "mmr_w3ui_set_telemetry_hotkey"):
+                try:
+                    fn = cdll.mmr_w3ui_set_telemetry_hotkey
+                    fn.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+                    fn.restype = ctypes.c_int
+                    return bool(fn(int(vk_code) & 0xFFFFFFFF, int(mod_mask) & 0xFFFFFFFF))
+                except Exception:
+                    return False
+        return True
+
+    set_perf_hud_visible = set_telemetry_hud
+    get_perf_hud_visible = get_telemetry_hud
+    set_perf_hud_hotkey = set_telemetry_hotkey
+
+    def get_hidpi_stats(self) -> Dict[str, Any]:
+        cdll = self._get_resident_cdecl_dll()
+        if cdll is not None and hasattr(cdll, "mmr_w3ui_get_hidpi_stats"):
+            try:
+                fn = cdll.mmr_w3ui_get_hidpi_stats
+                fn.argtypes = [
+                    ctypes.POINTER(ctypes.c_float),
+                    ctypes.POINTER(ctypes.c_float),
+                    ctypes.POINTER(ctypes.c_uint32),
+                    ctypes.POINTER(ctypes.c_uint32),
+                    ctypes.POINTER(ctypes.c_uint32),
+                ]
+                fn.restype = None
+                scale = ctypes.c_float(1.0)
+                fpx = ctypes.c_float(18.0)
+                vpw = ctypes.c_uint32(1920)
+                vph = ctypes.c_uint32(1080)
+                reb = ctypes.c_uint32(0)
+                fn(ctypes.byref(scale), ctypes.byref(fpx), ctypes.byref(vpw), ctypes.byref(vph), ctypes.byref(reb))
+                return {
+                    "dpi_scale": round(float(scale.value), 3),
+                    "font_px": round(float(fpx.value), 1),
+                    "vp_w": int(vpw.value),
+                    "vp_h": int(vph.value),
+                    "font_rebuilds": int(reb.value),
+                }
+            except Exception:
+                pass
+        return {"dpi_scale": 1.0, "font_px": 18.0, "vp_w": 1920, "vp_h": 1080, "font_rebuilds": 0}
 
     def decode_image_test(self, path: str) -> Tuple[int, int, int]:
         """测试 BLP1/BLP2/PNG/JPG 或魔兽 MPQ 路径解码，返回 (width, height, rgba_bytes)。"""
@@ -778,4 +933,4 @@ class ImGuiOverlayBridge:
 
 imgui_overlay = ImGuiOverlayBridge()
 
-__all__ = ["ImGuiOverlayBridge", "imgui_overlay"]
+__all__ = ["DEFAULT_SCROLLBAR_COLORS", "ImGuiOverlayBridge", "estimate_cjk_pill_width", "hex_to_abgr_u32", "imgui_overlay"]
