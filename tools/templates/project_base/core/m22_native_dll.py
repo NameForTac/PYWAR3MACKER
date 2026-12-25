@@ -114,6 +114,35 @@ def load_native_dll(
         return None
 
 
+def load_resident_engine_dll(
+    *,
+    calling_convention: str = "stdcall",
+    force: bool = False,
+) -> Optional[Any]:
+    """Attach directly to the already-loaded hostless `mmr_engine.dll` (`<PID>.dll`) in-process."""
+    if (not force) and (not in_war3() or sys.maxsize > 2**32):
+        return None
+    cache_key = f"resident_mmr_engine:{calling_convention.lower()}"
+    if cache_key in _LOADED_CACHE:
+        return _LOADED_CACHE[cache_key]
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+        k32.GetModuleHandleW.restype = ctypes.c_void_p
+        k32.GetProcAddress.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        k32.GetProcAddress.restype = ctypes.c_void_p
+        for cand in (f"{os.getpid()}.dll", "mmr_engine.dll", "mmr_boot.tga"):
+            hmod = k32.GetModuleHandleW(cand)
+            if hmod and k32.GetProcAddress(hmod, b"mmr_engine_get_abi_version"):
+                loader = ctypes.CDLL if calling_convention.lower() == "cdecl" else ctypes.WinDLL
+                dll = loader(cand, handle=hmod)
+                _LOADED_CACHE[cache_key] = dll
+                return dll
+    except Exception as exc:
+        log_warn(f"[NativeDLL] failed to attach resident mmr_engine.dll: {exc}")
+    return None
+
+
 def load_first_native_dll(
     filenames: Sequence[str],
     *,
@@ -125,6 +154,10 @@ def load_first_native_dll(
     if (not force) and (not in_war3() or sys.maxsize > 2**32):
         return None, None
     for filename in filenames:
+        if str(filename).strip().lower() in ("mmr_engine", "mmr_engine.dll"):
+            res_dll = load_resident_engine_dll(calling_convention=calling_convention, force=force)
+            if res_dll is not None and (not required_exports or all(hasattr(res_dll, name) for name in required_exports)):
+                return res_dll, Path("mmr_engine.dll")
         path = find_native_dll(filename)
         if path is None:
             continue
@@ -142,5 +175,6 @@ __all__ = [
     "get_native_search_dirs",
     "list_native_dlls",
     "load_native_dll",
+    "load_resident_engine_dll",
     "load_first_native_dll",
 ]
