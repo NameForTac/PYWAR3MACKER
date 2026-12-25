@@ -3,7 +3,7 @@
     "sdk_version":  "0.2.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-25T02:17:45.3841335Z",
+    "generated_at_utc":  "2026-12-25T02:54:23.5140815Z",
     "capabilities":  [
                          "advanced_lighting_intz_dof",
                          "anim_hook",
@@ -27,15 +27,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "86ee0a0d08bd211ccc36d61fe93fc69e2195995a83d183dc4300ccf57a31040d",
-                          "size_bytes":  1647696,
+                          "sha256":  "1637863635a52442d085eee6956df2c50b4daccdb28ca575628cd773d0a07293",
+                          "size_bytes":  1667152,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "86ee0a0d08bd211ccc36d61fe93fc69e2195995a83d183dc4300ccf57a31040d",
-                          "size_bytes":  1647696,
+                          "sha256":  "1637863635a52442d085eee6956df2c50b4daccdb28ca575628cd773d0a07293",
+                          "size_bytes":  1667152,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
