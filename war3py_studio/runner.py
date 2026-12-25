@@ -759,9 +759,12 @@ def smart_run_map(
         imp_ini = cfg.map_lni_dir / "table" / "imp.ini"
         synced_boot: List[str] = []
         present_boot: List[str] = []
-        for boot_name in ("callback", "mmr_boot.tga"):
+        for boot_name, target_dir in (("callback", lni_map_dir), ("mmr_boot.tga", lni_res_dir)):
             src_boot = _resolve_sdk_bin_file(cfg, boot_name)
-            dst_boot = lni_map_dir / boot_name
+            dst_boot = target_dir / boot_name
+            if boot_name == "mmr_boot.tga" and (lni_map_dir / boot_name).is_file():
+                (lni_map_dir / boot_name).unlink(missing_ok=True)
+                force_rebuild_obj = True
             if src_boot is not None:
                 src_bytes = src_boot.read_bytes()
                 need_copy = (not dst_boot.is_file()) or (dst_boot.read_bytes() != src_bytes)
@@ -2472,12 +2475,15 @@ def build_release(
                 legacy_f.unlink(missing_ok=True)
     _prune_imp_entries(temp_lni / "table" / "imp.ini", legacy_names)
 
-    # 写入自有零黑盒无宿主自举文件（callback + mmr_boot.tga），并将遗留 tiara.ai 引导切至 callback
+    # 写入自有零黑盒无宿主自举文件（callback 放 map/，mmr_boot.tga 放 resource/ 保证 w2l 与 w3pack 均落 MPQ 根），并将遗留 tiara.ai 引导切至 callback
     imp_additions: List[str] = []
-    for boot_name in ("callback", "mmr_boot.tga"):
+    for boot_name, target_dir in (("callback", map_dir), ("mmr_boot.tga", res_dir)):
+        if boot_name == "mmr_boot.tga" and (map_dir / boot_name).is_file():
+            (map_dir / boot_name).unlink(missing_ok=True)
         sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
         if sdk_boot is not None:
-            shutil.copyfile(sdk_boot, map_dir / boot_name)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(sdk_boot, target_dir / boot_name)
             imp_additions.append(boot_name)
             on_log("INFO", f"已打入自有无宿主自举文件: {boot_name} ({sdk_boot.stat().st_size // 1024} KB)")
     jass_boot_f = map_dir / "war3map.j"
@@ -2868,10 +2874,13 @@ def init_new_project(
     elif preset_dir is not None and (preset_dir / "map_lni").is_dir():
         shutil.copytree(preset_dir / "map_lni", dest_lni, dirs_exist_ok=True)
         if cfg is not None:
-            for boot_name in ("callback", "mmr_boot.tga"):
+            for boot_name, sub_dir in (("callback", "map"), ("mmr_boot.tga", "resource")):
+                if boot_name == "mmr_boot.tga" and (dest_lni / "map" / boot_name).is_file():
+                    (dest_lni / "map" / boot_name).unlink(missing_ok=True)
                 sdk_boot = _resolve_sdk_bin_file(cfg, boot_name)
                 if sdk_boot is not None:
-                    shutil.copyfile(sdk_boot, dest_lni / "map" / boot_name)
+                    (dest_lni / sub_dir).mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(sdk_boot, dest_lni / sub_dir / boot_name)
         _sync_jass_runtime_entry(dest_lni / "map" / "war3map.j", script_runtime)
         if script_runtime == "lua551":
             (dest_lni / "map" / "war3map.py").unlink(missing_ok=True)

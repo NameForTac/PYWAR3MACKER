@@ -383,7 +383,8 @@ def generate_blank_python_map(
     boot_tga_src = next((d / "mmr_boot.tga" for d in sdk_bin_candidates if (d / "mmr_boot.tga").is_file()), None)
     imp_entries = ["callback"]
     if boot_tga_src is not None:
-        shutil.copyfile(boot_tga_src, map_dir / "mmr_boot.tga")
+        # Place .tga in resource/ so BOTH w2l obj and w3pack pack place it at MPQ root "mmr_boot.tga"
+        shutil.copyfile(boot_tga_src, res_dir / "mmr_boot.tga")
         imp_entries.append("mmr_boot.tga")
 
     if script_runtime == "lua551":

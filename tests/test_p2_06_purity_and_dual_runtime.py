@@ -103,6 +103,9 @@ class TestP206PurityAndDualRuntime(unittest.TestCase):
             self.assertNotIn("tiara.ai", j_py)
             self.assertTrue((py_lni / "map" / "callback").is_file())
             self.assertTrue((py_lni / "map" / "war3map.py").is_file())
+            self.assertFalse((py_lni / "map" / "mmr_boot.tga").exists())
+            if (TOOLS_DIR / "runtime_sdk" / "bin" / "mmr_boot.tga").is_file():
+                self.assertTrue((py_lni / "resource" / "mmr_boot.tga").is_file())
             self.assertFalse((py_lni / "map" / "tiara.ai").exists())
             self.assertFalse((py_lni / "map" / "_pakcrate.pyd").exists())
             imp_py = (py_lni / "table" / "imp.ini").read_text(encoding="utf-8")
