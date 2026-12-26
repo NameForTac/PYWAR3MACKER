@@ -54,6 +54,9 @@ def _sanitize_json_value(value: Any) -> Any:
         return {str(key): _sanitize_json_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_sanitize_json_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return str(value)
 
 
@@ -292,7 +295,7 @@ class EmitterTrack:
         emitted = self.burst + self.particle_rate * local_time if active else 0.0
         events = []
         for event in self.sub_emitter_events:
-            event_time = _timeline_float(event.get("time", event.get("at", 0.0))) + self.start_time
+            event_time = _timeline_float(event.get("time", event.get("at", 0.0)), 0.0, 0.0) + self.start_time
             if active and event_time <= now:
                 events.append(dict(event))
         thermal_value = _sample_timeline_curve(self.thermal_curve, local_time, self.data.get("hdr_intensity", 1.0))
@@ -363,6 +366,8 @@ class MMRFXTimeline:
 
     def add_track(self, track: EmitterTrack | Mapping[str, Any]) -> EmitterTrack:
         result = track if isinstance(track, EmitterTrack) else EmitterTrack.from_mapping(track, len(self.tracks), self.duration)
+        if any(existing.track_id == result.track_id for existing in self.tracks):
+            raise ValueError(f"duplicate track id: {result.track_id}")
         self.tracks.append(result)
         return result
 
@@ -374,7 +379,29 @@ class MMRFXTimeline:
         return node
 
     def connect_nodes(self, source: str, target: str, event: str = "") -> dict[str, Any]:
-        edge = {"source": str(source), "target": str(target)}
+        source_id, target_id = str(source), str(target)
+        if not source_id or not target_id:
+            raise ValueError("node edge endpoints must be non-empty")
+        if source_id == target_id:
+            raise ValueError("node graph contains a self-cycle")
+        adjacency: dict[str, set[str]] = {}
+        for item in self.edges:
+            if isinstance(item, Mapping):
+                left, right = str(item.get("source", "")), str(item.get("target", ""))
+                if left and right:
+                    adjacency.setdefault(left, set()).add(right)
+        adjacency.setdefault(source_id, set()).add(target_id)
+        pending = [target_id]
+        visited: set[str] = set()
+        while pending:
+            node = pending.pop()
+            if node == source_id:
+                raise ValueError("node graph contains a cycle")
+            if node in visited:
+                continue
+            visited.add(node)
+            pending.extend(adjacency.get(node, ()))
+        edge = {"source": source_id, "target": target_id}
         if event:
             edge["event"] = str(event)
         if not any(item.get("source") == edge["source"] and item.get("target") == edge["target"] and item.get("event", "") == edge.get("event", "") for item in self.edges):
@@ -389,7 +416,7 @@ class MMRFXTimeline:
         now = _timeline_float(time, 0.0, 0.0, max(self.duration, 0.001))
         evaluated = [track.evaluate(now) for track in self.tracks]
         active = [item for item in evaluated if item["active"]]
-        events = [dict(item) for item in self.sub_emitter_events if _timeline_float(item.get("time", item.get("at", 0.0))) <= now]
+        events = [dict(item) for item in self.sub_emitter_events if _timeline_float(item.get("time", item.get("at", 0.0)), 0.0, 0.0) <= now]
         thermal_peak = max([_timeline_float(item.get("thermal_intensity", 0.0)) for item in active] + [0.0])
         return {
             "time": now,
@@ -494,12 +521,23 @@ def inspect_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline
     raw_layers = document.get("layers", [])
     if not isinstance(raw_layers, list):
         raw_layers = []
+    particle_memory_bytes = MMRFX_PARTICLE_MEMORY_BYTES
     for layer in raw_layers:
         if not isinstance(layer, Mapping):
             continue
         thermal_peak = max(thermal_peak, _timeline_float(layer.get("hdr_intensity", 1.0)), _timeline_float(layer.get("thermal_intensity", 0.0)))
         duration = _timeline_float(layer.get("duration", document.get("duration", 1.0)), 0.0, 0.0, 1_000_000.0)
-        particle_count += max(0.0, _timeline_float(layer.get("burst", 0.0))) + max(0.0, _timeline_float(layer.get("rate", 0.0))) * duration
+        emitted = max(0.0, _timeline_float(layer.get("burst", 0.0))) + max(0.0, _timeline_float(layer.get("rate", 0.0))) * duration
+        authored_counts = [
+            max(0.0, _timeline_float(layer.get(key, 0.0)))
+            for key in ("particle_count", "particles", "max_particles")
+            if key in layer
+        ]
+        particle_count += max([emitted] + authored_counts)
+        particle_memory_bytes = max(
+            particle_memory_bytes,
+            int(_timeline_float(layer.get("particle_memory_bytes", MMRFX_PARTICLE_MEMORY_BYTES), MMRFX_PARTICLE_MEMORY_BYTES, 16.0, 4096.0)),
+        )
     raw_lights = document.get("lights", [])
     if not isinstance(raw_lights, list):
         raw_lights = []
@@ -509,10 +547,12 @@ def inspect_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline
     sampled_peak = 0.0
     for track in timeline.tracks:
         sampled_peak = max(sampled_peak, _timeline_float(track.evaluate(track.end_time).get("thermal_intensity", 0.0)))
-        sampled_peak = max(sampled_peak, *(_timeline_float(point.get("value", 0.0)) for point in track.thermal_curve))
+        sampled_values = [_timeline_float(point.get("value", 0.0)) for point in track.thermal_curve]
+        sampled_peak = max([sampled_peak] + sampled_values)
+        particle_memory_bytes = max(particle_memory_bytes, int(_timeline_float(track.particle_memory_bytes, MMRFX_PARTICLE_MEMORY_BYTES, 16.0, 4096.0)))
     thermal_peak = max(thermal_peak, sampled_peak)
     particle_count = max(particle_count, sum(max(0.0, track.burst) + max(0.0, track.particle_rate) * max(0.0, track.end_time - track.start_time) for track in timeline.tracks))
-    estimated_bytes = estimate_mmrfx_memory_bytes(document) + int(particle_count * MMRFX_PARTICLE_MEMORY_BYTES)
+    estimated_bytes = estimate_mmrfx_memory_bytes(document) + int(particle_count * particle_memory_bytes)
     if thermal_peak > thermal_limit:
         issues.append(f"thermal overexposure {thermal_peak:.3f} exceeds {thermal_limit:.3f}")
         issue_details.append({"code": "thermal_overexposure", "value": thermal_peak, "limit": thermal_limit})
@@ -525,8 +565,9 @@ def inspect_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline
     return {"safe": not issues, "ok": not issues, "valid": not issues, "issues": issues, "issue_details": issue_details, "thermal_peak": thermal_peak, "particle_count": particle_count, "estimated_vram_bytes": estimated_bytes, "max_particles": max_particles, "max_vram_bytes": max_vram_bytes, "thermal_limit": thermal_limit}
 
 
-def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline, *, max_particles: int = MMRFX_MAX_PARTICLES, thermal_limit: float = VFX_V2_HDR_MAX) -> dict[str, Any]:
+def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline, *, max_particles: int = MMRFX_MAX_PARTICLES, max_vram_bytes: int = MMRFX_MAX_VRAM_BYTES, thermal_limit: float = VFX_V2_HDR_MAX) -> dict[str, Any]:
     max_particles = max(0, int(max_particles))
+    max_vram_bytes = max(0, int(max_vram_bytes))
     thermal_limit = max(0.0, _timeline_float(thermal_limit, VFX_V2_HDR_MAX, 0.0, 1_000_000.0))
     document, _timeline = _timeline_documents(document_or_timeline)
     repaired = _sanitize_json_value(document)
@@ -542,12 +583,31 @@ def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline,
         layer["hdr_intensity"] = _clamp_number(layer.get("hdr_intensity", 1.0), 0.1, thermal_limit, 1.0)
         if "thermal_intensity" in layer:
             layer["thermal_intensity"] = _clamp_number(layer.get("thermal_intensity"), 0.0, thermal_limit, 1.0)
+        for key in ("dissolve_edge_glow", "edge_glow"):
+            if key in layer:
+                layer[key] = _clamp_number(layer.get(key), 0.0, thermal_limit)
+        for key in ("particle_count", "particles", "max_particles"):
+            if key in layer:
+                layer[key] = max(0.0, _timeline_float(layer.get(key), 0.0, 0.0, float(max_particles)))
     lights = repaired.get("lights", [])
     if isinstance(lights, list):
         for light in lights:
             if isinstance(light, dict) and "intensity" in light:
                 light["intensity"] = _clamp_number(light.get("intensity"), 0.0, thermal_limit, 1.0)
-    report = inspect_mmrfx_safety(repaired, max_particles=max_particles, thermal_limit=thermal_limit)
+    timeline = repaired.get("timeline")
+    if isinstance(timeline, dict) and isinstance(timeline.get("tracks"), list) and not layers:
+        for track in timeline["tracks"]:
+            if isinstance(track, dict):
+                layer = dict(track)
+                layer.setdefault("type", "emitter")
+                layer["hdr_intensity"] = _clamp_number(layer.get("hdr_intensity", 1.0), 0.1, thermal_limit, 1.0)
+                if "thermal_intensity" in layer:
+                    layer["thermal_intensity"] = _clamp_number(layer.get("thermal_intensity"), 0.0, thermal_limit, 1.0)
+                for key in ("dissolve_edge_glow", "edge_glow"):
+                    if key in layer:
+                        layer[key] = _clamp_number(layer.get(key), 0.0, thermal_limit)
+                layers.append(layer)
+    report = inspect_mmrfx_safety(repaired, max_particles=max_particles, max_vram_bytes=max_vram_bytes, thermal_limit=thermal_limit)
     if report["particle_count"] > max_particles:
         scale = max_particles / max(report["particle_count"], 1.0)
         for layer in layers:
@@ -557,15 +617,13 @@ def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline,
                 layer["burst"] = max(0.0, _timeline_float(layer.get("burst")) * scale)
             if "rate" in layer:
                 layer["rate"] = max(0.0, _timeline_float(layer.get("rate")) * scale)
-    timeline = repaired.get("timeline")
+            if "particle_rate" in layer:
+                layer["particle_rate"] = max(0.0, _timeline_float(layer.get("particle_rate")) * scale)
+            for key in ("particle_count", "particles", "max_particles"):
+                if key in layer:
+                    layer[key] = max(0.0, _timeline_float(layer.get(key)) * scale)
     if isinstance(timeline, dict) and isinstance(timeline.get("tracks"), list):
-        if not layers:
-            for track in timeline["tracks"]:
-                if isinstance(track, dict):
-                    layer = dict(track)
-                    layer.setdefault("type", "emitter")
-                    layers.append(layer)
-        post_layer_report = inspect_mmrfx_safety(repaired, max_particles=max_particles, thermal_limit=thermal_limit)
+        post_layer_report = inspect_mmrfx_safety(repaired, max_particles=max_particles, max_vram_bytes=max_vram_bytes, thermal_limit=thermal_limit)
         track_scale = max_particles / max(post_layer_report["particle_count"], 1.0) if post_layer_report["particle_count"] > max_particles else 1.0
         for track in timeline["tracks"]:
             if isinstance(track, dict):
@@ -573,9 +631,34 @@ def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline,
                     track["burst"] = max(0.0, _timeline_float(track.get("burst")) * track_scale)
                 if "rate" in track:
                     track["rate"] = max(0.0, _timeline_float(track.get("rate")) * track_scale)
+                if "particle_rate" in track:
+                    track["particle_rate"] = max(0.0, _timeline_float(track.get("particle_rate")) * track_scale)
+                for key in ("particle_count", "particles", "max_particles"):
+                    if key in track:
+                        track[key] = max(0.0, _timeline_float(track.get(key)) * track_scale)
                 track["thermal_curve"] = _timeline_keyframes(track.get("thermal_curve", []), 1.0, _timeline_float(repaired.get("duration", 1.0), 1.0),)
                 for point in track["thermal_curve"]:
                     point["value"] = _clamp_number(point.get("value"), 0.0, thermal_limit, 1.0)
+    post_report = inspect_mmrfx_safety(repaired, max_particles=max_particles, max_vram_bytes=max_vram_bytes, thermal_limit=thermal_limit)
+    if post_report["estimated_vram_bytes"] > max_vram_bytes and post_report["particle_count"] > 0.0:
+        effective_particle_bytes = MMRFX_PARTICLE_MEMORY_BYTES
+        for collection in (layers, timeline.get("tracks", []) if isinstance(timeline, dict) else []):
+            for item in collection:
+                if isinstance(item, Mapping):
+                    effective_particle_bytes = max(effective_particle_bytes, int(_timeline_float(item.get("particle_memory_bytes", MMRFX_PARTICLE_MEMORY_BYTES), MMRFX_PARTICLE_MEMORY_BYTES, 16.0, 4096.0)))
+        collections = (layers, repaired.get("timeline", {}).get("tracks", []) if isinstance(repaired.get("timeline"), dict) else [])
+        for _ in range(4):
+            post_report = inspect_mmrfx_safety(repaired, max_particles=max_particles, max_vram_bytes=max_vram_bytes, thermal_limit=thermal_limit)
+            if post_report["estimated_vram_bytes"] <= max_vram_bytes or post_report["particle_count"] <= 0.0:
+                break
+            scale = max(0.0, min(1.0, (max_vram_bytes - estimate_mmrfx_memory_bytes(repaired)) / max(post_report["particle_count"] * effective_particle_bytes, 1.0)))
+            for collection in collections:
+                for item in collection:
+                    if not isinstance(item, dict):
+                        continue
+                    for key in ("burst", "rate", "particle_count", "particles", "max_particles", "particle_rate"):
+                        if key in item:
+                            item[key] = round(max(0.0, _timeline_float(item.get(key)) * scale), 6)
     return repaired
 
 
@@ -758,7 +841,10 @@ def _numeric_values(value: Any) -> list[float]:
     if isinstance(value, bool):
         return []
     if isinstance(value, (int, float)):
-        return [float(value)]
+        try:
+            return [float(value)]
+        except (OverflowError, ValueError):
+            return []
     if isinstance(value, (list, tuple)):
         result: list[float] = []
         for item in value:
@@ -782,6 +868,114 @@ def _reference_names(value: Any) -> list[str]:
             result.extend(_reference_names(item))
         return result
     return []
+
+
+def _validate_node_graph(graph: Any, path: str, errors: list[str]) -> None:
+    if graph is None:
+        return
+    if not isinstance(graph, Mapping):
+        errors.append(f"{path} must be an object")
+        return
+    nodes = graph.get("nodes", [])
+    edges = graph.get("edges", [])
+    if not isinstance(nodes, list):
+        errors.append(f"{path}.nodes must be an array")
+        nodes = []
+    if not isinstance(edges, list):
+        errors.append(f"{path}.edges must be an array")
+        edges = []
+    node_ids: set[str] = set()
+    for index, node in enumerate(nodes):
+        if not isinstance(node, Mapping):
+            errors.append(f"{path}.nodes[{index}] must be an object")
+            continue
+        node_id = node.get("id")
+        if node_id is None or isinstance(node_id, bool) or not str(node_id):
+            errors.append(f"{path}.nodes[{index}] needs a non-empty id")
+            continue
+        node_text = str(node_id)
+        if node_text in node_ids:
+            errors.append(f"{path}.nodes[{index}] duplicates node id {node_text}")
+        node_ids.add(node_text)
+    adjacency: dict[str, set[str]] = {node_id: set() for node_id in node_ids}
+    for index, edge in enumerate(edges):
+        if not isinstance(edge, Mapping):
+            errors.append(f"{path}.edges[{index}] must be an object")
+            continue
+        source, target = edge.get("source"), edge.get("target")
+        if source is None or target is None or not str(source) or not str(target):
+            errors.append(f"{path}.edges[{index}] needs source and target")
+            continue
+        source_text, target_text = str(source), str(target)
+        if source_text not in node_ids or target_text not in node_ids:
+            errors.append(f"{path}.edges[{index}] references an unknown node")
+            continue
+        if source_text == target_text:
+            errors.append(f"{path}.edges[{index}] contains a self-cycle")
+        adjacency[source_text].add(target_text)
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(node: str) -> None:
+        if node in visiting:
+            errors.append(f"{path}.edges contains a cycle")
+            return
+        if node in visited:
+            return
+        visiting.add(node)
+        for child in adjacency.get(node, ()):
+            visit(child)
+        visiting.remove(node)
+        visited.add(node)
+
+    for node_id in node_ids:
+        visit(node_id)
+
+
+def _validate_keyframe_times(value: Any, path: str, duration: float, errors: list[str]) -> None:
+    def validate_points(points: Any, points_path: str) -> None:
+        if not isinstance(points, (list, tuple)):
+            errors.append(f"{points_path} must be an array")
+            return
+        for index, point in enumerate(points):
+            point_path = f"{points_path}[{index}]"
+            raw_time = point.get("time", point.get("t", point.get("at", 0.0))) if isinstance(point, Mapping) else point[0] if isinstance(point, (list, tuple)) and point else 0.0
+            try:
+                numeric_time = float(raw_time)
+                valid_time = not isinstance(raw_time, bool) and isinstance(raw_time, (int, float)) and math.isfinite(numeric_time) and 0.0 <= numeric_time <= duration
+            except (OverflowError, ValueError, TypeError):
+                valid_time = False
+            if not valid_time:
+                errors.append(f"{point_path} has an invalid non-negative time")
+
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            item_path = f"{path}.{key}"
+            lower = str(key).lower()
+            if lower == "keyframes" and isinstance(item, Mapping):
+                for channel, points in item.items():
+                    validate_points(points, f"{item_path}.{channel}")
+            elif lower in {"keyframes", "size_curve", "color_curve", "thermal_curve", "position_keyframes", "size_keyframes", "color_keyframes", "intensity_keyframes"}:
+                validate_points(item, item_path)
+            _validate_keyframe_times(item, item_path, duration, errors)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _validate_keyframe_times(item, f"{path}[{index}]", duration, errors)
+
+
+def _validate_range_pairs(value: Any, path: str, errors: list[str]) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            item_path = f"{path}.{key}"
+            if str(key).lower() in {"life", "size", "speed", "inner_radius", "outer_radius"} and isinstance(item, (list, tuple)) and len(item) >= 2:
+                numbers = _numeric_values(item[:2])
+                if len(numbers) >= 2 and numbers[0] > numbers[1]:
+                    errors.append(f"{item_path} range is inverted")
+            _validate_range_pairs(item, item_path, errors)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _validate_range_pairs(item, f"{path}[{index}]", errors)
 
 
 def _validate_sub_emitter_graph(doc: Mapping[str, Any], errors: list[str]) -> None:
@@ -811,6 +1005,7 @@ def _validate_sub_emitter_graph(doc: Mapping[str, Any], errors: list[str]) -> No
                             register(nested_item, f"{location}.{key}[{nested_index}]")
         if name in graph:
             errors.append(f"{location} duplicates sub_emitter name {name}")
+            return
         graph[name] = refs
 
     for index, entry in enumerate(entries):
@@ -840,6 +1035,9 @@ def _validate_sub_emitter_graph(doc: Mapping[str, Any], errors: list[str]) -> No
 
     for node in graph:
         visit(node)
+        for child in graph[node]:
+            if child not in graph:
+                errors.append(f"sub_emitters.{node} references unknown child {child}")
 
 
 def _validate_texture_paths(doc: Mapping[str, Any], errors: list[str]) -> None:
@@ -878,7 +1076,7 @@ def estimate_mmrfx_memory_bytes(doc: Mapping[str, Any]) -> int:
     try:
         raw = json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError, OverflowError):
-        return 0
+        return MMRFX_MAX_ASSET_BYTES + 1
     return len(raw)
 
 
@@ -891,6 +1089,7 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
 
     _walk_numbers(doc, "$", errors)
     _walk_constraints(doc, "$", errors)
+    _validate_range_pairs(doc, "$", errors)
     try:
         json.dumps(doc, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError, OverflowError):
@@ -906,6 +1105,7 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
         duration_valid = False
     if not duration_valid:
         errors.append("duration must be a non-negative number")
+    document_duration = float(duration) if duration_valid else 0.0
     layers = doc.get("layers")
     if not isinstance(layers, list) or not layers:
         errors.append("layers must be a non-empty array")
@@ -927,6 +1127,7 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             counts[count_key] = len(value)
     _validate_texture_paths(doc, errors)
     _validate_sub_emitter_graph(doc, errors)
+    _validate_node_graph(doc.get("node_graph"), "node_graph", errors)
     timeline = doc.get("timeline")
     if timeline is not None:
         if not isinstance(timeline, Mapping):
@@ -936,18 +1137,38 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             if not isinstance(tracks, list):
                 errors.append("timeline.tracks must be an array")
             else:
+                track_ids: set[str] = set()
                 for index, track in enumerate(tracks):
                     if not isinstance(track, Mapping):
                         errors.append(f"timeline.tracks[{index}] must be an object")
                         continue
-                    start = _finite_number(track.get("start_time", track.get("start", 0.0)))
-                    end = _finite_number(track.get("end_time", track.get("end", start)))
-                    if start < 0 or end < start:
+                    track_id = track.get("track_id", track.get("id"))
+                    if track_id is not None:
+                        track_text = str(track_id)
+                        if not track_text:
+                            errors.append(f"timeline.tracks[{index}] needs a non-empty track_id")
+                        elif track_text in track_ids:
+                            errors.append(f"timeline.tracks[{index}] duplicates track_id {track_text}")
+                        track_ids.add(track_text)
+                    raw_start = track.get("start_time", track.get("start", 0.0))
+                    raw_end = track.get("end_time", track.get("end", raw_start))
+                    start_valid = isinstance(raw_start, (int, float)) and not isinstance(raw_start, bool) and math.isfinite(float(raw_start))
+                    end_valid = isinstance(raw_end, (int, float)) and not isinstance(raw_end, bool) and math.isfinite(float(raw_end))
+                    start = float(raw_start) if start_valid else 0.0
+                    end = float(raw_end) if end_valid else start
+                    if not start_valid or not end_valid or start < 0 or end < start or end > document_duration:
                         errors.append(f"timeline.tracks[{index}] has invalid time range")
                     for curve_name in ("size_curve", "color_curve", "thermal_curve"):
                         curve = track.get(curve_name)
                         if curve is not None and not isinstance(curve, list):
                             errors.append(f"timeline.tracks[{index}].{curve_name} must be an array")
+                _validate_node_graph(timeline.get("node_graph"), "timeline.node_graph", errors)
+    _validate_keyframe_times(doc, "$", max(0.0, document_duration), errors)
+    safety = inspect_mmrfx_safety(doc)
+    if safety["particle_count"] > MMRFX_MAX_PARTICLES:
+        errors.append("particle budget exceeds 100000")
+    if safety["estimated_vram_bytes"] > MMRFX_MAX_VRAM_BYTES:
+        errors.append("estimated VRAM exceeds 256 MiB")
     estimated = estimate_mmrfx_memory_bytes(doc)
     if estimated > MMRFX_MAX_ASSET_BYTES:
         errors.append("serialized asset exceeds 4 MiB")
@@ -984,7 +1205,7 @@ def _sanctuary_nova_v2() -> dict[str, Any]:
 
 
 def _abyss_meteor_storm_v2() -> dict[str, Any]:
-    return _recipe("abyss_meteor_storm_v2", duration=3.2, textures=("vfx/abyss_meteor.png", "vfx/ember_noise.png"), emitters=({"delay": 0.0, "duration": 0.7, "render_mode": "stretched", "burst": 28, "speed": [300.0, 600.0], "life": [0.45, 0.9], "size": [46.0, 11.0], "gravity": -360.0, "drag": 0.4, "hdr_intensity": 6.0, "offset": [0.0, 0.0, 420.0], "dir": [0.0, 0.0, -1.0], "colors": ["#FFF3C8FF", "#C82E16DD", "#16020800"]}, {"delay": 0.7, "duration": 2.2, "blend": "alpha", "burst": 34, "rate": 14.0, "speed": [6.0, 24.0], "life": [1.0, 2.4], "size": [72.0, 180.0], "hdr_intensity": 0.65, "soft_range": 80.0, "colors": ["#47232FC0", "#09060D00"]}), rings=({"delay": 0.72, "duration": 0.8, "inner_radius": [8.0, 100.0], "outer_radius": [22.0, 160.0], "segments": 48, "distortion_strength": 0.7, "hdr_intensity": 4.4, "polar_uv": True, "colors": ["#FFB347FF", "#2B071000"]},), lights=({"name": "abyss_impact", "radius": 220.0, "intensity": 5.5, "color": "#FF6A32FF"},), meta={"school": "abyss", "hero_ultimate": True})
+    return _recipe("abyss_meteor_storm_v2", duration=3.2, textures=("vfx/abyss_meteor.png", "vfx/ember_noise.png"), emitters=({"delay": 0.0, "duration": 0.7, "render_mode": "stretched", "burst": 28, "speed": [300.0, 600.0], "life": [0.45, 0.9], "size": [11.0, 46.0], "gravity": -360.0, "drag": 0.4, "hdr_intensity": 6.0, "offset": [0.0, 0.0, 420.0], "dir": [0.0, 0.0, -1.0], "colors": ["#FFF3C8FF", "#C82E16DD", "#16020800"]}, {"delay": 0.7, "duration": 2.2, "blend": "alpha", "burst": 34, "rate": 14.0, "speed": [6.0, 24.0], "life": [1.0, 2.4], "size": [72.0, 180.0], "hdr_intensity": 0.65, "soft_range": 80.0, "colors": ["#47232FC0", "#09060D00"]}), rings=({"delay": 0.72, "duration": 0.8, "inner_radius": [8.0, 100.0], "outer_radius": [22.0, 160.0], "segments": 48, "distortion_strength": 0.7, "hdr_intensity": 4.4, "polar_uv": True, "colors": ["#FFB347FF", "#2B071000"]},), lights=({"name": "abyss_impact", "radius": 220.0, "intensity": 5.5, "color": "#FF6A32FF"},), meta={"school": "abyss", "hero_ultimate": True})
 
 
 def _celestial_judgment_beam_v2() -> dict[str, Any]:
@@ -992,7 +1213,7 @@ def _celestial_judgment_beam_v2() -> dict[str, Any]:
 
 
 def _blood_moon_cleave_v2() -> dict[str, Any]:
-    return _recipe("blood_moon_cleave_v2", duration=1.35, textures=("vfx/blood_moon_arc.png", "vfx/red_spark.png"), ribbons=({"delay": 0.0, "duration": 0.58, "mode": "blade_arc", "life": 0.45, "width": 58.0, "width_tail": 4.0, "uv_scroll": 6.0, "hdr_intensity": 7.4, "subdiv": 4, "offset": [0.0, 0.0, 48.0], "color_head": "#FFF0D0FF", "color_tail": "#C21F3900"},), emitters=({"delay": 0.04, "duration": 0.6, "render_mode": "stretched", "burst": 38, "speed": [120.0, 340.0], "life": [0.2, 0.55], "size": [18.0, 4.0], "gravity": -90.0, "hdr_intensity": 5.1, "colors": ["#FFE4C7FF", "#D52A46A0", "#25030B00"]},), rings=({"delay": 0.1, "duration": 0.45, "inner_radius": [8.0, 38.0], "outer_radius": [16.0, 64.0], "segments": 40, "hdr_intensity": 3.8, "colors": ["#FFB0A8FF", "#37061000"]},), meta={"school": "blood", "hero_ultimate": True})
+    return _recipe("blood_moon_cleave_v2", duration=1.35, textures=("vfx/blood_moon_arc.png", "vfx/red_spark.png"), ribbons=({"delay": 0.0, "duration": 0.58, "mode": "blade_arc", "life": 0.45, "width": 58.0, "width_tail": 4.0, "uv_scroll": 6.0, "hdr_intensity": 7.4, "subdiv": 4, "offset": [0.0, 0.0, 48.0], "color_head": "#FFF0D0FF", "color_tail": "#C21F3900"},), emitters=({"delay": 0.04, "duration": 0.6, "render_mode": "stretched", "burst": 38, "speed": [120.0, 340.0], "life": [0.2, 0.55], "size": [4.0, 18.0], "gravity": -90.0, "hdr_intensity": 5.1, "colors": ["#FFE4C7FF", "#D52A46A0", "#25030B00"]},), rings=({"delay": 0.1, "duration": 0.45, "inner_radius": [8.0, 38.0], "outer_radius": [16.0, 64.0], "segments": 40, "hdr_intensity": 3.8, "colors": ["#FFB0A8FF", "#37061000"]},), meta={"school": "blood", "hero_ultimate": True})
 
 
 def _void_vortex_portal_v2() -> dict[str, Any]:

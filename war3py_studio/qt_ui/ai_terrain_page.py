@@ -2093,14 +2093,16 @@ class QtAITerrainDesignerPage(QWidget):
             self.chk_fix_path.setChecked(bool(r.get("auto_fix_pathing", True)))
             self.chk_sync_tileset.setChecked(bool(r.get("sync_theme_tileset", False)))
             self.chk_block_build_roads.setChecked(bool(r.get("block_build_on_roads", False)))
-            idx_w = self.cmb_weather.findData(str(self._doc.get("atmosphere", {}).get("weather_id") or ""))
+            weather_id = str(self._doc.get("atmosphere", {}).get("weather_id") or "")
+            weather_id = {"RLhr": "RAhr", "FDgh": "FDwh"}.get(weather_id, weather_id)
+            idx_w = self.cmb_weather.findData(weather_id)
             if idx_w >= 0:
                 self.cmb_weather.setCurrentIndex(idx_w)
-            render_config = self._doc.get("render_v060_biome", self._v060_render_config)
+            render_config = self._doc.get("render_v060_biome", {})
             if isinstance(render_config, dict):
                 self._v060_render_config = copy.deepcopy(render_config)
                 self.v060_biome_controls.set_config(self._v060_render_config)
-            biome_key = str(self._doc.get("diablo4_biome", self._v060_render_config.get("biome", "vanilla_2002")))
+            biome_key = str(self._doc.get("diablo4_biome", "vanilla_2002"))
             idx_d4 = self.cmb_diablo4_biome.findData(biome_key)
             if idx_d4 >= 0:
                 self.cmb_diablo4_biome.setCurrentIndex(idx_d4)

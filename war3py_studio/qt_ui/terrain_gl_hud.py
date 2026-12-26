@@ -28,8 +28,14 @@ class TerrainGLHudMixin:
             return
         try:
             self._paint_hud_overlay_body(p)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
         finally:
-            p.end()
+            try:
+                if p.isActive():
+                    p.end()
+            except (AttributeError, RuntimeError):
+                pass
 
     def _paint_hud_overlay_body(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)

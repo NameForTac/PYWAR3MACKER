@@ -1055,7 +1055,19 @@ class QtRenderProfilerPanel(QWidget):
         resolution = str(row.get("resolution", row.get("budget_resolution", "")))
         res_label = QtRenderTelemetryCharts.resolution_label(resolution) if QtRenderTelemetryCharts is not None else resolution
         rt_peak = max(self._num(row, key, hi=65536.0) for key in ("rt_peak_mb", "render_target_peak_mb", "vram_peak_mb"))
-        vram_budget = self._num(row, "vram_budget_mb", hi=65536.0)
+        vram_used = self._num(row, "vram_mb", hi=65536.0)
+        vram_budget_raw = row.get("vram_budget_mb", row.get("vram_budget_mib"))
+        vram_tier = row.get("active_hw_tier", row.get("force_hw_tier", row.get("hw_tier", 0)))
+        if QtRenderTelemetryCharts is not None:
+            vram_info = QtRenderTelemetryCharts.vram_budget_summary(vram_used, vram_tier, vram_budget_raw)
+            vram_dashboard = QtRenderTelemetryCharts.vram_budget_dashboard(vram_used, vram_tier, vram_budget_raw)
+            vram_redlines = [item["label"] for item in vram_dashboard["redlines"] if item["over"]]
+        else:
+            vram_info = {"vram_budget_mb": 0.0, "vram_over_budget": False, "vram_alert_level": 0}
+            vram_redlines = []
+        if vram_redlines:
+            alerts.append("VRAM redlines exceeded: " + ", ".join(vram_redlines))
+        vram_budget = float(vram_info["vram_budget_mb"])
         if res_label == "1080p" and rt_peak > 0.0 and (rt_peak >= 1024.0 or (vram_budget > 0.0 and rt_peak >= vram_budget * 0.8)):
             alerts.append("1080p RT peak warning")
         timings = row.get("pass_timings_us", {})
@@ -1063,9 +1075,12 @@ class QtRenderProfilerPanel(QWidget):
         if QtRenderTelemetryCharts is not None:
             flame = QtRenderTelemetryCharts.pass_flame_summary(timings)
             top_pass = flame.get("top_pass")
-        severity = 2 if any("P95" in alert or "LRU" in alert or "1080p" in alert for alert in alerts) else (1 if alerts else 0)
+        severity = 2 if any("P95" in alert or "LRU" in alert or "1080p" in alert for alert in alerts) or vram_info["vram_over_budget"] else (1 if alerts else 0)
         return {"severity": severity, "alerts": alerts, "top_pass": top_pass, "sample_count": len(self.history),
-                "gpu_pass_us_p50": p50, "gpu_pass_us_p95": p95, "gpu_pass_us_p99": p99, "resolution": res_label}
+                "gpu_pass_us_p50": p50, "gpu_pass_us_p95": p95, "gpu_pass_us_p99": p99, "resolution": res_label,
+                "vram_mb": vram_used, "vram_budget_mb": vram_budget,
+                "vram_over_budget": bool(vram_info["vram_over_budget"]),
+                "vram_alert_level": int(vram_info["vram_alert_level"]), "vram_redlines": vram_redlines}
 
     def build_performance_audit(self) -> Dict[str, Any]:
         diagnostics = self.performance_diagnostics()
@@ -1172,7 +1187,12 @@ class QtRenderProfilerPanel(QWidget):
         budget_headroom_fps_60 = max(0.0, fps - 60.0)
         budget_headroom_fps_144 = max(0.0, fps - 144.0)
         inferred_depth_real = str(sample.get("depth_format", "")).upper() == "INTZ"
-        raw_pass_timings = self._extract_nested_pass_timings(sample) or sample.get("pass_timings_us", {})
+        if "pass_timings_us" in sample:
+            raw_pass_timings = sample.get("pass_timings_us")
+        else:
+            raw_pass_timings = self._extract_nested_pass_timings(sample)
+        if raw_pass_timings is None:
+            raw_pass_timings = {}
         if isinstance(raw_pass_timings, str):
             try:
                 raw_pass_timings = json.loads(raw_pass_timings[:65536])
@@ -1181,7 +1201,15 @@ class QtRenderProfilerPanel(QWidget):
         pass_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
         pass_timings = {key: self._finite_float(raw_pass_timings.get(key, 0.0), 0.0, lo=0.0, hi=1e7) for key in pass_keys} if isinstance(raw_pass_timings, dict) else {key: 0.0 for key in pass_keys}
         active_hw_tier = int(self._num(sample, "active_hw_tier", sample.get("force_hw_tier", 0), hi=4.0))
-        vram_budget_mb = self._num(sample, "vram_budget_mb", hi=65536.0) if "vram_budget_mb" in sample else 0.0
+        vram_budget_raw = sample.get("vram_budget_mb", sample.get("vram_budget_mib"))
+        if QtRenderTelemetryCharts is not None:
+            vram_info = QtRenderTelemetryCharts.vram_budget_summary(vram, active_hw_tier, vram_budget_raw)
+            vram_dashboard = QtRenderTelemetryCharts.vram_budget_dashboard(vram, active_hw_tier, vram_budget_raw)
+            vram_redlines = [item["label"] for item in vram_dashboard["redlines"] if item["over"]]
+        else:
+            vram_info = {"vram_budget_mb": 0.0, "vram_over_budget": False, "vram_alert_level": 0}
+            vram_redlines = []
+        vram_budget_mb = float(vram_info["vram_budget_mb"])
         p50_alert, p95_alert, eviction_alert = gpu_p50 > 3500.0, gpu_p95 > 6500.0, trim_evictions_delta > 0
         resolution = QtRenderTelemetryCharts.resolution_label(sample.get("resolution", sample.get("budget_resolution", ""))) if QtRenderTelemetryCharts is not None else str(sample.get("resolution", ""))
         cleaned: Dict[str, Any] = {
@@ -1195,6 +1223,9 @@ class QtRenderProfilerPanel(QWidget):
             "pass_timings_us": pass_timings,
             "active_hw_tier": active_hw_tier,
             "vram_budget_mb": vram_budget_mb,
+            "vram_over_budget": bool(vram_info["vram_over_budget"]),
+            "vram_alert_level": int(vram_info["vram_alert_level"]),
+            "vram_redlines": vram_redlines,
             "trim_evictions_delta": trim_evictions_delta,
         }
         if "gpu_pass_us_p99" in sample:
@@ -1251,7 +1282,7 @@ class QtRenderProfilerPanel(QWidget):
             })
         for bkey in ("is_laa", "arena_installed", "hdr_rt_active", "depth_real", "distortion_active"):
             if bkey in sample:
-                cleaned[bkey] = bool(sample[bkey])
+                cleaned[bkey] = self._telemetry_bool(sample[bkey])
         if "depth_real" not in cleaned and inferred_depth_real:
             cleaned["depth_real"] = True
         # 64-bit sync checksum MUST stay lossless hex string (never coerced via IEEE-754 float)
@@ -1271,7 +1302,7 @@ class QtRenderProfilerPanel(QWidget):
         self.telemetry.emit(cleaned)
         va_limit = 1536.0 if (cleaned.get("is_laa") is False) else 3072.0
         low_2gb_crit = "low_2gb_free_mb" in cleaned and low_2gb_free_mb < 128.0
-        severity = 2 if (va > va_limit or render_mut > 0 or va_level >= 2 or low_2gb_crit or p95_alert or eviction_alert) else (1 if va_level == 1 or p50_alert else 0)
+        severity = 2 if (va > va_limit or render_mut > 0 or va_level >= 2 or low_2gb_crit or p95_alert or eviction_alert or vram_info["vram_over_budget"]) else (1 if va_level == 1 or p50_alert or vram_redlines else 0)
         if self._last_va_severity != severity:
             self._last_va_severity = severity
             color = "#F87171" if severity == 2 else ("#FBBF24" if severity == 1 else "#E2E8F0")

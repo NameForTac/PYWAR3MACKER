@@ -30,6 +30,10 @@ class Benchmark1000Spec:
     hit_radius: float = 64.0
 
     def __post_init__(self) -> None:
+        for name in ("unit_count", "projectile_count", "decal_count", "floating_text_count", "archetype_count", "ticks"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{name} must be an integer")
         if (
             self.unit_count <= 0
             or self.projectile_count <= 0
@@ -111,6 +115,15 @@ class RenderBenchmarkSummary:
     texture_budget_violation_rate: float = 0.0
     regression_gate_passed: bool = True
     regression_gate_reasons: Tuple[str, ...] = ()
+    gpu_pass_ms_p99: float = 0.0
+    cpu_submit_ms_avg: float = 0.0
+    csm_shadow_ms_avg: float = 0.0
+    water_reflection_ms_avg: float = 0.0
+    texture_bytes_avg: float = 0.0
+    texture_budget_bytes_avg: float = 0.0
+    texture_bytes_total: int = 0
+    texture_budget_bytes_total: int = 0
+    texture_budget_violation_count: int = 0
 
     @property
     def avg_fps(self) -> float:
@@ -164,10 +177,22 @@ class RenderBenchmarkHook(Protocol):
 
 
 def _percentile(values: List[float], fraction: float) -> float:
+    try:
+        fraction = float(fraction)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("percentile fraction must be numeric") from exc
+    if not math.isfinite(fraction):
+        raise ValueError("percentile fraction must be finite")
     if not values:
         return 0.0
-    ordered = sorted(values)
-    fraction = min(1.0, max(0.0, float(fraction)))
+    try:
+        ordered = [float(value) for value in values]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("percentile values must be numeric") from exc
+    if any(not math.isfinite(value) for value in ordered):
+        raise ValueError("percentile values must be finite")
+    ordered.sort()
+    fraction = min(1.0, max(0.0, fraction))
     if len(ordered) == 1:
         return float(ordered[0])
     rank = fraction * (len(ordered) - 1)
@@ -254,6 +279,7 @@ class RenderBenchmarkRecorder:
         avg = lambda values: sum(values) / count if count else 0.0
         frame_p50 = _percentile(frame_times, 0.50)
         gpu_p95 = _percentile(gpu_times, 0.95)
+        gpu_p99 = _percentile(gpu_times, 0.99)
         gpu_p50 = _percentile(gpu_times, 0.50)
         memory_peak_mb = max((sample.memory_peak_mb for sample in samples), default=0.0)
         texture_violations = 0
@@ -288,14 +314,23 @@ class RenderBenchmarkRecorder:
             gpu_pass_ms_avg=avg(gpu_times),
             gpu_pass_ms_p50=gpu_p50,
             gpu_pass_ms_p95=gpu_p95,
+            gpu_pass_ms_p99=gpu_p99,
             pbr_ms_avg=avg([sample.pbr_ms for sample in samples]),
             lut_ms_avg=avg([sample.lut_ms for sample in samples]),
             mmrfx_ms_avg=avg([sample.mmrfx_ms for sample in samples]),
+            cpu_submit_ms_avg=avg([sample.cpu_submit_ms for sample in samples]),
+            csm_shadow_ms_avg=avg([sample.csm_shadow_ms for sample in samples]),
+            water_reflection_ms_avg=avg([sample.water_reflection_ms for sample in samples]),
             draw_calls_avg=avg([float(sample.draw_calls) for sample in samples]),
             within_budget=bool(samples) and gpu_p95 <= self.budget_ms,
             budget_ms=self.budget_ms,
             memory_peak_mb=memory_peak_mb,
             texture_budget_violation_rate=texture_violation_rate,
+            texture_bytes_avg=avg([float(sample.texture_bytes) for sample in samples]),
+            texture_budget_bytes_avg=avg([float(sample.texture_budget_bytes) for sample in samples]),
+            texture_bytes_total=sum(sample.texture_bytes for sample in samples),
+            texture_budget_bytes_total=sum(sample.texture_budget_bytes for sample in samples),
+            texture_budget_violation_count=texture_violations,
             regression_gate_passed=gate_passed,
             regression_gate_reasons=gate_reasons,
             warnings=tuple(warnings),
@@ -550,8 +585,8 @@ def _simulate_phase(
     ordered = sorted(frame_times_ms)
     n = len(ordered)
     avg_ms = sum(ordered) / max(n, 1)
-    p95_ms = ordered[min(n - 1, int(0.95 * n))] if n else 0.0
-    p99_ms = ordered[min(n - 1, int(0.99 * n))] if n else 0.0
+    p95_ms = _percentile(ordered, 0.95)
+    p99_ms = _percentile(ordered, 0.99)
     return avg_ms, p95_ms, p99_ms, total_hits, digest.hexdigest(), peak_slots
 
 
@@ -572,7 +607,7 @@ def _measure_real_clients_and_long_run(
 
     for aid in range(1, spec.archetype_count + 1):
         if not crowd.register_crowd_archetype(aid, bone_count=24, frame_count=8):
-            return 0, False, float("inf")
+            return 0, False, float("inf"), 0.0
 
     was_tracing = tracemalloc.is_tracing()
     if not was_tracing:
@@ -760,7 +795,12 @@ def run_abba_benchmark(
         max_texture_violation_rate=0.0,
     )
     render_pipeline_metrics = render_summary.to_dict()
+    render_pipeline_metrics["all_phases_summary"] = render_summary.to_dict()
+    render_pipeline_metrics["optimized_summary"] = opt_render_summary.to_dict()
     render_pipeline_metrics["regression_gate"] = render_gate
+    render_pipeline_metrics["all_phases_regression_gate_passed"] = render_summary.regression_gate_passed
+    render_pipeline_metrics["optimized_regression_gate_passed"] = bool(render_gate["passed"])
+    render_pipeline_metrics["regression_gate_passed"] = bool(render_gate["passed"])
     passed = bool(
         checksum_match
         and dual_peer_zero_desync

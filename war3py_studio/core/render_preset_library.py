@@ -64,7 +64,7 @@ DIABLO4_PRESET_NAMES = (
 # process-wide ctypes/native state.
 PARAM_RANGES: Dict[str, Tuple[float, float]] = {
     "bloom_intensity": (0.0, 4.0),
-    "bloom_threshold": (0.0, 4.0),
+    "bloom_threshold": (1.2, 4.0),
     "exposure": (0.1, 4.0),
     "saturation": (0.0, 3.0),
     "temperature": (-1.0, 1.0),
@@ -862,6 +862,34 @@ def _finite_json(value: Any, path: str = "config") -> None:
         raise ValueError(f"{path} must be finite")
 
 
+def _validate_export_ranges(config: Mapping[str, Any]) -> None:
+    ranges = {
+        "lut_preset": (0.0, 16.0),
+        "exposure": (0.1, 4.0),
+        "agx_exposure": (0.1, 4.0),
+        "contrast": (0.2, 3.0),
+        "csm_shadow_strength": (0.0, 1.0),
+        "csm_shadow_strength_percent": (0.0, 100.0),
+        "csm_slope_elevation_deg": (0.0, 90.0),
+        "ssao_strength": (0.0, 2.0),
+        "grass_density": (0.0, 1.0),
+        "bloom_threshold": (1.2, 4.0),
+        "height_fog_density": (0.0, 1.0),
+        "vignette": (0.0, 1.0),
+        "wet_moss_degreen_strength": (0.0, 1.0),
+        "terrain_humidity": (0.0, 1.0),
+        "terrain_roughness": (0.0, 1.0),
+        "pbr_strength": (0.0, 100.0),
+        "lut_strength": (0.0, 1.0),
+    }
+    for key, (low, high) in ranges.items():
+        value = _number(config.get(key))
+        if value is None or not low <= value <= high:
+            raise ValueError(f"{key} outside [{low}, {high}]")
+    if not isinstance(config.get("agx_tonemap"), bool):
+        raise ValueError("agx_tonemap must be a boolean")
+
+
 def export_map_render_config(preset_id: str, hw_tier: Union[int, str] = 4) -> Dict[str, Any]:
     """Return the canonical map/engine render configuration for a biome.
 
@@ -871,7 +899,7 @@ def export_map_render_config(preset_id: str, hw_tier: Union[int, str] = 4) -> Di
     if preset_id not in BIOME_PRESETS:
         raise KeyError(preset_id)
     tier = _resolve_hw_tier(hw_tier)
-    preset = BIOME_PRESETS[preset_id]
+    preset = copy.deepcopy(BIOME_PRESETS[preset_id])
     values = preset["biome_config"]
     engine = preset["v070_config"]
     tier_name = {4: "tier4_ultra", 3: "tier3_high", 2: "tier2_low_igpu", 1: "tier1_sm2", 0: "tier0_nogpu_safe"}[tier]
@@ -884,6 +912,9 @@ def export_map_render_config(preset_id: str, hw_tier: Union[int, str] = 4) -> Di
         "exposure": float(values["exposure"]),
         "agx_exposure": float(engine["agx_exposure"]),
         "contrast": float(values["contrast"]),
+        "lut_strength": float(preset["render_params"]["lut_strength"]),
+        "pbr_strength": float(preset["v060_config"]["pbr_strength"]),
+        "agx_tonemap": bool(preset["v060_config"]["agx_tonemap"]),
         "csm_shadow_strength": float(values["csm_shadow_strength"]),
         "csm_shadow_strength_percent": float(engine["csm_shadow_strength"]),
         "csm_slope_elevation_deg": float(engine["csm_slope_elevation_deg"]),
@@ -906,6 +937,7 @@ def export_map_render_config(preset_id: str, hw_tier: Union[int, str] = 4) -> Di
         "degradation": copy.deepcopy(degradation),
     }
     _finite_json(config)
+    _validate_export_ranges(config)
     return config
 
 
@@ -919,6 +951,12 @@ def export_hardware_degradation_matrix(preset_id: str) -> Dict[str, Dict[str, An
         config = export_map_render_config(preset_id, tier)
         config["effective_csm_shadow_strength_percent"] = round(
             config["csm_shadow_strength_percent"] * float(profile["csm_scale"]), 6)
+        config["effective_csm_shadow_strength"] = round(
+            config["csm_shadow_strength"] * float(profile["csm_scale"]), 6)
+        config["effective_pbr_strength"] = round(
+            config["pbr_strength"] * float(profile["pbr_scale"]), 6)
+        config["effective_lut_strength"] = round(
+            config["lut_strength"] * float(profile["lut_scale"]), 6)
         config["effective_grass_density"] = round(
             config["grass_density"] * float(profile["grass_scale"]), 6)
         config["effective_height_fog_density"] = round(

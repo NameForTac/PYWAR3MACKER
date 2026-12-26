@@ -55,18 +55,22 @@ class CubeLutData:
     table: List[Tuple[float, float, float]]
 
 
-def _finite(value: float, label: str) -> float:
-    if not math.isfinite(value):
+def _finite(value: Any, label: str) -> float:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{label} must be finite") from exc
+    if not math.isfinite(numeric):
         raise ValueError(f"{label} must be finite")
-    return value
+    return numeric
 
 
 def _parse_triplet(parts: Sequence[str], label: str) -> Tuple[float, float, float]:
     if len(parts) != 3:
         raise ValueError(f"{label} requires three numbers")
     try:
-        values = tuple(_finite(float(part), label) for part in parts)
-    except (TypeError, ValueError) as exc:
+        values = tuple(_finite(part, label) for part in parts)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"invalid {label}") from exc
     return values  # type: ignore[return-value]
 
@@ -88,10 +92,12 @@ def parse_cube_text(text: str) -> CubeLutData:
         if not line:
             continue
         upper = line.upper()
-        if upper == "TITLE" or upper.startswith("TITLE "):
+        if upper == "TITLE" or (upper.startswith("TITLE") and len(upper) > 5 and upper[5].isspace()):
             rest = line[5:].strip()
             if not rest:
                 raise ValueError(f"line {line_number}: empty TITLE")
+            if rest.startswith('"') and (len(rest) < 2 or not rest.endswith('"')):
+                raise ValueError(f"line {line_number}: malformed TITLE")
             if len(rest) >= 2 and rest[0] == rest[-1] == '"':
                 title = _decode_title(rest[1:-1])
             else:
@@ -104,9 +110,11 @@ def parse_cube_text(text: str) -> CubeLutData:
         if directive == "LUT_3D_SIZE":
             if size is not None or len(parts) != 2:
                 raise ValueError(f"line {line_number}: malformed LUT_3D_SIZE")
+            if not parts[1] or not all("0" <= character <= "9" for character in parts[1]):
+                raise ValueError(f"line {line_number}: invalid LUT_3D_SIZE")
             try:
                 parsed_size = int(parts[1], 10)
-            except ValueError as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"line {line_number}: invalid LUT_3D_SIZE") from exc
             if not 2 <= parsed_size <= 65:
                 raise ValueError("LUT_3D_SIZE must be between 2 and 65")
@@ -149,45 +157,77 @@ def parse_cube_file(path: Union[str, Path]) -> CubeLutData:
     return parse_cube_text(Path(path).read_text(encoding="utf-8"))
 
 
-def _clamp01(value: float) -> float:
-    if not math.isfinite(value):
-        raise ValueError("value must be finite")
-    return 0.0 if value < 0.0 else 1.0 if value > 1.0 else value
+def _clamp01(value: Any) -> float:
+    numeric = _finite(value, "value")
+    return 0.0 if numeric < 0.0 else 1.0 if numeric > 1.0 else numeric
 
 
 def _source_index(r: int, g: int, b: int, size: int) -> int:
     return r + size * (g + size * b)
 
 
+def _domain_coordinate(value: float, domain_min: float, domain_max: float) -> float:
+    if value <= domain_min:
+        return 0.0
+    if value >= domain_max:
+        return 1.0
+    span = domain_max - domain_min
+    if math.isfinite(span):
+        return _clamp01((value - domain_min) / span)
+    scale = max(abs(value), abs(domain_min), abs(domain_max), 1.0)
+    scaled_min = domain_min / scale
+    scaled_max = domain_max / scale
+    scaled_span = scaled_max - scaled_min
+    if not math.isfinite(scaled_span) or scaled_span <= 0.0:
+        raise ValueError("invalid LUT domain")
+    return _clamp01((value / scale - scaled_min) / scaled_span)
+
+
 def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
     if not isinstance(lut, CubeLutData) or not 2 <= lut.size <= 65:
         raise ValueError("invalid CubeLutData")
-    if len(lut.table) != lut.size ** 3:
+    try:
+        table_length = len(lut.table)
+        domain_min_length = len(lut.domain_min)
+        domain_max_length = len(lut.domain_max)
+    except TypeError as exc:
+        raise ValueError("LUT table and domains must be sequences") from exc
+    if table_length != lut.size ** 3:
         raise ValueError("LUT table length does not match size")
-    if len(lut.domain_min) != 3 or len(lut.domain_max) != 3:
+    if domain_min_length != 3 or domain_max_length != 3:
         raise ValueError("LUT domains must contain three values")
-    if any(len(value) != 3 or any(not math.isfinite(float(channel)) for channel in value) for value in lut.table):
-        raise ValueError("LUT table contains an invalid RGB value")
-    for lo, hi in zip(lut.domain_min, lut.domain_max):
-        if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
-            raise ValueError("invalid LUT domain")
+    normalised_table: List[Tuple[float, float, float]] = []
+    for value in lut.table:
+        try:
+            if len(value) != 3:
+                raise ValueError
+            normalised_table.append(tuple(_clamp01(_finite(channel, "LUT table channel")) for channel in value))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("LUT table contains an invalid RGB value") from exc
+    try:
+        domain_min = tuple(_finite(value, "DOMAIN_MIN") for value in lut.domain_min)
+        domain_max = tuple(_finite(value, "DOMAIN_MAX") for value in lut.domain_max)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("invalid LUT domain") from exc
+    if any(lo >= hi for lo, hi in zip(domain_min, domain_max)):
+        raise ValueError("invalid LUT domain")
     n = lut.size
     result: List[Tuple[float, float, float]] = []
     for b16 in range(LUT_DIM):
         bz = b16 / (LUT_DIM - 1)
-        pz = _clamp01((bz - lut.domain_min[2]) / (lut.domain_max[2] - lut.domain_min[2])) * (n - 1)
+        pz = _domain_coordinate(bz, domain_min[2], domain_max[2]) * (n - 1)
         z0 = min(int(math.floor(pz)), n - 1)
         z1 = min(z0 + 1, n - 1)
         fz = pz - z0
         for g16 in range(LUT_DIM):
             gy = g16 / (LUT_DIM - 1)
-            py = _clamp01((gy - lut.domain_min[1]) / (lut.domain_max[1] - lut.domain_min[1])) * (n - 1)
+            py = _domain_coordinate(gy, domain_min[1], domain_max[1]) * (n - 1)
             y0 = min(int(math.floor(py)), n - 1)
             y1 = min(y0 + 1, n - 1)
             fy = py - y0
             for r16 in range(LUT_DIM):
                 rx = r16 / (LUT_DIM - 1)
-                px = _clamp01((rx - lut.domain_min[0]) / (lut.domain_max[0] - lut.domain_min[0])) * (n - 1)
+                px = _domain_coordinate(rx, domain_min[0], domain_max[0]) * (n - 1)
                 x0 = min(int(math.floor(px)), n - 1)
                 x1 = min(x0 + 1, n - 1)
                 fx = px - x0
@@ -195,7 +235,7 @@ def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
                 for bz_i in (z0, z1):
                     for gy_i in (y0, y1):
                         for rx_i in (x0, x1):
-                            corners.append(lut.table[_source_index(rx_i, gy_i, bz_i, n)])
+                            corners.append(normalised_table[_source_index(rx_i, gy_i, bz_i, n)])
                 values = []
                 for channel in range(3):
                     c000 = corners[0][channel]
@@ -218,10 +258,19 @@ def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
 
 
 def _validate_grid(grid: Sequence[Tuple[float, float, float]]) -> None:
-    if len(grid) != _GRID_VALUES:
+    try:
+        grid_length = len(grid)
+    except TypeError as exc:
+        raise ValueError("grid must contain RGB values") from exc
+    if grid_length != _GRID_VALUES:
         raise ValueError(f"grid must contain {_GRID_VALUES} RGB values")
     for value in grid:
-        if len(value) != 3 or any(not math.isfinite(float(channel)) for channel in value):
+        try:
+            if len(value) != 3:
+                raise ValueError
+            for channel in value:
+                _finite(channel, "grid channel")
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("grid contains an invalid RGB value")
 
 
@@ -235,9 +284,9 @@ def pack_lut_256x16_rgba(grid_16: Sequence[Tuple[float, float, float]]) -> bytes
                 red, green, blue = grid_16[index]
                 offset = (g * LUT_STRIP_WIDTH + b * LUT_DIM + r) * 4
                 output[offset:offset + 4] = bytes(
-                    (int(_clamp01(float(red)) * 255.0 + 0.5),
-                     int(_clamp01(float(green)) * 255.0 + 0.5),
-                     int(_clamp01(float(blue)) * 255.0 + 0.5), 255)
+                    (int(_clamp01(red) * 255.0 + 0.5),
+                     int(_clamp01(green) * 255.0 + 0.5),
+                     int(_clamp01(blue) * 255.0 + 0.5), 255)
                 )
                 index += 1
     return bytes(output)
@@ -259,7 +308,7 @@ def unpack_lut_256x16_rgba(rgba: bytes) -> List[Tuple[float, float, float]]:
 def apply_lut_rgba_to_rgb(rgba: bytes, r: float, g: float, b: float) -> Tuple[float, float, float]:
     if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) != LUT_RGBA_BYTES:
         raise ValueError(f"RGBA strip must be exactly {LUT_RGBA_BYTES} bytes")
-    coords = (_clamp01(float(r)) * 15.0, _clamp01(float(g)) * 15.0, _clamp01(float(b)) * 15.0)
+    coords = (_clamp01(r) * 15.0, _clamp01(g) * 15.0, _clamp01(b) * 15.0)
     x0 = [min(int(math.floor(coord)), 15) for coord in coords]
     x1 = [min(v + 1, 15) for v in x0]
     frac = [coords[i] - x0[i] for i in range(3)]
@@ -470,7 +519,10 @@ def get_builtin_lut_rgba(name: str) -> bytes:
 
 def export_cube_text(grid_16: Sequence[Tuple[float, float, float]], title: str = "War3PyStudio LUT") -> str:
     _validate_grid(grid_16)
-    escaped_title = str(title).replace('\\', '\\\\').replace('"', '\\"')
+    title_text = str(title)
+    if "\n" in title_text or "\r" in title_text:
+        raise ValueError("title must not contain newlines")
+    escaped_title = title_text.replace('\\', '\\\\').replace('"', '\\"')
     lines = [f'TITLE "{escaped_title}"', "LUT_3D_SIZE 16", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
     for rgb in grid_16:
         lines.append(" ".join(f"{_clamp01(float(channel)):.10f}" for channel in rgb))

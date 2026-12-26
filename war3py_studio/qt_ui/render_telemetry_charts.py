@@ -55,7 +55,9 @@ class QtRenderTelemetryCharts(QWidget):
     def _first_number(cls, sample: Dict[str, Any], keys: tuple[str, ...], default: float = 0.0) -> float:
         for key in keys:
             if key in sample:
-                return cls._number(sample.get(key), default)
+                number = cls._number(sample.get(key), -1.0)
+                if number >= 0.0:
+                    return number
         return default
 
     @staticmethod
@@ -73,8 +75,11 @@ class QtRenderTelemetryCharts(QWidget):
     @classmethod
     def _level(cls, sample: Dict[str, Any]) -> int:
         raw = sample.get("va_guard_level", sample.get("va_guard_pressure_level", 0))
+        if isinstance(raw, bool):
+            return 0
         try:
-            level = int(float(raw))
+            numeric = float(raw)
+            level = int(numeric) if math.isfinite(numeric) else 0
         except (TypeError, ValueError, OverflowError):
             level = 0
         return max(0, min(3, level))
@@ -179,7 +184,7 @@ class QtRenderTelemetryCharts(QWidget):
                 "us": duration,
                 "pct": duration * 100.0 / total if total > 0.0 else 0.0,
                 "zero": duration <= 0.0,
-                "label": "0 us (no water)" if duration <= 0.0 else f"{duration:.0f} us",
+                "label": "0 us (no water)" if key == "ssr" and duration <= 0.0 else f"{duration:.0f} us",
                 "bottleneck": key == top_key and duration > 0.0,
                 "color": cls._PASS_COLORS[index],
             })
@@ -316,8 +321,11 @@ class QtRenderTelemetryCharts(QWidget):
     @classmethod
     def vram_budget_summary(cls, used_mb: Any, tier: Any = 0, budget_mb: Any = None) -> Dict[str, Any]:
         used = cls._number(used_mb)
+        if isinstance(tier, bool):
+            tier = 0
         try:
-            parsed_tier = int(float(tier))
+            numeric_tier = float(tier)
+            parsed_tier = int(numeric_tier) if math.isfinite(numeric_tier) else 0
         except (TypeError, ValueError, OverflowError):
             parsed_tier = 0
         parsed_tier = max(0, min(4, parsed_tier))
@@ -563,7 +571,7 @@ class QtRenderTelemetryCharts(QWidget):
             cursor += width
         labels = []
         for segment in summary["segments"]:
-            if segment["zero"]:
+            if segment["zero"] and segment["key"] == "ssr":
                 labels.append(f"{segment['key']}:0 us (no water)")
             elif segment["bottleneck"]:
                 labels.append(f"{segment['key']}:{segment['us']:.0f} us TOP-1")
@@ -572,7 +580,7 @@ class QtRenderTelemetryCharts(QWidget):
     def _draw_vram_budget_dashboard(self, painter: QPainter, rect: QRectF, latest: Dict[str, Any]) -> None:
         dashboard = self.vram_budget_dashboard(latest.get("vram_mb", 0.0), latest.get("active_hw_tier", 0), latest.get("vram_budget_mb"))
         self._draw_text(painter, rect.left(), rect.top() - 3, "VRAM redlines", self._TEXT)
-        row_height = max(5.0, min(9.0, (rect.height() - 8.0) / 5.0))
+        row_height = max(10.0, min(13.0, (rect.height() - 8.0) / 5.0))
         for index, item in enumerate(dashboard["redlines"]):
             y = rect.top() + index * row_height
             width = rect.width() * min(1.0, item["usage_pct"] / 100.0)
@@ -614,7 +622,12 @@ class QtRenderTelemetryCharts(QWidget):
         load = QRectF(margin, latency.bottom() + 34.0, width * 0.58, max(96.0, float(self.height()) - latency.bottom() - 48.0))
         self._draw_load_and_memory(painter, load, latest)
         if self.height() >= 400:
-            self._draw_vram_budget_dashboard(painter, QRectF(load.left(), load.bottom() - 28.0, load.width(), 26.0), latest)
+            dashboard_height = 64.0
+            self._draw_vram_budget_dashboard(
+                painter,
+                QRectF(load.left(), load.bottom() - dashboard_height - 2.0, load.width(), dashboard_height),
+                latest,
+            )
         badge_x = load.right() + 16.0
         badge_y = load.top() + 18.0
         step = 24.0

@@ -20,7 +20,7 @@ from .mmrfx_composer import (
     estimate_mmrfx_memory_bytes,
     validate_mmrfx_v2_doc,
 )
-from .vfx_engine import clamp_linear_hdr_safety, validate_hdr_thermal_core, validate_linear_hdr_vfx
+from .vfx_engine import clamp_hdr_thermal_core, clamp_linear_hdr_safety, validate_hdr_thermal_core, validate_linear_hdr_vfx
 
 
 QUALITY_TIERS = ("low", "medium", "high", "ultra")
@@ -369,10 +369,8 @@ def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]
         "particle_area_ratio": 0.22,
         "safety": "linear_hdr",
     }
+    document = clamp_hdr_thermal_core(document)
     thermal = validate_hdr_thermal_core(document)
-    if not thermal["valid"]:
-        document = thermal["clamped_spec"] if "clamped_spec" in thermal else document
-        thermal = validate_hdr_thermal_core(document)
     document["meta"]["thermal_core_safe"] = bool(thermal["valid"])
     return document
 
@@ -451,21 +449,25 @@ def validate_vfx_blueprint(blueprint: Mapping[str, Any]) -> ValidationResult:
     if not isinstance(timeline, list) or [item.get("cue") for item in timeline if isinstance(item, Mapping)] != list(_PHASE_CUES):
         errors.append("timeline must contain telegraph, charge, impact, aftermath cues in order")
     if isinstance(timeline, list):
+        document_duration = float(blueprint.get("duration", 0.0)) if _finite_number(blueprint.get("duration")) else 0.0
         for index, item in enumerate(timeline):
             if not isinstance(item, Mapping) or not all(_finite_number(item.get(key)) for key in ("start", "duration")):
                 errors.append(f"timeline[{index}] needs finite start and duration")
+            elif float(item["start"]) < 0.0 or float(item["duration"]) < 0.0 or float(item["start"]) + float(item["duration"]) > document_duration:
+                errors.append(f"timeline[{index}] has an invalid interval")
+    hdr_limit = _DARK4_HDR_CORE_MAX if isinstance(blueprint.get("meta"), Mapping) and blueprint["meta"].get("style") == "diablo4_dark" else _HDR_CORE_MAX
     for index, layer in enumerate(blueprint.get("layers", [])):
-        if isinstance(layer, Mapping) and _finite_number(layer.get("hdr_intensity")) and float(layer["hdr_intensity"]) > _HDR_CORE_MAX:
-            errors.append(f"layers[{index}].hdr_intensity exceeds {_HDR_CORE_MAX}")
+        if isinstance(layer, Mapping) and _finite_number(layer.get("hdr_intensity")) and float(layer["hdr_intensity"]) > hdr_limit:
+            errors.append(f"layers[{index}].hdr_intensity exceeds {hdr_limit}")
     for index, light in enumerate(blueprint.get("lights", [])):
-        if isinstance(light, Mapping) and _finite_number(light.get("intensity")) and float(light["intensity"]) > _HDR_CORE_MAX:
-            errors.append(f"lights[{index}].intensity exceeds {_HDR_CORE_MAX}")
+        if isinstance(light, Mapping) and _finite_number(light.get("intensity")) and float(light["intensity"]) > hdr_limit:
+            errors.append(f"lights[{index}].intensity exceeds {hdr_limit}")
     for index, envelope in enumerate(blueprint.get("light_envelopes", [])):
         if isinstance(envelope, Mapping):
             values = envelope.get("intensity")
             candidates = values if isinstance(values, (list, tuple)) else (values,)
-            if any(_finite_number(value) and float(value) > _HDR_CORE_MAX for value in candidates):
-                errors.append(f"light_envelopes[{index}].intensity exceeds {_HDR_CORE_MAX}")
+            if any(_finite_number(value) and float(value) > hdr_limit for value in candidates):
+                errors.append(f"light_envelopes[{index}].intensity exceeds {hdr_limit}")
     for key in ("force_fields", "procedural_meshes", "ground_runes", "light_envelopes"):
         if not isinstance(blueprint.get(key), list) or not blueprint[key]:
             errors.append(f"{key} must be a non-empty array")
@@ -566,6 +568,7 @@ def scale_blueprint_for_tier(blueprint: str | Mapping[str, Any], tier: str | int
     tier_name = _tier_name(tier)
     doc = _coerce_blueprint(blueprint)
     factor = TIER_SCALE_FACTORS[tier_name]
+    hdr_limit = _DARK4_HDR_CORE_MAX if isinstance(doc.get("meta"), Mapping) and doc["meta"].get("style") == "diablo4_dark" else _HDR_CORE_MAX
     for layer in doc.get("layers", []):
         for key in ("burst", "rate", "particle_count"):
             if key in layer and _finite_number(layer[key]):
@@ -577,16 +580,18 @@ def scale_blueprint_for_tier(blueprint: str | Mapping[str, Any], tier: str | int
         for key in ("hdr_intensity", "overdraw_factor"):
             if key in layer and _finite_number(layer[key]):
                 scaled = float(layer[key]) * (0.85 + 0.15 * factor)
-                layer[key] = round(min(_HDR_CORE_MAX, scaled), 4) if key == "hdr_intensity" else round(scaled, 4)
+                layer[key] = round(min(hdr_limit, scaled), 4) if key == "hdr_intensity" else round(scaled, 4)
+                if key == "hdr_intensity" and "thermal_brightness" in layer:
+                    layer["thermal_brightness"] = round(min(hdr_limit, layer[key]), 4)
     for collection_name in ("lights", "light_envelopes", "dynamic_lights"):
         for item in doc.get(collection_name, []):
             if not isinstance(item, dict) or "intensity" not in item:
                 continue
             values = item["intensity"]
             if isinstance(values, list):
-                item["intensity"] = [round(min(_HDR_CORE_MAX, float(value)), 4) if _finite_number(value) else value for value in values]
+                item["intensity"] = [round(min(hdr_limit, float(value)), 4) if _finite_number(value) else value for value in values]
             elif _finite_number(values):
-                item["intensity"] = round(min(_HDR_CORE_MAX, float(values)), 4)
+                item["intensity"] = round(min(hdr_limit, float(values)), 4)
     envelopes = doc.get("light_envelopes", [])
     keep = max(1, min(len(envelopes), int(round(len(envelopes) * _TIER_LIGHT_FACTORS[tier_name])))) if envelopes else 0
     if envelopes:
@@ -594,6 +599,24 @@ def scale_blueprint_for_tier(blueprint: str | Mapping[str, Any], tier: str | int
         names = {item.get("name") for item in doc["light_envelopes"]}
         doc["lights"] = [item for item in doc.get("lights", []) if item.get("name") in names]
         doc["dynamic_lights"] = [item for item in doc.get("dynamic_lights", []) if item.get("name") in names]
+        light_count = len(doc.get("lights", []))
+        for binding_key in ("light_bindings", "dynamic_point_lights"):
+            bindings = doc.get(binding_key)
+            if not isinstance(bindings, list):
+                continue
+            for binding in bindings:
+                if not isinstance(binding, dict):
+                    continue
+                target = binding.get("target")
+                if not isinstance(target, str) or not target.startswith("lights[") or light_count <= 0:
+                    continue
+                try:
+                    index_text = target[len("lights["):].split("]", 1)[0]
+                    index = int(index_text)
+                except (TypeError, ValueError):
+                    index = 0
+                if index < 0 or index >= light_count:
+                    binding["target"] = "lights[0]"
     doc.setdefault("meta", {})["quality_tier"] = tier_name
     doc["meta"]["scale_factor"] = factor
     validation = validate_vfx_blueprint(doc)
@@ -612,7 +635,7 @@ def export_vfx_blueprint_json(blueprint: Mapping[str, Any], *, indent: int = 2) 
     if not isinstance(indent, int) or isinstance(indent, bool) or indent < 0:
         raise ValueError("indent must be a non-negative integer")
     try:
-        payload = json.dumps(blueprint, ensure_ascii=False, allow_nan=False, indent=indent) + "\n"
+        payload = json.dumps(blueprint, ensure_ascii=False, allow_nan=False, indent=indent, sort_keys=True) + "\n"
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"unable to serialize VFX blueprint: {exc}") from exc
     if len(payload.encode("utf-8")) > MMRFX_MAX_ASSET_BYTES:

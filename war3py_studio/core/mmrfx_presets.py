@@ -8,6 +8,7 @@ only understand ``layers`` and ``meta``.
 from __future__ import annotations
 
 import copy
+import json
 import math
 from typing import Any, Iterable, Mapping, MutableMapping, Optional
 
@@ -16,6 +17,7 @@ VFX_V060_VERSION = "0.6.0"
 PRESET_SCHEMA_VERSION = VFX_V060_VERSION
 HDR_EMISSIVE_MAX = 4.5
 MAX_PARAMETER = 1_000_000.0
+MAX_PARTICLES = 1_000_000
 
 # Point-light defaults stay below the same Linear HDR ceiling as emissive
 # layers.  Tinted colors preserve hue through bloom instead of producing a
@@ -63,6 +65,8 @@ def _clamp_for_key(key: str, value: Any) -> Any:
         return value
     if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade_range", "soft_depth_fade", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "burst", "segments", "subdiv", "inner_radius", "outer_radius"}:
         return clamp_finite(value, 0.0, MAX_PARAMETER)
+    if lower in {"particle_count", "particles", "max_particles"}:
+        return clamp_finite(value, 0.0, float(MAX_PARTICLES))
     if lower in {"spread_deg"}:
         return clamp_finite(value, 0.0, 360.0)
     if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "dissolve_edge_glow", "edge_glow"}:
@@ -92,7 +96,17 @@ def _sanitize(value: Any, key: str = "") -> Any:
     if isinstance(value, Mapping):
         return {str(item_key): _sanitize(item, str(item_key)) for item_key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_sanitize(item, key) for item in value]
+        result = [_sanitize(item, key) for item in value]
+        if key.lower() in {"life", "size", "speed", "inner_radius", "outer_radius"} and len(result) >= 2:
+            try:
+                if float(result[0]) > float(result[1]):
+                    result[0], result[1] = result[1], result[0]
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return result
+    if isinstance(value, (set, frozenset)):
+        items = [_sanitize(item, key) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return str(value)
 
 
@@ -114,9 +128,31 @@ def clamp_preset_parameters(preset: Mapping[str, Any]) -> dict[str, Any]:
                     layer["soft_range"] = layer["soft_depth_fade_range"]
                 elif "soft_range" in layer:
                     layer["soft_depth_fade_range"] = layer["soft_range"]
+    dark4_limit = 3.6 if isinstance(result.get("meta"), Mapping) and result["meta"].get("style") == "diablo4_dark" else HDR_EMISSIVE_MAX
+
+    def clamp_thermal(value: Any, in_light: bool = False) -> None:
+        if isinstance(value, MutableMapping):
+            for key, child in list(value.items()):
+                lower = str(key).lower()
+                child_is_light = in_light or lower in {"lights", "light_envelopes", "light_bindings", "dynamic_lights", "dynamic_point_lights", "point_light_burst"}
+                if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "dissolve_edge_glow", "edge_glow"} or (child_is_light and lower in {"intensity", "thermal_intensity"}):
+                    if isinstance(child, (int, float)) and not isinstance(child, bool):
+                        value[key] = clamp_finite(child, 0.0, dark4_limit)
+                    elif isinstance(child, (list, tuple)):
+                        value[key] = [clamp_finite(item, 0.0, dark4_limit) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                clamp_thermal(value[key], child_is_light)
+        elif isinstance(value, list):
+            for child in value:
+                clamp_thermal(child, in_light)
+
+    clamp_thermal(result)
     for key in ("soft_depth_fade", "distortion_shockwave", "point_light_burst", "screen_distortion"):
         if key in result and not isinstance(result[key], Mapping):
             result[key] = {"enabled": bool(result[key])}
+    if isinstance(result.get("soft_depth_fade"), MutableMapping):
+        fade = result["soft_depth_fade"]
+        fade["near"] = clamp_finite(fade.get("near", 0.0), 0.0, MAX_PARAMETER)
+        fade["far"] = max(fade["near"], clamp_finite(fade.get("far", fade.get("range", 0.0)), 0.0, MAX_PARAMETER))
     return result
 
 

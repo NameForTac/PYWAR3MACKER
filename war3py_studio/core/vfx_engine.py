@@ -61,6 +61,8 @@ def _safe_value(value: Any, key: str = "") -> Any:
         lower = key.lower()
         if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade", "soft_depth_fade_range", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "burst", "segments", "subdiv", "inner_radius", "outer_radius"}:
             return _bounded_value(value, 0.0, MAX_PARAMETER)
+        if lower in {"particle_count", "particles", "max_particles"}:
+            return _bounded_value(value, 0.0, MAX_PARTICLES)
         if lower in {"spread_deg"}:
             return _bounded_value(value, 0.0, 360.0)
         if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "edge_glow", "dissolve_edge_glow"}:
@@ -85,6 +87,9 @@ def _safe_value(value: Any, key: str = "") -> Any:
         return {str(item_key): _safe_value(item, str(item_key)) for item_key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_safe_value(item, key) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_safe_value(item, key) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return str(value)
 
 
@@ -284,7 +289,11 @@ def normalize_vfx_timeline(spec: Mapping[str, Any]) -> dict[str, Any]:
                 start = clamp_finite(entry.get("start", entry.get("time", index)), 0.0, duration)
                 entry["start"] = start
                 entry["time"] = start
-                entry["duration"] = clamp_finite(entry.get("duration", 0.0), 0.0, duration)
+                remaining = max(0.0, duration - start)
+                entry["duration"] = clamp_finite(entry.get("duration", 0.0), 0.0, remaining)
+                if "end" in entry:
+                    entry["end"] = max(start, min(duration, _number(entry.get("end"), start)))
+                    entry["duration"] = min(entry["duration"], max(0.0, entry["end"] - start))
                 curve = str(entry.get("curve", entry.get("interpolation", "linear"))).lower()
                 entry["curve"] = curve if curve in _KEYFRAME_CURVES else "linear"
                 entry["interpolation"] = entry["curve"]
@@ -311,8 +320,13 @@ def _iter_linear_hdr_fields(value: Any, path: str = ""):
         for key, child in value.items():
             child_path = f"{path}.{key}" if path else str(key)
             key_name = str(key).lower()
-            if key_name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)) and not isinstance(child, bool):
-                yield child_path, float(child)
+            if key_name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"}:
+                if isinstance(child, (int, float)) and not isinstance(child, bool):
+                    yield child_path, float(child)
+                elif isinstance(child, (list, tuple)):
+                    for index, item in enumerate(child):
+                        if isinstance(item, (int, float)) and not isinstance(item, bool):
+                            yield f"{child_path}[{index}]", float(item)
             yield from _iter_linear_hdr_fields(child, child_path)
     elif isinstance(value, (list, tuple)):
         for index, child in enumerate(value):
@@ -361,21 +375,21 @@ def clamp_linear_hdr_safety(spec: Any) -> dict[str, Any]:
         if isinstance(value, dict):
             for key, child in list(value.items()):
                 name = str(key).lower()
-                if name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)):
-                    value[key] = max(0.0, min(LINEAR_HDR_SAFETY_MAX, float(child))) if math.isfinite(float(child)) else 0.0
-                elif name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)):
-                    value[key] = max(0.0, float(child)) if math.isfinite(float(child)) else 0.0
-                elif name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)):
-                    value[key] = max(0, min(MAX_PARTICLES, int(child))) if math.isfinite(float(child)) else 0
-                elif name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, list):
-                    value[key] = [max(0.0, min(LINEAR_HDR_SAFETY_MAX, float(item))) if isinstance(item, (int, float)) and math.isfinite(float(item)) else 0.0 for item in child]
+                if name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)) and not isinstance(child, bool):
+                    value[key] = max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(child, 0.0)))
+                elif name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)) and not isinstance(child, bool):
+                    value[key] = max(0.0, _number(child, 0.0))
+                elif name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)) and not isinstance(child, bool):
+                    value[key] = max(0, min(MAX_PARTICLES, int(max(0.0, _number(child, 0.0)))))
+                elif name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (list, tuple)):
+                    value[key] = [max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
                 elif name in {"color", "colors", "emission_color", "color_core", "color_glow"}:
                     if isinstance(child, str) and child.strip().upper() == "#FFFFFFFF":
                         value[key] = "#E8D8C0FF"
-                    elif isinstance(child, list):
+                    elif isinstance(child, (list, tuple)):
                         value[key] = ["#E8D8C0FF" if isinstance(item, str) and item.strip().upper() == "#FFFFFFFF" else item for item in child]
                 walk(value[key])
-        elif isinstance(value, list):
+        elif isinstance(value, (list, tuple)):
             for child in value:
                 walk(child)
     walk(result)
@@ -410,17 +424,17 @@ def validate_hdr_thermal_core(
                     candidates = child if isinstance(child, (list, tuple)) else (child,)
                     for candidate in candidates:
                         if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-                            number = float(candidate)
+                            number = _number(candidate, math.inf)
                             if not math.isfinite(number) or number < 0.0 or number > brightness_limit:
                                 warnings.append({"code": "thermal_brightness_exceeded", "path": child_path, "value": candidate, "limit": brightness_limit, "message": "thermal-core brightness must be finite and within the linear HDR limit"})
                 if name in _THERMAL_AREA_KEYS:
                     candidates = child if isinstance(child, (list, tuple)) else (child,)
                     for candidate in candidates:
                         if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-                            number = float(candidate)
+                            number = _number(candidate, math.inf)
                             if not math.isfinite(number) or number < 0.0 or number > area_limit:
                                 warnings.append({"code": "particle_area_ratio_exceeded", "path": child_path, "value": candidate, "limit": area_limit, "message": "particle screen-area coverage exceeds the thermal-core limit"})
-                if name in {"blend", "blend_mode", "thermal_blend_mode"} and isinstance(child, str) and child.lower() not in _THERMAL_BLEND_MODES:
+                if name in {"blend", "blend_mode", "thermal_blend_mode"} and (not isinstance(child, str) or child.lower() not in _THERMAL_BLEND_MODES):
                     warnings.append({"code": "unsafe_blend_mode", "path": child_path, "value": child, "message": "thermal-core blend mode is unsupported"})
                 walk(child, child_path, value)
         elif isinstance(value, (list, tuple)):
@@ -441,7 +455,8 @@ def validate_hdr_thermal_core(
         if isinstance(count, (int, float)) and not isinstance(count, bool) and isinstance(size, (list, tuple)) and len(size) >= 2:
             width = max(0.0, _number(size[0], 0.0))
             height = max(0.0, _number(size[1], width))
-            derived = min(1.0, max(0.0, float(count)) * width * height / 1_000_000.0)
+            count_value = _number(count, math.inf)
+            derived = min(1.0, max(0.0, count_value) * width * height / 1_000_000.0)
             if derived > area_limit:
                 warnings.append({"code": "particle_area_ratio_exceeded", "path": f"layers[{index}]", "value": derived, "limit": area_limit, "message": "derived particle screen-area coverage exceeds the thermal-core limit"})
     result: dict[str, Any] = {
@@ -460,24 +475,46 @@ def validate_hdr_thermal_core(
             if isinstance(value, dict):
                 for key, child in list(value.items()):
                     name = str(key).lower()
-                    if name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (int, float)):
-                        number = float(child)
-                        value[key] = max(0.0, min(brightness_limit, number)) if math.isfinite(number) else 0.0
-                    elif name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, list):
-                        value[key] = [max(0.0, min(brightness_limit, float(item))) if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(float(item)) else 0.0 for item in child]
-                    elif name in _THERMAL_AREA_KEYS and isinstance(child, (int, float)):
-                        number = float(child)
-                        value[key] = max(0.0, min(area_limit, number)) if math.isfinite(number) else 0.0
-                    elif name in _THERMAL_AREA_KEYS and isinstance(child, list):
-                        value[key] = [max(0.0, min(area_limit, float(item))) if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(float(item)) else 0.0 for item in child]
-                    elif name in {"blend", "blend_mode", "thermal_blend_mode"} and isinstance(child, str) and child.lower() not in _THERMAL_BLEND_MODES:
+                    if name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (int, float)) and not isinstance(child, bool):
+                        value[key] = max(0.0, min(brightness_limit, _number(child, 0.0)))
+                    elif name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (list, tuple)):
+                        value[key] = [max(0.0, min(brightness_limit, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                    elif name in _THERMAL_AREA_KEYS and isinstance(child, (int, float)) and not isinstance(child, bool):
+                        value[key] = max(0.0, min(area_limit, _number(child, 0.0)))
+                    elif name in _THERMAL_AREA_KEYS and isinstance(child, (list, tuple)):
+                        value[key] = [max(0.0, min(area_limit, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                    elif name in {"blend", "blend_mode", "thermal_blend_mode"} and (not isinstance(child, str) or child.lower() not in _THERMAL_BLEND_MODES):
                         value[key] = "premultiplied"
                     clamp_walk(value[key])
-            elif isinstance(value, list):
+            elif isinstance(value, (list, tuple)):
                 for child in value:
                     clamp_walk(child)
 
         clamp_walk(clamped)
+        layers = clamped.get("layers", [])
+        if isinstance(layers, list):
+            for layer in layers:
+                if not isinstance(layer, dict):
+                    continue
+                blend_keys = {str(key).lower() for key in layer}
+                if not blend_keys.intersection({"blend", "blend_mode", "thermal_blend_mode"}):
+                    layer["blend"] = "premultiplied"
+                count_key = next(
+                    (key for key in ("particle_count", "particles", "max_particles", "burst")
+                     if isinstance(layer.get(key), (int, float)) and not isinstance(layer.get(key), bool)),
+                    None,
+                )
+                size = layer.get("size")
+                if count_key is not None and isinstance(size, (list, tuple)) and len(size) >= 2:
+                    width = max(0.0, _number(size[0], 0.0))
+                    height = max(0.0, _number(size[1], width))
+                    area_per_particle = width * height / 1_000_000.0
+                    count_value = _number(layer[count_key], math.inf)
+                    if not math.isfinite(count_value) or count_value < 0.0:
+                        layer[count_key] = 0
+                    elif area_per_particle > 0.0 and count_value * area_per_particle > area_limit:
+                        safe_count = int(area_limit / area_per_particle)
+                        layer[count_key] = max(0, min(MAX_PARTICLES, safe_count))
         result["clamped_spec"] = clamped
         result["clamped"] = True
         result["clamped_validation"] = validate_hdr_thermal_core(clamped, max_brightness=brightness_limit, max_particle_area_ratio=area_limit)
@@ -529,6 +566,7 @@ def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
         fade["range"] = clamp_finite(fade.get("range", fade.get("far", 40.0)), 0.0, MAX_PARAMETER, 40.0)
         fade["near"] = clamp_finite(fade.get("near", 0.0), 0.0, MAX_PARAMETER)
         fade["far"] = clamp_finite(fade.get("far", fade["range"]), 0.0, MAX_PARAMETER, fade["range"])
+        fade["far"] = max(fade["near"], fade["far"])
         result["soft_depth_fade"] = fade
     for key in ("distortion_shockwave", "screen_distortion"):
         if isinstance(result.get(key), Mapping):
@@ -548,7 +586,11 @@ def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
     if (
         "timeline" in result or "phases" in result or "light_bindings" in result
         or "dynamic_point_lights" in result or "decal_bindings" in result
-        or "ground_decal_bindings" in result or any(isinstance(layer, Mapping) and "keyframes" in layer for layer in layers)
+        or "ground_decal_bindings" in result or any(
+            isinstance(layer, Mapping)
+            and any(key in layer for key in ("keyframes", "position_keyframes", "size_keyframes", "color_keyframes", "intensity_keyframes"))
+            for layer in layers
+        )
     ):
         result = normalize_vfx_timeline(result)
     return result
@@ -567,8 +609,10 @@ def parse_vfx_preset(value: Any) -> dict[str, Any]:
         raw = value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else value
         text = str(raw).strip()
         if text.startswith("{"):
+            def reject_constant(value: str) -> Any:
+                raise ValueError(f"non-finite JSON constant: {value}")
             try:
-                decoded = json.loads(text)
+                decoded = json.loads(text, parse_constant=reject_constant)
             except (TypeError, ValueError) as exc:
                 raise ValueError("invalid VFX JSON") from exc
             return normalize_vfx_preset(decoded)

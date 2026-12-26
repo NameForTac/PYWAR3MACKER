@@ -22,7 +22,13 @@ def _is_strict_int(val: Any) -> bool:
 
 def _json_safe(val: Any) -> Any:
     if isinstance(val, float):
-        return val if (val == val and val not in (float("inf"), float("-inf"))) else 0.0
+        if val != val:
+            return "NaN"
+        if val == float("inf"):
+            return "Infinity"
+        if val == float("-inf"):
+            return "-Infinity"
+        return val
     if isinstance(val, dict):
         return {str(k): _json_safe(v) for k, v in val.items()}
     if isinstance(val, (list, tuple)):
@@ -97,7 +103,7 @@ class DesyncDiffReport:
                 "## 分叉事件对比 (Host vs Client)",
                 "",
                 "```json",
-                json.dumps(self.event_diff, ensure_ascii=False, indent=2),
+                json.dumps(_json_safe(self.event_diff), ensure_ascii=False, indent=2, allow_nan=False),
                 "```",
             ])
         if self.pre_divergence_context:
@@ -137,12 +143,16 @@ def _validate_snapshot_schema(data: Any) -> Dict[str, Any]:
         for didx, dev in enumerate(devs):
             if not isinstance(dev, dict):
                 raise ValueError(f"diag_events[{didx}] must be a JSON object")
+    seen_ticks = set()
     for idx, frame in enumerate(frames):
         if not isinstance(frame, dict):
             raise ValueError(f"frame[{idx}] must be a JSON object")
         tick = frame.get("tick")
         if not _is_strict_int(tick) or tick < 0 or tick > 0xFFFFFFFF:
             raise ValueError(f"frame[{idx}].tick must be a valid uint32 integer")
+        if tick in seen_ticks:
+            raise ValueError(f"frame[{idx}].tick duplicates an earlier frame")
+        seen_ticks.add(tick)
         if "events" in frame:
             evs = frame["events"]
             if not isinstance(evs, list):
@@ -155,6 +165,10 @@ def _validate_snapshot_schema(data: Any) -> Dict[str, Any]:
     return data
 
 
+def _reject_nonfinite_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant is not allowed: {token}")
+
+
 def load_snapshot_file(path: Union[str, Path]) -> Dict[str, Any]:
     p = Path(path)
     if not p.is_file():
@@ -164,8 +178,8 @@ def load_snapshot_file(path: Union[str, Path]) -> Dict[str, Any]:
     if len(raw) > _MAX_SNAPSHOT_BYTES:
         raise ValueError(f"snapshot file exceeds 16 MiB budget: {p}")
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_nonfinite_json_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError(f"invalid UTF-8 JSON snapshot: {exc}") from exc
     return _validate_snapshot_schema(data)
 
@@ -177,16 +191,16 @@ def normalize_snapshot(obj: Union[str, bytes, bytearray, Dict[str, Any]]) -> Dic
         if len(obj) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("snapshot payload exceeds 16 MiB budget")
         try:
-            data = json.loads(bytes(obj).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            data = json.loads(bytes(obj).decode("utf-8"), parse_constant=_reject_nonfinite_json_constant)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise ValueError(f"invalid snapshot JSON: {exc}") from exc
         return _validate_snapshot_schema(data)
     if isinstance(obj, str):
         if len(obj.encode("utf-8")) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("snapshot string exceeds 16 MiB budget")
         try:
-            data = json.loads(obj)
-        except json.JSONDecodeError as exc:
+            data = json.loads(obj, parse_constant=_reject_nonfinite_json_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
             raise ValueError(f"invalid snapshot JSON: {exc}") from exc
         return _validate_snapshot_schema(data)
     raise ValueError("snapshot must be a dict, JSON string, or UTF-8 bytes")
@@ -202,13 +216,16 @@ def _frames_match(fa: Dict[str, Any], fb: Dict[str, Any]) -> bool:
 
 def _canonical_json(value: Any) -> str:
     """Serialize telemetry deterministically, including nested dict ordering."""
-    try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError):
-        # A live in-process snapshot may contain an extension object or a non-finite
-        # number even though the file schema rejects it.  Stringifying that value keeps
-        # the diagnostic hash total and deterministic without changing the input.
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    # Normalize extension objects and non-finite floats before hashing.  This keeps
+    # in-process diagnostics deterministic while guaranteeing a standards-compliant
+    # canonical JSON representation.
+    return json.dumps(
+        _json_safe(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
 
 
 def _frame_digest(frame: Dict[str, Any]) -> str:
@@ -222,10 +239,7 @@ def _coerce_frames(value: Any) -> List[Dict[str, Any]]:
         return list(normalize_snapshot(value).get("frames", []))
     if isinstance(value, (list, tuple)):
         frames = list(value)
-        for index, frame in enumerate(frames):
-            if not isinstance(frame, dict):
-                raise ValueError(f"frames[{index}] must be a JSON object")
-        return frames
+        return list(_validate_snapshot_schema({"frames": frames}).get("frames", []))
     raise ValueError("hash-chain input must be a snapshot or frame sequence")
 
 
@@ -296,7 +310,12 @@ def compare_deterministic_hash_chains(
         first_index = lo
         binary_steps += 1
     missing_ticks = sorted((set(frames_a) ^ set(frames_b)))
-    first_tick = common_ticks[first_index] if first_index is not None else (missing_ticks[0] if missing_ticks else None)
+    candidate_ticks: List[int] = []
+    if first_index is not None:
+        candidate_ticks.append(common_ticks[first_index])
+    if missing_ticks:
+        candidate_ticks.append(missing_ticks[0])
+    first_tick = min(candidate_ticks) if candidate_ticks else None
     return {
         "algorithm": _HASH_CHAIN_ALGORITHM,
         "equal": first_tick is None,
@@ -791,6 +810,11 @@ def diagnose_desync_snapshots(
         frame_iso_a = verify_render_only_isolation(fa) if fa is not None else {"violations": []}
         frame_iso_b = verify_render_only_isolation(fb) if fb is not None else {"violations": []}
         render_only_violation = bool(frame_iso_a["violations"] or frame_iso_b["violations"])
+        common_keys = (set(fa.keys()) & set(fb.keys())) if (fa is not None and fb is not None) else set()
+        frame_payload_diff = bool(
+            fa is not None and fb is not None
+            and _frame_digest({k: fa[k] for k in common_keys}) != _frame_digest({k: fb[k] for k in common_keys})
+        )
         semantic_rng_diff = bool(
             fa is not None and fb is not None and (
                 fa.get("rng_seed") != fb.get("rng_seed")
@@ -811,6 +835,7 @@ def diagnose_desync_snapshots(
             isolation_violation_tick = tick
         if (
             fa is not None and fb is not None and _frames_match(fa, fb)
+            and not frame_payload_diff
             and not render_mut_tick and not render_only_violation
             and not _fpu_state_differs(fa, fb)
             and not semantic_rng_diff and not handle_diff and not local_side_effect

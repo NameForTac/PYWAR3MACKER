@@ -20,9 +20,9 @@ V070_VERSION = getattr(_render_library, "V070_VERSION", "0.7.0")
 V080_VERSION = getattr(_render_library, "V080_VERSION", "0.8.0")
 SCHEMA_VERSION = getattr(_render_library, "SCHEMA_VERSION", 1)
 BLOOM_THRESHOLD_MIN = getattr(_render_library, "BLOOM_THRESHOLD_MIN", 1.25)
-HARDWARE_TIER_BUDGETS = getattr(_render_library, "HARDWARE_TIER_BUDGETS", {})
-VRAM_BUDGETS_MIB = getattr(_render_library, "VRAM_BUDGETS_MIB", {})
-V060_PIPELINE_LIMITS = getattr(_render_library, "V060_PIPELINE_LIMITS", {})
+HARDWARE_TIER_BUDGETS = copy.deepcopy(getattr(_render_library, "HARDWARE_TIER_BUDGETS", {}))
+VRAM_BUDGETS_MIB = copy.deepcopy(getattr(_render_library, "VRAM_BUDGETS_MIB", {}))
+V060_PIPELINE_LIMITS = copy.deepcopy(getattr(_render_library, "V060_PIPELINE_LIMITS", {}))
 BIOME_PRESETS = copy.deepcopy(getattr(_render_library, "BIOME_PRESETS", {}))
 BIOME_PRESET_NAMES = tuple(getattr(_render_library, "BIOME_PRESET_NAMES", tuple(BIOME_PRESETS)))
 HARDWARE_DEGRADATION_MATRIX = copy.deepcopy(getattr(_render_library, "HARDWARE_DEGRADATION_MATRIX", {}))
@@ -238,10 +238,9 @@ PRESET_LIBRARY = copy.deepcopy(getattr(_render_library, "PRESET_LIBRARY", {}))
 CURATED_PRESETS = PRESET_LIBRARY
 PRESETS = PRESET_LIBRARY
 NEXTGEN_PRESETS = copy.deepcopy(getattr(_render_library, "NEXTGEN_PRESETS", {}))
-NEXTGEN_PRESETS.update(copy.deepcopy(DIABLO4_PRESETS))
-ALL_PRESETS = copy.deepcopy(getattr(_render_library, "ALL_PRESETS", {}))
-ALL_PRESETS.update(copy.deepcopy(BIOME_PRESETS))
-ALL_PRESETS.update(copy.deepcopy(DIABLO4_PRESETS))
+ALL_PRESETS = {}
+for _catalog in (PRESET_LIBRARY, NEXTGEN_PRESETS, DIABLO4_PRESETS, BIOME_PRESETS):
+    ALL_PRESETS.update(copy.deepcopy(_catalog))
 BUILTIN_PRESETS = ALL_PRESETS
 BUILTIN_PRESET_NAMES = tuple(ALL_PRESETS)
 

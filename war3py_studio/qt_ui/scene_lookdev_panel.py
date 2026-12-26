@@ -26,6 +26,9 @@ _UNSET = object()
 
 
 def _config_from_preset(preset_id: str) -> dict[str, Any]:
+    aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+    if isinstance(aliases, Mapping):
+        preset_id = aliases.get(preset_id, preset_id)
     if preset_id in BIOME_MOODS:
         return copy.deepcopy(BIOME_MOODS[preset_id])
     preset = get_preset(preset_id)
@@ -141,9 +144,9 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
             group.setParent(self)
 
     def _on_preset_index_changed(self, index: int) -> None:
-        if self.preset_combo is not None:
+        if self.preset_combo is not None and index >= 0:
             value = self.preset_combo.itemData(index)
-            if value in DIABLO4_PRESETS:
+            if isinstance(value, str) and value in DIABLO4_PRESETS:
                 self._selected_preset_id = value
 
     def _apply_selected_preset(self) -> dict[str, Any]:
@@ -155,6 +158,8 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         if preset_id not in DIABLO4_PRESETS:
             raise KeyError(preset_id)
         config = _config_from_preset(preset_id)
+        for card in getattr(self, "biome_cards", {}).values():
+            card.setChecked(False)
         result = self._apply_config(config, dispatch=dispatch)
         self._selected_preset_id = preset_id
         if self.preset_combo is not None:
@@ -179,6 +184,8 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
     def load_config(self, cfg: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(cfg, Mapping) and "preset_id" in cfg:
             preset_id = cfg["preset_id"]
+            if not isinstance(preset_id, str):
+                return super().load_config(cfg)
             merged = _config_from_preset(preset_id)
             merged.update({key: copy.deepcopy(value) for key, value in cfg.items() if key != "preset_id"})
             return super().load_config(merged)

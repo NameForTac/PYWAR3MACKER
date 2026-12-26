@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 import math
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -367,8 +367,10 @@ class _ColorWheelControl(QWidget):
         for channel, component in zip(("R", "G", "B"), value):
             slider = self.sliders[channel]
             slider.blockSignals(True)
-            slider.setValue(round(_finite(component, 0.0, -1.0, 1.0) * 100))
-            slider.blockSignals(False)
+            try:
+                slider.setValue(round(_finite(component, 0.0, -1.0, 1.0) * 100))
+            finally:
+                slider.blockSignals(False)
         self.preview.update()
 
     def _paint_preview(self, event: Any) -> None:
@@ -568,6 +570,14 @@ class QtLutEditorWidget(QWidget):
         return result if len(result) == _LUT_SIZE else _identity_lut()
 
     def apply_preset(self, name: str) -> bytes:
+        if not isinstance(name, str) or not name:
+            name = "Identity"
+        if name.startswith("Diablo4_"):
+            library = globals().get("_render_preset_library")
+            aliases = getattr(library, "BIOME_PRESET_ALIASES", {}) if library is not None else {}
+            biome_id = name[len("Diablo4_"):]
+            if isinstance(aliases, Mapping):
+                name = f"Diablo4_{aliases.get(biome_id, biome_id)}"
         if name not in _PRESETS and not str(name).startswith("Diablo4_"):
             name = "Identity"
         self._preset_name = name
@@ -582,7 +592,7 @@ class QtLutEditorWidget(QWidget):
                 recipe_name = "FrostWinter"
             elif "kehjistan" in lowered or "desert" in lowered:
                 recipe_name = "EmberDusk"
-            elif "helltide" in lowered or "blood" in lowered:
+            elif "helltide" in lowered or "blood" in lowered or "cathedral" in lowered or "sanctuary" in lowered:
                 recipe_name = "DarkSanctuary"
             elif "vanilla" in lowered:
                 recipe_name = "Identity"
@@ -609,8 +619,10 @@ class QtLutEditorWidget(QWidget):
         for key, value in preset.items():
             slider = self.sliders[key]
             slider.blockSignals(True)
-            slider.setValue(round(value * 100))
-            slider.blockSignals(False)
+            try:
+                slider.setValue(round(value * 100))
+            finally:
+                slider.blockSignals(False)
         builtin = _call_baker("get_builtin_lut_rgba", name)
         builtin_bytes = _coerce_baker_lut(builtin)
         if builtin_bytes is not None:
@@ -618,16 +630,21 @@ class QtLutEditorWidget(QWidget):
         else:
             self._custom_lut = None
         self.preset_combo.blockSignals(True)
-        if self.preset_combo.findText(name) < 0:
-            self.preset_combo.addItem(name)
-        self.preset_combo.setCurrentText(name)
-        self.preset_combo.blockSignals(False)
+        try:
+            if self.preset_combo.findText(name) < 0:
+                self.preset_combo.addItem(name)
+            self.preset_combo.setCurrentText(name)
+        finally:
+            self.preset_combo.blockSignals(False)
         self._controls_changed()
         return self.current_lut_bytes()
 
     def load_biome_lut(self, preset_id: str) -> bytes:
         """Load one of the six Diablo 4 biome shortcuts by id or LUT name."""
-        name = preset_id if preset_id.startswith("Diablo4_") else f"Diablo4_{preset_id}"
+        preset_text = preset_id if isinstance(preset_id, str) else ""
+        if not preset_text:
+            return self.apply_preset("Identity")
+        name = preset_text if preset_text.startswith("Diablo4_") else f"Diablo4_{preset_text}"
         return self.apply_preset(name)
 
     def tonal_controls(self) -> Dict[str, Tuple[float, float, float]]:
@@ -658,12 +675,12 @@ class QtLutEditorWidget(QWidget):
         exported = _call_baker("export_cube_text", grid or raw)
         if isinstance(exported, str) and exported:
             return exported
-        lines = ["# War3PyStudio LUT", "LUT_3D_SIZE 16"]
+        lines = ["# War3PyStudio LUT", "LUT_3D_SIZE 16", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
         for blue in range(16):
             for green in range(16):
                 for red in range(16):
                     index = (green * 16 * 16 + blue * 16 + red) * 4
-                    lines.append("{:.9f} {:.9f} {:.9f}".format(
+                    lines.append("{:.10f} {:.10f} {:.10f}".format(
                         raw[index] / 255.0, raw[index + 1] / 255.0, raw[index + 2] / 255.0))
         return "\n".join(lines) + "\n"
 
@@ -672,6 +689,11 @@ class QtLutEditorWidget(QWidget):
         result = {"command": "render.set_custom_lut_rgba", "rgba_b64": encoded, "strength": 1.0}
         fn = getattr(self.bridge, "send_command", None) if self.bridge is not None else None
         connected = getattr(self.bridge, "connected", True) if self.bridge is not None else False
+        if callable(connected):
+            try:
+                connected = connected()
+            except Exception:
+                connected = False
         if callable(fn) and bool(connected):
             try:
                 fn("render.set_custom_lut_rgba", {"rgba_b64": encoded, "strength": 1.0})
@@ -691,8 +713,9 @@ class QtLutEditorWidget(QWidget):
             return
         try:
             with open(path, "r", encoding="utf-8") as handle:
-                self.load_cube_text(handle.read())
-        except OSError:
+                text = handle.read()
+            self.load_cube_text(text)
+        except (OSError, UnicodeError, ValueError):
             return
 
     def _export_cube(self) -> None:
@@ -700,8 +723,9 @@ class QtLutEditorWidget(QWidget):
         if not path:
             return
         try:
+            cube_text = self.export_current_cube_text()
             with open(path, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(self.export_current_cube_text())
-        except OSError:
+                handle.write(cube_text)
+        except (OSError, UnicodeError, ValueError):
             return
 

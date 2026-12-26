@@ -190,6 +190,8 @@ class _BinaryFbxParser:
             if node is None:
                 break
             roots.append(node)
+        if pos != self.n:
+            raise ValueError("trailing bytes after FBX root sentinel")
         return self.version, roots
 
     def _decompress_bounded(self, raw_comp: bytes, expected_len: int) -> bytes:
@@ -1187,8 +1189,7 @@ def convert_fbx_bytes_to_glb(
 
         for cid in sorted(cluster_ids):
             if len(joints_model_ids) >= MAX_BONES:
-                report.warnings.append(f"skin joint count capped at {MAX_BONES}")
-                break
+                raise ValueError(f"skin joint count exceeds safety cap of {MAX_BONES}")
             cnode = deformers[cid]
             bone_ids = [bid for bid in oo_children.get(cid, []) if bid in models]
             if not bone_ids:
@@ -1269,6 +1270,10 @@ def convert_fbx_bytes_to_glb(
             continue
 
         num_cp = len(raw_verts) // 3
+        if num_cp > MAX_VERTICES:
+            raise ValueError("control-point vertex budget exceeded during FBX triangulation")
+        if len(raw_pvi) > MAX_INDICES:
+            raise ValueError("polygon index budget exceeded during FBX triangulation")
         cps: List[Tuple[float, float, float]] = []
         for i in range(num_cp):
             vx = float(raw_verts[i * 3]) * pos_scale
@@ -1395,14 +1400,20 @@ def convert_fbx_bytes_to_glb(
                         c1_cp, c1_pv = poly_corners[k]
                         c2_cp, c2_pv = poly_corners[k + 1]
                         p0, p1, p2 = cps[c0_cp], cps[c1_cp], cps[c2_cp]
+                        if len({c0_cp, c1_cp, c2_cp}) < 3:
+                            continue
                         # Compute flat face normal fallback
                         e1 = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
                         e2 = (p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2])
-                        fnorm = _vec3_norm((
+                        cross = (
                             e1[1] * e2[2] - e1[2] * e2[1],
                             e1[2] * e2[0] - e1[0] * e2[2],
                             e1[0] * e2[1] - e1[1] * e2[0],
-                        ))
+                        )
+                        area_sq = sum(value * value for value in cross)
+                        if not math.isfinite(area_sq) or area_sq <= 1.0e-20:
+                            continue
+                        fnorm = _vec3_norm(cross)
                         for c_cp, c_pv, cp_pos in ((c0_cp, c0_pv, p0), (c1_cp, c1_pv, p1), (c2_cp, c2_pv, p2)):
                             nrm = _sample_vec3(norm_vals, norm_idx, norm_map, norm_ref, c_cp, c_pv, poly_idx) or fnorm
                             uv = _sample_uv(uv_vals, uv_idx, uv_map, uv_ref, c_cp, c_pv, poly_idx)
@@ -1410,6 +1421,8 @@ def convert_fbx_bytes_to_glb(
                 poly_corners.clear()
                 poly_idx += 1
 
+        if poly_corners:
+            raise ValueError(f"unterminated FBX polygon in mesh {m['name']}")
         if not mat_buckets:
             continue
 
@@ -1567,8 +1580,12 @@ def convert_fbx_bytes_to_glb(
                 pairs: List[Tuple[float, float]] = []
                 valid_curve = True
                 for i in range(n_k):
-                    tv = float(int(kt[i])) / FBX_TICK_PER_SEC
-                    vv = float(kv[i])
+                    try:
+                        tv = float(int(kt[i])) / FBX_TICK_PER_SEC
+                        vv = float(kv[i])
+                    except (TypeError, ValueError, OverflowError):
+                        valid_curve = False
+                        break
                     if not (math.isfinite(tv) and _is_finite_f32(vv)):
                         valid_curve = False
                         break
@@ -1794,7 +1811,7 @@ def convert_fbx_bytes_to_glb(
     if gltf_animations:
         doc["animations"] = gltf_animations
 
-    js_bytes = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    js_bytes = json.dumps(doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     js_pad = (4 - (len(js_bytes) & 3)) & 3
     js_chunk = js_bytes + (b" " * js_pad)
 
@@ -1921,7 +1938,7 @@ def build_glb_lod_variants(
     lod_manifest = gltf_importer.generate_mesh_lods(glb_bytes_or_path, ratios=ratios)
     variants: List[Dict[str, Any]] = []
     for entry in lod_manifest["lods"]:
-        if entry["level"] and entry["triangles"] < max(1, int(min_triangles)):
+        if entry["triangles"] < max(1, int(min_triangles)):
             continue
         variants.append({
             "level": entry["level"],

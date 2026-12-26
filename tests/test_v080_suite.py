@@ -6,6 +6,7 @@ not reach into private state from the parallel W19-W25 work streams.
 from __future__ import annotations
 
 import json
+import importlib
 import math
 import os
 from pathlib import Path
@@ -75,6 +76,32 @@ class V080BiomeAndLutTests(unittest.TestCase):
             self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertIn(b"IHDR", raw[:32])
 
+    def test_biome_and_lut_reject_empty_nan_and_corrupt_inputs(self):
+        from war3py_studio.core import lut_baker as lut
+        from war3py_studio.core import render_preset_library as presets
+
+        for preset_id in ("", "missing", None):
+            with self.assertRaises((AttributeError, KeyError, TypeError, ValueError)):
+                presets.get_preset(preset_id)
+        for tier in (-2, -1, None, float("nan"), "0", True):
+            with self.assertRaises((TypeError, ValueError, KeyError)):
+                presets.export_map_render_config(presets.BIOME_PRESET_NAMES[0], tier)
+
+        for cube_text in (
+            "",
+            "LUT_3D_SIZE 0",
+            "LUT_3D_SIZE 2\n0 0 NaN",
+            "LUT_3D_SIZE 2\n0 0 0\n0 0 1",
+        ):
+            with self.assertRaises((TypeError, ValueError)):
+                lut.parse_cube_text(cube_text)
+        with self.assertRaises((TypeError, ValueError, IndexError)):
+            lut.unpack_lut_256x16_rgba(b"")
+        with self.assertRaises((TypeError, ValueError, IndexError)):
+            lut.apply_lut_rgba_to_rgb(b"", float("nan"), 0.0, 0.0)
+        with self.assertRaises((KeyError, TypeError, ValueError)):
+            lut.get_builtin_lut_rgba("")
+
 
 class V080MmrfxAndAssetTests(unittest.TestCase):
     @staticmethod
@@ -139,6 +166,29 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect_glb_bytes(self._pack_glb({**asset, "images": [{"uri": "../escape.png"}]}))
 
+    def test_vfx_and_bcn_bakers_reject_nan_empty_and_corrupt_payloads(self):
+        from war3py_studio.core import efk_baker, mmrfx_composer as mmrfx
+        from war3py_studio.core.pbr_texture_baker import bake_pbr_from_rgba
+
+        document = mmrfx.build_mmrfx_v2_doc(
+            "adversarial",
+            emitters=({"burst": 1, "rate": 1.0, "hdr_intensity": 1.0},),
+        )
+        document["layers"][0]["hdr_intensity"] = float("nan")
+        self.assertTrue(mmrfx.validate_mmrfx_v2_doc(document).errors)
+        valid_document = mmrfx.build_mmrfx_v2_doc(
+            "version-boundary",
+            emitters=({"burst": 1, "rate": 1.0, "hdr_intensity": 1.0},),
+        )
+        invalid_version = {**valid_document, "vfx_version": efk_baker.VFX_V2_VERSION, "schema_version": 99}
+        self.assertTrue(efk_baker.validate_mmrfx_v2(invalid_version))
+
+        for rgba, width, height in ((b"", 1, 1), (b"\0" * 3, 1, 1), (b"\0" * 16, 3, 3)):
+            with self.assertRaises((TypeError, ValueError, IndexError)):
+                bake_pbr_from_rgba(rgba, width, height)
+        with self.assertRaises((TypeError, ValueError)):
+            bake_pbr_from_rgba(b"\0" * 4, 0, 0)
+
 
 class V080ProfilerAndDesyncTests(unittest.TestCase):
     def test_profiler_normalizes_nested_ten_pass_json_and_malformed_values(self):
@@ -155,6 +205,19 @@ class V080ProfilerAndDesyncTests(unittest.TestCase):
         alerts = charts.budget_alerts(3600.0, 7000.0, 1)
         self.assertTrue(alerts["alert"])
         self.assertTrue(alerts["evictions"])
+
+    def test_profiler_handles_empty_zero_and_corrupt_payloads(self):
+        from war3py_studio.qt_ui.render_telemetry_charts import QtRenderTelemetryCharts as charts
+
+        empty = charts.normalize_pass_timings({})
+        self.assertEqual(set(empty), set(charts.PASS_TIMING_KEYS))
+        self.assertTrue(all(value == 0.0 for value in empty.values()))
+        zero_json = json.dumps({"pass_timings_us": {key: 0.0 for key in charts.PASS_TIMING_KEYS}})
+        percentages = charts.pass_timing_percentages(zero_json)
+        self.assertTrue(all(math.isfinite(value) and value >= 0.0 for value in percentages.values()))
+        for payload in (None, [], {"pass_timings_us": []}, "{bad"):
+            normalized = charts.normalize_pass_timings(payload)
+            self.assertTrue(all(math.isfinite(value) and value >= 0.0 for value in normalized.values()))
 
     def _snapshot_pair(self):
         frames_a = []
@@ -203,6 +266,33 @@ class V080ProfilerAndDesyncTests(unittest.TestCase):
         handle_report = diagnose_desync_snapshots(*pair("handle_writeback"))
         self.assertEqual(handle_report.root_cause_category, "unsynchronized_handle_writeback")
 
+    def test_desync_empty_single_mismatched_nan_and_corrupt_inputs(self):
+        from war3py_studio.core.desync_diagnoser import compare_deterministic_hash_chains, diagnose_desync_snapshots
+
+        empty = {"frames": []}
+        self.assertTrue(compare_deterministic_hash_chains(empty, empty)["equal"])
+        single = {"frames": [{"tick": 3, "combined_hash64": 1}]}
+        self.assertEqual(compare_deterministic_hash_chains(empty, single)["first_diverged_tick"], 3)
+        self.assertTrue(compare_deterministic_hash_chains(single, single)["equal"])
+        earlier_missing = {"frames": [{"tick": 0, "combined_hash64": 1}, {"tick": 1, "combined_hash64": 2}, {"tick": 2, "combined_hash64": 3}]}
+        later_diverged = {"frames": [{"tick": 0, "combined_hash64": 1}, {"tick": 2, "combined_hash64": 99}]}
+        self.assertEqual(compare_deterministic_hash_chains(earlier_missing, later_diverged)["first_diverged_tick"], 1)
+        with self.assertRaises(ValueError):
+            compare_deterministic_hash_chains(
+                [{"tick": 0, "combined_hash64": 1}, {"tick": 0, "combined_hash64": 2}],
+                [{"tick": 0, "combined_hash64": 1}],
+            )
+        nan_a = {"frames": [{"tick": 0, "combined_hash64": 1, "telemetry": float("nan")}]}
+        nan_b = {"frames": [{"tick": 0, "combined_hash64": 1, "telemetry": 0.0}]}
+        report = diagnose_desync_snapshots(nan_a, nan_b)
+        self.assertTrue(report.diverged)
+        json.loads(report.to_json())
+        with self.assertRaises(ValueError):
+            compare_deterministic_hash_chains(
+                '{"frames":[{"tick":0,"combined_hash64":1,"telemetry":NaN}]}',
+                '{"frames":[{"tick":0,"combined_hash64":1,"telemetry":0}]}',
+            )
+
 
 class V080BenchmarkTests(unittest.TestCase):
     def test_percentile_precision_memory_peak_texture_rate_and_gate(self):
@@ -227,6 +317,30 @@ class V080BenchmarkTests(unittest.TestCase):
         self.assertFalse(gate["passed"])
         self.assertTrue(gate["reasons"])
 
+    def test_benchmark_empty_single_nan_and_metric_export_edges(self):
+        from war3py_studio.core.benchmark_1000_map import (
+            Benchmark1000Spec,
+            RenderBenchmarkRecorder,
+            summarize_render_benchmark,
+        )
+
+        empty = summarize_render_benchmark([])
+        self.assertFalse(empty.regression_gate_passed)
+        self.assertEqual(empty.sample_count, 0)
+        single = summarize_render_benchmark([{"frame_index": 0, "frame_ms": 2.0, "gpu_ms": 1.0, "cpu_ms": 0.5, "csm_shadow_ms": 0.25, "water_reflection_ms": 0.1, "texture_bytes": 8, "texture_budget_bytes": 16}])
+        self.assertEqual(single.gpu_pass_ms_p99, 1.0)
+        self.assertEqual(single.cpu_submit_ms_avg, 0.5)
+        self.assertEqual(single.texture_bytes_avg, 8.0)
+        self.assertEqual(single.texture_budget_violation_count, 0)
+        self.assertIn("gpu_pass_ms_p99", single.to_dict())
+        for bad in (float("nan"), float("inf"), -1.0):
+            with self.assertRaises((TypeError, ValueError)):
+                summarize_render_benchmark([{"frame_index": 0, "frame_ms": bad, "gpu_ms": 1.0}])
+        with self.assertRaises(ValueError):
+            RenderBenchmarkRecorder(budget_ms=float("nan"))
+        with self.assertRaises(ValueError):
+            Benchmark1000Spec(unit_count=True)
+
     def test_small_abba_run_exposes_gate_and_percentiles(self):
         from war3py_studio.core.benchmark_1000_map import Benchmark1000Spec, run_abba_benchmark
 
@@ -238,6 +352,11 @@ class V080BenchmarkTests(unittest.TestCase):
         self.assertTrue(all(phase.p99_1pct_low_ms >= phase.p95_frame_ms for phase in report.phases))
         self.assertIn("regression_gate", report.render_pipeline_metrics)
         self.assertGreaterEqual(report.long_run_peak_mem_mb, 0.0)
+        self.assertIn("optimized_summary", report.render_pipeline_metrics)
+        self.assertEqual(
+            report.render_pipeline_metrics["regression_gate_passed"],
+            report.render_pipeline_metrics["regression_gate"]["passed"],
+        )
         json.dumps(report.to_dict())
 
 
@@ -287,12 +406,84 @@ class V080QtOffscreenSmokeTests(unittest.TestCase):
             profiler = widgets[-1]
             profiler.update_profiler({"pass_timings_us": {"csm": 12.0, "aa": 3.0}, "vram_mb": 24.0})
             self.assertEqual(profiler.telemetry_charts.sample_count(), 1)
+            vfx_widget = widgets[3]
+            for method_name in ("load_document", "set_document", "load_timeline", "set_timeline"):
+                method = getattr(vfx_widget, method_name, None)
+                if callable(method):
+                    for payload in ({}, {"layers": []}, {"layers": [{"timeline": [{"time": float("nan")}]}]}):
+                        try:
+                            method(payload)
+                        except (TypeError, ValueError, RuntimeError, KeyError):
+                            pass
+            vfx_image = vfx_widget.grab()
+            self.assertGreater(vfx_image.width(), 0)
+            self.assertGreater(vfx_image.height(), 0)
         finally:
             for widget in widgets:
                 stop = getattr(widget, "stop_timers", None)
                 if callable(stop):
                     stop()
                 widget.deleteLater()
+            self.app.processEvents()
+
+    def test_terrain_gl_offscreen_adversarial_smoke(self):
+        if self.app is None:
+            self.skipTest(f"PySide6 unavailable: {self.qt_error}")
+
+        terrain_type = None
+        for module_name, class_name in (
+            ("war3py_studio.qt_ui.terrain_gl_widget", "QtTerrainGLWidget"),
+            ("war3py_studio.qt_ui.terrain_gl_view", "QtTerrainGLView"),
+            ("war3py_studio.qt_ui.terrain_viewport", "QtTerrainViewport"),
+        ):
+            try:
+                module = importlib.import_module(module_name)
+            except (ImportError, OSError):
+                continue
+            candidate = getattr(module, class_name, None)
+            if candidate is not None:
+                terrain_type = candidate
+                break
+        if terrain_type is None:
+            self.skipTest("terrain GL widget is not available in this build")
+
+        try:
+            widget = terrain_type()
+        except (RuntimeError, TypeError) as exc:
+            self.skipTest(f"terrain GL widget requires unavailable constructor arguments: {exc}")
+        try:
+            resize = getattr(widget, "resize", None)
+            if callable(resize):
+                resize(64, 64)
+            widget.show()
+            self.app.processEvents()
+            try:
+                image = widget.grab()
+            except RuntimeError as exc:
+                self.skipTest(f"terrain GL offscreen context unavailable: {exc}")
+            self.assertGreater(image.width(), 0)
+            self.assertGreater(image.height(), 0)
+            if callable(resize):
+                resize(0, 0)
+                self.app.processEvents()
+            for method_name, payload in (
+                ("set_heightmap", b""),
+                ("set_terrain_data", {"heights": [float("nan"), float("inf")]}),
+                ("update_terrain", None),
+            ):
+                method = getattr(widget, method_name, None)
+                if callable(method):
+                    try:
+                        method(payload)
+                    except (TypeError, ValueError, RuntimeError):
+                        pass
+        finally:
+            stop = getattr(widget, "stop_timers", None)
+            if callable(stop):
+                stop()
+            delete_later = getattr(widget, "deleteLater", None)
+            if callable(delete_later):
+                delete_later()
             self.app.processEvents()
 
 

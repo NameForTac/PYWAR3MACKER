@@ -15,6 +15,7 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_OBJECTS = 4096
 MAX_VERTICES = 1_000_000
 MAX_INDICES = 6_000_000
+MAX_BONES = 512
 MAX_ANIM_KEYFRAMES = 500_000
 MAX_ANIM_SEC = 100_000.0
 
@@ -57,6 +58,10 @@ class GlbModelSummary:
     warnings: List[str] = field(default_factory=list)
 
 
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-finite JSON constant rejected: {value}")
+
+
 def _chunks(data: bytes) -> Tuple[Dict[str, Any], bytes]:
     if len(data) > MAX_BYTES or len(data) < 20 or data[:4] != b"glTF":
         raise ValueError("invalid GLB header")
@@ -95,7 +100,7 @@ def _chunks(data: bytes) -> Tuple[Dict[str, Any], bytes]:
     if pos != total or js_str is None:
         raise ValueError("missing GLB JSON chunk")
     try:
-        doc = json.loads(js_str)
+        doc = json.loads(js_str, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(f"invalid GLB JSON: {exc}") from exc
     if not isinstance(doc, dict):
@@ -370,6 +375,8 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
             if not isinstance(joints, list):
                 raise ValueError("skin.joints must be a list")
             bone_total += len(joints)
+            if bone_total > MAX_BONES:
+                raise ValueError("bone budget exceeded")
     summary.bones = bone_total
     summary.skins = len(doc.get("skins", []))
     summary.materials = len(doc.get("materials", []))
@@ -409,6 +416,23 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
                     summary.bounds_min[k] = min(summary.bounds_min[k], p[k])
                     summary.bounds_max[k] = max(summary.bounds_max[k], p[k])
 
+            for attribute_name, expected_type in (
+                ("NORMAL", "VEC3"),
+                ("TEXCOORD_0", "VEC2"),
+                ("JOINTS_0", "VEC4"),
+                ("WEIGHTS_0", "VEC4"),
+            ):
+                if attribute_name not in attrs:
+                    continue
+                attribute_index = attrs.get(attribute_name)
+                if not _is_strict_int(attribute_index) or attribute_index < 0 or attribute_index >= len(accessors):
+                    raise ValueError(f"primitive {attribute_name} accessor out of range")
+                attribute_values = _extract_accessor_values(
+                    doc, blob, attribute_index, expected_type=expected_type, max_count=count,
+                )
+                if len(attribute_values) != count:
+                    raise ValueError(f"primitive {attribute_name} count must match POSITION.count")
+
             idx_i = prim.get("indices")
             if idx_i is not None:
                 if not _is_strict_int(idx_i) or idx_i < 0 or idx_i >= len(accessors):
@@ -418,6 +442,8 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
                 if iacc.get("type") != "SCALAR" or not _is_strict_int(ictype) or ictype not in _INDEX_FMT:
                     raise ValueError("indices accessor must be unsigned integer SCALAR")
                 icount = _req_nonneg_int(iacc.get("count", 0), "indices.count")
+                if icount % 3:
+                    raise ValueError("indices.count must be a multiple of three")
                 if total_indices + icount > MAX_INDICES:
                     raise ValueError("index budget exceeded")
                 total_indices += icount
@@ -463,6 +489,11 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
                 prev_t = val
                 if val > max_sec:
                     max_sec = val
+            out = s.get("output")
+            if not _is_strict_int(out) or out < 0 or out >= len(accessors):
+                raise ValueError("animation sampler output accessor out of range")
+            if not _extract_accessor_values(doc, blob, out, max_count=MAX_ANIM_KEYFRAMES * 3):
+                raise ValueError("animation output accessor must not be empty")
         aname = anim.get("name", "")
         if not isinstance(aname, str):
             raise ValueError("animation name must be a string")
@@ -647,13 +678,40 @@ def _normalize3(value: Sequence[float]) -> Tuple[float, float, float]:
     return (float(value[0]) / length, float(value[1]) / length, float(value[2]) / length)
 
 
+def _filter_valid_triangle_indices(
+    positions: Sequence[Sequence[float]], indices: Sequence[int],
+) -> List[int]:
+    valid: List[int] = []
+    for offset in range(0, len(indices) - 2, 3):
+        tri = (indices[offset], indices[offset + 1], indices[offset + 2])
+        if any(not isinstance(index, int) or index < 0 or index >= len(positions) for index in tri):
+            continue
+        if len(set(tri)) < 3:
+            continue
+        a, b, c = (positions[index] for index in tri)
+        cross = (
+            (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+            (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]),
+        )
+        area_sq = sum(value * value for value in cross)
+        if not math.isfinite(area_sq) or area_sq <= 1.0e-20:
+            continue
+        valid.extend(tri)
+    return valid
+
+
 def _cluster_lod(primitive: Dict[str, Any], ratio: float) -> Dict[str, Any]:
     positions = primitive["positions"]
     indices = primitive["indices"]
     if ratio >= 0.999999 or len(positions) <= 4 or len(indices) <= 6:
         out = {key: value for key, value in primitive.items() if key not in {"mesh_index", "primitive_index", "bounds_min", "bounds_max"}}
-        out["positions"] = list(positions)
-        out["indices"] = list(indices)
+        out_indices = _filter_valid_triangle_indices(positions, indices)
+        out["positions"] = list(positions) if out_indices else []
+        out["indices"] = out_indices
+        for key in ("normals", "uvs", "joints", "weights"):
+            if out.get(key) is not None:
+                out[key] = list(out[key]) if out_indices else []
         return out
     mins = [min(p[k] for p in positions) for k in range(3)]
     maxs = [max(p[k] for p in positions) for k in range(3)]
@@ -704,18 +762,16 @@ def _cluster_lod(primitive: Dict[str, Any], ratio: float) -> Dict[str, Any]:
             source = max(members, key=lambda old: sum(weights[old]))
             total = sum(max(0.0, w) for w in weights[source])
             out_weights.append(tuple(max(0.0, w) / total for w in weights[source]) if total > 1.0e-12 else tuple(0.0 for _ in weights[source]))
-    out_indices: List[int] = []
+    remapped_indices: List[int] = []
     for offset in range(0, len(indices) - 2, 3):
-        tri = tuple(remap.get(indices[offset + k], -1) for k in range(3))
-        if tri[0] < 0 or tri[1] < 0 or tri[2] < 0 or len(set(tri)) < 3:
-            continue
-        a, b, c = (out_positions[tri[0]], out_positions[tri[1]], out_positions[tri[2]])
-        cross = ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
-                 (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
-                 (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
-        if sum(v * v for v in cross) <= 1.0e-20:
-            continue
-        out_indices.extend(tri)
+        remapped_indices.extend(tuple(remap.get(indices[offset + k], -1) for k in range(3)))
+    out_indices = _filter_valid_triangle_indices(out_positions, remapped_indices)
+    if not out_indices:
+        out_positions = []
+        out_normals = [] if out_normals is not None else None
+        out_uvs = [] if out_uvs is not None else None
+        out_joints = [] if out_joints is not None else None
+        out_weights = [] if out_weights is not None else None
     return {
         "positions": out_positions,
         "normals": out_normals,
@@ -811,7 +867,10 @@ def bake_vat_data(
     vertices: List[Tuple[float, float, float]] = [point for p in primitives for point in p["positions"]]
     if not vertices:
         raise ValueError("VAT requires at least one vertex")
-    vertex_cap = max(1, min(65536, int(max_vertices)))
+    try:
+        vertex_cap = max(1, min(MAX_VERTICES, int(max_vertices)))
+    except (TypeError, ValueError, OverflowError):
+        vertex_cap = 65536
     if len(vertices) > vertex_cap:
         raise ValueError("VAT vertex budget exceeded")
     safe_fps = _safe_fps(fps)
@@ -863,7 +922,9 @@ def bake_vat_data(
             try:
                 times = [row[0] for row in _extract_accessor_values(doc, blob, sampler["input"], expected_type="SCALAR", max_count=MAX_ANIM_KEYFRAMES)]
                 values = _extract_accessor_values(doc, blob, sampler["output"], expected_type="VEC3", max_count=MAX_ANIM_KEYFRAMES)
-            except ValueError:
+            except (IndexError, ValueError):
+                continue
+            if not times or len(values) != len(times):
                 continue
             node_index = target.get("node")
             if _is_strict_int(node_index):
@@ -893,7 +954,26 @@ def bake_vat_data(
     bounds_min = [min(point[k] for point in all_points) for k in range(3)]
     bounds_max = [max(point[k] for point in all_points) for k in range(3)]
     spans = [bounds_max[k] - bounds_min[k] for k in range(3)]
-    positions_norm = [[tuple(0.0 if spans[k] <= 1.0e-12 else (point[k] - bounds_min[k]) / spans[k] for k in range(3)) for point in row] for row in rows]
+    if not all(math.isfinite(value) for value in spans):
+        raise ValueError("VAT bounds span is non-finite")
+    positions_norm: List[List[Tuple[float, float, float]]] = []
+    for row in rows:
+        normalized_row: List[Tuple[float, float, float]] = []
+        for point in row:
+            values: List[float] = []
+            for k in range(3):
+                if spans[k] <= 1.0e-12:
+                    value = 0.0
+                else:
+                    numerator = point[k] - bounds_min[k]
+                    if not math.isfinite(numerator):
+                        raise ValueError("VAT position normalization overflow")
+                    value = numerator / spans[k]
+                if not math.isfinite(value):
+                    raise ValueError("VAT position normalization produced non-finite output")
+                values.append(value)
+            normalized_row.append(tuple(values))
+        positions_norm.append(normalized_row)
     return {
         "version": 1,
         "clip_name": clip_name,
@@ -932,7 +1012,7 @@ def build_vat_export_manifest(
         instances = max(1, min(1_000_000, int(instance_count)))
     except (TypeError, ValueError, OverflowError):
         instances = 1
-    vat = bake_vat_data(_raw, fps=fps, max_frames=max_frames)
+    vat = bake_vat_data(_raw, fps=fps, max_frames=max_frames, max_vertices=summary.vertices)
     high_poly = summary.vertices > 65535 or summary.triangles > 21845
     return {
         "version": 1,
@@ -1011,7 +1091,7 @@ def generate_asset_qc_report(
     add_check("normal_attributes", missing_normal == 0, "warn", "one or more primitives have no NORMAL", missing_normal, 0)
     extents = [summary.bounds_max[k] - summary.bounds_min[k] for k in range(3)]
     max_extent = max(extents) if extents else 0.0
-    add_check("finite_bounds", all(math.isfinite(v) for v in summary.bounds_min + summary.bounds_max), "fail", "bounds contain NaN or infinity", summary.bounds_min + summary.bounds_max)
+    add_check("finite_bounds", all(math.isfinite(v) for v in summary.bounds_min + summary.bounds_max) and math.isfinite(max_extent), "fail", "bounds contain NaN or infinity", summary.bounds_min + summary.bounds_max)
     if max_extent > 10000.0 or (summary.vertices and max_extent < 1.0e-4):
         warnings.append("scene scale is outside the recommended War3 range, consider applying unit normalization")
     texture_bytes = 0
@@ -1093,6 +1173,7 @@ __all__ = [
     "GlbModelSummary",
     "MAX_ANIM_KEYFRAMES",
     "MAX_ANIM_SEC",
+    "MAX_BONES",
     "MAX_BYTES",
     "MAX_INDICES",
     "MAX_OBJECTS",

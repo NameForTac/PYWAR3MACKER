@@ -211,12 +211,13 @@ _HARDWARE_SIMULATION_PROFILES: Dict[int, Dict[str, Any]] = {
         "low_end_fallback": False, "opengl2_fallback": False},
     1: {"label": "Tier 1 · Low-end", "vram_budget_mib": 8,
         "passes": ("FXAA", "HBAO"),
-        "low_end_fallback": True, "opengl2_fallback": True},
+        "low_end_fallback": True, "opengl2_fallback": False},
     0: {"label": "Tier 0 · OpenGL2 safe", "vram_budget_mib": 0,
         "passes": (), "low_end_fallback": True, "opengl2_fallback": True},
 }
 _HARDWARE_SIMULATION_OPTIONS = (("auto", -1), ("tier4", 4), ("tier3", 3),
                                 ("tier2", 2), ("tier1", 1), ("tier0", 0))
+_HARDWARE_SIMULATION_VALUE_BY_ID = dict(_HARDWARE_SIMULATION_OPTIONS)
 
 
 def _export_library_map_config(preset_id: str, tier: Optional[int]) -> Dict[str, Any]:
@@ -291,6 +292,18 @@ DIABLO4_MOODS: Dict[str, Dict[str, Any]] = {
     _diablo4_name: _diablo4_mood(_diablo4_name)
     for _diablo4_name in render_preset_library.DIABLO4_PRESET_NAMES
 }
+
+
+def _safe_finite(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 def _biome_mood(preset_id: str) -> Dict[str, Any]:
     config = _export_library_map_config(preset_id, None)
     source_presets = getattr(render_preset_library, "BIOME_PRESETS", {})
@@ -298,10 +311,10 @@ def _biome_mood(preset_id: str) -> Dict[str, Any]:
     biome_config = source.get("biome_config", {}) if isinstance(source, Mapping) else {}
     if not isinstance(biome_config, Mapping):
         biome_config = {}
-    csm_strength = float(config.get("csm_shadow_strength", 0.0) or 0.0)
-    ssao_strength = float(config.get("ssao_strength", 0.0) or 0.0)
-    fog_density = float(config.get("height_fog_density", 0.0) or 0.0)
-    water_enhance = float(config.get("water_enhance", biome_config.get("water_enhance", 0.0)) or 0.0)
+    csm_strength = _safe_finite(config.get("csm_shadow_strength", 0.0), 0.0)
+    ssao_strength = _safe_finite(config.get("ssao_strength", 0.0), 0.0)
+    fog_density = _safe_finite(config.get("height_fog_density", 0.0), 0.0)
+    water_enhance = _safe_finite(config.get("water_enhance", biome_config.get("water_enhance", 0.0)), 0.0)
     return {
         "name": f"{preset_id} (Diablo 4 biome)",
         "tone_mapper": "ACES" if preset_id == "vanilla_2002" else "AgX",
@@ -320,7 +333,7 @@ def _biome_mood(preset_id: str) -> Dict[str, Any]:
         "csm_shadow_strength": round(csm_strength * 100),
         "pbr_strength": 0 if preset_id == "vanilla_2002" else 80,
         "aa_mode": 0 if preset_id == "vanilla_2002" else 3,
-        "grass_density": round(float(config.get("grass_density", 0.0) or 0.0) * 100),
+        "grass_density": round(_safe_finite(config.get("grass_density", 0.0), 0.0) * 100),
         "volumetric_light": round(fog_density * 100),
         "water_reflection": 100 if preset_id == "hawezar_swamp" else 0,
         "agx_tonemap": preset_id != "vanilla_2002",
@@ -343,9 +356,11 @@ _HARDWARE_TIER_OPTIONS = tuple(getattr(render_preset_library, "HARDWARE_TIERS", 
 
 def _finite(value: Any, name: str) -> float:
     """Return a finite float, rejecting NaN and infinity explicitly."""
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be numeric")
     try:
         number = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must be numeric") from exc
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")
@@ -358,10 +373,14 @@ def _clamp(value: Any, low: float, high: float, name: str) -> float:
 
 def _hardware_profile(tier: Any) -> Dict[str, Any]:
     """Return a JSON-safe hardware preview profile for a tier value."""
-    try:
-        number = int(float(tier))
-    except (TypeError, ValueError, OverflowError):
+    if isinstance(tier, bool):
         number = -1
+    else:
+        try:
+            numeric_tier = float(tier)
+            number = int(numeric_tier) if math.isfinite(numeric_tier) and numeric_tier.is_integer() else -1
+        except (TypeError, ValueError, OverflowError):
+            number = -1
     if number in _HARDWARE_SIMULATION_PROFILES:
         return deepcopy(_HARDWARE_SIMULATION_PROFILES[number]) | {"value": number}
     return {
@@ -642,7 +661,6 @@ class QtModernLookdevPanel(QWidget):
             self.grass_saturation_slider,
             self.agx_tonemap_toggle,
             self.gpu_budget_combo,
-            self.force_hw_tier_combo,
         ):
             if isinstance(widget, QComboBox):
                 widget.currentTextChanged.connect(self._on_live_control_changed)
@@ -690,8 +708,12 @@ class QtModernLookdevPanel(QWidget):
         return profile
 
     def _on_hardware_tier_changed(self, *_args: Any) -> None:
+        if self._building:
+            return
+        self._lookdev_meta["passthrough"] = False
         self._update_hardware_preview()
         self._update_redline_warnings()
+        self._live_apply_timer.start()
 
     def _update_hardware_preview(self) -> None:
         if not hasattr(self, "hardware_tier_info_label"):
@@ -731,13 +753,15 @@ class QtModernLookdevPanel(QWidget):
             warnings.append("Grass saturation is too high for the Diablo 4 art direction.")
         if number("water_reflection") >= 95:
             warnings.append("Water reflection is near full scale and may clip bright highlights.")
+        changed = warnings != self._redline_warnings
         self._redline_warnings = warnings
         if hasattr(self, "redline_warning_label"):
             self.redline_warning_label.setText("\n".join(warnings) if warnings else "No active warnings")
             self.redline_warning_label.setStyleSheet(
                 "color: #ff6b6b; font-weight: 600;" if warnings else "color: #8bd5a8;"
             )
-        self.redline_warning_changed.emit(list(warnings))
+        if changed:
+            self.redline_warning_changed.emit(list(warnings))
         return list(warnings)
 
     def _update_redline_warnings(self) -> None:
@@ -755,7 +779,10 @@ class QtModernLookdevPanel(QWidget):
         sender = getattr(self.bridge, "send_command", None)
         if callable(sender):
             try:
-                if hasattr(self.bridge, "connected") and not bool(getattr(self.bridge, "connected")):
+                connected = getattr(self.bridge, "connected", True)
+                if callable(connected):
+                    connected = connected()
+                if not bool(connected):
                     return
                 sender(command, deepcopy(payload))
             except TypeError:
@@ -791,6 +818,9 @@ class QtModernLookdevPanel(QWidget):
 
     def apply_biome_preset(self, preset_id: str, *, dispatch: bool = True) -> Dict[str, Any]:
         """Apply one of the v0.7.0 biome moods without opening a dialog."""
+        aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+        if isinstance(aliases, Mapping):
+            preset_id = aliases.get(preset_id, preset_id)
         if preset_id not in BIOME_MOODS:
             raise KeyError(preset_id)
         if self.biome_preset_combo is not None:
@@ -812,25 +842,33 @@ class QtModernLookdevPanel(QWidget):
         return result
 
     def _apply_selected_biome(self) -> Dict[str, Any]:
-        return self.apply_biome_preset(str(self.biome_preset_combo.currentData()))
+        preset_id = self.biome_preset_combo.currentData()
+        if not isinstance(preset_id, str) or not preset_id:
+            return self.export_config()
+        return self.apply_biome_preset(preset_id)
 
     def export_map_render_config(self, preset_id: Optional[str] = None,
                                  hw_tier: Optional[Any] = None,
                                  map_directory: Optional[Any] = None) -> Dict[str, Any]:
         """Export, optionally persist, and hot-push a JSON-safe map config."""
-        selected = preset_id or str(self.biome_preset_combo.currentData())
+        selected = preset_id if isinstance(preset_id, str) and preset_id else self.biome_preset_combo.currentData()
+        aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+        if isinstance(aliases, Mapping) and isinstance(selected, str):
+            selected = aliases.get(selected, selected)
+        if not isinstance(selected, str) or selected not in BIOME_MOODS:
+            selected = next(iter(BIOME_MOODS), "vanilla_2002")
         tier = self.force_hw_tier_combo.currentData() if hw_tier is None else hw_tier
         if isinstance(tier, str):
             tier_values = getattr(render_preset_library, "HARDWARE_TIER_VALUES", {})
-            tier = tier_values.get(tier, tier) if isinstance(tier_values, Mapping) else tier
-        if tier == -1:
-            tier = 4
+            library_value = tier_values.get(tier, tier) if isinstance(tier_values, Mapping) else tier
+            tier = _HARDWARE_SIMULATION_VALUE_BY_ID.get(tier, library_value)
         try:
-            tier_number = int(_finite(tier, "force_hw_tier"))
+            tier_value = _finite(tier, "force_hw_tier")
+            tier_number = int(tier_value) if tier_value.is_integer() else -1
         except (TypeError, ValueError):
-            tier_number = 4
-        if tier_number not in {0, 1, 2, 3, 4}:
-            tier_number = 4
+            tier_number = -1
+        if tier_number not in {-1, 0, 1, 2, 3, 4}:
+            tier_number = -1
         config = _export_library_map_config(selected, tier_number)
         config.setdefault("preset_id", selected)
         config["force_hw_tier"] = tier_number
@@ -881,11 +919,15 @@ class QtModernLookdevPanel(QWidget):
         self._building = True
         try:
             self.tone_mapper_combo.setCurrentText(str(cfg.get("tone_mapper", "ACES")))
-            fxaa = cfg.get("fxaa", {}) or {}
-            sscs = cfg.get("sscs", {}) or {}
-            hbao = cfg.get("hbao", {}) or {}
-            rays = cfg.get("god_rays", {}) or {}
-            ssr = cfg.get("ssr", {}) or {}
+            def section(name: str) -> Mapping[str, Any]:
+                value = cfg.get(name, {})
+                return value if isinstance(value, Mapping) else {}
+
+            fxaa = section("fxaa")
+            sscs = section("sscs")
+            hbao = section("hbao")
+            rays = section("god_rays")
+            ssr = section("ssr")
             self.fxaa_toggle.setChecked(bool(fxaa.get("enabled", False)))
             self._set_slider01(self.fxaa_subpixel_slider, fxaa.get("subpixel", 0.0), "fxaa.subpixel")
             self.sscs_toggle.setChecked(bool(sscs.get("enabled", False)))
@@ -915,12 +957,14 @@ class QtModernLookdevPanel(QWidget):
             self.grass_saturation_slider.setValue(round(_clamp(
                 cfg.get("grass_saturation", 1.0), 0.0, 2.0, "grass_saturation") * 100))
             self.agx_tonemap_toggle.setChecked(bool(cfg.get("agx_tonemap", False)))
-            budget = (cfg.get("gpu_budget", {}) or {}).get("preset", "Off")
+            budget_cfg = cfg.get("gpu_budget", {})
+            budget = budget_cfg.get("preset", "Off") if isinstance(budget_cfg, Mapping) else "Off"
             self.gpu_budget_combo.setCurrentText(budget if budget in _BUDGETS else "Off")
             force_hw_tier = cfg.get("force_hw_tier", -1)
             if isinstance(force_hw_tier, str):
                 tier_values = getattr(render_preset_library, "HARDWARE_TIER_VALUES", {})
-                force_hw_tier = tier_values.get(force_hw_tier, -1) if isinstance(tier_values, Mapping) else -1
+                library_value = tier_values.get(force_hw_tier, force_hw_tier) if isinstance(tier_values, Mapping) else force_hw_tier
+                force_hw_tier = _HARDWARE_SIMULATION_VALUE_BY_ID.get(force_hw_tier, library_value)
             try:
                 tier_number = _finite(force_hw_tier, "force_hw_tier")
             except (TypeError, ValueError):
@@ -937,7 +981,7 @@ class QtModernLookdevPanel(QWidget):
                 self._lookdev_meta[field] = deepcopy(cfg.get(field, defaults.get(field, fallback)))
             for key, button in self.mood_buttons.items():
                 button.setChecked(key == self._mood_id)
-            if any(bool((cfg.get(section) or {}).get("enabled", False)) for section in ("fxaa", "sscs", "hbao", "god_rays", "ssr")):
+            if any(bool(section(name).get("enabled", False)) for name in ("fxaa", "sscs", "hbao", "god_rays", "ssr")):
                 self._lookdev_meta["passthrough"] = False
             if "split_compare" in cfg:
                 self._set_split_value(cfg["split_compare"], dispatch=False)
@@ -969,7 +1013,11 @@ class QtModernLookdevPanel(QWidget):
 
     def export_config(self) -> Dict[str, Any]:
         budget_name = self.gpu_budget_combo.currentText()
-        budget = _BUDGETS[budget_name]
+        budget = _BUDGETS.get(budget_name, _BUDGETS["Off"])
+        aa_data = self.aa_mode_combo.currentData()
+        tier_data = self.force_hw_tier_combo.currentData()
+        aa_mode = int(aa_data) if isinstance(aa_data, int) and not isinstance(aa_data, bool) else 0
+        force_hw_tier = int(tier_data) if isinstance(tier_data, int) and not isinstance(tier_data, bool) else -1
         return {
             "mood_id": self._mood_id,
             "tone_mapper": self.tone_mapper_combo.currentText(),
@@ -996,14 +1044,14 @@ class QtModernLookdevPanel(QWidget):
             },
             "csm_shadow_strength": self.csm_shadow_strength_slider.value(),
             "pbr_strength": self.pbr_strength_slider.value(),
-            "aa_mode": int(self.aa_mode_combo.currentData()),
+            "aa_mode": aa_mode,
             "grass_density": self.grass_density_slider.value(),
             "volumetric_light": self.volumetric_light_slider.value(),
             "water_reflection": self.water_reflection_slider.value(),
             "exposure": self.exposure_slider.value() / 100.0,
             "grass_saturation": self.grass_saturation_slider.value() / 100.0,
             "agx_tonemap": self.agx_tonemap_toggle.isChecked(),
-            "force_hw_tier": int(self.force_hw_tier_combo.currentData()),
+            "force_hw_tier": force_hw_tier,
             "hardware_preview": self.hardware_tier_details(),
             "lut": self._lookdev_meta.get("lut", "Neutral"),
             "cas": self._lookdev_meta.get("cas", 0.0),
@@ -1062,9 +1110,10 @@ class QtModernLookdevPanel(QWidget):
             tier = normalized["force_hw_tier"]
             if isinstance(tier, str):
                 tier_values = getattr(render_preset_library, "HARDWARE_TIER_VALUES", {})
-                if tier not in tier_values:
+                library_value = tier_values.get(tier, tier) if isinstance(tier_values, Mapping) else tier
+                tier = _HARDWARE_SIMULATION_VALUE_BY_ID.get(tier, library_value)
+                if isinstance(tier, str):
                     raise ValueError(f"Unknown force_hw_tier: {tier}")
-                tier = tier_values[tier]
             if isinstance(tier, bool):
                 raise TypeError("force_hw_tier must be an integer tier")
             tier_number = _finite(tier, "force_hw_tier")

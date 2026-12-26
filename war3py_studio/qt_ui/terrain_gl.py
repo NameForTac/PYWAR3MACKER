@@ -655,7 +655,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._minimap_pm = None
             self._minimap_dirty = True
             self.mark_terrain_dirty()
-        self.update()
+        try:
+            self.update()
+        except (AttributeError, RuntimeError):
+            pass
 
     def set_terrain_selection(
         self,
@@ -880,7 +883,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 raise ValueError
         except (TypeError, ValueError):
             value = 0.5
-        self._split_compare_position = max(0.02, min(0.98, value))
+        self._split_compare_position = max(0.0, min(1.0, value))
         try:
             self.update()
         except (AttributeError, RuntimeError):
@@ -1154,32 +1157,38 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 z0, z1 = float(np.percentile(finite_z, 5.0)), float(np.percentile(finite_z, 95.0))
             else:
                 z0, z1 = 0.0, 1.0
-            height_w = np.clip((z - z0) / max(1.0, z1 - z0), 0.0, 1.0)
-            slope_w = np.clip(1.0 - np.asarray(normals[..., 2], dtype=np.float32), 0.0, 1.0)
-            water = np.asarray(has_water, dtype=np.float32)
+            z = np.nan_to_num(z, nan=z0, posinf=z1, neginf=z0)
+            height_w = np.nan_to_num(np.clip((z - z0) / max(1.0, z1 - z0), 0.0, 1.0), nan=0.0, posinf=1.0, neginf=0.0)
+            safe_normals = np.nan_to_num(np.asarray(normals, dtype=np.float32), nan=0.0, posinf=1.0, neginf=-1.0)
+            slope_w = np.clip(1.0 - safe_normals[..., 2], 0.0, 1.0)
+            water = np.nan_to_num(np.asarray(has_water, dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0)
             water_pad = np.pad(water, 1, mode="edge")
             wet_near = np.maximum.reduce((
                 water_pad[1:-1, 1:-1], water_pad[:-2, 1:-1],
                 water_pad[2:, 1:-1], water_pad[1:-1, :-2], water_pad[1:-1, 2:],
             ))
-            blight = np.asarray(has_blight, dtype=np.float32)
-            humidity = max(0.0, min(1.0, float(look.get("humidity", 0.0))))
+            blight = np.nan_to_num(np.asarray(has_blight, dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0)
+            humidity_value = float(look.get("humidity", 0.0))
+            humidity = max(0.0, min(1.0, humidity_value)) if math.isfinite(humidity_value) else 0.0
             wetness = np.clip(humidity * (0.28 + 0.72 * wet_near + 0.18 * blight) * (1.0 - 0.30 * height_w), 0.0, 1.0)
             low_w = np.clip(1.0 - 1.35 * slope_w - 0.28 * height_w, 0.0, 1.0)
             high_w = np.clip(1.25 * height_w + 0.48 * slope_w, 0.0, 1.0)
             mid_w = np.clip(1.0 - low_w - high_w, 0.0, 1.0)
-            roughness = low_w * rough_layers[0] + mid_w * rough_layers[1] + high_w * rough_layers[2]
+            roughness = np.clip(low_w * rough_layers[0] + mid_w * rough_layers[1] + high_w * rough_layers[2], 0.0, 1.0)
 
             az = math.radians(float(look.get("sun_azimuth", DIABLO4_LIGHT_AZIMUTH_DEG)))
             el = math.radians(float(look.get("sun_elevation", DIABLO4_LIGHT_ELEVATION_DEG)))
             sun = np.array((-math.cos(az) * math.cos(el), -math.sin(az) * math.cos(el), math.sin(el)), dtype=np.float32)
-            ndotl = np.clip(np.sum(np.asarray(normals, dtype=np.float32) * sun, axis=-1), 0.0, 1.0)
+            ndotl = np.clip(np.sum(safe_normals * sun, axis=-1), 0.0, 1.0)
             shade = 0.70 + 0.30 * ndotl
-            coolness = max(0.0, min(1.0, float(look.get("shadow_coolness", 0.0))))
+            coolness_value = float(look.get("shadow_coolness", 0.0))
+            coolness = max(0.0, min(1.0, coolness_value)) if math.isfinite(coolness_value) else 0.0
             shadow = np.clip((0.50 - ndotl) * 1.5, 0.0, 1.0) * coolness
             cool_tint = np.stack((1.0 - 0.08 * shadow, 1.0 - 0.02 * shadow, 1.0 + 0.12 * shadow), axis=-1)
             result = np.asarray(colors, dtype=np.float32) * profile_tint * shade[..., None] * cool_tint
-            specular = wetness * (1.0 - roughness) * max(0.0, min(2.0, float(look.get("wet_stone_specular", 0.0))))
+            specular_value = float(look.get("wet_stone_specular", 0.0))
+            wet_stone_specular = max(0.0, min(2.0, specular_value)) if math.isfinite(specular_value) else 0.0
+            specular = wetness * (1.0 - roughness) * wet_stone_specular
             result += specular[..., None] * np.array((0.20, 0.30, 0.42), dtype=np.float32)
             return np.ascontiguousarray(np.clip(result, 0.0, 1.0), dtype=np.float32)
         except (TypeError, ValueError, FloatingPointError):
@@ -2638,6 +2647,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.43, 0.62, 0.84, 1.0))
 
     def resizeGL(self, w: int, h: int) -> None:
+        try:
+            if not self.isValid():
+                return
+        except (AttributeError, RuntimeError):
+            return
         dpr = self.devicePixelRatioF()
         GL.glViewport(0, 0, max(1, int(w * dpr)), max(1, int(h * dpr)))
 
@@ -3051,7 +3065,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             dpr = 1.0
         width = max(1, int(max(1, self.width()) * dpr))
         height = max(1, int(max(1, self.height()) * dpr))
-        split = max(0.02, min(0.98, float(getattr(self, "_split_compare_position", 0.5))))
+        try:
+            split = float(getattr(self, "_split_compare_position", 0.5))
+            if not math.isfinite(split):
+                split = 0.5
+        except (TypeError, ValueError, OverflowError):
+            split = 0.5
+        split = max(0.0, min(1.0, split))
+        if width < 2:
+            self._draw_terrain_passes(amb_c, diff_c)
+            return
         split_px = max(1, min(width - 1, int(round(width * split))))
         saved_state = getattr(self, "_diablo4_lookdev_state", None)
         try:
@@ -3065,16 +3088,25 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glScissor(split_px, 0, width - split_px, height)
             if isinstance(saved_state, dict):
                 self._diablo4_lookdev_state = saved_state
+            GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
+            GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
             self._draw_terrain_passes(amb_c, diff_c)
         finally:
             if isinstance(saved_state, dict):
                 self._diablo4_lookdev_state = saved_state
             try:
+                GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
+                GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
                 GL.glDisable(scissor)
             except Exception:
                 pass
 
     def paintGL(self) -> None:
+        try:
+            if not self.isValid():
+                return
+        except (AttributeError, RuntimeError):
+            return
         _t_paint0 = time.perf_counter()
         self._flush_stale_vbos()
         # QPainter 每帧绘制 HUD 会重置 OpenGL 状态（关闭 GL_DEPTH_TEST），必须在每帧开头重新启用 3D 深度、光照与雾效状态
@@ -5076,7 +5108,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             value = (float(pos.x()) - 24.0) / max(1.0, float(self.width()) - 48.0)
         except (AttributeError, RuntimeError, TypeError, ValueError):
             value = 0.5
-        self._split_compare_position = max(0.02, min(0.98, value))
+        if not math.isfinite(value):
+            value = 0.5
+        self._split_compare_position = max(0.0, min(1.0, value))
         try:
             self.update()
         except (AttributeError, RuntimeError):

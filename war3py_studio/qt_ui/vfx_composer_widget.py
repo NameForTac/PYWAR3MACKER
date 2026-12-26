@@ -58,7 +58,7 @@ DEFAULT_COLORS = ["#FFFFFFFF", "#66CCFFFF", "#FF66CCFF", "#00000000"]
 def _finite(value: Any, default: float = 0.0, low: float = -1_000_000.0, high: float = 1_000_000.0) -> float:
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result = default
     if not math.isfinite(result):
         result = default
@@ -68,7 +68,7 @@ def _finite(value: Any, default: float = 0.0, low: float = -1_000_000.0, high: f
 def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
     try:
         result = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         result = default
     return max(low, min(high, result))
 
@@ -437,9 +437,12 @@ class VfxTimelineCanvas(QWidget):
             return
         start = _finite(track.get("start_time", track.get("start", 0.0)), 0.0, 0.0, 86_400.0)
         local_time = max(0.0, self._x_to_time(position.x()) - start)
-        points[key_index]["time"] = local_time
+        target = points[key_index]
+        target["time"] = local_time
         points.sort(key=lambda item: _finite(item.get("time", 0.0)) if isinstance(item, Mapping) else 0.0)
-        self.keyframe_changed.emit({"track_index": track_index, "curve": curve_name, "index": key_index, "time": local_time})
+        new_index = next((index for index, point in enumerate(points) if point is target), key_index)
+        self._drag_keyframe = (track_index, curve_name, new_index)
+        self.keyframe_changed.emit({"track_index": track_index, "curve": curve_name, "index": new_index, "time": local_time})
         self.update()
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
@@ -461,7 +464,7 @@ class VfxPreviewCanvas(QWidget):
         try:
             from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: F401
             self.opengl_available = True
-        except (ImportError, RuntimeError):
+        except Exception:
             self.opengl_available = False
 
     def set_document(self, document: Mapping[str, Any]) -> None:
@@ -657,8 +660,10 @@ class QtVfxComposerWidget(QWidget):
         self.timeline_canvas.set_time(self._playback_time)
         self.preview_canvas.set_time(self._playback_time)
         self.time_slider.blockSignals(True)
-        self.time_slider.setValue(int(round(self._playback_time / duration * 1000.0)))
-        self.time_slider.blockSignals(False)
+        try:
+            self.time_slider.setValue(int(round(self._playback_time / duration * 1000.0)))
+        finally:
+            self.time_slider.blockSignals(False)
         self.time_label.setText(f"{self._playback_time:.2f} / {duration:.2f} s")
 
     def _slider_time_changed(self, value: int) -> None:
@@ -850,14 +855,16 @@ class QtVfxComposerWidget(QWidget):
     def _sync_ui_from_document(self) -> None:
         for track, listing in self.track_lists.items():
             listing.blockSignals(True)
-            listing.clear()
-            layer_type = TRACK_TO_LAYER[track]
-            for index, layer in enumerate(self._document.get("layers", [])):
-                if layer.get("type") == layer_type:
-                    item = QListWidgetItem(f"{layer_type.title()} {index + 1}")
-                    item.setData(Qt.ItemDataRole.UserRole, index)
-                    listing.addItem(item)
-            listing.blockSignals(False)
+            try:
+                listing.clear()
+                layer_type = TRACK_TO_LAYER[track]
+                for index, layer in enumerate(self._document.get("layers", [])):
+                    if layer.get("type") == layer_type:
+                        item = QListWidgetItem(f"{layer_type.title()} {index + 1}")
+                        item.setData(Qt.ItemDataRole.UserRole, index)
+                        listing.addItem(item)
+            finally:
+                listing.blockSignals(False)
         self.curve_canvas.set_size_curve(self._document["size_curve"])
         self.curve_canvas.set_alpha_curve(self._document["alpha_curve"])
         self.curve_canvas.set_color_stops(self._document["color_stops"])
@@ -876,11 +883,18 @@ class QtVfxComposerWidget(QWidget):
         self._rebuild_parameter_editor()
 
     def _select_track(self, track: str, row: int) -> None:
-        if row < 0:
+        if track not in self.track_lists or row < 0:
             return
         item = self.track_lists[track].item(row)
         if item is not None:
-            self._current_layer_index = int(item.data(Qt.ItemDataRole.UserRole))
+            data = item.data(Qt.ItemDataRole.UserRole)
+            try:
+                index = int(data)
+            except (TypeError, ValueError, OverflowError):
+                return
+            if not 0 <= index < len(self._document.get("layers", [])):
+                return
+            self._current_layer_index = index
             self._rebuild_parameter_editor()
 
     def add_track(self, track_type: str = "Emitters") -> int:
@@ -898,10 +912,20 @@ class QtVfxComposerWidget(QWidget):
         return index
 
     def remove_track(self, track_type: Optional[str] = None, index: Optional[int] = None) -> bool:
-        track_type = track_type or TRACK_TYPES[self.track_tabs.currentIndex()]
+        if track_type is None:
+            tab_index = self.track_tabs.currentIndex()
+            if not 0 <= tab_index < len(TRACK_TYPES):
+                return False
+            track_type = TRACK_TYPES[tab_index]
+        if track_type not in TRACK_TO_LAYER:
+            return False
         listing = self.track_lists.get(track_type)
         if index is None and listing is not None and listing.currentItem() is not None:
-            index = int(listing.currentItem().data(Qt.ItemDataRole.UserRole))
+            data = listing.currentItem().data(Qt.ItemDataRole.UserRole)
+            try:
+                index = int(data)
+            except (TypeError, ValueError, OverflowError):
+                return False
         if index is None or not (0 <= index < len(self._document["layers"])):
             return False
         if self._document["layers"][index].get("type") != TRACK_TO_LAYER.get(track_type):
@@ -913,6 +937,14 @@ class QtVfxComposerWidget(QWidget):
         return True
 
     def _rebuild_parameter_editor(self) -> None:
+        was_building = self._building_editor
+        self._building_editor = True
+        try:
+            self._rebuild_parameter_editor_impl()
+        finally:
+            self._building_editor = was_building
+
+    def _rebuild_parameter_editor_impl(self) -> None:
         while self.parameter_form.rowCount():
             self.parameter_form.removeRow(0)
         self._parameter_widgets.clear()
@@ -972,6 +1004,8 @@ class QtVfxComposerWidget(QWidget):
             self._parameter_widgets[f"flipbook_{field}"] = widget
 
     def _set_flipbook(self, field: str, value: int) -> None:
+        if self._building_editor or not (0 <= self._current_layer_index < len(self._document.get("layers", []))):
+            return
         layer = self._document["layers"][self._current_layer_index]
         flipbook = dict(layer.get("flipbook", {})) if isinstance(layer.get("flipbook"), Mapping) else {"rows": 1, "cols": 1}
         flipbook[field] = _clamp_int(value, 1, 1, 64)
@@ -988,6 +1022,8 @@ class QtVfxComposerWidget(QWidget):
         elif field in {"speed", "life"} and isinstance(layer.get(field), (list, tuple)):
             self._set_range_layer_value(field, 0, value)
             return
+        elif isinstance(value, bool):
+            layer[field] = value
         elif isinstance(value, (int, float)):
             high = 12.0 if field == "hdr_intensity" else 1_000_000.0
             layer[field] = _finite(value, 0.0, 0.0, high)
@@ -1012,8 +1048,10 @@ class QtVfxComposerWidget(QWidget):
             widget = self._parameter_widgets.get(f"{field}_{suffix}") or self._parameter_widgets.get(f"{'lifetime' if field == 'life' else field}_{suffix}")
             if isinstance(widget, QDoubleSpinBox):
                 widget.blockSignals(True)
-                widget.setValue(current_value)
-                widget.blockSignals(False)
+                try:
+                    widget.setValue(current_value)
+                finally:
+                    widget.blockSignals(False)
         self._emit_changed()
 
     def set_size_curve(self, points: Sequence[Any]) -> None:
@@ -1056,7 +1094,7 @@ class QtVfxComposerWidget(QWidget):
                     try:
                         if not math.isfinite(float(layer[key])):
                             errors.append(f"layer {index} {key} is not finite")
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         errors.append(f"layer {index} {key} is not numeric")
         try:
             memory_bytes = len(json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
@@ -1072,7 +1110,9 @@ class QtVfxComposerWidget(QWidget):
             from ..core import mmrfx_composer
             checker = getattr(mmrfx_composer, "inspect_mmrfx_safety", None)
             if callable(checker):
-                return checker(self._document)
+                result = checker(self._document)
+                if isinstance(result, Mapping):
+                    return dict(result)
         except Exception:
             pass
         return {"safe": True, "issues": [], "thermal_peak": 0.0, "particle_count": 0.0, "estimated_vram_bytes": 0}
@@ -1166,7 +1206,9 @@ class QtVfxComposerWidget(QWidget):
             from ..core import mmrfx_composer
             checker = getattr(mmrfx_composer, "inspect_mmrfx_safety", None)
             if callable(checker):
-                return checker(document)
+                result = checker(document)
+                if isinstance(result, Mapping):
+                    return dict(result)
         except Exception:
             pass
         return {"safe": True, "issues": []}
@@ -1201,8 +1243,26 @@ class QtVfxComposerWidget(QWidget):
 
     def spawn_in_live_war3(self, x: float = 0.0, y: float = 0.0, z: float = 48.0) -> dict[str, Any]:
         payload = {"doc": self.export_document(), "x": _finite(x), "y": _finite(y), "z": _finite(z), "scale": 1.0}
-        if self.bridge is not None and hasattr(self.bridge, "send_command"):
-            self.bridge.send_command("vfx.spawn_mmrfx_doc", payload)
+        sender = getattr(self.bridge, "send_command", None)
+        if callable(sender):
+            connected = getattr(self.bridge, "connected", True)
+            try:
+                if callable(connected):
+                    connected = connected()
+                if not bool(connected):
+                    sender = None
+            except Exception:
+                sender = None
+        if callable(sender):
+            try:
+                sender("vfx.spawn_mmrfx_doc", payload)
+            except TypeError:
+                try:
+                    sender({"type": "vfx.spawn_mmrfx_doc", **payload})
+                except Exception:
+                    pass
+            except Exception:
+                pass
         self.vfx_spawned.emit(payload)
         return payload
 
