@@ -18,9 +18,14 @@ class TerrainGLHudMixin:
     """封装 TerrainGLWidget 的 2D HUD、图例与小地图绘制及点击跳转。"""
 
     def _paint_hud_overlay(self) -> None:
-        if self._w3e is None:
+        if getattr(self, "_w3e", None) is None:
             return
-        p = QPainter(self)
+        try:
+            p = QPainter(self)
+        except (AttributeError, RuntimeError):
+            return
+        if not p.isActive():
+            return
         try:
             self._paint_hud_overlay_body(p)
         finally:
@@ -44,10 +49,44 @@ class TerrainGLHudMixin:
             "blight_bound": "荒芜边界",
         }
         path_tag = f"  |  {pm_names.get(self._pathing_mode, '通行图')}(P)" if self._pathing_mode != "off" else ""
-        hud_txt = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}{grid_tag}{snap_tag}{path_tag}"
-        p.fillRect(8, 8, len(hud_txt) * 7 + 16, 22, QColor(11, 15, 25, 165))
+        look = self.get_diablo4_lookdev_state() if hasattr(self, "get_diablo4_lookdev_state") else {}
+        look_name = str(look.get("preset", "vanilla_2002"))
+        look_label = str(look.get("biome_label", look_name))
+        look_tier = int(look.get("hardware_tier", 2))
+        look_tag = f"  |  LOOKDEV {look_name}  T{max(0, min(4, look_tier))}"
+        hud_txt = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}{grid_tag}{snap_tag}{path_tag}{look_tag}"
+        p.fillRect(8, 8, min(self.width() - 16, len(hud_txt) * 7 + 16), 22, QColor(11, 15, 25, 165))
         p.setPen(QColor("#E2E8F0"))
         p.drawText(14, 23, hud_txt)
+
+        fps = 0.0
+        frame_ms = float(getattr(self, "_last_paint_ms", 0.0) or 0.0)
+        if frame_ms > 0.001:
+            fps = 1000.0 / frame_ms
+        tri = max(0, int(getattr(self, "_frame_triangle_count", 0) or 0))
+        light_mode = "2026 AGX/CSM" if int(look.get("takeover_mode", 0)) else "2002 BASELINE"
+        badge_txt = f"BIOME {look_label}  |  HW T{max(0, min(4, look_tier))}  |  TRI {tri:,}  |  FPS {fps:4.1f}  |  {light_mode}"
+        p.setFont(_HUD_FONT_8B)
+        badge_w = min(self.width() - 16, max(240, len(badge_txt) * 6 + 18))
+        p.fillRect(8, 34, badge_w, 18, QColor(11, 15, 25, 185))
+        p.setPen(QColor("#BAE6FD"))
+        p.drawText(14, 47, badge_txt)
+
+        compare = self.get_diablo4_split_compare_state() if hasattr(self, "get_diablo4_split_compare_state") else {}
+        if bool(compare.get("enabled", False)) and self.width() > 260 and self.height() > 100:
+            slider_y = self.height() - 24
+            sx = 24
+            sw = max(160, self.width() - 48)
+            split_x = sx + int(sw * max(0.02, min(0.98, float(compare.get("position", 0.5)))))
+            p.fillRect(sx, slider_y - 4, sw, 8, QColor(15, 23, 42, 220))
+            p.setPen(QPen(QColor("#38BDF8"), 1.4))
+            p.drawLine(sx, slider_y, sx + sw, slider_y)
+            p.setPen(QPen(QColor("#F8FAFC"), 2.0))
+            p.drawLine(split_x, slider_y - 9, split_x, slider_y + 9)
+            p.setFont(_HUD_FONT_8B)
+            p.setPen(QColor("#CBD5E1"))
+            p.drawText(sx, slider_y - 8, "2002")
+            p.drawText(sx + sw - 68, slider_y - 8, "2026 AgX")
 
         # 通行图例角标（右上角，仅开启通行图时显示；完整对齐 9 档魔兽原生通行与地形分析）
         if self._pathing_mode != "off":

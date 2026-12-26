@@ -63,6 +63,10 @@ class RenderBenchmarkSample:
     csm_shadow_ms: float = 0.0
     water_reflection_ms: float = 0.0
     draw_calls: int = 0
+    memory_peak_mb: float = 0.0
+    texture_bytes: int = 0
+    texture_budget_bytes: int = 0
+    texture_budget_violations: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.frame_index, int) or isinstance(self.frame_index, bool) or self.frame_index < 0:
@@ -71,11 +75,15 @@ class RenderBenchmarkSample:
             raise ValueError("draw_calls must be a non-negative integer")
         for name in (
             "frame_time_ms", "gpu_pass_ms", "cpu_submit_ms", "pbr_ms", "lut_ms",
-            "mmrfx_ms", "csm_shadow_ms", "water_reflection_ms",
+            "mmrfx_ms", "csm_shadow_ms", "water_reflection_ms", "memory_peak_mb",
         ):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        for name in ("texture_bytes", "texture_budget_bytes", "texture_budget_violations"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,12 @@ class RenderBenchmarkSummary:
     within_budget: bool
     budget_ms: float
     warnings: Tuple[str, ...] = ()
+    frame_time_ms_p50: float = 0.0
+    gpu_pass_ms_p50: float = 0.0
+    memory_peak_mb: float = 0.0
+    texture_budget_violation_rate: float = 0.0
+    regression_gate_passed: bool = True
+    regression_gate_reasons: Tuple[str, ...] = ()
 
     @property
     def avg_fps(self) -> float:
@@ -106,10 +120,32 @@ class RenderBenchmarkSummary:
     def budget_warning(self) -> bool:
         return not self.within_budget
 
+    @property
+    def p50_ms(self) -> float:
+        return self.frame_time_ms_p50
+
+    @property
+    def p95_ms(self) -> float:
+        return self.frame_time_ms_p95
+
+    @property
+    def p99_ms(self) -> float:
+        return self.frame_time_ms_p99
+
+    @property
+    def peak_memory_mb(self) -> float:
+        return self.memory_peak_mb
+
     def to_dict(self) -> Dict[str, object]:
         result = asdict(self)
         result["avg_fps"] = self.avg_fps
         result["budget_warning"] = self.budget_warning
+        result["p50_ms"] = self.frame_time_ms_p50
+        result["p95_ms"] = self.frame_time_ms_p95
+        result["p99_ms"] = self.frame_time_ms_p99
+        result["memory_peak_mb"] = self.memory_peak_mb
+        result["texture_budget_violation_rate"] = self.texture_budget_violation_rate
+        result["regression_gate_passed"] = self.regression_gate_passed
         return result
 
     def __getitem__(self, key: str) -> object:
@@ -131,16 +167,46 @@ def _percentile(values: List[float], fraction: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    return ordered[min(len(ordered) - 1, int(fraction * len(ordered)))]
+    fraction = min(1.0, max(0.0, float(fraction)))
+    if len(ordered) == 1:
+        return float(ordered[0])
+    rank = fraction * (len(ordered) - 1)
+    lower = int(math.floor(rank))
+    upper = min(len(ordered) - 1, lower + 1)
+    weight = rank - lower
+    return float(ordered[lower] + (ordered[upper] - ordered[lower]) * weight)
 
 
 class RenderBenchmarkRecorder:
     """Collect render samples and notify optional v0.6.0 metrics hooks."""
 
-    def __init__(self, *, hooks: Iterable[RenderBenchmarkHook] = (), budget_ms: float = 8.0) -> None:
+    def __init__(
+        self,
+        *,
+        hooks: Iterable[RenderBenchmarkHook] = (),
+        budget_ms: float = 8.0,
+        memory_budget_mb: Optional[float] = None,
+        texture_budget_bytes: Optional[int] = None,
+        max_texture_violation_rate: float = 0.0,
+        baseline_p95_ms: Optional[float] = None,
+    ) -> None:
         if not math.isfinite(budget_ms) or budget_ms <= 0.0:
             raise ValueError("budget_ms must be finite and positive")
+        if memory_budget_mb is not None and (not math.isfinite(memory_budget_mb) or memory_budget_mb <= 0.0):
+            raise ValueError("memory_budget_mb must be finite and positive")
+        if texture_budget_bytes is not None and (
+            not isinstance(texture_budget_bytes, int) or isinstance(texture_budget_bytes, bool) or texture_budget_bytes <= 0
+        ):
+            raise ValueError("texture_budget_bytes must be a positive integer")
+        if not math.isfinite(max_texture_violation_rate) or not 0.0 <= max_texture_violation_rate <= 1.0:
+            raise ValueError("max_texture_violation_rate must be between 0 and 1")
+        if baseline_p95_ms is not None and (not math.isfinite(baseline_p95_ms) or baseline_p95_ms < 0.0):
+            raise ValueError("baseline_p95_ms must be finite and non-negative")
         self.budget_ms = float(budget_ms)
+        self.memory_budget_mb = float(memory_budget_mb) if memory_budget_mb is not None else None
+        self.texture_budget_bytes = texture_budget_bytes
+        self.max_texture_violation_rate = float(max_texture_violation_rate)
+        self.baseline_p95_ms = float(baseline_p95_ms) if baseline_p95_ms is not None else None
         self._hooks: List[RenderBenchmarkHook] = list(hooks)
         self._samples: List[RenderBenchmarkSample] = []
 
@@ -156,8 +222,16 @@ class RenderBenchmarkRecorder:
                 "pbr_pass_ms": "pbr_ms",
                 "lut_pass_ms": "lut_ms",
                 "mmrfx_pass_ms": "mmrfx_ms",
+                "memory_peak_bytes": "memory_peak_mb",
+                "asset_texture_bytes": "texture_bytes",
+                "texture_memory_bytes": "texture_bytes",
+                "asset_texture_budget_bytes": "texture_budget_bytes",
             }
             values = {aliases.get(key, key): value for key, value in sample.items()}
+            if "memory_peak_bytes" in sample and "memory_peak_mb" not in sample:
+                values["memory_peak_mb"] = float(sample["memory_peak_bytes"]) / (1024.0 * 1024.0)
+            if self.texture_budget_bytes is not None and "texture_budget_bytes" not in values:
+                values["texture_budget_bytes"] = self.texture_budget_bytes
             allowed = set(RenderBenchmarkSample.__dataclass_fields__)
             sample = RenderBenchmarkSample(**{key: value for key, value in values.items() if key in allowed})
         if not isinstance(sample, RenderBenchmarkSample):
@@ -178,20 +252,41 @@ class RenderBenchmarkRecorder:
         gpu_times = [sample.gpu_pass_ms for sample in samples]
         count = len(samples)
         avg = lambda values: sum(values) / count if count else 0.0
+        frame_p50 = _percentile(frame_times, 0.50)
         gpu_p95 = _percentile(gpu_times, 0.95)
+        gpu_p50 = _percentile(gpu_times, 0.50)
+        memory_peak_mb = max((sample.memory_peak_mb for sample in samples), default=0.0)
+        texture_violations = 0
+        for sample in samples:
+            budget = sample.texture_budget_bytes or self.texture_budget_bytes or 0
+            if sample.texture_budget_violations > 0 or (budget > 0 and sample.texture_bytes > budget):
+                texture_violations += 1
+        texture_violation_rate = texture_violations / count if count else 0.0
         warnings: List[str] = []
         if not samples:
             warnings.append("no render samples recorded")
         if gpu_p95 > self.budget_ms:
             warnings.append(f"gpu pass p95 exceeds {self.budget_ms:.3f} ms budget")
+        if self.memory_budget_mb is not None and memory_peak_mb > self.memory_budget_mb:
+            warnings.append(f"memory peak exceeds {self.memory_budget_mb:.3f} MiB budget")
+        if texture_violation_rate > self.max_texture_violation_rate:
+            warnings.append(
+                f"texture budget violation rate {texture_violation_rate:.3%} exceeds {self.max_texture_violation_rate:.3%}"
+            )
+        if self.baseline_p95_ms is not None and _percentile(frame_times, 0.95) > self.baseline_p95_ms:
+            warnings.append(f"frame p95 regressed beyond {self.baseline_p95_ms:.3f} ms baseline")
+        gate_reasons = tuple(warnings)
+        gate_passed = bool(samples) and not gate_reasons
         summary = RenderBenchmarkSummary(
             preset_name=name,
             preset_version=version,
             sample_count=count,
             frame_time_ms_avg=avg(frame_times),
+            frame_time_ms_p50=frame_p50,
             frame_time_ms_p95=_percentile(frame_times, 0.95),
             frame_time_ms_p99=_percentile(frame_times, 0.99),
             gpu_pass_ms_avg=avg(gpu_times),
+            gpu_pass_ms_p50=gpu_p50,
             gpu_pass_ms_p95=gpu_p95,
             pbr_ms_avg=avg([sample.pbr_ms for sample in samples]),
             lut_ms_avg=avg([sample.lut_ms for sample in samples]),
@@ -199,6 +294,10 @@ class RenderBenchmarkRecorder:
             draw_calls_avg=avg([float(sample.draw_calls) for sample in samples]),
             within_budget=bool(samples) and gpu_p95 <= self.budget_ms,
             budget_ms=self.budget_ms,
+            memory_peak_mb=memory_peak_mb,
+            texture_budget_violation_rate=texture_violation_rate,
+            regression_gate_passed=gate_passed,
+            regression_gate_reasons=gate_reasons,
             warnings=tuple(warnings),
         )
         for hook in self._hooks:
@@ -217,11 +316,55 @@ def summarize_render_benchmark(
     *,
     budget_ms: float = 8.0,
     hooks: Iterable[RenderBenchmarkHook] = (),
+    memory_budget_mb: Optional[float] = None,
+    texture_budget_bytes: Optional[int] = None,
+    max_texture_violation_rate: float = 0.0,
+    baseline_p95_ms: Optional[float] = None,
 ) -> RenderBenchmarkSummary:
-    recorder = RenderBenchmarkRecorder(hooks=hooks, budget_ms=budget_ms)
+    recorder = RenderBenchmarkRecorder(
+        hooks=hooks,
+        budget_ms=budget_ms,
+        memory_budget_mb=memory_budget_mb,
+        texture_budget_bytes=texture_budget_bytes,
+        max_texture_violation_rate=max_texture_violation_rate,
+        baseline_p95_ms=baseline_p95_ms,
+    )
     for sample in samples:
         recorder.record(sample)
     return recorder.summarize(active_preset)
+
+
+def evaluate_regression_gate(
+    summary: RenderBenchmarkSummary,
+    *,
+    memory_budget_mb: Optional[float] = None,
+    max_texture_violation_rate: float = 0.0,
+    baseline_p95_ms: Optional[float] = None,
+) -> Dict[str, object]:
+    """Evaluate an explicit automation gate from an already aggregated summary."""
+    if memory_budget_mb is not None and (not math.isfinite(memory_budget_mb) or memory_budget_mb <= 0.0):
+        raise ValueError("memory_budget_mb must be finite and positive")
+    if not math.isfinite(max_texture_violation_rate) or not 0.0 <= max_texture_violation_rate <= 1.0:
+        raise ValueError("max_texture_violation_rate must be between 0 and 1")
+    if baseline_p95_ms is not None and (not math.isfinite(baseline_p95_ms) or baseline_p95_ms < 0.0):
+        raise ValueError("baseline_p95_ms must be finite and non-negative")
+    reasons: List[str] = []
+    if summary.sample_count <= 0:
+        reasons.append("no render samples recorded")
+    if not summary.within_budget:
+        reasons.append(f"gpu pass p95 exceeds {summary.budget_ms:.3f} ms budget")
+    if memory_budget_mb is not None and summary.memory_peak_mb > memory_budget_mb:
+        reasons.append(f"memory peak exceeds {memory_budget_mb:.3f} MiB budget")
+    if summary.texture_budget_violation_rate > max_texture_violation_rate:
+        reasons.append(
+            f"texture budget violation rate {summary.texture_budget_violation_rate:.3%} exceeds {max_texture_violation_rate:.3%}"
+        )
+    if baseline_p95_ms is not None and summary.frame_time_ms_p95 > baseline_p95_ms:
+        reasons.append(f"frame p95 regressed beyond {baseline_p95_ms:.3f} ms baseline")
+    return {"passed": not reasons, "reasons": tuple(reasons)}
+
+
+regression_gate = evaluate_regression_gate
 
 
 @dataclass
@@ -252,6 +395,7 @@ class AbbaBenchmarkReport:
     long_run_mem_growth_kb: float
     passed: bool
     render_pipeline_metrics: Dict[str, object] = field(default_factory=dict)
+    long_run_peak_mem_mb: float = 0.0
 
     def to_dict(self) -> Dict[str, object]:
         d = asdict(self)
@@ -277,7 +421,7 @@ class AbbaBenchmarkReport:
             f"- **A/B Checksum Match**: `{self.checksum_match}` · "
             f"**Dual-Peer Zero Desync**: `{self.dual_peer_zero_desync}` · "
             f"**Long-Run Leak Free**: `{self.long_run_leak_free}` "
-            f"(heap delta `{self.long_run_mem_growth_kb:.1f} KB`)\n"
+            f"(heap delta `{self.long_run_mem_growth_kb:.1f} KB`, peak `{self.long_run_peak_mem_mb:.2f} MiB`)\n"
             f"- **v0.6.0 Render Pipeline**: `{self.render_pipeline_metrics.get('sample_count', 0)} samples`, "
             f"GPU p95 `{self.render_pipeline_metrics.get('gpu_pass_ms_p95', 0.0):.3f} ms`\n"
             f"- **Overall Passed**: **{self.passed}**\n"
@@ -415,7 +559,7 @@ def _measure_real_clients_and_long_run(
     spec: Benchmark1000Spec,
     cycles: int = 5,
     churn_ticks_per_cycle: int = 12,
-) -> Tuple[int, bool, float]:
+) -> Tuple[int, bool, float, float]:
     """Exercise real SpatialEngineClient, CrowdInstancingClient, and ModernFxClient across
     multi-match resets + entity churn and measure DrawCalls & tracemalloc heap growth (HIGH-3)."""
     spatial_mod, crowd_mod, fx_mod = _load_template_utils()
@@ -438,9 +582,12 @@ def _measure_real_clients_and_long_run(
     cycle_checksums: List[int] = []
     mem_after_warmup = 0
     mem_after_final = 0
+    peak_mem_bytes = 0
     clean_resets = True
 
     try:
+        if hasattr(tracemalloc, "reset_peak"):
+            tracemalloc.reset_peak()
         for cycle in range(cycles):
             rng = random.Random(spec.seed)
             per_arch: Dict[int, List[Tuple[Any, ...]]] = {a: [] for a in range(1, spec.archetype_count + 1)}
@@ -508,6 +655,8 @@ def _measure_real_clients_and_long_run(
 
             gc.collect()
             cur_mem, _ = tracemalloc.get_traced_memory()
+            _, current_peak = tracemalloc.get_traced_memory()
+            peak_mem_bytes = max(peak_mem_bytes, current_peak, cur_mem)
             if cycle == 1:
                 mem_after_warmup = cur_mem
             elif cycle == cycles - 1:
@@ -519,7 +668,7 @@ def _measure_real_clients_and_long_run(
     growth_kb = max(0.0, (mem_after_final - mem_after_warmup) / 1024.0)
     deterministic_cycles = (len(set(cycle_checksums)) == 1)
     leak_free = bool(clean_resets and deterministic_cycles and growth_kb < 512.0)
-    return measured_opt_dc, leak_free, growth_kb
+    return measured_opt_dc, leak_free, growth_kb, peak_mem_bytes / (1024.0 * 1024.0)
 
 
 def run_abba_benchmark(
@@ -532,7 +681,7 @@ def run_abba_benchmark(
     """Execute strict A1 -> B1 -> B2 -> A2 ABBA benchmark + dual-peer desync & real client leak checks."""
     s = spec or Benchmark1000Spec()
     baseline_dc = s.unit_count + s.projectile_count + s.decal_count + s.floating_text_count
-    optimized_dc, long_run_leak_free, growth_kb = _measure_real_clients_and_long_run(
+    optimized_dc, long_run_leak_free, growth_kb, peak_mem_mb = _measure_real_clients_and_long_run(
         s, cycles=5, churn_ticks_per_cycle=max(5, min(20, long_run_ticks // 15)),
     )
 
@@ -541,24 +690,40 @@ def run_abba_benchmark(
     hook_list = list(metrics_hooks)
     if render_metrics_hooks is not None:
         hook_list.extend(render_metrics_hooks)
-    render_recorder = RenderBenchmarkRecorder(hooks=hook_list, budget_ms=8.0)
+    render_recorder = RenderBenchmarkRecorder(
+        hooks=hook_list,
+        budget_ms=8.0,
+        memory_budget_mb=256.0,
+        texture_budget_bytes=256 * 1024 * 1024,
+        max_texture_violation_rate=0.0,
+    )
+    opt_render_recorder = RenderBenchmarkRecorder(
+        budget_ms=8.0,
+        memory_budget_mb=256.0,
+        texture_budget_bytes=256 * 1024 * 1024,
+        max_texture_violation_rate=0.0,
+    )
     for name, opt in (("A1", False), ("B1", True), ("B2", True), ("A2", False)):
         m = _simulate_phase(s, opt)
         results[name] = m
-        render_recorder.record(
-            RenderBenchmarkSample(
-                frame_index=len(phases),
-                frame_time_ms=m[0],
-                gpu_pass_ms=m[1],
-                cpu_submit_ms=m[0] * 0.25,
-                pbr_ms=m[1] * 0.35,
-                lut_ms=m[1] * 0.10,
-                mmrfx_ms=m[1] * 0.20,
-                csm_shadow_ms=m[1] * 0.15,
-                water_reflection_ms=m[1] * 0.10,
-                draw_calls=optimized_dc if opt else baseline_dc,
-            )
+        sample = RenderBenchmarkSample(
+            frame_index=len(phases),
+            frame_time_ms=m[0],
+            gpu_pass_ms=m[1],
+            cpu_submit_ms=m[0] * 0.25,
+            pbr_ms=m[1] * 0.35,
+            lut_ms=m[1] * 0.10,
+            mmrfx_ms=m[1] * 0.20,
+            csm_shadow_ms=m[1] * 0.15,
+            water_reflection_ms=m[1] * 0.10,
+            draw_calls=optimized_dc if opt else baseline_dc,
+            memory_peak_mb=peak_mem_mb,
+            texture_bytes=0,
+            texture_budget_bytes=256 * 1024 * 1024,
         )
+        render_recorder.record(sample)
+        if opt:
+            opt_render_recorder.record(sample)
         phases.append(
             AbbaPhaseMetrics(
                 phase=name,
@@ -583,9 +748,19 @@ def run_abba_benchmark(
         and results["A1"][4] == results["B1"][4] == results["B2"][4] == results["A2"][4]
     )
     dual_peer_zero_desync = (peer[3] == results["B1"][3] and peer[4] == results["B1"][4])
-    render_pipeline_metrics = render_recorder.summarize(
+    render_summary = render_recorder.summarize(
         {"name": "benchmark_1000_crowd", "version": "0.6.0"}
-    ).to_dict()
+    )
+    opt_render_summary = opt_render_recorder.summarize(
+        {"name": "benchmark_1000_crowd_optimized", "version": "0.6.0"}
+    )
+    render_gate = evaluate_regression_gate(
+        opt_render_summary,
+        memory_budget_mb=256.0,
+        max_texture_violation_rate=0.0,
+    )
+    render_pipeline_metrics = render_summary.to_dict()
+    render_pipeline_metrics["regression_gate"] = render_gate
     passed = bool(
         checksum_match
         and dual_peer_zero_desync
@@ -593,6 +768,7 @@ def run_abba_benchmark(
         and optimized_dc > 0
         and speedup >= 2.0
         and dc_reduction >= 50.0
+        and bool(render_gate["passed"])
     )
 
     return AbbaBenchmarkReport(
@@ -610,6 +786,7 @@ def run_abba_benchmark(
         long_run_mem_growth_kb=growth_kb,
         passed=passed,
         render_pipeline_metrics=render_pipeline_metrics,
+        long_run_peak_mem_mb=peak_mem_mb,
     )
 
 
@@ -643,6 +820,7 @@ def generate_benchmark_1000_project(
         'version = "0.6.0"\n'
         'assets = ["PBR", "LUT", "MMRFX"]\n'
         "gpu_budget_ms = 8.0\n"
+        "texture_budget_mb = 256.0\n"
     )
     war3map_text = f'''"""Auto-generated 1,000-unit + 500-projectile War3Py benchmark map entry."""
 from __future__ import annotations
@@ -769,6 +947,7 @@ def bootstrap_benchmark(spatial, crowd, fx):
         "version": "0.6.0",
         "assets": ["PBR", "LUT", "MMRFX"],
         "gpu_budget_ms": 8.0,
+        "texture_budget_mb": 256.0,
     }
     manifest_path.write_text(
         json.dumps({"spec": asdict(s), "files": files, "render_pipeline": render_pipeline}, sort_keys=True, indent=2),

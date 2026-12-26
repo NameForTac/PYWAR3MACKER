@@ -18,6 +18,8 @@ SCHEMA_VERSION = 1
 V050_VERSION = "0.5.0"
 V050_STRUCT_SIZE = 68
 V060_VERSION = "0.6.0"
+V070_VERSION = "0.7.0"
+V080_VERSION = "0.8.0"
 BLOOM_THRESHOLD_MIN = 1.25
 V060_PIPELINE_LIMITS = {
     "csm_resolution": 1024,
@@ -36,6 +38,16 @@ V060_CONFIG_FIELDS = (
     "water_reflection",
     "agx_tonemap",
 )
+V070_CONFIG_FIELDS = (
+    "csm_shadow_strength",
+    "csm_slope_elevation_deg",
+    "agx_exposure",
+    "wet_moss_degreen_strength",
+    "height_fog_density",
+    "terrain_humidity",
+    "terrain_roughness",
+)
+V080_CONFIG_FIELDS = V070_CONFIG_FIELDS + ("hardware_budget_mib",)
 NEXTGEN_PRESET_NAMES = (
     "v060_golden_hour_nextgen",
     "v060_dark_sanctuary_nextgen",
@@ -144,6 +156,18 @@ HARDWARE_COMPATIBILITY_TIERS = HARDWARE_TIERS
 HARDWARE_TIER_PROFILES = HARDWARE_TIERS
 HARDWARE_COMPATIBILITY_PROFILES = HARDWARE_TIERS
 HARDWARE_TIER_VALUES = {name: profile["value"] for name, profile in HARDWARE_TIERS.items()}
+HARDWARE_DEGRADATION_MATRIX = {
+    "tier4_ultra": {"vram_budget_mib": 80, "csm_scale": 1.0, "pbr_scale": 1.0,
+                     "grass_scale": 1.0, "fog_scale": 1.0, "lut_scale": 1.0},
+    "tier3_high": {"vram_budget_mib": 48, "csm_scale": 0.85, "pbr_scale": 0.90,
+                    "grass_scale": 0.75, "fog_scale": 0.85, "lut_scale": 1.0},
+    "tier2_low_igpu": {"vram_budget_mib": 24, "csm_scale": 0.60, "pbr_scale": 0.65,
+                       "grass_scale": 0.45, "fog_scale": 0.60, "lut_scale": 0.85},
+    "tier1_sm2": {"vram_budget_mib": 8, "csm_scale": 0.30, "pbr_scale": 0.35,
+                  "grass_scale": 0.15, "fog_scale": 0.25, "lut_scale": 0.65},
+    "tier0_nogpu_safe": {"vram_budget_mib": 0, "csm_scale": 0.0, "pbr_scale": 0.0,
+                         "grass_scale": 0.0, "fog_scale": 0.0, "lut_scale": 0.0},
+}
 _PRESET_NAMES = (
     "ClassicHD",
     "DarkSanctuaryGothic",
@@ -412,10 +436,136 @@ DIABLO4_PRESETS: Dict[str, Dict[str, Any]] = {
     ),
 }
 
+# v0.7.0/v0.8.0 Diablo 4 biome presets use the engine-facing snake_case
+# identifiers.  The v0.5/v0.6 blocks remain intact for older bridge callers.
+BIOME_PRESET_NAMES = (
+    "scosglen_moss",
+    "fractured_peaks",
+    "hawezar_swamp",
+    "dark_cathedral",
+    "blood_moon",
+    "vanilla_2002",
+)
+BIOME_PRESET_ALIASES = ("abyss_blood_moon",)
+_BIOME_DEFAULTS = {
+    "vignette": 0.15,
+    "height_fog_density": 0.0,
+    "grass_density": 0.0,
+    "csm_slope_elevation_deg": 42.0,
+    "csm_slope_elevation": 42.0,
+    "agx_exposure": 1.0,
+    "wet_moss_degreen_strength": 0.0,
+    "terrain_humidity": 0.0,
+    "terrain_roughness": 0.75,
+}
+_BIOME_CONFIGS: Dict[str, Dict[str, Any]] = {
+    "scosglen_moss": {"lut_preset": 4, "exposure": 0.92, "contrast": 1.16,
+                      "csm_shadow_strength": 0.95, "ssao_strength": 1.15,
+                      "grass_density": 0.85, "bloom_threshold": 1.28,
+                      "csm_slope_elevation_deg": 38.0, "agx_exposure": 0.92,
+                      "wet_moss_degreen_strength": 0.72, "height_fog_density": 0.22,
+                      "terrain_humidity": 0.88, "terrain_roughness": 0.62},
+    "fractured_peaks": {"lut_preset": 2, "exposure": 0.72, "contrast": 1.14,
+                        "csm_shadow_strength": 0.90, "ssao_strength": 1.10,
+                        "height_fog_density": 0.20, "bloom_threshold": 1.30,
+                        "grass_density": 0.20, "csm_slope_elevation_deg": 46.0,
+                        "agx_exposure": 0.72, "terrain_humidity": 0.58,
+                        "terrain_roughness": 0.86},
+    "hawezar_swamp": {"lut_preset": 4, "exposure": 0.78, "contrast": 1.18,
+                      "csm_shadow_strength": 0.88, "ssao_strength": 1.25,
+                      "height_fog_density": 0.26, "water_enhance": 1.0,
+                      "bloom_threshold": 1.28, "grass_density": 0.35,
+                      "csm_slope_elevation_deg": 35.0, "agx_exposure": 0.78,
+                      "terrain_humidity": 0.96, "terrain_roughness": 0.78},
+    "dark_cathedral": {"lut_preset": 3, "exposure": 0.68, "contrast": 1.22,
+                       "csm_shadow_strength": 0.88, "ssao_strength": 1.10,
+                       "vignette": 0.30, "grass_density": 0.0,
+                        "bloom_threshold": 1.38, "csm_slope_elevation_deg": 42.0,
+                        "agx_exposure": 0.68, "height_fog_density": 0.18,
+                        "terrain_humidity": 0.34, "terrain_roughness": 0.70},
+    "blood_moon": {"lut_preset": 1, "exposure": 0.74, "contrast": 1.20,
+                         "csm_shadow_strength": 0.92, "ssao_strength": 1.20,
+                         "vignette": 0.28, "bloom_threshold": 1.32,
+                          "grass_density": 0.25, "csm_slope_elevation_deg": 40.0,
+                          "agx_exposure": 0.74, "height_fog_density": 0.24,
+                          "terrain_humidity": 0.42, "terrain_roughness": 0.68},
+    "vanilla_2002": {"takeover_mode": 0, "lut_preset": 0, "exposure": 1.0,
+                     "contrast": 1.0, "csm_shadow_strength": 0.0,
+                     "ssao_strength": 0.0, "grass_density": 0.0,
+                     "bloom_threshold": BLOOM_THRESHOLD_MIN, "vignette": 0.0,
+                      "height_fog_density": 0.0, "csm_slope_elevation_deg": 0.0,
+                      "agx_exposure": 1.0, "terrain_humidity": 0.0,
+                      "terrain_roughness": 1.0},
+}
+
+BIOME_PRESETS: Dict[str, Dict[str, Any]] = {}
+for _biome_id in BIOME_PRESET_NAMES:
+    _biome_values = {**_BIOME_DEFAULTS, **_BIOME_CONFIGS[_biome_id]}
+    _biome_values["csm_slope_elevation"] = _biome_values["csm_slope_elevation_deg"]
+    _biome_values["csm_shadow_elevation_deg"] = _biome_values["csm_slope_elevation_deg"]
+    _biome_values["wet_moss_degreen"] = _biome_values["wet_moss_degreen_strength"]
+    _biome_values["terrain_moisture"] = _biome_values["terrain_humidity"]
+    _v070_values = {
+        "csm_shadow_strength": float(_biome_values["csm_shadow_strength"]) * 100.0,
+        "csm_slope_elevation_deg": float(_biome_values["csm_slope_elevation_deg"]),
+        "agx_exposure": float(_biome_values["agx_exposure"]),
+        "wet_moss_degreen_strength": float(_biome_values["wet_moss_degreen_strength"]),
+        "height_fog_density": float(_biome_values["height_fog_density"]),
+        "terrain_humidity": float(_biome_values["terrain_humidity"]),
+        "terrain_roughness": float(_biome_values["terrain_roughness"]),
+    }
+    BIOME_PRESETS[_biome_id] = {
+        "schema_version": SCHEMA_VERSION,
+        "version": V070_VERSION,
+        "name": _biome_id,
+        "description": f"Diablo 4 biome LookDev preset: {_biome_id}",
+        "takeover_mode": int(_biome_values.get("takeover_mode", 2)),
+        "render_params": _params(
+            bloom_threshold=float(_biome_values["bloom_threshold"]),
+            exposure=float(_biome_values["exposure"]),
+            contrast=float(_biome_values["contrast"]),
+            vignette=float(_biome_values["vignette"]),
+            lut_preset=float(_biome_values["lut_preset"]),
+            ssao_strength=float(_biome_values["ssao_strength"]),
+            height_fog_density=float(_biome_values["height_fog_density"]),
+            water_enhance=float(_biome_values.get("water_enhance", 0.0)),
+        ),
+        "v050_config": _v050(_params(
+            bloom_threshold=float(_biome_values["bloom_threshold"]),
+            exposure=float(_biome_values["exposure"]),
+            contrast=float(_biome_values["contrast"]),
+            vignette=float(_biome_values["vignette"]),
+            lut_preset=float(_biome_values["lut_preset"]),
+            ssao_strength=float(_biome_values["ssao_strength"]),
+            height_fog_density=float(_biome_values["height_fog_density"]),
+            water_enhance=float(_biome_values.get("water_enhance", 0.0)),
+        )),
+        "v060_config": _v060(
+            csm_shadow_strength=round(_v070_values["csm_shadow_strength"]),
+            pbr_strength=80 if _biome_id != "vanilla_2002" else 0,
+            aa_mode=3 if _biome_id != "vanilla_2002" else 0,
+            grass_density=round(float(_biome_values["grass_density"]) * 100.0),
+            volumetric_light=round(float(_biome_values["height_fog_density"]) * 100.0),
+            water_reflection=round(float(_biome_values.get("water_enhance", 0.0)) * 100.0),
+            agx_tonemap=_biome_id != "vanilla_2002",
+        ),
+        "v070_config": _v070_values,
+        "v080_config": {**_v070_values, "hardware_budget_mib": copy.deepcopy(VRAM_BUDGETS_MIB)},
+        "day_night": {"mode": "vanilla" if _biome_id == "vanilla_2002" else "dynamic"},
+        "vfx_tier": "off" if _biome_id == "vanilla_2002" else "ultra",
+        "recommended_gpu_tier": "tier4_ultra",
+        "biome_config": dict(_biome_values),
+    }
+
+# Keep the earlier workbench identifier as a read-compatible alias while the
+# engine-facing name remains ``blood_moon``.
+BIOME_PRESETS["abyss_blood_moon"] = copy.deepcopy(BIOME_PRESETS["blood_moon"])
+BIOME_PRESETS["abyss_blood_moon"]["name"] = "abyss_blood_moon"
+
 # This aggregate view is additive. The legacy catalog aliases below retain their
 # original contracts for callers that rely on the v0.5.0 and v0.6.0 names.
 ALL_PRESETS: Dict[str, Dict[str, Any]] = {
-    **PRESET_LIBRARY, **NEXTGEN_PRESETS, **DIABLO4_PRESETS,
+    **PRESET_LIBRARY, **NEXTGEN_PRESETS, **DIABLO4_PRESETS, **BIOME_PRESETS,
 }
 
 # Public aliases make the curated catalog convenient for callers that prefer a
@@ -464,7 +614,9 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
         return False, ["preset must be an object"]
     allowed_fields = {
         "schema_version", "version", "name", "description", "takeover_mode",
-        "render_params", "v050_config", "v060_config", "day_night", "vfx_tier", "recommended_gpu_tier",
+        "render_params", "v050_config", "v060_config", "v070_config", "v080_config",
+        "day_night", "vfx_tier", "recommended_gpu_tier",
+        "biome_config",
     }
     errors.extend(f"unknown field: {key}" for key in sorted(set(preset) - allowed_fields))
     for field in ("takeover_mode", "render_params", "v050_config", "day_night", "vfx_tier", "recommended_gpu_tier"):
@@ -474,8 +626,8 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
     if _integer(schema_version) != SCHEMA_VERSION:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
     version = preset.get("version", V050_VERSION)
-    if version not in (V050_VERSION, V060_VERSION):
-        errors.append(f"version must be {V050_VERSION} or {V060_VERSION}")
+    if version not in (V050_VERSION, V060_VERSION, V070_VERSION, V080_VERSION):
+        errors.append(f"version must be {V050_VERSION}, {V060_VERSION}, {V070_VERSION}, or {V080_VERSION}")
     if "name" in preset and (not isinstance(preset["name"], str) or _NAME_RE.fullmatch(preset["name"]) is None):
         errors.append("name must be a safe non-empty string")
     mode = _integer(preset.get("takeover_mode"))
@@ -575,6 +727,68 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
             if "agx_tonemap" in v060 and not isinstance(v060["agx_tonemap"], bool):
                 errors.append("v060_config.agx_tonemap must be a boolean")
 
+    def validate_engine_block(field: str, required: bool, fields: Tuple[str, ...]) -> Optional[Mapping[str, Any]]:
+        value = preset.get(field)
+        if value is None:
+            if required:
+                errors.append(f"{field} must be an object for version {version}")
+            return None
+        if not isinstance(value, Mapping):
+            errors.append(f"{field} must be an object")
+            return None
+        missing = set(fields) - set(value)
+        extra = set(value) - set(fields)
+        errors.extend(f"{field} missing: {key}" for key in sorted(missing))
+        errors.extend(f"{field} unknown: {key}" for key in sorted(extra))
+        return value
+
+    v070 = validate_engine_block("v070_config", version in (V070_VERSION, V080_VERSION), V070_CONFIG_FIELDS)
+    if v070 is not None:
+        ranges = {
+            "csm_shadow_strength": (0.0, 100.0),
+            "csm_slope_elevation_deg": (0.0, 90.0),
+            "agx_exposure": (0.1, 4.0),
+            "wet_moss_degreen_strength": (0.0, 1.0),
+            "height_fog_density": (0.0, 1.0),
+            "terrain_humidity": (0.0, 1.0),
+            "terrain_roughness": (0.0, 1.0),
+        }
+        for key, (low, high) in ranges.items():
+            value = _number(v070.get(key))
+            if value is None:
+                errors.append(f"v070_config.{key} must be finite")
+            elif not low <= value <= high:
+                errors.append(f"v070_config.{key} outside [{low}, {high}]")
+
+    v080 = validate_engine_block("v080_config", version == V080_VERSION, V080_CONFIG_FIELDS)
+    if v080 is not None:
+        budgets = v080.get("hardware_budget_mib")
+        if not isinstance(budgets, Mapping):
+            errors.append("v080_config.hardware_budget_mib must be an object")
+        else:
+            expected_tiers = set(HARDWARE_DEGRADATION_MATRIX)
+            errors.extend(f"v080_config.hardware_budget_mib missing: {key}"
+                          for key in sorted(expected_tiers - set(budgets)))
+            errors.extend(f"v080_config.hardware_budget_mib unknown: {key}"
+                          for key in sorted(set(budgets) - expected_tiers))
+            for key in expected_tiers & set(budgets):
+                budget = _number(budgets[key])
+                if budget is None or budget < 0.0:
+                    errors.append(f"v080_config.hardware_budget_mib.{key} must be finite and non-negative")
+
+    biome = preset.get("biome_config")
+    if biome is not None:
+        if not isinstance(biome, Mapping):
+            errors.append("biome_config must be an object")
+        else:
+            for key, value in biome.items():
+                if isinstance(value, bool) or isinstance(value, str):
+                    continue
+                if isinstance(value, Mapping):
+                    continue
+                if _number(value) is None:
+                    errors.append(f"biome_config.{key} must be finite")
+
     _validate_day_night(preset.get("day_night"), errors)
     for field in ("vfx_tier", "recommended_gpu_tier"):
         if field in preset and not isinstance(preset[field], str):
@@ -586,9 +800,9 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
 
 def get_preset(name: str) -> Dict[str, Any]:
     """Return a defensive copy of a curated preset by its exact name."""
-    if name not in ALL_PRESETS:
+    if name not in ALL_PRESETS and name not in BIOME_PRESETS:
         raise KeyError(name)
-    return copy.deepcopy(ALL_PRESETS[name])
+    return copy.deepcopy((ALL_PRESETS if name in ALL_PRESETS else BIOME_PRESETS)[name])
 
 
 def list_presets() -> Tuple[str, ...]:
@@ -605,9 +819,156 @@ def list_diablo4_presets() -> Tuple[str, ...]:
     return DIABLO4_PRESET_NAMES
 
 
+def list_biome_presets() -> Tuple[str, ...]:
+    """Return the v0.7.0 Diablo 4 biome preset identifiers."""
+    return BIOME_PRESET_NAMES
+
+
 def list_all_presets() -> Tuple[str, ...]:
-    """Return v0.5.0 and v0.6.0 preset names in catalog order."""
-    return _PRESET_NAMES + NEXTGEN_PRESET_NAMES
+    """Return all curated v0.5.0 through v0.8.0 preset names in catalog order."""
+    return _PRESET_NAMES + DIABLO4_PRESET_NAMES + BIOME_PRESET_NAMES + NEXTGEN_PRESET_NAMES
+
+
+def _resolve_hw_tier(hw_tier: Union[int, str], *, allow_auto: bool = False) -> int:
+    if isinstance(hw_tier, bool):
+        raise ValueError("hw_tier must be an integer tier")
+    if isinstance(hw_tier, str):
+        if hw_tier == "auto":
+            return -1 if allow_auto else 4
+        if hw_tier not in HARDWARE_TIER_VALUES:
+            raise ValueError(f"Unknown hardware tier: {hw_tier}")
+        tier = HARDWARE_TIER_VALUES[hw_tier]
+    else:
+        try:
+            numeric = float(hw_tier)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("hw_tier must be an integer tier") from exc
+        if not math.isfinite(numeric) or not numeric.is_integer():
+            raise ValueError("hw_tier must be an integer tier")
+        tier = int(numeric)
+    if tier not in (0, 1, 2, 3, 4) and not (allow_auto and tier == -1):
+        raise ValueError("hw_tier must be one of 0, 1, 2, 3, or 4")
+    return tier
+
+
+def _finite_json(value: Any, path: str = "config") -> None:
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            _finite_json(child, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, child in enumerate(value):
+            _finite_json(child, f"{path}[{index}]")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{path} must be finite")
+
+
+def export_map_render_config(preset_id: str, hw_tier: Union[int, str] = 4) -> Dict[str, Any]:
+    """Return the canonical map/engine render configuration for a biome.
+
+    ``hw_tier`` accepts the numeric tier or a key from :data:`HARDWARE_TIERS`.
+    The returned mapping is detached from the registry and safe to serialize.
+    """
+    if preset_id not in BIOME_PRESETS:
+        raise KeyError(preset_id)
+    tier = _resolve_hw_tier(hw_tier)
+    preset = BIOME_PRESETS[preset_id]
+    values = preset["biome_config"]
+    engine = preset["v070_config"]
+    tier_name = {4: "tier4_ultra", 3: "tier3_high", 2: "tier2_low_igpu", 1: "tier1_sm2", 0: "tier0_nogpu_safe"}[tier]
+    degradation = HARDWARE_DEGRADATION_MATRIX[tier_name]
+    config = {
+        "schema_version": SCHEMA_VERSION,
+        "engine_version": V080_VERSION,
+        "preset_id": preset_id,
+        "lut_preset": int(values["lut_preset"]),
+        "exposure": float(values["exposure"]),
+        "agx_exposure": float(engine["agx_exposure"]),
+        "contrast": float(values["contrast"]),
+        "csm_shadow_strength": float(values["csm_shadow_strength"]),
+        "csm_shadow_strength_percent": float(engine["csm_shadow_strength"]),
+        "csm_slope_elevation_deg": float(engine["csm_slope_elevation_deg"]),
+        "csm_slope_elevation": float(engine["csm_slope_elevation_deg"]),
+        "csm_shadow_elevation_deg": float(engine["csm_slope_elevation_deg"]),
+        "ssao_strength": float(values["ssao_strength"]),
+        "grass_density": float(values["grass_density"]),
+        "bloom_threshold": float(values["bloom_threshold"]),
+        "height_fog_density": float(engine["height_fog_density"]),
+        "vignette": float(values["vignette"]),
+        "wet_moss_degreen_strength": float(engine["wet_moss_degreen_strength"]),
+        "wet_moss_degreen": float(engine["wet_moss_degreen_strength"]),
+        "terrain_humidity": float(engine["terrain_humidity"]),
+        "terrain_moisture": float(engine["terrain_humidity"]),
+        "terrain_roughness": float(engine["terrain_roughness"]),
+        "force_hw_tier": tier,
+        "hardware_tier": tier_name,
+        "vram_budget_mib": int(VRAM_BUDGETS_MIB[tier_name]),
+        "vram_budget_mb": int(VRAM_BUDGETS_MIB[tier_name]),
+        "degradation": copy.deepcopy(degradation),
+    }
+    _finite_json(config)
+    return config
+
+
+def export_hardware_degradation_matrix(preset_id: str) -> Dict[str, Dict[str, Any]]:
+    """Export all five hardware tiers for a biome with effective render values."""
+    if preset_id not in BIOME_PRESETS:
+        raise KeyError(preset_id)
+    matrix: Dict[str, Dict[str, Any]] = {}
+    for tier_name, profile in HARDWARE_DEGRADATION_MATRIX.items():
+        tier = int(HARDWARE_TIER_VALUES[tier_name])
+        config = export_map_render_config(preset_id, tier)
+        config["effective_csm_shadow_strength_percent"] = round(
+            config["csm_shadow_strength_percent"] * float(profile["csm_scale"]), 6)
+        config["effective_grass_density"] = round(
+            config["grass_density"] * float(profile["grass_scale"]), 6)
+        config["effective_height_fog_density"] = round(
+            config["height_fog_density"] * float(profile["fog_scale"]), 6)
+        matrix[tier_name] = config
+    _finite_json(matrix)
+    return matrix
+
+
+def generate_map_runtime_config(preset_id: str, hw_tier: Union[int, str] = "auto") -> Dict[str, Any]:
+    """Build a detached Python/JSON-compatible runtime package for a biome."""
+    if preset_id not in BIOME_PRESETS:
+        raise KeyError(preset_id)
+    tier = _resolve_hw_tier(hw_tier, allow_auto=True)
+    selected_tier = 4 if tier == -1 else tier
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "engine_version": V080_VERSION,
+        "preset_id": preset_id,
+        "requested_hw_tier": tier,
+        "render_config": export_map_render_config(preset_id, selected_tier),
+        "hardware_degradation_matrix": export_hardware_degradation_matrix(preset_id),
+    }
+    _finite_json(payload)
+    return copy.deepcopy(payload)
+
+
+def export_map_runtime_config_package(
+    preset_id: str, directory: Union[str, Path], hw_tier: Union[int, str] = "auto"
+) -> Dict[str, Path]:
+    """Write a map runtime JSON file and importable Python module."""
+    if not isinstance(directory, (str, Path)):
+        raise TypeError("directory must be a path")
+    payload = generate_map_runtime_config(preset_id, hw_tier)
+    base = Path(directory).resolve()
+    base.mkdir(parents=True, exist_ok=True)
+    stem = _safe_path(preset_id, base).stem
+    json_path = base / f"{stem}.json"
+    py_path = base / f"{stem}.py"
+    json_payload = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    py_payload = "# Generated by war3py_studio.core.render_preset_library\nRUNTIME_CONFIG = " + repr(payload) + "\n"
+    json_path.write_text(json_payload, encoding="utf-8")
+    py_path.write_text(py_payload, encoding="utf-8")
+    return {"json": json_path, "python": py_path}
+
+
+generate_map_render_config = generate_map_runtime_config
+export_map_config_package = export_map_runtime_config_package
+export_map_runtime_config = export_map_runtime_config_package
+export_hardware_matrix = export_hardware_degradation_matrix
 
 
 def _safe_path(name_or_path: Union[str, Path], directory: Optional[Union[str, Path]]) -> Path:
@@ -786,14 +1147,19 @@ def build_render_diagnostics_report(gpu_profile: Mapping[str, Any], pipeline_sta
 
 __all__ = [
     "ALL_PRESETS", "BUILTIN_PRESET_NAMES", "CURATED_PRESETS", "NEXTGEN_PRESETS",
-    "DIABLO4_PRESETS", "DIABLO4_PRESET_NAMES", "HARDWARE_COMPATIBILITY_PROFILES",
+    "DIABLO4_PRESETS", "DIABLO4_PRESET_NAMES", "BIOME_PRESETS", "BIOME_PRESET_NAMES", "BIOME_PRESET_ALIASES",
+    "HARDWARE_COMPATIBILITY_PROFILES",
     "HARDWARE_COMPATIBILITY_TIERS", "HARDWARE_TIER_PROFILES", "HARDWARE_TIERS",
-    "HARDWARE_TIER_VALUES", "NEXTGEN_PRESET_NAMES", "PARAM_RANGES",
+    "HARDWARE_DEGRADATION_MATRIX", "HARDWARE_TIER_VALUES", "NEXTGEN_PRESET_NAMES", "PARAM_RANGES",
     "PRESETS", "PRESET_LIBRARY",
     "BLOOM_THRESHOLD_MIN", "CSM_MAX_CASTERS", "CSM_RESOLUTION", "GRASS_MAX_TUFTS",
     "HARDWARE_TIER_BUDGETS", "SCHEMA_VERSION", "V050_STRUCT_SIZE",
-    "V060_CONFIG_FIELDS", "V060_PIPELINE_LIMITS", "V060_VERSION", "VRAM_BUDGETS_MIB",
-    "build_render_diagnostics_report", "get_preset", "list_all_presets", "list_diablo4_presets",
+    "V060_CONFIG_FIELDS", "V060_PIPELINE_LIMITS", "V060_VERSION", "V070_CONFIG_FIELDS", "V070_VERSION",
+    "V080_CONFIG_FIELDS", "V080_VERSION", "VRAM_BUDGETS_MIB",
+    "build_render_diagnostics_report", "export_hardware_degradation_matrix", "export_hardware_matrix",
+    "export_map_config_package", "export_map_render_config", "export_map_runtime_config",
+    "export_map_runtime_config_package", "generate_map_render_config",
+    "generate_map_runtime_config", "get_preset", "list_all_presets", "list_biome_presets", "list_diablo4_presets",
     "list_nextgen_presets",
     "list_presets", "load_user_preset",
     "merge_preset_diff", "save_user_preset", "validate_preset",

@@ -13,8 +13,8 @@ import math
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QBrush
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSlider,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -43,6 +44,11 @@ TRACK_TO_LAYER = {
     "Rings": "ring",
     "Distortions": "distortion",
 }
+DIABLO4_TEMPLATE_NAMES = (
+    "blood_moon_cleave", "frost_nova_ring", "abyss_meteor_storm",
+    "celestial_judgment_beam", "void_vortex_portal", "chain_storm",
+    "scorch_ground_decal",
+)
 LAYER_TO_TRACK = {value: key for key, value in TRACK_TO_LAYER.items()}
 DEFAULT_SIZE_CURVE = [[0.0, 0.0], [0.33, 0.9], [0.66, 0.75], [1.0, 0.0]]
 DEFAULT_ALPHA_CURVE = [[0.0, 0.0], [0.2, 1.0], [0.72, 0.8], [1.0, 0.0]]
@@ -152,6 +158,7 @@ def _default_document() -> dict[str, Any]:
         "loop": False,
         "textures": [],
         "layers": [_default_layer()],
+        "timeline": {"duration": 1.0, "tracks": [{"track_id": "emitter_1", "name": "Emitter 1", "start_time": 0.0, "end_time": 1.0, "size_curve": [{"time": 0.0, "value": 8.0}, {"time": 1.0, "value": 2.0}], "color_curve": [{"time": 0.0, "value": "#FFFFFFFF"}, {"time": 1.0, "value": "#00000000"}], "thermal_curve": [{"time": 0.0, "value": 1.0}, {"time": 1.0, "value": 1.0}], "burst": 8.0, "rate": 12.0}]},
         "size_curve": copy.deepcopy(DEFAULT_SIZE_CURVE),
         "alpha_curve": copy.deepcopy(DEFAULT_ALPHA_CURVE),
         "color_stops": list(DEFAULT_COLORS),
@@ -282,6 +289,240 @@ class VfxCurveCanvas(QWidget):
             self._drag_index = None
 
 
+class VfxTimelineCanvas(QWidget):
+    """Dark timeline view with draggable playhead and curve keyframes."""
+
+    time_changed = Signal(float)
+    keyframe_changed = Signal(dict)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(190)
+        self.setMouseTracking(True)
+        self.timeline: dict[str, Any] = {"duration": 1.0, "tracks": []}
+        self.current_time = 0.0
+        self._drag_playhead = False
+        self._drag_keyframe: Optional[tuple[int, str, int]] = None
+
+    def set_document(self, document: Mapping[str, Any]) -> None:
+        timeline = document.get("timeline") if isinstance(document, Mapping) else None
+        self.timeline = copy.deepcopy(dict(timeline)) if isinstance(timeline, Mapping) else {"duration": _finite(document.get("duration", 1.0), 1.0, 0.001, 86_400.0), "tracks": []}
+        if not isinstance(self.timeline.get("tracks"), list):
+            self.timeline["tracks"] = []
+        self.timeline["duration"] = _finite(self.timeline.get("duration", document.get("duration", 1.0)), 1.0, 0.001, 86_400.0)
+        self.current_time = max(0.0, min(self.timeline["duration"], self.current_time))
+        self.update()
+
+    def set_time(self, time: float, emit: bool = False) -> None:
+        duration = _finite(self.timeline.get("duration", 1.0), 1.0, 0.001, 86_400.0)
+        self.current_time = max(0.0, min(duration, _finite(time, 0.0, 0.0, duration)))
+        self.update()
+        if emit:
+            self.time_changed.emit(self.current_time)
+
+    @property
+    def playhead_time(self) -> float:
+        return self.current_time
+
+    def _plot_rect(self) -> QRectF:
+        return QRectF(90.0, 12.0, max(1.0, self.width() - 104.0), max(1.0, self.height() - 28.0))
+
+    def _time_to_x(self, time: float) -> float:
+        rect = self._plot_rect()
+        duration = max(_finite(self.timeline.get("duration", 1.0), 1.0, 0.001, 86_400.0), 0.001)
+        return rect.left() + max(0.0, min(1.0, time / duration)) * rect.width()
+
+    def _x_to_time(self, x: float) -> float:
+        rect = self._plot_rect()
+        duration = max(_finite(self.timeline.get("duration", 1.0), 1.0, 0.001, 86_400.0), 0.001)
+        return max(0.0, min(duration, (x - rect.left()) / max(rect.width(), 1.0) * duration))
+
+    def _track_geometry(self, index: int) -> QRectF:
+        rect = self._plot_rect()
+        rows = max(len(self.timeline.get("tracks", [])), 1)
+        row_height = rect.height() / rows
+        return QRectF(rect.left(), rect.top() + index * row_height + 2.0, rect.width(), max(12.0, row_height - 4.0))
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#0B0D12"))
+        rect = self._plot_rect()
+        painter.setPen(QPen(QColor("#242938"), 1))
+        for step in range(11):
+            x = rect.left() + rect.width() * step / 10.0
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
+            painter.setPen(QPen(QColor("#6E768B"), 1))
+            painter.drawText(QPointF(x + 2.0, rect.bottom() + 12.0), f"{_finite(self.timeline.get('duration', 1.0), 1.0) * step / 10.0:.2f}s")
+            painter.setPen(QPen(QColor("#242938"), 1))
+        tracks = self.timeline.get("tracks", [])
+        for index, track in enumerate(tracks if isinstance(tracks, list) else []):
+            if not isinstance(track, Mapping):
+                continue
+            row = self._track_geometry(index)
+            label = str(track.get("name", track.get("track_id", f"Emitter {index + 1}")))
+            painter.setPen(QPen(QColor("#AEB7C6"), 1))
+            painter.drawText(QPointF(6.0, row.top() + row.height() * 0.7), label[:13])
+            start = _finite(track.get("start_time", track.get("start", 0.0)), 0.0, 0.0, 86_400.0)
+            end = _finite(track.get("end_time", track.get("end", self.timeline.get("duration", 1.0))), 1.0, start, 86_400.0)
+            bar = QRectF(self._time_to_x(start), row.top(), max(4.0, self._time_to_x(end) - self._time_to_x(start)), row.height())
+            painter.fillRect(bar, QColor("#343B55"))
+            painter.setPen(QPen(QColor("#5B8CFF"), 1))
+            painter.drawRect(bar)
+            curves = (("size_curve", QColor("#48B7FF")), ("color_curve", QColor("#FF75B5")), ("thermal_curve", QColor("#FF9E42")))
+            for curve_name, color in curves:
+                points = track.get(curve_name, [])
+                if not isinstance(points, list):
+                    continue
+                painter.setBrush(QBrush(color))
+                for key_index, point in enumerate(points[:64]):
+                    if not isinstance(point, Mapping):
+                        continue
+                    local = _finite(point.get("time", point.get("t", 0.0)), 0.0, 0.0, max(end - start, 0.001))
+                    pixel = QPointF(self._time_to_x(start + local), row.center().y())
+                    painter.drawPolygon(QPolygonF([QPointF(pixel.x(), pixel.y() - 4.0), QPointF(pixel.x() + 4.0, pixel.y()), QPointF(pixel.x(), pixel.y() + 4.0), QPointF(pixel.x() - 4.0, pixel.y())]))
+        playhead = self._time_to_x(self.current_time)
+        painter.setPen(QPen(QColor("#FF4E5E"), 2))
+        painter.drawLine(QPointF(playhead, rect.top() - 4.0), QPointF(playhead, rect.bottom() + 2.0))
+
+    def _nearest_keyframe(self, position: QPointF) -> Optional[tuple[int, str, int]]:
+        tracks = self.timeline.get("tracks", [])
+        if not isinstance(tracks, list):
+            return None
+        for index, track in enumerate(tracks):
+            if not isinstance(track, Mapping):
+                continue
+            row = self._track_geometry(index)
+            if not row.contains(position):
+                continue
+            start = _finite(track.get("start_time", track.get("start", 0.0)), 0.0, 0.0, 86_400.0)
+            end = _finite(track.get("end_time", track.get("end", self.timeline.get("duration", 1.0))), 1.0, start, 86_400.0)
+            for curve_name in ("size_curve", "color_curve", "thermal_curve"):
+                points = track.get(curve_name, [])
+                if not isinstance(points, list):
+                    continue
+                for key_index, point in enumerate(points[:64]):
+                    if isinstance(point, Mapping):
+                        x = self._time_to_x(start + _finite(point.get("time", 0.0), 0.0, 0.0, max(end - start, 0.001)))
+                        if abs(x - position.x()) <= 9.0:
+                            return index, curve_name, key_index
+        return None
+
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        position = event.position()
+        nearest = self._nearest_keyframe(position)
+        if nearest is not None:
+            self._drag_keyframe = nearest
+            return
+        if self._plot_rect().contains(position):
+            self._drag_playhead = True
+            self.set_time(self._x_to_time(position.x()), emit=True)
+
+    def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        position = event.position()
+        if self._drag_playhead:
+            self.set_time(self._x_to_time(position.x()), emit=True)
+            return
+        if self._drag_keyframe is None:
+            return
+        track_index, curve_name, key_index = self._drag_keyframe
+        tracks = self.timeline.get("tracks", [])
+        if not isinstance(tracks, list) or track_index >= len(tracks) or not isinstance(tracks[track_index], dict):
+            return
+        track = tracks[track_index]
+        points = track.get(curve_name, [])
+        if not isinstance(points, list) or key_index >= len(points) or not isinstance(points[key_index], dict):
+            return
+        start = _finite(track.get("start_time", track.get("start", 0.0)), 0.0, 0.0, 86_400.0)
+        local_time = max(0.0, self._x_to_time(position.x()) - start)
+        points[key_index]["time"] = local_time
+        points.sort(key=lambda item: _finite(item.get("time", 0.0)) if isinstance(item, Mapping) else 0.0)
+        self.keyframe_changed.emit({"track_index": track_index, "curve": curve_name, "index": key_index, "time": local_time})
+        self.update()
+
+    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_playhead = False
+            self._drag_keyframe = None
+
+
+class VfxPreviewCanvas(QWidget):
+    """Realtime preview surface with a safe QPainter fallback for offscreen Qt."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(190)
+        self.document: dict[str, Any] = {}
+        self.current_time = 0.0
+        self.render_backend = "qPainter"
+        self.opengl_available = False
+        try:
+            from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: F401
+            self.opengl_available = True
+        except (ImportError, RuntimeError):
+            self.opengl_available = False
+
+    def set_document(self, document: Mapping[str, Any]) -> None:
+        self.document = copy.deepcopy(dict(document)) if isinstance(document, Mapping) else {}
+        self.update()
+
+    def set_time(self, time: float) -> None:
+        self.current_time = max(0.0, _finite(time, 0.0, 0.0, 86_400.0))
+        self.update()
+
+    def set_render_backend(self, backend: str) -> str:
+        requested = str(backend).lower()
+        self.render_backend = "opengl" if requested == "opengl" and self.opengl_available else "qPainter"
+        self.update()
+        return self.render_backend
+
+    def _evaluation(self) -> dict[str, Any]:
+        try:
+            from ..core import mmrfx_composer
+            evaluator = getattr(mmrfx_composer, "evaluate_timeline", None)
+            if callable(evaluator):
+                return evaluator(self.document, self.current_time)
+        except Exception:
+            pass
+        return {"active_tracks": [], "thermal_peak": 0.0, "particle_count": 0.0}
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#090A0F"))
+        grid_pen = QPen(QColor("#1A1E2A"), 1)
+        painter.setPen(grid_pen)
+        for x in range(0, max(self.width(), 1), 24):
+            painter.drawLine(x, 0, x, self.height())
+        for y in range(0, max(self.height(), 1), 24):
+            painter.drawLine(0, y, self.width(), y)
+        evaluation = self._evaluation()
+        active = evaluation.get("active_tracks", []) if isinstance(evaluation, Mapping) else []
+        center = QPointF(self.width() * 0.5, self.height() * 0.53)
+        for index, track in enumerate(active if isinstance(active, list) else []):
+            if not isinstance(track, Mapping):
+                continue
+            thermal = _finite(track.get("thermal_intensity", 1.0), 1.0, 0.0, 32.0)
+            radius = 12.0 + min(110.0, _finite(track.get("size", 1.0), 1.0, 0.0, 256.0) * 0.7 if isinstance(track.get("size"), (int, float)) else 20.0)
+            color = QColor(str(track.get("color", "#6E8CFFFF")))
+            if not color.isValid():
+                color = QColor("#6E8CFFFF")
+            color.setAlpha(max(40, min(230, int(150 + thermal * 12.0))))
+            painter.setBrush(QBrush(color))
+            painter.setPen(QPen(QColor("#FFFFFF"), 1))
+            offset = QPointF((index % 3 - 1) * 24.0, (index // 3) * 18.0)
+            painter.drawEllipse(QPointF(center.x() + offset.x(), center.y() + offset.y()), radius, radius)
+        thermal_peak = _finite(evaluation.get("thermal_peak", 0.0) if isinstance(evaluation, Mapping) else 0.0)
+        if thermal_peak > 4.5:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#FF304F"), 3))
+            painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
+            painter.setPen(QPen(QColor("#FF7182"), 1))
+            painter.drawText(QPointF(10.0, 20.0), "THERMAL OVEREXPOSURE")
+
+
 class QtVfxComposerWidget(QWidget):
     """MMRFX v2 composer and live War3 spawn panel."""
 
@@ -295,11 +536,16 @@ class QtVfxComposerWidget(QWidget):
         self._current_layer_index = 0
         self._building_editor = False
         self._parameter_widgets: dict[str, QWidget] = {}
+        self._playback_time = 0.0
+        self._playback_timer = QTimer(self)
+        self._playback_timer.setInterval(33)
+        self._playback_timer.timeout.connect(self._tick_playback)
         self._build_ui()
         self._sync_ui_from_document()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
+        self.setStyleSheet("QWidget { background: #0B0D12; color: #D8DEE9; } QPushButton { background: #202638; border: 1px solid #3A4664; padding: 5px 9px; } QPushButton:hover { background: #2B3652; } QComboBox, QDoubleSpinBox, QSpinBox, QListWidget { background: #121722; color: #E6EDF3; border: 1px solid #30394F; }")
         header = QHBoxLayout()
         header.addWidget(QLabel("MMRFX v2 VFX Composer"))
         self.template_combo = QComboBox()
@@ -307,10 +553,15 @@ class QtVfxComposerWidget(QWidget):
         for path in self._template_paths():
             self.template_combo.addItem(path.stem, str(path))
         self.load_button = QPushButton("Load template")
+        self.load_dark4_button = QPushButton("Load Diablo IV template")
         self.import_button = QPushButton("Import .efk/.efkefc")
         self.save_button = QPushButton("Save .mmrfx JSON")
+        self.safe_export_button = QPushButton("Safe export .mmrfx v2")
+        self.apply_dark4_button = QPushButton("Apply Diablo IV preset")
         self.spawn_button = QPushButton("实机触发预览 (Spawn in Live War3)")
-        for widget in (self.template_combo, self.load_button, self.import_button, self.save_button, self.spawn_button):
+        for name in DIABLO4_TEMPLATE_NAMES:
+            self.template_combo.addItem(f"Diablo IV / {name}", f"dark4:{name}")
+        for widget in (self.template_combo, self.load_button, self.load_dark4_button, self.apply_dark4_button, self.import_button, self.save_button, self.safe_export_button, self.spawn_button):
             header.addWidget(widget)
         root.addLayout(header)
 
@@ -334,6 +585,27 @@ class QtVfxComposerWidget(QWidget):
             self.track_tabs.addTab(page, track)
         root.addWidget(self.track_tabs)
 
+        timeline_controls = QHBoxLayout()
+        self.play_button = QPushButton("Play")
+        self.speed_combo = QComboBox()
+        self.speed_combo.addItems(["0.25x", "0.5x", "1x", "2x", "4x"])
+        self.speed_combo.setCurrentText("1x")
+        self.time_slider = QSlider(Qt.Orientation.Horizontal)
+        self.time_slider.setRange(0, 1000)
+        self.time_label = QLabel("0.00 / 1.00 s")
+        timeline_controls.addWidget(QLabel("Timeline"))
+        timeline_controls.addWidget(self.play_button)
+        timeline_controls.addWidget(self.speed_combo)
+        timeline_controls.addWidget(self.time_slider, 1)
+        timeline_controls.addWidget(self.time_label)
+        root.addLayout(timeline_controls)
+        preview_row = QHBoxLayout()
+        self.timeline_canvas = VfxTimelineCanvas()
+        self.preview_canvas = VfxPreviewCanvas()
+        preview_row.addWidget(self.timeline_canvas, 3)
+        preview_row.addWidget(self.preview_canvas, 2)
+        root.addLayout(preview_row)
+
         self.parameter_form = QFormLayout()
         self.parameter_panel = QWidget()
         self.parameter_panel.setLayout(self.parameter_form)
@@ -351,18 +623,104 @@ class QtVfxComposerWidget(QWidget):
 
         footer = QHBoxLayout()
         self.validation_badge = QLabel()
+        self.hdr_safety_badge = QLabel()
+        self.safety_clamp_button = QPushButton("Clamp linear HDR safety")
         self.memory_badge = QLabel()
         footer.addWidget(self.validation_badge)
+        footer.addWidget(self.hdr_safety_badge)
+        footer.addWidget(self.safety_clamp_button)
         footer.addWidget(self.memory_badge)
         footer.addStretch(1)
         root.addLayout(footer)
 
         self.load_button.clicked.connect(self._load_selected_template)
+        self.load_dark4_button.clicked.connect(lambda checked=False: self.load_builtin_template(self.template_combo.currentData().split(":", 1)[1] if isinstance(self.template_combo.currentData(), str) and self.template_combo.currentData().startswith("dark4:") else DIABLO4_TEMPLATE_NAMES[0]))
+        self.apply_dark4_button.clicked.connect(lambda checked=False: self.apply_dark4_preset())
         self.import_button.clicked.connect(self._import_dialog)
         self.save_button.clicked.connect(self._save_dialog)
+        self.safe_export_button.clicked.connect(self._safe_export_dialog)
         self.spawn_button.clicked.connect(lambda checked=False: self.spawn_in_live_war3())
         self.curve_canvas.size_curve_changed.connect(self.set_size_curve)
         self.curve_canvas.alpha_curve_changed.connect(self._set_alpha_curve)
+        self.safety_clamp_button.clicked.connect(self.clamp_linear_hdr_safety)
+        self.play_button.clicked.connect(self.toggle_playback)
+        self.time_slider.valueChanged.connect(self._slider_time_changed)
+        self.timeline_canvas.time_changed.connect(self.set_playback_time)
+        self.timeline_canvas.keyframe_changed.connect(self._apply_timeline_keyframe)
+
+    def _duration(self) -> float:
+        return _finite(self._document.get("duration", 1.0), 1.0, 0.001, 86_400.0)
+
+    def set_playback_time(self, time: float) -> None:
+        duration = self._duration()
+        self._playback_time = max(0.0, min(duration, _finite(time, 0.0, 0.0, duration)))
+        self.timeline_canvas.set_time(self._playback_time)
+        self.preview_canvas.set_time(self._playback_time)
+        self.time_slider.blockSignals(True)
+        self.time_slider.setValue(int(round(self._playback_time / duration * 1000.0)))
+        self.time_slider.blockSignals(False)
+        self.time_label.setText(f"{self._playback_time:.2f} / {duration:.2f} s")
+
+    def _slider_time_changed(self, value: int) -> None:
+        self.set_playback_time(self._duration() * max(0, min(1000, int(value))) / 1000.0)
+
+    def toggle_playback(self) -> None:
+        if self._playback_timer.isActive():
+            self._playback_timer.stop()
+            self.play_button.setText("Play")
+        else:
+            self._playback_timer.start()
+            self.play_button.setText("Pause")
+
+    def play(self) -> None:
+        if not self._playback_timer.isActive():
+            self._playback_timer.start()
+            self.play_button.setText("Pause")
+
+    def pause(self) -> None:
+        self._playback_timer.stop()
+        self.play_button.setText("Play")
+
+    def set_playback_speed(self, speed: float) -> None:
+        value = _finite(speed, 1.0, 0.25, 4.0)
+        self.speed_combo.setCurrentText(f"{value:g}x")
+
+    @property
+    def playback_time(self) -> float:
+        return self._playback_time
+
+    def _tick_playback(self) -> None:
+        speed_text = str(self.speed_combo.currentText()).rstrip("x")
+        speed = _finite(speed_text, 1.0, 0.01, 16.0)
+        next_time = self._playback_time + 0.033 * speed
+        if next_time >= self._duration():
+            if bool(self._document.get("loop", False)):
+                next_time = 0.0
+            else:
+                next_time = self._duration()
+                self._playback_timer.stop()
+                self.play_button.setText("Play")
+        self.set_playback_time(next_time)
+
+    def _apply_timeline_keyframe(self, change: Mapping[str, Any]) -> None:
+        timeline = self._document.get("timeline")
+        if not isinstance(timeline, dict) or not isinstance(timeline.get("tracks"), list):
+            return
+        track_index = _clamp_int(change.get("track_index", -1), -1, -1, len(timeline["tracks"]) - 1)
+        if track_index < 0 or track_index >= len(timeline["tracks"]):
+            return
+        track = timeline["tracks"][track_index]
+        if not isinstance(track, dict):
+            return
+        curve = str(change.get("curve", ""))
+        points = track.get(curve)
+        if not isinstance(points, list):
+            return
+        key_index = _clamp_int(change.get("index", -1), -1, -1, len(points) - 1)
+        if key_index < 0 or key_index >= len(points) or not isinstance(points[key_index], dict):
+            return
+        points[key_index]["time"] = _finite(change.get("time", 0.0), 0.0, 0.0, self._duration())
+        self._emit_changed()
 
     def _template_paths(self) -> list[Path]:
         root = Path(__file__).resolve().parents[2]
@@ -375,10 +733,21 @@ class QtVfxComposerWidget(QWidget):
         try:
             from ..core import mmrfx_composer  # type: ignore
             return getattr(mmrfx_composer, "BUILTIN_ULTIMATE_V2_RECIPES", {})
-        except (ImportError, AttributeError):
+        except Exception:
             return {}
 
+    def _dark4_template(self, name: str) -> Optional[dict[str, Any]]:
+        try:
+            from ..core.vfx_ultimate_pack import DARK4_VFX_TEMPLATES
+            template = DARK4_VFX_TEMPLATES.get(str(name))
+            return copy.deepcopy(template) if isinstance(template, Mapping) else None
+        except Exception:
+            return None
+
     def load_builtin_template(self, name: Optional[str] = None) -> bool:
+        if name in DIABLO4_TEMPLATE_NAMES:
+            recipe = self._dark4_template(name)
+            return self.load_document(recipe) if recipe else False
         recipes = self._builtin_recipes()
         recipe: Any = None
         if isinstance(recipes, Mapping):
@@ -395,6 +764,11 @@ class QtVfxComposerWidget(QWidget):
                 return False
         return self.load_document(recipe) if isinstance(recipe, Mapping) else False
 
+    def apply_dark4_preset(self, name: Optional[str] = None) -> bool:
+        """Apply a Diablo IV preset through the optional W19-compatible provider."""
+        selected = name or DIABLO4_TEMPLATE_NAMES[0]
+        return self.load_builtin_template(selected)
+
     def load_template(self, source: Any = None) -> bool:
         if isinstance(source, Mapping):
             return self.load_document(dict(source))
@@ -402,6 +776,8 @@ class QtVfxComposerWidget(QWidget):
             source = self.template_combo.currentData()
         if not source:
             return self.load_builtin_template()
+        if isinstance(source, str) and source.startswith("dark4:"):
+            return self.load_builtin_template(source.split(":", 1)[1])
         try:
             with Path(str(source)).open("r", encoding="utf-8") as handle:
                 return self.load_document(json.load(handle))
@@ -421,7 +797,7 @@ class QtVfxComposerWidget(QWidget):
         layers = result.get("layers", [])
         result["layers"] = []
         if isinstance(layers, list):
-            for layer in layers[:12]:
+            for layer in layers[:64]:
                 if isinstance(layer, Mapping):
                     normalized = _sanitize_value(copy.deepcopy(dict(layer)))
                     normalized["type"] = str(normalized.get("type", "emitter")).lower()
@@ -441,6 +817,19 @@ class QtVfxComposerWidget(QWidget):
         result["size_curve"] = _curve_points(result.get("size_curve"), DEFAULT_SIZE_CURVE)
         result["alpha_curve"] = _curve_points(result.get("alpha_curve"), DEFAULT_ALPHA_CURVE)
         result["color_stops"] = _colors(result.get("color_stops"))
+        try:
+            from ..core import mmrfx_composer
+            timeline_model = getattr(mmrfx_composer, "MMRFXTimeline", None)
+            if timeline_model is not None and hasattr(timeline_model, "from_document"):
+                result["timeline"] = timeline_model.from_document(result).to_mapping()
+        except (ImportError, AttributeError, TypeError, ValueError):
+            timeline = result.get("timeline")
+            if not isinstance(timeline, dict):
+                timeline = {"duration": result["duration"], "tracks": []}
+            timeline["duration"] = result["duration"]
+            if not isinstance(timeline.get("tracks"), list):
+                timeline["tracks"] = []
+            result["timeline"] = timeline
         return result
 
     def load_document(self, doc: dict) -> bool:
@@ -472,6 +861,9 @@ class QtVfxComposerWidget(QWidget):
         self.curve_canvas.set_size_curve(self._document["size_curve"])
         self.curve_canvas.set_alpha_curve(self._document["alpha_curve"])
         self.curve_canvas.set_color_stops(self._document["color_stops"])
+        self.timeline_canvas.set_document(self._document)
+        self.preview_canvas.set_document(self._document)
+        self.set_playback_time(self._playback_time)
         self._select_first_track()
         self._update_badges()
 
@@ -648,13 +1040,17 @@ class QtVfxComposerWidget(QWidget):
             errors.append("name must be non-empty")
         if _finite(document.get("duration"), -1.0) <= 0.0:
             errors.append("duration must be positive")
-        if not isinstance(document.get("layers"), list) or not document["layers"]:
+        raw_layers = document.get("layers")
+        if not isinstance(raw_layers, list) or not raw_layers:
             errors.append("layers must be non-empty")
-        elif len(document["layers"]) > 12:
-            errors.append("layers exceed 12")
-        for index, layer in enumerate(document.get("layers", [])):
+            raw_layers = []
+        elif len(raw_layers) > 64:
+            errors.append("layers exceed 64")
+        for index, layer in enumerate(raw_layers):
             if not isinstance(layer, Mapping) or layer.get("type") not in LAYER_TO_TRACK:
                 errors.append(f"layer {index} has invalid type")
+                if not isinstance(layer, Mapping):
+                    continue
             for key in ("burst", "rate", "hdr_intensity", "soft_range", "noise_turbulence", "distortion_strength"):
                 if key in layer:
                     try:
@@ -662,14 +1058,71 @@ class QtVfxComposerWidget(QWidget):
                             errors.append(f"layer {index} {key} is not finite")
                     except (TypeError, ValueError):
                         errors.append(f"layer {index} {key} is not numeric")
-        memory_bytes = len(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        return {"valid": not errors and memory_bytes <= MAX_MMRFX_BYTES, "errors": errors + (["document exceeds 4 MiB"] if memory_bytes > MAX_MMRFX_BYTES else []), "memory_bytes": memory_bytes, "memory_budget_bytes": MAX_MMRFX_BYTES, "memory_ok": memory_bytes <= MAX_MMRFX_BYTES}
+        try:
+            memory_bytes = len(json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        except (TypeError, ValueError, OverflowError):
+            memory_bytes = MAX_MMRFX_BYTES + 1
+            errors.append("document contains a non-JSON value")
+        safety = self._timeline_safety()
+        errors.extend(str(item) for item in safety.get("issues", []))
+        return {"valid": not errors and memory_bytes <= MAX_MMRFX_BYTES, "errors": errors + (["document exceeds 4 MiB"] if memory_bytes > MAX_MMRFX_BYTES else []), "memory_bytes": memory_bytes, "memory_budget_bytes": MAX_MMRFX_BYTES, "memory_ok": memory_bytes <= MAX_MMRFX_BYTES, "safety": safety}
+
+    def _timeline_safety(self) -> dict[str, Any]:
+        try:
+            from ..core import mmrfx_composer
+            checker = getattr(mmrfx_composer, "inspect_mmrfx_safety", None)
+            if callable(checker):
+                return checker(self._document)
+        except Exception:
+            pass
+        return {"safe": True, "issues": [], "thermal_peak": 0.0, "particle_count": 0.0, "estimated_vram_bytes": 0}
 
     def _update_badges(self) -> None:
         result = self.validate_current()
         self.validation_badge.setText("✓ Valid" if result["valid"] else "⚠ " + (result["errors"][0] if result["errors"] else "Invalid"))
         self.memory_badge.setText(f"Memory {result['memory_bytes']:,} / {MAX_MMRFX_BYTES:,} bytes")
         self.validation_badge.setToolTip("\n".join(result["errors"]))
+        safety = self.validate_linear_hdr_safety()
+        self.hdr_safety_badge.setText("HDR safe" if bool(safety.get("safe", False)) else "HDR overexposure warning")
+        self.hdr_safety_badge.setToolTip("\n".join(str(item) for item in safety.get("issues", [])))
+
+    def validate_linear_hdr_safety(self) -> dict[str, Any]:
+        try:
+            from ..core import vfx_engine
+            validator = getattr(vfx_engine, "validate_linear_hdr_vfx", None)
+            if callable(validator):
+                result = validator(self._document)
+                if isinstance(result, Mapping):
+                    return dict(result)
+        except Exception:
+            pass
+        safety = self._timeline_safety()
+        return {"safe": bool(safety.get("safe", True)), "valid": bool(safety.get("safe", True)), "warnings": [], "issues": list(safety.get("issues", []))}
+
+    def clamp_linear_hdr_safety(self) -> bool:
+        try:
+            from ..core import vfx_engine
+            clamp = getattr(vfx_engine, "clamp_linear_hdr_safety", None)
+            if callable(clamp):
+                candidate = clamp(self._document)
+                if isinstance(candidate, Mapping):
+                    self._document = self._normalize_document(candidate)
+                    self._sync_ui_from_document()
+                    self._emit_changed()
+                    return True
+        except Exception:
+            pass
+        try:
+            from ..core import mmrfx_composer
+            repair = getattr(mmrfx_composer, "repair_mmrfx_safety", None)
+            if callable(repair):
+                self._document = self._normalize_document(repair(self._document))
+                self._sync_ui_from_document()
+                self._emit_changed()
+                return True
+        except Exception:
+            pass
+        return False
 
     def _emit_changed(self) -> None:
         self._update_badges()
@@ -686,10 +1139,47 @@ class QtVfxComposerWidget(QWidget):
         except OSError:
             return False
 
+    def safe_export_mmrfx(self, path: str | Path) -> bool:
+        """Repair known thermal and budget hazards, then write a v2 JSON asset."""
+        try:
+            from ..core import mmrfx_composer
+            repair = getattr(mmrfx_composer, "repair_mmrfx_safety", None)
+            candidate = repair(self._document) if callable(repair) else self.export_document()
+            if not isinstance(candidate, Mapping):
+                return False
+            normalized = self._normalize_document(candidate)
+            safety = self._timeline_safety_for(normalized)
+            if not bool(safety.get("safe", True)):
+                return False
+            with Path(path).open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(normalized, handle, ensure_ascii=False, indent=2, allow_nan=False)
+                handle.write("\n")
+            self._document = normalized
+            self._sync_ui_from_document()
+            self._emit_changed()
+            return True
+        except Exception:
+            return False
+
+    def _timeline_safety_for(self, document: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            from ..core import mmrfx_composer
+            checker = getattr(mmrfx_composer, "inspect_mmrfx_safety", None)
+            if callable(checker):
+                return checker(document)
+        except Exception:
+            pass
+        return {"safe": True, "issues": []}
+
     def _save_dialog(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save MMRFX v2", "effect_v2.mmrfx", "MMRFX v2 (*.mmrfx);;JSON (*.json)")
         if path:
             self.save_mmrfx(path)
+
+    def _safe_export_dialog(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Safe export MMRFX v2", "effect_safe_v2.mmrfx", "MMRFX v2 (*.mmrfx);;JSON (*.json)")
+        if path:
+            self.safe_export_mmrfx(path)
 
     def import_efk(self, path: str | Path) -> bool:
         try:
@@ -717,4 +1207,4 @@ class QtVfxComposerWidget(QWidget):
         return payload
 
 
-__all__ = ["QtVfxComposerWidget", "VfxCurveCanvas", "MAX_MMRFX_BYTES"]
+__all__ = ["QtVfxComposerWidget", "VfxCurveCanvas", "VfxTimelineCanvas", "VfxPreviewCanvas", "MAX_MMRFX_BYTES", "DIABLO4_TEMPLATE_NAMES"]

@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
@@ -26,6 +26,9 @@ _NON_NEGATIVE_PARTS = ("duration", "delay", "radius", "size", "width", "life")
 _TEXTURE_KEYS = {"path", "file", "uri", "texture", "texture_path", "dissolve_texture"}
 VFX_V2_VERSION = "0.6.0"
 VFX_V2_HDR_MAX = 4.5
+MMRFX_MAX_PARTICLES = 100_000
+MMRFX_MAX_VRAM_BYTES = 256 * 1024 * 1024
+MMRFX_PARTICLE_MEMORY_BYTES = 64
 
 
 def _finite_number(value: Any, default: float = 0.0) -> float:
@@ -98,6 +101,501 @@ class ValidationResult:
     track_counts: Dict[str, int]
 
 
+def _timeline_float(value: Any, default: float = 0.0, low: float = -1_000_000.0, high: float = 1_000_000.0) -> float:
+    return _clamp_number(value, low, high, default)
+
+
+def _timeline_color(value: Any, default: str = "#FFFFFFFF") -> str:
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("#") and len(text) in (7, 9):
+            try:
+                int(text[1:], 16)
+                return text.upper()
+            except ValueError:
+                pass
+    if isinstance(value, (list, tuple)) and len(value) >= 3:
+        channels: list[int] = []
+        for channel in value[:4]:
+            raw_number = _finite_number(channel, 1.0)
+            number = raw_number / 255.0 if raw_number > 1.0 else raw_number
+            number = max(0.0, min(1.0, number))
+            channels.append(int(round(number * 255.0)))
+        if len(channels) == 3:
+            channels.append(255)
+        return "#" + "".join(f"{channel:02X}" for channel in channels)
+    return default
+
+
+def _color_channels(value: Any) -> tuple[float, float, float, float]:
+    text = _timeline_color(value)
+    try:
+        raw = text[1:]
+        if len(raw) == 6:
+            raw += "FF"
+        return tuple(int(raw[index:index + 2], 16) / 255.0 for index in range(0, 8, 2))  # type: ignore[return-value]
+    except (ValueError, TypeError):
+        return (1.0, 1.0, 1.0, 1.0)
+
+
+def _interpolate_value(left: Any, right: Any, fraction: float, *, color: bool = False) -> Any:
+    if color:
+        a = _color_channels(left)
+        b = _color_channels(right)
+        channels = [a[index] + (b[index] - a[index]) * fraction for index in range(4)]
+        return _timeline_color(channels)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        size = min(len(left), len(right))
+        return [
+            _timeline_float(left[index]) + (_timeline_float(right[index]) - _timeline_float(left[index])) * fraction
+            for index in range(size)
+        ]
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return float(left) + (float(right) - float(left)) * fraction
+    return left if fraction < 0.5 else right
+
+
+def _timeline_keyframes(value: Any, fallback: Any, duration: float, *, color: bool = False) -> list[dict[str, Any]]:
+    if isinstance(value, Mapping):
+        value = value.get("keyframes", value.get("keys", value.get("points", [])))
+    result: list[dict[str, Any]] = []
+    if isinstance(value, (list, tuple)):
+        for item in value[:64]:
+            if isinstance(item, Mapping):
+                time = item.get("time", item.get("t", item.get("at", 0.0)))
+                point_value = item.get("value", item.get("v", item.get("color", item.get("thermal", item.get("intensity", item.get("size", fallback))))))
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                time, point_value = item[0], item[1]
+            else:
+                continue
+            result.append({"time": _timeline_float(time, 0.0, 0.0, max(duration, 0.001)), "value": _timeline_color(point_value) if color else _sanitize_json_value(point_value)})
+    if not result:
+        result = [{"time": 0.0, "value": _sanitize_json_value(fallback)}, {"time": max(duration, 0.001), "value": _sanitize_json_value(fallback)}]
+    result.sort(key=lambda point: point["time"])
+    return result
+
+
+def _sample_timeline_curve(curve: Any, time: float, fallback: Any, *, color: bool = False) -> Any:
+    points = curve if isinstance(curve, list) else []
+    if not points:
+        return fallback
+    if time <= _timeline_float(points[0].get("time", 0.0)):
+        return points[0].get("value", fallback)
+    for left, right in zip(points, points[1:]):
+        left_time = _timeline_float(left.get("time", 0.0))
+        right_time = _timeline_float(right.get("time", left_time))
+        if time <= right_time:
+            span = max(right_time - left_time, 1e-9)
+            fraction = max(0.0, min(1.0, (time - left_time) / span))
+            return _interpolate_value(left.get("value", fallback), right.get("value", fallback), fraction, color=color)
+    return points[-1].get("value", fallback)
+
+
+@dataclass
+class EmitterTrack:
+    """Authoring track for one emitter and its associated node-graph links.
+
+    The class accepts ordinary mappings through :meth:`from_mapping`, so callers
+    can keep using legacy layer dictionaries while gaining deterministic sampling.
+    """
+
+    track_id: str = "emitter_1"
+    name: str = "Emitter"
+    start_time: float = 0.0
+    end_time: float = 1.0
+    size_curve: list[dict[str, Any]] = field(default_factory=list)
+    color_curve: list[dict[str, Any]] = field(default_factory=list)
+    thermal_curve: list[dict[str, Any]] = field(default_factory=list)
+    sub_emitter_events: list[dict[str, Any]] = field(default_factory=list)
+    light_track: Any = None
+    decal_track: Any = None
+    particle_rate: float = 0.0
+    burst: float = 0.0
+    particle_memory_bytes: int = MMRFX_PARTICLE_MEMORY_BYTES
+    data: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any], index: int = 0, duration: float = 1.0) -> "EmitterTrack":
+        source = dict(value)
+        keyframes = source.get("keyframes", {}) if isinstance(source.get("keyframes", {}), Mapping) else {}
+        start = _timeline_float(source.get("start_time", source.get("start", source.get("delay", 0.0))), 0.0, 0.0, max(duration, 0.001))
+        default_end = max(start + 0.001, _timeline_float(source.get("duration", duration), duration, 0.001, 1_000_000.0) + start)
+        end = _timeline_float(source.get("end_time", source.get("end", default_end)), default_end, start + 0.001, max(duration, default_end, 0.001))
+        size_default = source.get("size", 1.0)
+        color_default = source.get("color", (source.get("colors") or ["#FFFFFFFF"])[0] if isinstance(source.get("colors"), list) else "#FFFFFFFF")
+        thermal_default = source.get("thermal_intensity", source.get("hdr_intensity", 1.0))
+        size_value = source.get("size_curve", source.get("size_keyframes", keyframes.get("size", keyframes.get("dimensions", []))))
+        color_value = source.get("color_curve", source.get("color_keyframes", keyframes.get("color", keyframes.get("colors", []))))
+        thermal_value = source.get("thermal_curve", source.get("thermal_intensity_curve", source.get("thermal_keyframes", keyframes.get("thermal", keyframes.get("intensity", [])))))
+        events = source.get("sub_emitter_events", source.get("events", []))
+        return cls(
+            track_id=str(source.get("track_id", source.get("id", f"emitter_{index + 1}"))),
+            name=str(source.get("name", source.get("label", f"Emitter {index + 1}"))),
+            start_time=start,
+            end_time=end,
+            size_curve=_timeline_keyframes(size_value, size_default, max(end - start, 0.001)),
+            color_curve=_timeline_keyframes(color_value, color_default, max(end - start, 0.001), color=True),
+            thermal_curve=_timeline_keyframes(thermal_value, thermal_default, max(end - start, 0.001)),
+            sub_emitter_events=[dict(item) for item in events if isinstance(item, Mapping)][:64] if isinstance(events, list) else [],
+            light_track=source.get("light_track", source.get("light")),
+            decal_track=source.get("decal_track", source.get("decal")),
+            particle_rate=max(0.0, _timeline_float(source.get("rate", source.get("particle_rate", 0.0)))),
+            burst=max(0.0, _timeline_float(source.get("burst", 0.0))),
+            particle_memory_bytes=max(16, int(_timeline_float(source.get("particle_memory_bytes", MMRFX_PARTICLE_MEMORY_BYTES), MMRFX_PARTICLE_MEMORY_BYTES, 16, 4096))),
+            data=source,
+        )
+
+    def to_mapping(self) -> dict[str, Any]:
+        result = dict(self.data)
+        result.update({
+            "track_id": self.track_id,
+            "name": self.name,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "size_curve": _sanitize_json_value(self.size_curve),
+            "color_curve": _sanitize_json_value(self.color_curve),
+            "thermal_curve": _sanitize_json_value(self.thermal_curve),
+            "sub_emitter_events": _sanitize_json_value(self.sub_emitter_events),
+        })
+        if self.light_track is not None:
+            result["light_track"] = _sanitize_json_value(self.light_track)
+        if self.decal_track is not None:
+            result["decal_track"] = _sanitize_json_value(self.decal_track)
+        return result
+
+    @property
+    def start(self) -> float:
+        return self.start_time
+
+    @property
+    def end(self) -> float:
+        return self.end_time
+
+    def set_keyframe(self, channel: str, time: float, value: Any) -> dict[str, Any]:
+        curve_name = {"size": "size_curve", "color": "color_curve", "thermal": "thermal_curve", "intensity": "thermal_curve"}.get(str(channel).lower(), str(channel))
+        if curve_name not in {"size_curve", "color_curve", "thermal_curve"}:
+            raise ValueError("unsupported emitter curve")
+        points = getattr(self, curve_name)
+        point = {"time": _timeline_float(time, 0.0, 0.0, max(self.end_time - self.start_time, 0.001)), "value": _timeline_color(value) if curve_name == "color_curve" else _sanitize_json_value(value)}
+        points.append(point)
+        points.sort(key=lambda item: item["time"])
+        return point
+
+    @property
+    def keyframes(self) -> dict[str, list[dict[str, Any]]]:
+        return {"size": self.size_curve, "color": self.color_curve, "thermal": self.thermal_curve}
+
+    def evaluate(self, time: float) -> dict[str, Any]:
+        now = _timeline_float(time, self.start_time)
+        active = self.start_time <= now <= self.end_time
+        local_time = max(0.0, min(self.end_time - self.start_time, now - self.start_time))
+        emitted = self.burst + self.particle_rate * local_time if active else 0.0
+        events = []
+        for event in self.sub_emitter_events:
+            event_time = _timeline_float(event.get("time", event.get("at", 0.0))) + self.start_time
+            if active and event_time <= now:
+                events.append(dict(event))
+        thermal_value = _sample_timeline_curve(self.thermal_curve, local_time, self.data.get("hdr_intensity", 1.0))
+        return {
+            "id": self.track_id,
+            "name": self.name,
+            "active": active,
+            "local_time": local_time,
+            "progress": local_time / max(self.end_time - self.start_time, 1e-9),
+            "size": _sample_timeline_curve(self.size_curve, local_time, self.data.get("size", 1.0)),
+            "color": _sample_timeline_curve(self.color_curve, local_time, "#FFFFFFFF", color=True),
+            "thermal_intensity": thermal_value,
+            "thermal": thermal_value,
+            "intensity": thermal_value,
+            "particle_count": max(0.0, emitted),
+            "sub_emitter_events": events,
+            "light": _sanitize_json_value(self.light_track) if active else None,
+            "point_light": _sanitize_json_value(self.light_track) if active else None,
+            "decal": _sanitize_json_value(self.decal_track) if active else None,
+            "ground_decal": _sanitize_json_value(self.decal_track) if active else None,
+        }
+
+
+@dataclass
+class MMRFXTimeline:
+    """Multi-emitter timeline and lightweight node graph backend."""
+
+    duration: float = 1.0
+    tracks: list[EmitterTrack] = field(default_factory=list)
+    nodes: list[dict[str, Any]] = field(default_factory=list)
+    edges: list[dict[str, Any]] = field(default_factory=list)
+    light_tracks: list[dict[str, Any]] = field(default_factory=list)
+    decal_tracks: list[dict[str, Any]] = field(default_factory=list)
+    sub_emitter_events: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def emitter_tracks(self) -> list[EmitterTrack]:
+        return self.tracks
+
+    @classmethod
+    def from_document(cls, document: Mapping[str, Any]) -> "MMRFXTimeline":
+        duration = _timeline_float(document.get("duration", 1.0), 1.0, 0.001, 1_000_000.0)
+        authored = document.get("timeline") if isinstance(document.get("timeline"), Mapping) else {}
+        raw_tracks = authored.get("tracks", []) if isinstance(authored, Mapping) else []
+        if not isinstance(raw_tracks, list) or not raw_tracks:
+            raw_tracks = [layer for layer in document.get("layers", []) if isinstance(layer, Mapping)]
+        tracks = [EmitterTrack.from_mapping(item, index, duration) for index, item in enumerate(raw_tracks) if isinstance(item, Mapping)]
+        graph = authored.get("node_graph", {}) if isinstance(authored, Mapping) and isinstance(authored.get("node_graph", {}), Mapping) else document.get("node_graph", {})
+        graph = graph if isinstance(graph, Mapping) else {}
+        raw_nodes = graph.get("nodes", []) if isinstance(graph.get("nodes", []), list) else []
+        raw_edges = graph.get("edges", []) if isinstance(graph.get("edges", []), list) else []
+        events = authored.get("sub_emitter_events", document.get("sub_emitter_events", [])) if isinstance(authored, Mapping) else document.get("sub_emitter_events", [])
+        raw_lights = document.get("lights", [])
+        raw_decals = document.get("decals", document.get("ground_decals", []))
+        if not isinstance(raw_lights, list):
+            raw_lights = []
+        if not isinstance(raw_decals, list):
+            raw_decals = []
+        return cls(
+            duration=duration,
+            tracks=tracks,
+            nodes=[dict(item) for item in raw_nodes if isinstance(item, Mapping)],
+            edges=[dict(item) for item in raw_edges if isinstance(item, Mapping)],
+            light_tracks=[dict(item) for item in raw_lights if isinstance(item, Mapping)],
+            decal_tracks=[dict(item) for item in raw_decals if isinstance(item, Mapping)],
+            sub_emitter_events=[dict(item) for item in events if isinstance(item, Mapping)] if isinstance(events, list) else [],
+        )
+
+    def add_track(self, track: EmitterTrack | Mapping[str, Any]) -> EmitterTrack:
+        result = track if isinstance(track, EmitterTrack) else EmitterTrack.from_mapping(track, len(self.tracks), self.duration)
+        self.tracks.append(result)
+        return result
+
+    def add_node(self, node_id: str, node_type: str = "emitter", **properties: Any) -> dict[str, Any]:
+        node = {"id": str(node_id), "type": str(node_type)}
+        node.update(_sanitize_json_value(properties))
+        self.nodes = [item for item in self.nodes if str(item.get("id")) != str(node_id)]
+        self.nodes.append(node)
+        return node
+
+    def connect_nodes(self, source: str, target: str, event: str = "") -> dict[str, Any]:
+        edge = {"source": str(source), "target": str(target)}
+        if event:
+            edge["event"] = str(event)
+        if not any(item.get("source") == edge["source"] and item.get("target") == edge["target"] and item.get("event", "") == edge.get("event", "") for item in self.edges):
+            self.edges.append(edge)
+        return edge
+
+    @property
+    def node_graph(self) -> dict[str, Any]:
+        return {"nodes": self.nodes, "edges": self.edges}
+
+    def evaluate_timeline(self, time: float) -> dict[str, Any]:
+        now = _timeline_float(time, 0.0, 0.0, max(self.duration, 0.001))
+        evaluated = [track.evaluate(now) for track in self.tracks]
+        active = [item for item in evaluated if item["active"]]
+        events = [dict(item) for item in self.sub_emitter_events if _timeline_float(item.get("time", item.get("at", 0.0))) <= now]
+        thermal_peak = max([_timeline_float(item.get("thermal_intensity", 0.0)) for item in active] + [0.0])
+        return {
+            "time": now,
+            "duration": self.duration,
+            "tracks": evaluated,
+            "active_tracks": active,
+            "emitters": active,
+            "lights": [dict(item) for item in self.light_tracks],
+            "decals": [dict(item) for item in self.decal_tracks],
+            "sub_emitter_events": events + [event for item in active for event in item.get("sub_emitter_events", [])],
+            "thermal_peak": thermal_peak,
+            "particle_count": sum(_timeline_float(item.get("particle_count", 0.0)) for item in active),
+        }
+
+    sample = evaluate_timeline
+
+    def to_mapping(self) -> dict[str, Any]:
+        return {
+            "duration": self.duration,
+            "tracks": [track.to_mapping() for track in self.tracks],
+            "node_graph": {"nodes": _sanitize_json_value(self.nodes), "edges": _sanitize_json_value(self.edges)},
+            "lights": _sanitize_json_value(self.light_tracks),
+            "decals": _sanitize_json_value(self.decal_tracks),
+            "sub_emitter_events": _sanitize_json_value(self.sub_emitter_events),
+        }
+
+    def safety_check(self, document: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> dict[str, Any]:
+        return inspect_mmrfx_safety(document if document is not None else self, **kwargs)
+
+    def repair_safety(self, document: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> dict[str, Any]:
+        return repair_mmrfx_safety(document if document is not None else self, **kwargs)
+
+    def export_mmrfx_v2(self, document: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> bytes:
+        return export_mmrfx_v2(document if document is not None else self, **kwargs)
+
+
+class MMRFXComposer:
+    """Stateful facade used by editors that want a document-backed composer."""
+
+    def __init__(self, document: Optional[Mapping[str, Any]] = None, *, duration: float = 1.0) -> None:
+        total = _timeline_float(duration, 1.0, 0.001, 1_000_000.0)
+        self.document: dict[str, Any] = _sanitize_json_value(dict(document)) if isinstance(document, Mapping) else {
+            "schema_version": MMRFX_SCHEMA_VERSION,
+            "name": "untitled_vfx",
+            "duration": total,
+            "layers": [],
+        }
+        self.timeline = MMRFXTimeline.from_document(self.document)
+
+    def load_document(self, document: Mapping[str, Any]) -> "MMRFXComposer":
+        self.document = _sanitize_json_value(dict(document))
+        self.timeline = MMRFXTimeline.from_document(self.document)
+        return self
+
+    def evaluate_timeline(self, time: float) -> dict[str, Any]:
+        return self.timeline.evaluate_timeline(time)
+
+    def safety_check(self, **kwargs: Any) -> dict[str, Any]:
+        return inspect_mmrfx_safety(self.document, **kwargs)
+
+    def repair_safety(self, **kwargs: Any) -> dict[str, Any]:
+        self.document = repair_mmrfx_safety(self.document, **kwargs)
+        self.timeline = MMRFXTimeline.from_document(self.document)
+        return self.document
+
+    def export_mmrfx_v2(self, **kwargs: Any) -> bytes:
+        return export_mmrfx_v2(self.document, **kwargs)
+
+
+MMRFXComposerModel = MMRFXComposer
+
+
+def evaluate_timeline(document_or_timeline: Mapping[str, Any] | MMRFXTimeline | float = 0.0, time: Optional[float] = None) -> dict[str, Any]:
+    if time is None:
+        time = _timeline_float(document_or_timeline, 0.0) if isinstance(document_or_timeline, (int, float)) else 0.0
+        document_or_timeline = MMRFXTimeline()
+    timeline = document_or_timeline if isinstance(document_or_timeline, MMRFXTimeline) else MMRFXTimeline.from_document(document_or_timeline)
+    return timeline.evaluate_timeline(time)
+
+
+def _timeline_documents(document_or_timeline: Mapping[str, Any] | MMRFXTimeline) -> tuple[dict[str, Any], MMRFXTimeline]:
+    if isinstance(document_or_timeline, MMRFXTimeline):
+        layers = []
+        for track in document_or_timeline.tracks:
+            layer = track.to_mapping()
+            layer.setdefault("type", str(track.data.get("type", "emitter")))
+            layers.append(layer)
+        return {"schema_version": MMRFX_SCHEMA_VERSION, "name": "timeline", "duration": document_or_timeline.duration, "layers": layers, "timeline": document_or_timeline.to_mapping()}, document_or_timeline
+    document = _sanitize_json_value(document_or_timeline)
+    return document if isinstance(document, dict) else {}, MMRFXTimeline.from_document(document if isinstance(document, Mapping) else {})
+
+
+def inspect_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline, *, max_particles: int = MMRFX_MAX_PARTICLES, max_vram_bytes: int = MMRFX_MAX_VRAM_BYTES, thermal_limit: float = VFX_V2_HDR_MAX) -> dict[str, Any]:
+    document, timeline = _timeline_documents(document_or_timeline)
+    max_particles = max(0, int(max_particles))
+    max_vram_bytes = max(0, int(max_vram_bytes))
+    thermal_limit = max(0.0, _timeline_float(thermal_limit, VFX_V2_HDR_MAX, 0.0, 1_000_000.0))
+    issues: list[str] = []
+    issue_details: list[dict[str, Any]] = []
+    thermal_peak = 0.0
+    particle_count = 0.0
+    raw_layers = document.get("layers", [])
+    if not isinstance(raw_layers, list):
+        raw_layers = []
+    for layer in raw_layers:
+        if not isinstance(layer, Mapping):
+            continue
+        thermal_peak = max(thermal_peak, _timeline_float(layer.get("hdr_intensity", 1.0)), _timeline_float(layer.get("thermal_intensity", 0.0)))
+        duration = _timeline_float(layer.get("duration", document.get("duration", 1.0)), 0.0, 0.0, 1_000_000.0)
+        particle_count += max(0.0, _timeline_float(layer.get("burst", 0.0))) + max(0.0, _timeline_float(layer.get("rate", 0.0))) * duration
+    raw_lights = document.get("lights", [])
+    if not isinstance(raw_lights, list):
+        raw_lights = []
+    for light in raw_lights:
+        if isinstance(light, Mapping):
+            thermal_peak = max(thermal_peak, _timeline_float(light.get("intensity", light.get("thermal_intensity", 0.0))))
+    sampled_peak = 0.0
+    for track in timeline.tracks:
+        sampled_peak = max(sampled_peak, _timeline_float(track.evaluate(track.end_time).get("thermal_intensity", 0.0)))
+        sampled_peak = max(sampled_peak, *(_timeline_float(point.get("value", 0.0)) for point in track.thermal_curve))
+    thermal_peak = max(thermal_peak, sampled_peak)
+    particle_count = max(particle_count, sum(max(0.0, track.burst) + max(0.0, track.particle_rate) * max(0.0, track.end_time - track.start_time) for track in timeline.tracks))
+    estimated_bytes = estimate_mmrfx_memory_bytes(document) + int(particle_count * MMRFX_PARTICLE_MEMORY_BYTES)
+    if thermal_peak > thermal_limit:
+        issues.append(f"thermal overexposure {thermal_peak:.3f} exceeds {thermal_limit:.3f}")
+        issue_details.append({"code": "thermal_overexposure", "value": thermal_peak, "limit": thermal_limit})
+    if particle_count > max_particles:
+        issues.append(f"particle budget {particle_count:.0f} exceeds {max_particles}")
+        issue_details.append({"code": "particle_budget", "value": particle_count, "limit": max_particles})
+    if estimated_bytes > max_vram_bytes:
+        issues.append(f"VRAM budget {estimated_bytes} exceeds {max_vram_bytes}")
+        issue_details.append({"code": "vram_budget", "value": estimated_bytes, "limit": max_vram_bytes})
+    return {"safe": not issues, "ok": not issues, "valid": not issues, "issues": issues, "issue_details": issue_details, "thermal_peak": thermal_peak, "particle_count": particle_count, "estimated_vram_bytes": estimated_bytes, "max_particles": max_particles, "max_vram_bytes": max_vram_bytes, "thermal_limit": thermal_limit}
+
+
+def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline, *, max_particles: int = MMRFX_MAX_PARTICLES, thermal_limit: float = VFX_V2_HDR_MAX) -> dict[str, Any]:
+    max_particles = max(0, int(max_particles))
+    thermal_limit = max(0.0, _timeline_float(thermal_limit, VFX_V2_HDR_MAX, 0.0, 1_000_000.0))
+    document, _timeline = _timeline_documents(document_or_timeline)
+    repaired = _sanitize_json_value(document)
+    if not isinstance(repaired, dict):
+        repaired = {"schema_version": MMRFX_SCHEMA_VERSION, "name": "untitled_vfx", "duration": 1.0, "layers": []}
+    layers = repaired.get("layers", [])
+    if not isinstance(layers, list):
+        layers = []
+        repaired["layers"] = layers
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        layer["hdr_intensity"] = _clamp_number(layer.get("hdr_intensity", 1.0), 0.1, thermal_limit, 1.0)
+        if "thermal_intensity" in layer:
+            layer["thermal_intensity"] = _clamp_number(layer.get("thermal_intensity"), 0.0, thermal_limit, 1.0)
+    lights = repaired.get("lights", [])
+    if isinstance(lights, list):
+        for light in lights:
+            if isinstance(light, dict) and "intensity" in light:
+                light["intensity"] = _clamp_number(light.get("intensity"), 0.0, thermal_limit, 1.0)
+    report = inspect_mmrfx_safety(repaired, max_particles=max_particles, thermal_limit=thermal_limit)
+    if report["particle_count"] > max_particles:
+        scale = max_particles / max(report["particle_count"], 1.0)
+        for layer in layers:
+            if not isinstance(layer, dict):
+                continue
+            if "burst" in layer:
+                layer["burst"] = max(0.0, _timeline_float(layer.get("burst")) * scale)
+            if "rate" in layer:
+                layer["rate"] = max(0.0, _timeline_float(layer.get("rate")) * scale)
+    timeline = repaired.get("timeline")
+    if isinstance(timeline, dict) and isinstance(timeline.get("tracks"), list):
+        if not layers:
+            for track in timeline["tracks"]:
+                if isinstance(track, dict):
+                    layer = dict(track)
+                    layer.setdefault("type", "emitter")
+                    layers.append(layer)
+        post_layer_report = inspect_mmrfx_safety(repaired, max_particles=max_particles, thermal_limit=thermal_limit)
+        track_scale = max_particles / max(post_layer_report["particle_count"], 1.0) if post_layer_report["particle_count"] > max_particles else 1.0
+        for track in timeline["tracks"]:
+            if isinstance(track, dict):
+                if "burst" in track:
+                    track["burst"] = max(0.0, _timeline_float(track.get("burst")) * track_scale)
+                if "rate" in track:
+                    track["rate"] = max(0.0, _timeline_float(track.get("rate")) * track_scale)
+                track["thermal_curve"] = _timeline_keyframes(track.get("thermal_curve", []), 1.0, _timeline_float(repaired.get("duration", 1.0), 1.0),)
+                for point in track["thermal_curve"]:
+                    point["value"] = _clamp_number(point.get("value"), 0.0, thermal_limit, 1.0)
+    return repaired
+
+
+def safety_check_mmrfx_v2(document: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return inspect_mmrfx_safety(document, **kwargs)
+
+
+def preflight_mmrfx_v2(document: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return inspect_mmrfx_safety(document, **kwargs)
+
+
+def repair_mmrfx_v2(document: Mapping[str, Any], **kwargs: Any) -> dict[str, Any]:
+    return repair_mmrfx_safety(document, **kwargs)
+
+
+def export_mmrfx_v2(document: Mapping[str, Any], *, repair: bool = True, indent: int = 2) -> bytes:
+    candidate = repair_mmrfx_safety(document) if repair else dict(document)
+    return serialize_mmrfx_v2(candidate, indent=indent)
+
+
 def _copy_track(item: Mapping[str, Any], kind: str, duration: float) -> dict[str, Any]:
     result = dict(item)
     result["type"] = kind
@@ -168,6 +666,7 @@ def build_mmrfx_v2_doc(
     sub_emitters: Sequence[dict] = (),
     lights: Sequence[dict] = (),
     meta: Optional[dict] = None,
+    timeline: Optional[Mapping[str, Any] | MMRFXTimeline] = None,
 ) -> Dict[str, Any]:
     """Build a canonical MMRFX v2 document from typed track collections."""
     layers: list[dict[str, Any]] = []
@@ -193,6 +692,8 @@ def build_mmrfx_v2_doc(
         doc["lights"] = [dict(item) for item in lights]
     if meta is not None:
         doc["meta"] = dict(meta)
+    if timeline is not None:
+        doc["timeline"] = timeline.to_mapping() if isinstance(timeline, MMRFXTimeline) else _sanitize_json_value(timeline)
 
     # Keep texture references in the canonical top-level collection.  Explicit
     # metadata is not interpreted as a filesystem path.
@@ -426,6 +927,27 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             counts[count_key] = len(value)
     _validate_texture_paths(doc, errors)
     _validate_sub_emitter_graph(doc, errors)
+    timeline = doc.get("timeline")
+    if timeline is not None:
+        if not isinstance(timeline, Mapping):
+            errors.append("timeline must be an object")
+        else:
+            tracks = timeline.get("tracks", [])
+            if not isinstance(tracks, list):
+                errors.append("timeline.tracks must be an array")
+            else:
+                for index, track in enumerate(tracks):
+                    if not isinstance(track, Mapping):
+                        errors.append(f"timeline.tracks[{index}] must be an object")
+                        continue
+                    start = _finite_number(track.get("start_time", track.get("start", 0.0)))
+                    end = _finite_number(track.get("end_time", track.get("end", start)))
+                    if start < 0 or end < start:
+                        errors.append(f"timeline.tracks[{index}] has invalid time range")
+                    for curve_name in ("size_curve", "color_curve", "thermal_curve"):
+                        curve = track.get(curve_name)
+                        if curve is not None and not isinstance(curve, list):
+                            errors.append(f"timeline.tracks[{index}].{curve_name} must be an array")
     estimated = estimate_mmrfx_memory_bytes(doc)
     if estimated > MMRFX_MAX_ASSET_BYTES:
         errors.append("serialized asset exceeds 4 MiB")
@@ -597,7 +1119,21 @@ __all__ = [
     "MMRFX_MAX_ASSET_BYTES",
     "VFX_V2_VERSION",
     "VFX_V2_HDR_MAX",
+    "MMRFX_MAX_PARTICLES",
+    "MMRFX_MAX_VRAM_BYTES",
+    "MMRFX_PARTICLE_MEMORY_BYTES",
     "ValidationResult",
+    "EmitterTrack",
+    "MMRFXTimeline",
+    "MMRFXComposer",
+    "MMRFXComposerModel",
+    "evaluate_timeline",
+    "inspect_mmrfx_safety",
+    "safety_check_mmrfx_v2",
+    "preflight_mmrfx_v2",
+    "repair_mmrfx_safety",
+    "repair_mmrfx_v2",
+    "export_mmrfx_v2",
     "build_mmrfx_v2_doc",
     "validate_mmrfx_v2_doc",
     "estimate_mmrfx_memory_bytes",

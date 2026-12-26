@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
     QFormLayout,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -81,9 +82,9 @@ class QtRenderProfilerPanel(QWidget):
         "radial_blur": 0.0,
     }
     PRESETS = {
-        "标准": DEFAULTS,
-        "暗黑史诗": {**DEFAULTS, "exposure": 0.75, "contrast": 1.15, "saturation": 0.80, "vignette": 0.35},
-        "霓虹高对比": {**DEFAULTS, "bloom_intensity": 1.60, "contrast": 1.40, "saturation": 1.35},
+        "\u6807\u51c6": DEFAULTS,
+        "\u6697\u9ed1\u53f2\u8bd7": {**DEFAULTS, "exposure": 0.75, "contrast": 1.15, "saturation": 0.80, "vignette": 0.35},
+        "\u9713\u8679\u9ad8\u5bf9\u6bd4": {**DEFAULTS, "bloom_intensity": 1.60, "contrast": 1.40, "saturation": 1.35},
     }
     # Slider integer ranges (scaled x100 for 0.01 precision; aligned with modern_fx_client.PARAM_RANGES)
     _RANGES = {
@@ -115,7 +116,7 @@ class QtRenderProfilerPanel(QWidget):
         "distortion_enable": True,
     }
     HEIGHT_FOG_BASE_Z_RANGE = (-100000.0, 100000.0)
-    LUT_PRESETS = ("关闭", "暗黑史诗", "凛冬冰霜", "烈焰黄昏", "经典高清")
+    LUT_PRESETS = ("鍏抽棴", "鏆楅粦鍙茶瘲", "鍑涘啲鍐伴湝", "鐑堢劙榛勬槒", "缁忓吀楂樻竻")
     VFX_PRESETS = (
         "meteor_burst_v2",
         "chain_storm_v2",
@@ -126,7 +127,7 @@ class QtRenderProfilerPanel(QWidget):
     )
     V060_AA_MODES = ("Off", "FXAA", "SMAA 1x", "SMAA+TAA")
     V060_BUDGET_TARGET_MS = 3.5
-    V060_BUDGET_RESOLUTION = "1600×900"
+    V060_BUDGET_RESOLUTION = "1600脳900"
     V060_TELEMETRY_KEYS = (
         "csm_casters_drawn",
         "csm_shadow_res",
@@ -140,6 +141,12 @@ class QtRenderProfilerPanel(QWidget):
         "budget_target_ms",
         "budget_resolution",
     )
+    _REPORT_METRIC_KEYS = frozenset({
+        "frame_ms", "fps", "gpu_pass_us_p50", "gpu_pass_us_p95", "gpu_pass_us_p99",
+        "pass_timings_us", "pass_timings", "gpu_pass_timings", "vram_mb", "gpu_memory_mb",
+        "resolution", "render_resolution", "budget_resolution", "trim_evictions_delta",
+        "evict_managed_count", "rt_peak_mb", "render_target_peak_mb", "vram_peak_mb",
+    })
 
     @classmethod
     def _finite_float(cls, value: Any, default: float = 0.0, *, lo: float = -1e9, hi: float = 1e9) -> float:
@@ -185,6 +192,7 @@ class QtRenderProfilerPanel(QWidget):
     @classmethod
     def _v060_resolution(cls, value: Any) -> str:
         raw = str(value).strip() if value is not None else cls.V060_BUDGET_RESOLUTION
+        raw = raw.replace("\u8113", "x").replace("\ufffd", "x").replace("×", "x")
         parts = raw.lower().replace("×", "x").split("x")
         if len(parts) == 2 and all(part.isdigit() for part in parts):
             width, height = (int(part) for part in parts)
@@ -227,7 +235,7 @@ class QtRenderProfilerPanel(QWidget):
         self._timer.timeout.connect(self._flush_params)
 
         root = QVBoxLayout(self)
-        group = QGroupBox("实时画质调参 (15679 节流推送)")
+        group = QGroupBox("瀹炴椂鐢昏川璋冨弬 (15679 鑺傛祦鎺ㄩ€?")
         form = QFormLayout(group)
         for key, (lo, hi) in self._RANGES.items():
             s = QSlider()
@@ -242,8 +250,8 @@ class QtRenderProfilerPanel(QWidget):
         self.preset = QComboBox()
         self.preset.addItems(list(self.PRESETS.keys()))
         self.preset.currentTextChanged.connect(self.apply_preset)
-        reset = QPushButton("重置默认")
-        reset.clicked.connect(lambda: self.apply_preset("标准", force_send=True))
+        reset = QPushButton("閲嶇疆榛樿")
+        reset.clicked.connect(lambda: self.apply_preset("\u6807\u51c6", force_send=True))
         row.addWidget(self.preset)
         row.addWidget(reset)
 
@@ -260,34 +268,34 @@ class QtRenderProfilerPanel(QWidget):
         tabs.addTab(overview_tab, "Telemetry / Overview")
         pipeline_tab = QWidget()
         pipeline_layout = QVBoxLayout(pipeline_tab)
-        takeover_group = QGroupBox("管线与分屏控制")
+        takeover_group = QGroupBox("Pipeline and split controls")
         takeover_form = QFormLayout(takeover_group)
         self.takeover_combo = QComboBox()
-        self.takeover_combo.addItems(("Mode 0 原版", "Mode 1 增强", "Mode 2 Plan B HDR"))
+        self.takeover_combo.addItems(("Mode 0 鍘熺増", "Mode 1 澧炲己", "Mode 2 Plan B HDR"))
         self.takeover_combo.currentIndexChanged.connect(self._takeover_changed)
-        takeover_form.addRow(QLabel("接管模式"), self.takeover_combo)
+        takeover_form.addRow(QLabel("鎺ョ妯″紡"), self.takeover_combo)
         self.split_slider = QSlider(Qt.Orientation.Horizontal)
         self.split_slider.setRange(0, 100)
         self.split_slider.setValue(50)
         self.split_slider.valueChanged.connect(self._split_changed)
-        takeover_form.addRow(QLabel("50/50 分屏位置"), self.split_slider)
-        self.intz_check = QCheckBox("启用 INTZ 真深度捕捉")
+        takeover_form.addRow(QLabel("50/50 鍒嗗睆浣嶇疆"), self.split_slider)
+        self.intz_check = QCheckBox("Enable INTZ scene depth")
         self.intz_check.toggled.connect(self._intz_changed)
         takeover_form.addRow(self.intz_check)
         pipeline_layout.addWidget(takeover_group)
 
-        v050_group = QGroupBox("Plan B v0.5.0 次世代光影")
+        v050_group = QGroupBox("Plan B v0.5.0 next-generation lighting")
         v050_form = QFormLayout(v050_group)
-        self._add_advanced_slider(v050_form, "bloom_levels", "Dual-Kawase Bloom 级数", 1, 4, 1.0)
-        self._add_advanced_slider(v050_form, "bloom_radius", "Bloom 半径", 25, 300, 100.0)
-        self._add_advanced_slider(v050_form, "ssao_strength", "SSAO 强度", 0, 200, 100.0)
-        self._add_advanced_slider(v050_form, "cas_sharpness", "FidelityFX CAS 锐化", 0, 100, 100.0)
+        self._add_advanced_slider(v050_form, "bloom_levels", "Dual-Kawase Bloom 绾ф暟", 1, 4, 1.0)
+        self._add_advanced_slider(v050_form, "bloom_radius", "Bloom radius", 25, 300, 100.0)
+        self._add_advanced_slider(v050_form, "ssao_strength", "SSAO strength", 0, 200, 100.0)
+        self._add_advanced_slider(v050_form, "cas_sharpness", "FidelityFX CAS sharpness", 0, 100, 100.0)
         self.lut_combo = QComboBox()
         self.lut_combo.addItems(self.LUT_PRESETS)
         self.lut_combo.currentIndexChanged.connect(lambda i: self._advanced_changed("lut_preset", i))
-        v050_form.addRow(QLabel("3D LUT 预设"), self.lut_combo)
-        self._add_advanced_slider(v050_form, "lut_strength", "LUT 强度", 0, 100, 100.0)
-        for key, label in (("bloom_karis_enable", "Karis 抗爆点"), ("ssao_enable", "SSAO 深度遮蔽"), ("water_enhance_enable", "水体增强"), ("terrain_2stage_enable", "多层地形"), ("height_fog_enable", "高度雾"), ("distortion_enable", "热浪扭曲")):
+        v050_form.addRow(QLabel("3D LUT preset"), self.lut_combo)
+        self._add_advanced_slider(v050_form, "lut_strength", "LUT strength", 0, 100, 100.0)
+        for key, label in (("bloom_karis_enable", "Karis bloom"), ("ssao_enable", "SSAO depth"), ("water_enhance_enable", "Water enhance"), ("terrain_2stage_enable", "Two-stage terrain"), ("height_fog_enable", "Height fog"), ("distortion_enable", "Distortion")):
             checkbox = QCheckBox(label)
             checkbox.setChecked(bool(self.advanced_values[key]))
             checkbox.toggled.connect(lambda value, k=key: self._advanced_changed(k, value))
@@ -295,9 +303,9 @@ class QtRenderProfilerPanel(QWidget):
             v050_form.addRow(checkbox)
         pipeline_layout.addWidget(v050_group)
 
-        day_group = QGroupBox("24h 昼夜")
+        day_group = QGroupBox("24h day and night")
         day_form = QFormLayout(day_group)
-        self.day_enabled_check = QCheckBox("启用昼夜与雾效")
+        self.day_enabled_check = QCheckBox("Enable day/night and fog")
         self.day_enabled_check.setChecked(True)
         self.day_enabled_check.toggled.connect(self._day_night_changed)
         day_form.addRow(self.day_enabled_check)
@@ -305,25 +313,25 @@ class QtRenderProfilerPanel(QWidget):
         self.day_time_slider.setRange(0, 2400)
         self.day_time_slider.setValue(1200)
         self.day_time_slider.valueChanged.connect(self._day_night_changed)
-        day_form.addRow(QLabel("时间 (小时)"), self.day_time_slider)
+        day_form.addRow(QLabel("鏃堕棿 (灏忔椂)"), self.day_time_slider)
         self.day_fog_slider = QSlider(Qt.Orientation.Horizontal)
         self.day_fog_slider.setRange(0, 100)
         self.day_fog_slider.setValue(18)
         self.day_fog_slider.valueChanged.connect(self._day_night_changed)
-        day_form.addRow(QLabel("雾密度"), self.day_fog_slider)
+        day_form.addRow(QLabel("Fog density"), self.day_fog_slider)
         pipeline_layout.addWidget(day_group)
         pipeline_layout.addStretch(1)
         tabs.addTab(pipeline_tab, "Plan B v0.5.0")
 
         vfx_tab = QWidget()
         vfx_layout = QVBoxLayout(vfx_tab)
-        vfx_group = QGroupBox("VFX v2 一键试放")
+        vfx_group = QGroupBox("VFX v2 quick tests")
         vfx_form = QFormLayout(vfx_group)
         for preset_name in self.VFX_PRESETS:
             button = QPushButton(preset_name)
             button.clicked.connect(lambda _checked=False, p=preset_name: self.trigger_vfx_test(p))
             vfx_form.addRow(button)
-        clear_button = QPushButton("一键清空 VFX")
+        clear_button = QPushButton("涓€閿竻绌?VFX")
         clear_button.clicked.connect(lambda: self.trigger_vfx_test("clear_all"))
         vfx_form.addRow(clear_button)
         vfx_layout.addWidget(vfx_group)
@@ -332,11 +340,22 @@ class QtRenderProfilerPanel(QWidget):
         self._add_optional_tabs(tabs)
         tabs.currentChanged.connect(self._ensure_optional_tab)
         root.addWidget(tabs)
-        self.metrics = QLabel("Profiler 等待数据…")
+        self.metrics = QLabel("Profiler waiting for data")
         self.metrics.setTextFormat(Qt.PlainText)
         self.metrics.setMinimumHeight(152)
         self._last_va_severity: int | None = None
         root.addWidget(self.metrics)
+        audit_row = QHBoxLayout()
+        import_button = QPushButton("Import telemetry report")
+        import_button.clicked.connect(self._choose_telemetry_import)
+        export_json_button = QPushButton("Export audit JSON")
+        export_json_button.clicked.connect(self._choose_audit_json_export)
+        export_markdown_button = QPushButton("Export audit Markdown")
+        export_markdown_button.clicked.connect(self._choose_audit_markdown_export)
+        audit_row.addWidget(import_button)
+        audit_row.addWidget(export_json_button)
+        audit_row.addWidget(export_markdown_button)
+        root.addLayout(audit_row)
 
     def _add_advanced_slider(self, form: QFormLayout, key: str, label: str, lo: int, hi: int, scale: float) -> None:
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -427,24 +446,24 @@ class QtRenderProfilerPanel(QWidget):
                 widget.split_compare_changed.connect(self._on_lookdev_split_compare_changed)
 
     def _build_lookdev_tools(self) -> QWidget:
-        tools = QGroupBox("PBR 烘焙与影院级大招 VFX")
+        tools = QGroupBox("PBR 鐑樼剻涓庡奖闄㈢骇澶ф嫑 VFX")
         layout = QVBoxLayout(tools)
-        self.pbr_bake_button = QPushButton("一键烘焙 PBR 贴图")
+        self.pbr_bake_button = QPushButton("Bake PBR material")
         self.pbr_bake_button.clicked.connect(self.bake_pbr_texture)
         layout.addWidget(self.pbr_bake_button)
         row = QHBoxLayout()
         self.ultimate_vfx_combo = QComboBox()
         names = self._ultimate_vfx_names()
         self.ultimate_vfx_combo.addItems(names)
-        self.vfx_preview_button = QPushButton("预览大招")
+        self.vfx_preview_button = QPushButton("Preview VFX")
         self.vfx_preview_button.clicked.connect(lambda: self.preview_vfx_pack(self.ultimate_vfx_combo.currentText()))
-        self.vfx_export_button = QPushButton("导出大招 JSON")
+        self.vfx_export_button = QPushButton("瀵煎嚭澶ф嫑 JSON")
         self.vfx_export_button.clicked.connect(lambda: self.export_vfx_pack(self.ultimate_vfx_combo.currentText()))
         row.addWidget(self.ultimate_vfx_combo, 1)
         row.addWidget(self.vfx_preview_button)
         row.addWidget(self.vfx_export_button)
         layout.addLayout(row)
-        self.lookdev_status = QLabel("LookDev 工具就绪")
+        self.lookdev_status = QLabel("LookDev 宸ュ叿灏辩华")
         self.lookdev_status.setWordWrap(True)
         layout.addWidget(self.lookdev_status)
         return tools
@@ -468,7 +487,7 @@ class QtRenderProfilerPanel(QWidget):
         if not self.bridge or not isinstance(payload, dict):
             return False
         if hasattr(self.bridge, "connected") and not bool(getattr(self.bridge, "connected")):
-            self.bridge_status.emit("未连接到 War3 实时桥接，命令未下发")
+            self.bridge_status.emit("War3 bridge connected")
             return False
         for name in ("send_command", "send_json", "send"):
             fn = getattr(self.bridge, name, None)
@@ -518,7 +537,7 @@ class QtRenderProfilerPanel(QWidget):
             "mean_ao": result.mean_ao,
         })
         if hasattr(self, "lookdev_status"):
-            self.lookdev_status.setText(f"PBR 烘焙完成 {result.width}x{result.height}")
+            self.lookdev_status.setText(f"PBR 鐑樼剻瀹屾垚 {result.width}x{result.height}")
         return result
 
     bake_pbr = bake_pbr_texture
@@ -532,7 +551,7 @@ class QtRenderProfilerPanel(QWidget):
         self.last_vfx_preview = blueprint
         self._send_named_command("vfx.ultimate_preview", {"name": str(name), "blueprint": blueprint})
         if hasattr(self, "lookdev_status"):
-            self.lookdev_status.setText(f"已预览 {name}")
+            self.lookdev_status.setText(f"宸查瑙?{name}")
         return blueprint
 
     def export_vfx_pack(self, name: str, destination: Optional[str] = None) -> str:
@@ -547,7 +566,7 @@ class QtRenderProfilerPanel(QWidget):
         self.last_vfx_export = payload
         self._send_named_command("vfx.ultimate_export", {"name": str(name), "json": payload})
         if hasattr(self, "lookdev_status"):
-            self.lookdev_status.setText(f"已导出 {name}")
+            self.lookdev_status.setText(f"宸插鍑?{name}")
         return payload
 
     export_vfx_ultimate = export_vfx_pack
@@ -906,9 +925,202 @@ class QtRenderProfilerPanel(QWidget):
     def _num(sample: Dict[str, Any], key: str, default: float = 0.0, *, lo: float = 0.0, hi: float = 1e9) -> float:
         return QtRenderProfilerPanel._finite_float(sample.get(key, default), default, lo=lo, hi=hi)
 
+    @classmethod
+    def _extract_nested_pass_timings(cls, value: Any, depth: int = 0) -> Any:
+        if depth > 8 or value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value[:65536])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return None
+            return cls._extract_nested_pass_timings(parsed, depth + 1)
+        if isinstance(value, dict):
+            for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings"):
+                if key in value:
+                    candidate = value[key]
+                    if isinstance(candidate, (dict, str)):
+                        return candidate
+            pass_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
+            if any(key in value for key in pass_keys):
+                return {key: value[key] for key in pass_keys if key in value}
+            for child in value.values():
+                found = cls._extract_nested_pass_timings(child, depth + 1)
+                if found is not None:
+                    return found
+        elif isinstance(value, (list, tuple)):
+            for child in value:
+                found = cls._extract_nested_pass_timings(child, depth + 1)
+                if found is not None:
+                    return found
+        return None
+
+    @classmethod
+    def _flatten_telemetry_sample(cls, sample: Dict[str, Any]) -> Dict[str, Any]:
+        result = dict(sample)
+        for key in ("telemetry", "metrics", "snapshot", "data", "render"):
+            child = sample.get(key)
+            if isinstance(child, dict):
+                for child_key, child_value in child.items():
+                    result.setdefault(child_key, child_value)
+        nested_timings = cls._extract_nested_pass_timings(sample)
+        if nested_timings is not None and "pass_timings_us" not in result:
+            result["pass_timings_us"] = nested_timings
+        return result
+
+    @classmethod
+    def _iter_report_samples(cls, payload: Any, inherited_resolution: Any = None, depth: int = 0):
+        if depth > 8:
+            return
+        if isinstance(payload, list):
+            for item in payload:
+                yield from cls._iter_report_samples(item, inherited_resolution, depth + 1)
+            return
+        if not isinstance(payload, dict):
+            return
+        sample = cls._flatten_telemetry_sample(payload)
+        container_keys = {"samples", "frames", "matrix", "resolutions", "reports", "history"}
+        has_direct_metric = any(key in payload for key in cls._REPORT_METRIC_KEYS)
+        has_flat_metric = any(key in sample for key in cls._REPORT_METRIC_KEYS)
+        has_metric = has_direct_metric or (has_flat_metric and not any(key in payload for key in container_keys))
+        resolution = sample.get("resolution", sample.get("render_resolution", sample.get("budget_resolution", inherited_resolution)))
+        if resolution is None:
+            for key in payload:
+                if QtRenderTelemetryCharts is not None and QtRenderTelemetryCharts.resolution_label(key) != "unknown":
+                    resolution = key
+                    break
+        if has_metric:
+            if resolution is not None:
+                sample.setdefault("resolution", resolution)
+            yield sample
+        for key, value in payload.items():
+            if isinstance(value, (dict, list)) and key not in {"telemetry", "metrics", "snapshot", "data", "render"}:
+                child_resolution = key if QtRenderTelemetryCharts is not None and QtRenderTelemetryCharts.resolution_label(key) != "unknown" else resolution
+                yield from cls._iter_report_samples(value, child_resolution, depth + 1)
+
+    @staticmethod
+    def _load_report_source(source: Any) -> Any:
+        if isinstance(source, dict) or isinstance(source, list):
+            return source
+        if isinstance(source, Path):
+            source = str(source)
+        if isinstance(source, str):
+            try:
+                path = Path(source)
+                if path.exists() and path.is_file():
+                    with path.open("r", encoding="utf-8") as handle:
+                        return json.load(handle)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                path = None
+            try:
+                return json.loads(source)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return None
+        return None
+
+    def import_telemetry_report(self, source: Any) -> int:
+        """Import a report path, JSON string, dict, list, or live snapshot."""
+        payload = self._load_report_source(source)
+        if payload is None:
+            return 0
+        samples = list(self._iter_report_samples(payload))
+        if not samples and isinstance(payload, dict):
+            samples = [self._flatten_telemetry_sample(payload)]
+        for sample in samples:
+            self.update_profiler(sample)
+        self._last_import_source = str(source)[:260]
+        return len(samples)
+
+    load_telemetry_report = import_telemetry_report
+    import_telemetry_snapshot = import_telemetry_report
+    import_live_qa_report = import_telemetry_report
+    import_modern_graphics_showcase_report = import_telemetry_report
+    import_res_matrix_summary = import_telemetry_report
+
+    def performance_diagnostics(self, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        row = self._flatten_telemetry_sample(sample) if isinstance(sample, dict) else (dict(self.history[-1]) if self.history else {})
+        p50 = self._num(row, "gpu_pass_us_p50", hi=10000000.0)
+        p95 = self._num(row, "gpu_pass_us_p95", hi=10000000.0)
+        p99 = self._num(row, "gpu_pass_us_p99", hi=10000000.0)
+        evictions = self._num(row, "trim_evictions_delta", hi=10000000.0) + self._num(row, "evict_managed_count", hi=10000000.0)
+        alerts = []
+        if p50 > 3500.0:
+            alerts.append("P50 over 3.5 ms budget")
+        if p95 > 6500.0:
+            alerts.append("P95 over 6.5 ms budget")
+        if p99 > 10000.0:
+            alerts.append("P99 frame-time spike")
+        if evictions > 0.0:
+            alerts.append("LRU eviction detected")
+        resolution = str(row.get("resolution", row.get("budget_resolution", "")))
+        res_label = QtRenderTelemetryCharts.resolution_label(resolution) if QtRenderTelemetryCharts is not None else resolution
+        rt_peak = max(self._num(row, key, hi=65536.0) for key in ("rt_peak_mb", "render_target_peak_mb", "vram_peak_mb"))
+        vram_budget = self._num(row, "vram_budget_mb", hi=65536.0)
+        if res_label == "1080p" and rt_peak > 0.0 and (rt_peak >= 1024.0 or (vram_budget > 0.0 and rt_peak >= vram_budget * 0.8)):
+            alerts.append("1080p RT peak warning")
+        timings = row.get("pass_timings_us", {})
+        top_pass = None
+        if QtRenderTelemetryCharts is not None:
+            flame = QtRenderTelemetryCharts.pass_flame_summary(timings)
+            top_pass = flame.get("top_pass")
+        severity = 2 if any("P95" in alert or "LRU" in alert or "1080p" in alert for alert in alerts) else (1 if alerts else 0)
+        return {"severity": severity, "alerts": alerts, "top_pass": top_pass, "sample_count": len(self.history),
+                "gpu_pass_us_p50": p50, "gpu_pass_us_p95": p95, "gpu_pass_us_p99": p99, "resolution": res_label}
+
+    def build_performance_audit(self) -> Dict[str, Any]:
+        diagnostics = self.performance_diagnostics()
+        samples = list(self.history)
+        resolution_metrics = QtRenderTelemetryCharts.resolution_metrics(samples) if QtRenderTelemetryCharts is not None else {}
+        return {"schema": "studio.render_performance_audit.v1", "sample_count": len(samples),
+                "diagnostics": diagnostics, "resolution_metrics": resolution_metrics,
+                "latest": dict(samples[-1]) if samples else {}, "samples": samples}
+
+    def export_performance_audit(self, path: str, fmt: Optional[str] = None) -> bool:
+        target = Path(path)
+        format_name = (fmt or target.suffix.lstrip(".") or "json").lower()
+        audit = self.build_performance_audit()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if format_name in {"md", "markdown"}:
+                diagnostics = audit["diagnostics"]
+                lines = ["# Render Performance Audit", "", f"- Samples: {audit['sample_count']}", f"- Severity: {diagnostics['severity']}",
+                         f"- Top pass: {diagnostics.get('top_pass') or 'none'}", "", "## Alerts"]
+                lines.extend(f"- {alert}" for alert in diagnostics["alerts"] or ["No active alerts"])
+                lines.extend(["", "## Resolution metrics", "", "| Resolution | P50 ms | P95 ms | P99 ms | FPS samples |", "|---|---:|---:|---:|---:|"])
+                for label, metrics in audit["resolution_metrics"].items():
+                    lines.append(f"| {label} | {metrics['p50_ms']:.3f} | {metrics['p95_ms']:.3f} | {metrics['p99_ms']:.3f} | {len(metrics['fps'])} |")
+                target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            else:
+                target.write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
+
+    def save_performance_audit_json(self, path: str) -> bool:
+        return self.export_performance_audit(path, "json")
+
+    def save_performance_audit_markdown(self, path: str) -> bool:
+        return self.export_performance_audit(path, "markdown")
+
+    def _choose_telemetry_import(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import telemetry report", "", "JSON files (*.json);;All files (*)")
+        if path:
+            self.import_telemetry_report(path)
+
+    def _choose_audit_json_export(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export performance audit", "render_performance_audit.json", "JSON files (*.json)")
+        if path:
+            self.export_performance_audit(path, "json")
+
+    def _choose_audit_markdown_export(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Export performance audit", "render_performance_audit.md", "Markdown files (*.md)")
+        if path:
+            self.export_performance_audit(path, "markdown")
+
     def update_profiler(self, sample: Dict[str, Any]) -> None:
         if not isinstance(sample, dict):
             return
+        sample = self._flatten_telemetry_sample(sample)
         if self.telemetry_charts is not None:
             self.telemetry_charts.push_sample(sample)
         va = self._num(sample, "va_mb", hi=65536.0)
@@ -930,7 +1142,9 @@ class QtRenderProfilerPanel(QWidget):
         trim_exec = int(self._num(sample, "trim_exec_count", hi=10000000.0))
         gpu_p50 = self._num(sample, "gpu_pass_us_p50", hi=10000000.0)
         gpu_p95 = self._num(sample, "gpu_pass_us_p95", hi=10000000.0)
+        gpu_p99 = self._num(sample, "gpu_pass_us_p99", hi=10000000.0)
         evict_cnt = int(self._num(sample, "evict_managed_count", hi=10000000.0))
+        trim_evictions_delta = int(self._num(sample, "trim_evictions_delta", hi=10000000.0))
         spatial_units = int(self._num(sample, "spatial_units", hi=10000000.0))
         stream_bgm_kb = self._num(sample, "stream_bgm_kb", hi=1048576.0)
         replaced_draws = int(self._num(sample, "replaced_shader_draws", hi=10000000.0))
@@ -958,6 +1172,18 @@ class QtRenderProfilerPanel(QWidget):
         budget_headroom_fps_60 = max(0.0, fps - 60.0)
         budget_headroom_fps_144 = max(0.0, fps - 144.0)
         inferred_depth_real = str(sample.get("depth_format", "")).upper() == "INTZ"
+        raw_pass_timings = self._extract_nested_pass_timings(sample) or sample.get("pass_timings_us", {})
+        if isinstance(raw_pass_timings, str):
+            try:
+                raw_pass_timings = json.loads(raw_pass_timings[:65536])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                raw_pass_timings = {}
+        pass_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
+        pass_timings = {key: self._finite_float(raw_pass_timings.get(key, 0.0), 0.0, lo=0.0, hi=1e7) for key in pass_keys} if isinstance(raw_pass_timings, dict) else {key: 0.0 for key in pass_keys}
+        active_hw_tier = int(self._num(sample, "active_hw_tier", sample.get("force_hw_tier", 0), hi=4.0))
+        vram_budget_mb = self._num(sample, "vram_budget_mb", hi=65536.0) if "vram_budget_mb" in sample else 0.0
+        p50_alert, p95_alert, eviction_alert = gpu_p50 > 3500.0, gpu_p95 > 6500.0, trim_evictions_delta > 0
+        resolution = QtRenderTelemetryCharts.resolution_label(sample.get("resolution", sample.get("budget_resolution", ""))) if QtRenderTelemetryCharts is not None else str(sample.get("resolution", ""))
         cleaned: Dict[str, Any] = {
             "va_mb": va,
             "vram_mb": vram,
@@ -966,7 +1192,18 @@ class QtRenderProfilerPanel(QWidget):
             "fps": fps,
             "handles": handles,
             "audio_voices": audio_voices,
+            "pass_timings_us": pass_timings,
+            "active_hw_tier": active_hw_tier,
+            "vram_budget_mb": vram_budget_mb,
+            "trim_evictions_delta": trim_evictions_delta,
         }
+        if "gpu_pass_us_p99" in sample:
+            cleaned["gpu_pass_us_p99"] = gpu_p99
+        if "resolution" in sample or "render_resolution" in sample or "budget_resolution" in sample:
+            cleaned["resolution"] = resolution
+        for key in ("rt_peak_mb", "render_target_peak_mb", "vram_peak_mb"):
+            if key in sample:
+                cleaned[key] = self._num(sample, key, hi=65536.0)
         opt_vals = {
             "fpu_drift_count": fpu_drifts,
             "render_mutation_violations": render_mut,
@@ -1034,7 +1271,7 @@ class QtRenderProfilerPanel(QWidget):
         self.telemetry.emit(cleaned)
         va_limit = 1536.0 if (cleaned.get("is_laa") is False) else 3072.0
         low_2gb_crit = "low_2gb_free_mb" in cleaned and low_2gb_free_mb < 128.0
-        severity = 2 if (va > va_limit or render_mut > 0 or va_level >= 2 or low_2gb_crit) else (1 if va_level == 1 else 0)
+        severity = 2 if (va > va_limit or render_mut > 0 or va_level >= 2 or low_2gb_crit or p95_alert or eviction_alert) else (1 if va_level == 1 or p50_alert else 0)
         if self._last_va_severity != severity:
             self._last_va_severity = severity
             color = "#F87171" if severity == 2 else ("#FBBF24" if severity == 1 else "#E2E8F0")
@@ -1044,6 +1281,8 @@ class QtRenderProfilerPanel(QWidget):
             f"| {frame_ms:.2f} ms / {fps:.1f} FPS | Handles {handles} "
             f"| Audio {audio_voices}"
         )
+        timing_alert = " [P50 alert]" if p50_alert else ""
+        timing_alert += " [P95 alert]" if p95_alert else ""
         gpu_parts = []
         if "gpu_vendor" in cleaned:
             gpu_parts.append(f"GPU {cleaned['gpu_vendor']}")
@@ -1052,7 +1291,11 @@ class QtRenderProfilerPanel(QWidget):
         if "takeover_mode" in cleaned:
             gpu_parts.append(f"Takeover {cleaned['takeover_mode']}")
         if "gpu_pass_us_p50" in cleaned or "gpu_pass_us_p95" in cleaned:
-            gpu_parts.append(f"GPU帧时 P50/P95 {gpu_p50:.0f}/{gpu_p95:.0f}us")
+            gpu_parts.append(f"GPU帧时 P50/P95 {gpu_p50:.0f}/{gpu_p95:.0f}us{timing_alert}")
+        if pass_timings:
+            top_passes = sorted(pass_timings.items(), key=lambda item: item[1], reverse=True)[:3]
+            gpu_parts.append("Pass " + ", ".join(f"{key}:{value:.0f}us" for key, value in top_passes))
+        gpu_parts.append(f"HW-Tier T{active_hw_tier}")
         if "replaced_shader_draws" in cleaned or "short_circuited_draws" in cleaned or "hdr_rt_active" in cleaned:
             hdr_tag = "HDR" if cleaned.get("hdr_rt_active") else "LDR"
             gpu_parts.append(f"PlanB({hdr_tag}) 替换{replaced_draws}/短路{short_circuited}")
@@ -1105,4 +1348,7 @@ class QtRenderProfilerPanel(QWidget):
             lines.append(" | ".join(gpu_parts))
         if mem_parts:
             lines.append(" | ".join(mem_parts))
+        diagnostics = self.performance_diagnostics(cleaned)
+        if diagnostics["alerts"]:
+            lines.append("Advice: " + " | ".join(diagnostics["alerts"]))
         self.metrics.setText("\n".join(lines))

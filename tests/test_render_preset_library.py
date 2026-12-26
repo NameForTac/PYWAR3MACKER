@@ -6,6 +6,7 @@ from pathlib import Path
 
 from war3py_studio.core.render_preset_library import (
     ALL_PRESETS,
+    BIOME_PRESETS,
     BLOOM_THRESHOLD_MIN,
     DIABLO4_PRESETS,
     HARDWARE_TIERS,
@@ -63,7 +64,7 @@ class RenderPresetLibraryTests(unittest.TestCase):
             "Diablo4_FracturedPeaks",
             "Diablo4_HelltideBloodMoon",
         )))
-        self.assertEqual(set(ALL_PRESETS), set(PRESET_LIBRARY) | set(NEXTGEN_PRESETS) | set(DIABLO4_PRESETS))
+        self.assertEqual(set(ALL_PRESETS), set(PRESET_LIBRARY) | set(NEXTGEN_PRESETS) | set(DIABLO4_PRESETS) | set(BIOME_PRESETS))
         for name, preset in ALL_PRESETS.items():
             valid, errors = validate_preset(preset)
             self.assertTrue(valid, f"{name}: {errors}")

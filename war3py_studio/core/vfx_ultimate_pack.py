@@ -20,6 +20,7 @@ from .mmrfx_composer import (
     estimate_mmrfx_memory_bytes,
     validate_mmrfx_v2_doc,
 )
+from .vfx_engine import clamp_linear_hdr_safety, validate_hdr_thermal_core, validate_linear_hdr_vfx
 
 
 QUALITY_TIERS = ("low", "medium", "high", "ultra")
@@ -27,6 +28,13 @@ TIER_SCALE_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.25}
 _TIER_LIGHT_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.00}
 _PHASE_CUES = ("telegraph", "charge", "impact", "aftermath")
 _HDR_CORE_MAX = 4.5
+_DARK4_HDR_CORE_MAX = 3.6
+_DIABLO4_HERO_CLASSES = (
+    "barbarian", "sorcerer", "rogue", "druid", "necromancer", "spiritborn",
+    "paladin", "monk", "crusader", "demon_hunter", "blood_knight", "rune_master",
+    "witch_doctor", "assassin", "amazon",
+)
+_BOSS_CALAMITIES = ("ashava_plague", "duriel_rot", "andariel_torment")
 
 
 @dataclass(frozen=True)
@@ -183,6 +191,16 @@ def _track_layers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _build_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
     layers = _track_layers(spec)
+    for index, layer in enumerate(layers):
+        delay = float(layer.get("delay", 0.0))
+        duration = float(layer.get("duration", 0.001))
+        layer["emission_delay"] = delay
+        layer["keyframes"] = [
+            {"time": delay, "value": 0.0, "curve": "ease_in", "interpolation": "ease_in"},
+            {"time": delay + duration * 0.45, "value": 1.0, "curve": "smooth", "interpolation": "smooth"},
+            {"time": delay + duration, "value": 0.0, "curve": "ease_out", "interpolation": "ease_out"},
+        ]
+        layer["track_index"] = index
     emitters = [dict(item) for item in layers[:4]]
     ribbons = [dict(layers[4])]
     beams = [dict(layers[5])]
@@ -219,6 +237,9 @@ def _build_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
             "gpu_budget": {"target_fps": 60, "max_overdraw": 8.0},
         },
     )
+    doc["preset_id"] = name
+    doc["version"] = "0.6.0"
+    doc["vfx_version"] = "0.6.0"
     doc["timeline"] = copy.deepcopy(phase_data)
     doc["phases"] = copy.deepcopy(phase_data)
     doc["force_fields"] = [
@@ -243,6 +264,38 @@ def _build_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
     doc["meshes"] = copy.deepcopy(doc["procedural_meshes"])
     doc["rune_decals"] = copy.deepcopy(doc["ground_runes"])
     doc["dynamic_lights"] = copy.deepcopy(doc["light_envelopes"])
+    doc["light_bindings"] = [
+        {
+            "name": f"{name}_light_bind",
+            "type": "point_light",
+            "mode": "world_3d",
+            "source": "layers[2]",
+            "target": "lights[1]",
+            "position": [0.0, 0.0, 0.0],
+            "keyframes": [
+                {"time": 2.0, "value": [0.0, 0.0, 0.0], "curve": "smooth"},
+                {"time": 2.45, "value": [0.0, 0.0, 18.0], "curve": "ease_out"},
+            ],
+        }
+    ]
+    doc["dynamic_point_lights"] = copy.deepcopy(doc["light_bindings"])
+    doc["decal_bindings"] = [
+        {
+            "name": f"{name}_ground_decal_bind",
+            "type": "ground_decal",
+            "mode": "ground_projected",
+            "source": "layers[6]",
+            "target": "ground_runes[1]",
+            "normal": [0.0, 0.0, 1.0],
+            "height_offset": 0.02,
+            "keyframes": [
+                {"time": 2.0, "value": 0.0, "curve": "ease_in"},
+                {"time": 2.45, "value": 1.0, "curve": "smooth"},
+                {"time": 4.45, "value": 0.0, "curve": "ease_out"},
+            ],
+        }
+    ]
+    doc["ground_decal_bindings"] = copy.deepcopy(doc["decal_bindings"])
     return doc
 
 
@@ -257,10 +310,94 @@ _SPECS = {
     "abyssal_dragon_breath": {"school": "dragon_abyss", "colors": ("#FFF0C2FF", "#FF6C35FF", "#350719FF")},
 }
 
+# Diablo IV inspired, deliberately restrained linear-HDR library.  These names
+# are additive to the original ultimate pack so existing callers keep their
+# historical eight-blueprint ordering.
+_DARK4_SPECS = {
+    "blood_moon_cleave": {"school": "blood_wind", "hero_class": "barbarian", "colors": ("#D9A08AFF", "#9A2438FF", "#260711FF")},
+    "frost_nova_ring": {"school": "frost", "hero_class": "sorcerer", "colors": ("#B9D8E8FF", "#4E8FA8FF", "#13283AFF")},
+    "abyss_meteor_storm": {"school": "fire_abyss", "hero_class": "demon_hunter", "colors": ("#D8B28AFF", "#C0442FFF", "#260A0EFF")},
+    "celestial_judgment_beam": {"school": "solar_holy", "hero_class": "paladin", "colors": ("#E5D7A8FF", "#B99A4AFF", "#30264AFF")},
+    "void_vortex_portal": {"school": "void", "hero_class": "witch_doctor", "colors": ("#B7A3CFFF", "#68439AFF", "#100A1CFF")},
+    "chain_storm": {"school": "storm", "hero_class": "monk", "colors": ("#A9C4D8FF", "#527EA0FF", "#17263FFF")},
+    "scorch_ground_decal": {"school": "fire_abyss", "hero_class": "rogue", "colors": ("#B78762FF", "#6B3020FF", "#1A0D0AFF")},
+    "holy_judgment_pillar": {"school": "solar_holy", "hero_class": "crusader", "colors": ("#E8D8A8FF", "#D1A84EFF", "#33243FFF")},
+    "shadow_vortex": {"school": "shadow", "hero_class": "assassin", "colors": ("#B19AC8FF", "#5C3B83FF", "#110B1AFF")},
+    "chain_lightning_storm": {"school": "storm", "hero_class": "rune_master", "colors": ("#B9E5FFFF", "#589DFFFF", "#1B2858FF")},
+    "toxic_marsh_fog": {"school": "poison", "hero_class": "witch_doctor", "colors": ("#B7D68AFF", "#5C973CFF", "#142614FF")},
+    "frost_crack_decal": {"school": "frost", "hero_class": "druid", "colors": ("#D8F3FFFF", "#6DBBD0FF", "#152C45FF")},
+    "temple_brazier_warmth": {"school": "sanctuary_fire", "hero_class": "blood_knight", "colors": ("#F0C38AFF", "#B8623AFF", "#2B120CFF")},
+    "soul_siphon_beam": {"school": "soul_void", "hero_class": "necromancer", "colors": ("#C5B4E8FF", "#8060B5FF", "#1A102BFF")},
+    "necromancer_bone_spear": {"school": "bone", "hero_class": "necromancer", "colors": ("#E5D6B5FF", "#B99C6DFF", "#281E16FF")},
+    "druid_earthen_cataclysm": {"school": "nature_earth", "hero_class": "druid", "colors": ("#D6C79DFF", "#8C6A3DFF", "#1B1710FF")},
+    "spiritborn_quill_volley": {"school": "spirit", "hero_class": "spiritborn", "colors": ("#C5E7C0FF", "#6EA979FF", "#142B1CFF")},
+    "boss_ashava_plague": {"school": "boss_poison", "hero_class": "boss", "boss_calamity": "ashava_plague", "colors": ("#B5C184FF", "#54733CFF", "#111C14FF")},
+    "boss_duriel_rot": {"school": "boss_rot", "hero_class": "boss", "boss_calamity": "duriel_rot", "colors": ("#D1B07CFF", "#8F552FFF", "#24130DFF")},
+    "boss_andariel_torment": {"school": "boss_torment", "hero_class": "boss", "boss_calamity": "andariel_torment", "colors": ("#D8A0B8FF", "#8C3E68FF", "#230F1BFF")},
+}
+
 
 ULTIMATE_BLUEPRINTS = {name: _build_blueprint(name, spec) for name, spec in _SPECS.items()}
 BUILTIN_ULTIMATE_BLUEPRINTS = ULTIMATE_BLUEPRINTS
 VFX_ULTIMATE_BLUEPRINTS = ULTIMATE_BLUEPRINTS
+
+
+def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    document = _build_blueprint(name, spec)
+    document = clamp_linear_hdr_safety(document)
+    for index, layer in enumerate(document.get("layers", [])):
+        if isinstance(layer, dict):
+            layer["particle_area_ratio"] = min(0.22, 0.08 + index * 0.018)
+            layer["thermal_brightness"] = min(_DARK4_HDR_CORE_MAX, float(layer.get("hdr_intensity", 1.0)))
+            layer["thermal_blend_mode"] = layer.get("blend", "additive")
+    meta = document.setdefault("meta", {})
+    meta["style"] = "diablo4_dark"
+    meta["linear_hdr_safety_max"] = _DARK4_HDR_CORE_MAX
+    meta["hero_class"] = spec.get("hero_class", "universal")
+    meta["hero_classes"] = list(_DIABLO4_HERO_CLASSES)
+    meta["boss_calamities"] = list(_BOSS_CALAMITIES)
+    meta["boss_linkage"] = {
+        "enabled": bool(spec.get("boss_calamity")),
+        "calamity": spec.get("boss_calamity"),
+        "target": "meta.boss_calamity",
+    }
+    document["boss_linkage"] = copy.deepcopy(meta["boss_linkage"])
+    document["hero_linkage"] = {"classes": list(_DIABLO4_HERO_CLASSES), "active_class": meta["hero_class"]}
+    document["thermal_core"] = {
+        "brightness": _DARK4_HDR_CORE_MAX,
+        "blend_mode": "premultiplied",
+        "particle_area_ratio": 0.22,
+        "safety": "linear_hdr",
+    }
+    thermal = validate_hdr_thermal_core(document)
+    if not thermal["valid"]:
+        document = thermal["clamped_spec"] if "clamped_spec" in thermal else document
+        thermal = validate_hdr_thermal_core(document)
+    document["meta"]["thermal_core_safe"] = bool(thermal["valid"])
+    return document
+
+
+DARK4_VFX_TEMPLATES = {name: _build_dark4_blueprint(name, spec) for name, spec in _DARK4_SPECS.items()}
+_DARK4_TEMPLATE_ALIASES = {
+    "blood_moon_slash": "blood_moon_cleave",
+    "frost_nova": "frost_nova_ring",
+    "hell_meteor": "abyss_meteor_storm",
+    "holy_judgment": "celestial_judgment_beam",
+    "holy_judgment_column": "holy_judgment_pillar",
+    "shadow_vortex_portal": "shadow_vortex",
+    "chain_lightning": "chain_lightning_storm",
+    "toxic_swamp_fog": "toxic_marsh_fog",
+    "frost_cracks_decal": "frost_crack_decal",
+    "templar_brazier": "temple_brazier_warmth",
+    "soul_siphon": "soul_siphon_beam",
+    "bone_spear": "necromancer_bone_spear",
+}
+for _alias, _target in _DARK4_TEMPLATE_ALIASES.items():
+    _aliased = copy.deepcopy(DARK4_VFX_TEMPLATES[_target])
+    _aliased["name"] = _alias
+    _aliased.setdefault("meta", {})["alias_of"] = _target
+    DARK4_VFX_TEMPLATES[_alias] = _aliased
+DIABLO4_VFX_TEMPLATES = DARK4_VFX_TEMPLATES
 
 
 def list_vfx_blueprints() -> list[str]:
@@ -271,9 +408,23 @@ def get_vfx_blueprint(name: str) -> dict[str, Any]:
     if not isinstance(name, str):
         raise TypeError("blueprint name must be a string")
     key = name[:-3] if name.endswith("_v2") else name
+    if key in DARK4_VFX_TEMPLATES:
+        return copy.deepcopy(DARK4_VFX_TEMPLATES[key])
     if key not in ULTIMATE_BLUEPRINTS:
         raise KeyError(f"unknown VFX blueprint: {name}")
     return copy.deepcopy(ULTIMATE_BLUEPRINTS[key])
+
+
+def list_dark4_vfx_templates() -> list[str]:
+    return list(DARK4_VFX_TEMPLATES)
+
+
+def validate_linear_hdr_blueprint(blueprint: Mapping[str, Any]) -> dict[str, Any]:
+    return validate_linear_hdr_vfx(blueprint)
+
+
+def clamp_linear_hdr_blueprint(blueprint: Mapping[str, Any]) -> dict[str, Any]:
+    return clamp_linear_hdr_safety(blueprint)
 
 
 def _coerce_blueprint(blueprint: str | Mapping[str, Any]) -> dict[str, Any]:
@@ -286,7 +437,13 @@ def _coerce_blueprint(blueprint: str | Mapping[str, Any]) -> dict[str, Any]:
 
 def validate_vfx_blueprint(blueprint: Mapping[str, Any]) -> ValidationResult:
     errors: list[str] = []
-    result = validate_mmrfx_v2_doc(blueprint)
+    # ``timeline`` is a Studio authoring list.  The shared composer validator
+    # reserves that key for its optional object form, so validate the canonical
+    # v2 tracks without feeding the authoring-only list into that check.
+    canonical_doc = dict(blueprint) if isinstance(blueprint, Mapping) else blueprint
+    if isinstance(canonical_doc, dict):
+        canonical_doc.pop("timeline", None)
+    result = validate_mmrfx_v2_doc(canonical_doc)
     errors.extend(result.errors)
     if not isinstance(blueprint, Mapping):
         return ValidationResult(False, ["blueprint must be an object"], result.warnings, result.estimated_bytes, result.track_counts)
@@ -316,6 +473,10 @@ def validate_vfx_blueprint(blueprint: Mapping[str, Any]) -> ValidationResult:
         errors.append("phases must mirror timeline")
     if not isinstance(blueprint.get("meta"), Mapping) or blueprint["meta"].get("phases") != timeline:
         errors.append("meta.phases must mirror timeline")
+    if isinstance(blueprint.get("meta"), Mapping) and blueprint["meta"].get("style") == "diablo4_dark":
+        thermal = validate_hdr_thermal_core(blueprint)
+        if not thermal["valid"]:
+            errors.extend(f"thermal_core: {item['path']} {item['message']}" for item in thermal["warnings"] if isinstance(item, Mapping) and item.get("path"))
     try:
         raw = json.dumps(blueprint, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
         estimated = len(raw)
@@ -498,4 +659,6 @@ __all__ = [
     "scale_blueprint_for_tier", "export_vfx_blueprint_json", "import_vfx_blueprint_json",
     "serialize_vfx_blueprint", "deserialize_vfx_blueprint", "export_blueprint_json",
     "import_blueprint_json", "build_vfx_blueprint", "get_blueprint", "BLUEPRINTS",
+    "DARK4_VFX_TEMPLATES", "DIABLO4_VFX_TEMPLATES", "list_dark4_vfx_templates",
+    "validate_linear_hdr_blueprint", "clamp_linear_hdr_blueprint",
 ]

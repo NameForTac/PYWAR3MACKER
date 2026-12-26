@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -12,10 +13,23 @@ _MAX_EVENTS_PER_FRAME_SCHEMA = 256
 _MAX_DIAG_EVENTS_SCHEMA = 1024
 _MXCSR_CTRL_MASK = 0xFFC0
 _RENDER_ONLY_COMPONENTS = ("vfx", "modernfx", "csm", "grass")
+_HASH_CHAIN_ALGORITHM = "sha256-canonical-frame-v1"
 
 
 def _is_strict_int(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _json_safe(val: Any) -> Any:
+    if isinstance(val, float):
+        return val if (val == val and val not in (float("inf"), float("-inf"))) else 0.0
+    if isinstance(val, dict):
+        return {str(k): _json_safe(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple)):
+        return [_json_safe(v) for v in val]
+    if isinstance(val, (str, int, bool)) or val is None:
+        return val
+    return str(val)
 
 
 @dataclass
@@ -31,9 +45,25 @@ class DesyncDiffReport:
     peer_b_frame: Optional[Dict[str, Any]] = None
     render_only_isolation: Dict[str, Any] = field(default_factory=dict)
     timeline_diff: List[Dict[str, Any]] = field(default_factory=list)
+    binary_search_first_diverged_tick: Optional[int] = None
+    hash_chain_comparison: Dict[str, Any] = field(default_factory=dict)
+    automatic_attribution: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def to_json(self, *, indent: Optional[int] = 2) -> str:
+        """Return a stable JSON root-cause report for CLI and artifact uploaders."""
+        return json.dumps(_json_safe(self.to_dict()), ensure_ascii=False, sort_keys=True, indent=indent, allow_nan=False)
+
+    @property
+    def first_diverged_tick_binary(self) -> Optional[int]:
+        """Compatibility alias for callers that use the shorter binary-search name."""
+        return self.binary_search_first_diverged_tick
+
+    @property
+    def root_cause_attribution(self) -> Dict[str, Any]:
+        return self.automatic_attribution
 
     def to_markdown(self) -> str:
         lines = [
@@ -73,6 +103,20 @@ class DesyncDiffReport:
         if self.pre_divergence_context:
             ticks = [f.get("tick") for f in self.pre_divergence_context]
             lines.extend(["", f"## 分叉前最近 {len(ticks)} 个一致帧", f"- Ticks: `{ticks}`"])
+        if self.binary_search_first_diverged_tick is not None:
+            lines.extend([
+                "",
+                "## Deterministic hash-chain audit",
+                f"- Binary-search first divergent tick: `{self.binary_search_first_diverged_tick}`",
+                f"- Algorithm: `{self.hash_chain_comparison.get('algorithm', _HASH_CHAIN_ALGORITHM)}`",
+            ])
+        if self.automatic_attribution.get("detected"):
+            lines.extend([
+                "",
+                "## Automatic root-cause attribution",
+                f"- Category: `{self.automatic_attribution.get('category')}`",
+                f"- Evidence: `{self.automatic_attribution.get('evidence', [])}`",
+            ])
         return "\n".join(lines) + "\n"
 
 
@@ -154,6 +198,131 @@ def _frames_match(fa: Dict[str, Any], fb: Dict[str, Any]) -> bool:
     if _is_strict_int(ha) and _is_strict_int(hb):
         return ha == hb
     return False
+
+
+def _canonical_json(value: Any) -> str:
+    """Serialize telemetry deterministically, including nested dict ordering."""
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        # A live in-process snapshot may contain an extension object or a non-finite
+        # number even though the file schema rejects it.  Stringifying that value keeps
+        # the diagnostic hash total and deterministic without changing the input.
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _frame_digest(frame: Dict[str, Any]) -> str:
+    return hashlib.sha256(_canonical_json(frame).encode("utf-8")).hexdigest()
+
+
+def _coerce_frames(value: Any) -> List[Dict[str, Any]]:
+    if isinstance(value, dict):
+        return list(normalize_snapshot(value).get("frames", []))
+    if isinstance(value, (str, bytes, bytearray)):
+        return list(normalize_snapshot(value).get("frames", []))
+    if isinstance(value, (list, tuple)):
+        frames = list(value)
+        for index, frame in enumerate(frames):
+            if not isinstance(frame, dict):
+                raise ValueError(f"frames[{index}] must be a JSON object")
+        return frames
+    raise ValueError("hash-chain input must be a snapshot or frame sequence")
+
+
+def build_deterministic_hash_chain(
+    snapshot_or_frames: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+) -> Dict[str, Any]:
+    """Build a reproducible SHA-256 chain over frames ordered by Tick.
+
+    Each entry contains both the independent frame digest and the cumulative chain
+    digest.  The compact shape is safe to include in a JSON diagnostic artifact.
+    """
+    frames = sorted(_coerce_frames(snapshot_or_frames), key=lambda frame: int(frame.get("tick", 0)))
+    previous = ""
+    entries: List[Dict[str, Any]] = []
+    for frame in frames:
+        frame_hash = _frame_digest(frame)
+        chain_hash = hashlib.sha256((previous + str(frame.get("tick")) + ":" + frame_hash).encode("ascii")).hexdigest()
+        entries.append({"tick": frame.get("tick"), "frame_hash": frame_hash, "chain_hash": chain_hash})
+        previous = chain_hash
+    return {
+        "algorithm": _HASH_CHAIN_ALGORITHM,
+        "count": len(entries),
+        "root_hash": previous,
+        "entries": entries,
+    }
+
+
+def compute_deterministic_hash_chain(
+    snapshot_or_frames: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+) -> List[str]:
+    """Return only cumulative hashes for callers that need a compact list."""
+    return [entry["chain_hash"] for entry in build_deterministic_hash_chain(snapshot_or_frames)["entries"]]
+
+
+def compare_deterministic_hash_chains(
+    peer_a: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+    peer_b: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+) -> Dict[str, Any]:
+    """Compare aligned Tick prefixes and locate their first mismatch by binary search."""
+    frames_a = {int(frame["tick"]): frame for frame in _coerce_frames(peer_a)}
+    frames_b = {int(frame["tick"]): frame for frame in _coerce_frames(peer_b)}
+    common_ticks = sorted(set(frames_a) & set(frames_b))
+    chain_a: List[Dict[str, Any]] = []
+    chain_b: List[Dict[str, Any]] = []
+    previous_a = previous_b = ""
+    for tick in common_ticks:
+        digest_a = _frame_digest(frames_a[tick])
+        digest_b = _frame_digest(frames_b[tick])
+        previous_a = hashlib.sha256((previous_a + str(tick) + ":" + digest_a).encode("ascii")).hexdigest()
+        previous_b = hashlib.sha256((previous_b + str(tick) + ":" + digest_b).encode("ascii")).hexdigest()
+        chain_a.append({"tick": tick, "chain_hash": previous_a, "frame_hash": digest_a})
+        chain_b.append({"tick": tick, "chain_hash": previous_b, "frame_hash": digest_b})
+
+    def prefix_equal(index: int) -> bool:
+        return chain_a[index]["chain_hash"] == chain_b[index]["chain_hash"]
+
+    first_index: Optional[int] = None
+    binary_steps = 0
+    if chain_a and not prefix_equal(len(chain_a) - 1):
+        lo, hi = 0, len(chain_a) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            binary_steps += 1
+            if prefix_equal(mid):
+                lo = mid + 1
+            else:
+                hi = mid
+        first_index = lo
+        binary_steps += 1
+    missing_ticks = sorted((set(frames_a) ^ set(frames_b)))
+    first_tick = common_ticks[first_index] if first_index is not None else (missing_ticks[0] if missing_ticks else None)
+    return {
+        "algorithm": _HASH_CHAIN_ALGORITHM,
+        "equal": first_tick is None,
+        "first_diverged_tick": first_tick,
+        "binary_search_steps": binary_steps,
+        "common_tick_count": len(common_ticks),
+        "missing_ticks": missing_ticks[:_MAX_FRAMES_PER_SNAPSHOT * 2],
+        "peer_a_root_hash": chain_a[-1]["chain_hash"] if chain_a else "",
+        "peer_b_root_hash": chain_b[-1]["chain_hash"] if chain_b else "",
+        "peer_a_chain": chain_a,
+        "peer_b_chain": chain_b,
+    }
+
+
+def locate_first_divergence_binary(
+    peer_a: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+    peer_b: Union[str, bytes, bytearray, Dict[str, Any], List[Dict[str, Any]], Tuple[Dict[str, Any], ...]],
+) -> Optional[int]:
+    return compare_deterministic_hash_chains(peer_a, peer_b)["first_diverged_tick"]
+
+
+# Short aliases keep the helper discoverable for older integrations and scripts.
+compare_hash_chains = compare_deterministic_hash_chains
+build_hash_chain = build_deterministic_hash_chain
+deterministic_hash_chain = build_deterministic_hash_chain
+find_first_divergence_binary = locate_first_divergence_binary
 
 
 def _frame_has_cause(frame: Optional[Dict[str, Any]], cause: str) -> bool:
@@ -409,6 +578,102 @@ def _has_local_player_side_effect(frame: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
+def _automatic_attribution(
+    frame_a: Optional[Dict[str, Any]],
+    frame_b: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Infer common local-only causes from explicit telemetry markers.
+
+    The detector is intentionally marker based.  A camera or UI value can differ
+    legitimately between peers, so it is only promoted when the producer labels the
+    value as a local/simulation-side write or an event carries a matching tag.
+    """
+    frames = [frame for frame in (frame_a, frame_b) if isinstance(frame, dict)]
+    evidence: List[str] = []
+    camera = ui = floating_random = handle_writeback = False
+    marker_keys = {
+        "camera": ("camera", "local_camera", "camera_state", "camera_write", "camera_writes"),
+        "ui": ("ui", "local_ui", "ui_state", "ui_write", "cursor", "selection"),
+        "floating_random": (
+            "float_random", "floating_random", "floating_rng", "random_float", "float_rng",
+            "fp_random", "random_fp", "rng_float_calls", "rng_float_state",
+        ),
+        "handle_writeback": (
+            "handle_writeback", "handle_write_back", "unsynced_handle", "simulation_handle",
+            "handle_state_writeback", "handle_writeback_count",
+        ),
+    }
+
+    def key_has_marker(key: str, marker: str) -> bool:
+        if marker in {"ui", "camera"}:
+            return key == marker or key.startswith(marker + "_") or key.endswith("_" + marker) or f"_{marker}_" in key
+        return marker in key
+
+    for frame in frames:
+        stack: List[Tuple[Any, int, str]] = [(frame, 0, "frame")]
+        while stack:
+            current, depth, path = stack.pop()
+            if depth > 4:
+                continue
+            if isinstance(current, dict):
+                for raw_key, value in current.items():
+                    key = str(raw_key).lower().replace("-", "_")
+                    location = f"{path}.{key}"
+                    if any(key_has_marker(key, token) for token in marker_keys["camera"]):
+                        camera = True
+                        evidence.append(location)
+                    if any(key_has_marker(key, token) for token in marker_keys["ui"]):
+                        ui = True
+                        evidence.append(location)
+                    if any(key_has_marker(key, token) for token in marker_keys["floating_random"]):
+                        floating_random = True
+                        evidence.append(location)
+                    if any(key_has_marker(key, token) for token in marker_keys["handle_writeback"]):
+                        handle_writeback = True
+                        evidence.append(location)
+                    if depth < 4 and isinstance(value, (dict, list, tuple)):
+                        stack.append((value, depth + 1, location))
+            elif isinstance(current, (list, tuple)):
+                for index, value in enumerate(current[:64]):
+                    if isinstance(value, (dict, list, tuple)):
+                        stack.append((value, depth + 1, f"{path}[{index}]"))
+
+        for event in frame.get("events") or ():
+            if not isinstance(event, dict):
+                continue
+            marker = " ".join(str(event.get(key, "")) for key in ("tag", "cause", "type", "name")).lower()
+            if "camera" in marker:
+                camera = True
+                evidence.append("event:camera")
+            if any(token in marker for token in ("ui", "cursor", "selection", "local_player")):
+                ui = True
+                evidence.append("event:ui")
+            if any(token in marker for token in ("float_random", "floating_rng", "random_float", "fp_random")):
+                floating_random = True
+                evidence.append("event:floating_random")
+            if any(token in marker for token in ("handle_writeback", "unsynced_handle", "simulation_handle")):
+                handle_writeback = True
+                evidence.append("event:handle_writeback")
+
+    if handle_writeback:
+        category = "unsynchronized_handle_writeback"
+    elif floating_random:
+        category = "floating_point_random_desync"
+    elif camera and ui:
+        category = "local_camera_ui_side_effect"
+    elif camera:
+        category = "local_camera_side_effect"
+    elif ui:
+        category = "local_ui_side_effect"
+    else:
+        category = None
+    return {
+        "detected": category is not None,
+        "category": category,
+        "evidence": sorted(set(evidence))[:32],
+    }
+
+
 def _timeline_category(fa: Optional[Dict[str, Any]], fb: Optional[Dict[str, Any]], render_only_ok: bool) -> str:
     if fa is None or fb is None:
         return "frame_missing"
@@ -450,6 +715,8 @@ def diagnose_desync_snapshots(
     """Compare Host (peer_a) and Client (peer_b) sync snapshots and pinpoint the exact first diverged tick/event."""
     a = normalize_snapshot(peer_a_json_or_dict)
     b = normalize_snapshot(peer_b_json_or_dict)
+    hash_chain_comparison = compare_deterministic_hash_chains(a, b)
+    binary_first_tick = hash_chain_comparison.get("first_diverged_tick")
     isolation_a = verify_render_only_isolation(a)
     isolation_b = verify_render_only_isolation(b)
     render_only_isolation = {
@@ -475,10 +742,6 @@ def diagnose_desync_snapshots(
             isolation_a["remediation_hints_zh"] + isolation_b["remediation_hints_zh"]
         )),
     }
-    snapshot_level_isolation_violation = any(
-        any(not str(violation).startswith("frame[") for violation in isolation["violations"])
-        for isolation in (isolation_a, isolation_b)
-    )
     am: Dict[int, Dict[str, Any]] = {int(f["tick"]): f for f in a["frames"]}
     bm: Dict[int, Dict[str, Any]] = {int(f["tick"]): f for f in b["frames"]}
     all_ticks = sorted(set(am.keys()) | set(bm.keys()))
@@ -502,6 +765,7 @@ def diagnose_desync_snapshots(
     category = "none"
     first_ev_idx: Optional[int] = None
     event_diff: Dict[str, Any] = {}
+    automatic_attribution: Dict[str, Any] = {"detected": False, "category": None, "evidence": []}
     div_fa: Optional[Dict[str, Any]] = None
     div_fb: Optional[Dict[str, Any]] = None
     matching_history: List[Dict[str, Any]] = []
@@ -526,9 +790,7 @@ def diagnose_desync_snapshots(
         )
         frame_iso_a = verify_render_only_isolation(fa) if fa is not None else {"violations": []}
         frame_iso_b = verify_render_only_isolation(fb) if fb is not None else {"violations": []}
-        render_only_violation = bool(
-            frame_iso_a["violations"] or frame_iso_b["violations"] or snapshot_level_isolation_violation
-        )
+        render_only_violation = bool(frame_iso_a["violations"] or frame_iso_b["violations"])
         semantic_rng_diff = bool(
             fa is not None and fb is not None and (
                 fa.get("rng_seed") != fb.get("rng_seed")
@@ -542,6 +804,9 @@ def diagnose_desync_snapshots(
             and (_handle_signature(fa) or _handle_signature(fb))
         )
         local_side_effect = _has_local_player_side_effect(fa) or _has_local_player_side_effect(fb)
+        frame_attribution = _automatic_attribution(fa, fb)
+        if frame_attribution["detected"]:
+            automatic_attribution = frame_attribution
         if render_only_violation and isolation_violation_tick is None:
             isolation_violation_tick = tick
         if (
@@ -614,6 +879,9 @@ def diagnose_desync_snapshots(
                 "peer_a_diag_events": _diag_events_for_tick(a, tick, "FPU_CW_DRIFT"),
                 "peer_b_diag_events": _diag_events_for_tick(b, tick, "FPU_CW_DRIFT"),
             }
+        elif frame_attribution["detected"]:
+            category = str(frame_attribution["category"])
+            event_diff = {**event_diff, "automatic_attribution": frame_attribution}
         elif rng_diff:
             category = "rng_stream_desync"
         elif handle_diff:
@@ -760,6 +1028,14 @@ def diagnose_desync_snapshots(
         "combined_hash_mismatch": f"第 {first_tick} 帧聚合哈希缺失或不一致，请核对两端事件载荷与版本。",
     }
 
+    summaries.update({
+        "unsynchronized_handle_writeback": f"Tick {first_tick}: unsynchronized handle write-back mutated simulation state.",
+        "floating_point_random_desync": f"Tick {first_tick}: floating-point random stream diverged between peers.",
+        "local_camera_side_effect": f"Tick {first_tick}: local camera state leaked into synchronized simulation.",
+        "local_ui_side_effect": f"Tick {first_tick}: local UI state leaked into synchronized simulation.",
+        "local_camera_ui_side_effect": f"Tick {first_tick}: local camera/UI state leaked into synchronized simulation.",
+    })
+
     return DesyncDiffReport(
         diverged=(first_tick is not None),
         first_diverged_tick=first_tick,
@@ -772,4 +1048,7 @@ def diagnose_desync_snapshots(
         peer_b_frame=div_fb,
         render_only_isolation=render_only_isolation,
         timeline_diff=timeline_diff,
+        binary_search_first_diverged_tick=binary_first_tick,
+        hash_chain_comparison=hash_chain_comparison,
+        automatic_attribution=automatic_attribution,
     )

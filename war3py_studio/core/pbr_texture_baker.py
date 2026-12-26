@@ -61,6 +61,24 @@ class PbrBakeResult:
     pbr_rgba: bytes = b""
 
 
+@dataclass(frozen=True)
+class MipLevel:
+    level: int
+    width: int
+    height: int
+    rgba: bytes
+
+
+@dataclass(frozen=True)
+class TextureBudgetReport:
+    valid: bool
+    total_bytes: int
+    max_bytes: int
+    level_count: int
+    per_level_bytes: Tuple[int, ...]
+    reasons: Tuple[str, ...] = ()
+
+
 def _finite(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be finite")
@@ -104,6 +122,8 @@ def _validate_rgba(rgba: bytes, width: int, height: int) -> None:
         raise ValueError("width and height must be integers")
     if width <= 0 or height <= 0:
         raise ValueError("width and height must be positive")
+    if width > _MAX_DIFFUSE_DIMENSION or height > _MAX_DIFFUSE_DIMENSION:
+        raise ValueError("texture dimensions exceed the 1024px engine cap")
     if not isinstance(rgba, (bytes, bytearray, memoryview)):
         raise TypeError("rgba must be bytes-like")
     expected = width * height * 4
@@ -265,6 +285,373 @@ def bake_pbr_from_rgba(
     )
 
 
+# ---------------------------------------------------------------------------
+# War3 texture runtime helpers.  All paths have a pure-Python implementation,
+# with optional NumPy left to callers that need bulk throughput.
+# ---------------------------------------------------------------------------
+
+_MAX_DIFFUSE_DIMENSION = 1024
+_MAX_AUX_DIMENSION = 512
+_MAX_TEXTURE_BYTES = 64 * 1024 * 1024
+
+
+def srgb_u8_to_linear_f32(rgba: bytes, convert_alpha: bool = False) -> List[float]:
+    if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) % 4:
+        raise ValueError("rgba must contain complete RGBA texels")
+    result: List[float] = []
+    for offset in range(0, len(rgba), 4):
+        for channel in range(4):
+            value = rgba[offset + channel] / 255.0
+            if channel < 3 or convert_alpha:
+                value = value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            result.append(value)
+    return result
+
+
+def linear_f32_to_srgb_u8(values: Sequence[float], *, convert_alpha: bool = False) -> bytes:
+    if len(values) % 4:
+        raise ValueError("linear values must contain complete RGBA texels")
+    output = bytearray()
+    for offset in range(0, len(values), 4):
+        for channel in range(4):
+            value = max(0.0, min(1.0, float(values[offset + channel])))
+            if channel < 3 or convert_alpha:
+                value = 12.92 * value if value <= 0.0031308 else 1.055 * (value ** (1.0 / 2.4)) - 0.055
+            output.append(max(0, min(255, int(round(value * 255.0)))))
+    return bytes(output)
+
+
+def merge_metallic_roughness_rgba(
+    metallic_rgba: bytes,
+    roughness_rgba: bytes,
+    width: int,
+    height: int,
+    ao_rgba: Optional[bytes] = None,
+    metallic_channel: int = 0,
+    roughness_channel: int = 0,
+    ao_channel: int = 0,
+) -> bytes:
+    _validate_rgba(metallic_rgba, width, height)
+    _validate_rgba(roughness_rgba, width, height)
+    if ao_rgba is not None:
+        _validate_rgba(ao_rgba, width, height)
+    for name, channel in (("metallic_channel", metallic_channel), ("roughness_channel", roughness_channel), ("ao_channel", ao_channel)):
+        if isinstance(channel, bool) or not isinstance(channel, int) or channel < 0 or channel > 3:
+            raise ValueError(f"{name} must be between 0 and 3")
+    output = bytearray(width * height * 4)
+    for pixel in range(width * height):
+        output[pixel * 4] = ao_rgba[pixel * 4 + ao_channel] if ao_rgba is not None else 255
+        output[pixel * 4 + 1] = roughness_rgba[pixel * 4 + roughness_channel]
+        output[pixel * 4 + 2] = metallic_rgba[pixel * 4 + metallic_channel]
+        output[pixel * 4 + 3] = 255
+    return bytes(output)
+
+
+def _srgb_to_linear(value: int) -> float:
+    normalized = value / 255.0
+    return normalized / 12.92 if normalized <= 0.04045 else ((normalized + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(value: float) -> int:
+    clamped = max(0.0, min(1.0, value))
+    encoded = 12.92 * clamped if clamped <= 0.0031308 else 1.055 * (clamped ** (1.0 / 2.4)) - 0.055
+    return max(0, min(255, int(round(encoded * 255.0))))
+
+
+def _bessel_i0(value: float) -> float:
+    term = 1.0
+    total = 1.0
+    half = value * 0.5
+    for order in range(1, 25):
+        term *= (half / order) ** 2
+        total += term
+        if term <= total * 1.0e-12:
+            break
+    return total
+
+
+def _kaiser_weight(distance: float, radius: float, alpha: float) -> float:
+    absolute = abs(distance)
+    if absolute > radius:
+        return 0.0
+    sinc_arg = math.pi * distance
+    sinc = 1.0 if abs(sinc_arg) <= 1.0e-12 else math.sin(sinc_arg) / sinc_arg
+    window_arg = alpha * math.sqrt(max(0.0, 1.0 - (absolute / radius) ** 2))
+    return sinc * (_bessel_i0(window_arg) / _bessel_i0(alpha))
+
+
+def generate_mip_pyramid(
+    rgba: bytes,
+    width: int,
+    height: int,
+    filter_mode: str = "box",
+    srgb: bool = True,
+    max_levels: Optional[int] = None,
+    kaiser_alpha: float = 4.0,
+    kaiser_radius: float = 3.0,
+) -> List[MipLevel]:
+    _validate_rgba(rgba, width, height)
+    if filter_mode not in {"box", "kaiser"}:
+        raise ValueError("filter_mode must be 'box' or 'kaiser'")
+    if not math.isfinite(float(kaiser_alpha)) or kaiser_alpha < 0.0 or not math.isfinite(float(kaiser_radius)) or kaiser_radius < 1.0:
+        raise ValueError("invalid Kaiser parameters")
+    if max_levels is None:
+        level_limit = 64
+    else:
+        level_limit = max(1, min(64, int(max_levels)))
+    levels = [MipLevel(0, width, height, bytes(rgba))]
+    current = bytes(rgba)
+    current_w, current_h = width, height
+    level = 1
+    while (current_w > 1 or current_h > 1) and level < level_limit:
+        next_w, next_h = max(1, current_w // 2), max(1, current_h // 2)
+        out = bytearray(next_w * next_h * 4)
+        for y in range(next_h):
+            for x in range(next_w):
+                samples: List[Tuple[int, int, int, int]] = []
+                if filter_mode == "box":
+                    coords = ((min(current_w - 1, x * 2 + dx), min(current_h - 1, y * 2 + dy)) for dy in (0, 1) for dx in (0, 1))
+                    weighted_coords = None
+                else:
+                    center_x = (x + 0.5) * current_w / next_w - 0.5
+                    center_y = (y + 0.5) * current_h / next_h - 0.5
+                    weighted_coords = []
+                    start_x, end_x = math.floor(center_x - kaiser_radius), math.ceil(center_x + kaiser_radius)
+                    start_y, end_y = math.floor(center_y - kaiser_radius), math.ceil(center_y + kaiser_radius)
+                    for sample_y in range(start_y, end_y + 1):
+                        for sample_x in range(start_x, end_x + 1):
+                            weight = _kaiser_weight(sample_x - center_x, float(kaiser_radius), float(kaiser_alpha)) * _kaiser_weight(sample_y - center_y, float(kaiser_radius), float(kaiser_alpha))
+                            if weight:
+                                weighted_coords.append((min(current_w - 1, max(0, sample_x)), min(current_h - 1, max(0, sample_y)), weight))
+                    if not weighted_coords:
+                        weighted_coords = [(min(current_w - 1, max(0, int(round(center_x)))), min(current_h - 1, max(0, int(round(center_y)))), 1.0)]
+                    coords = ((sample_x, sample_y) for sample_x, sample_y, _weight in weighted_coords)
+                for sx, sy in coords:
+                    pos = (sy * current_w + sx) * 4
+                    samples.append((current[pos], current[pos + 1], current[pos + 2], current[pos + 3]))
+                if filter_mode == "kaiser" and weighted_coords:
+                    total_weight = sum(item[2] for item in weighted_coords)
+                else:
+                    total_weight = float(len(samples))
+                for channel in range(4):
+                    if channel < 3 and srgb:
+                        if filter_mode == "kaiser" and weighted_coords:
+                            value = sum(_srgb_to_linear(sample[channel]) * item[2] for sample, item in zip(samples, weighted_coords)) / total_weight
+                        else:
+                            value = sum(_srgb_to_linear(sample[channel]) for sample in samples) / total_weight
+                        encoded = _linear_to_srgb(value)
+                    else:
+                        if filter_mode == "kaiser" and weighted_coords:
+                            value = sum(sample[channel] * item[2] for sample, item in zip(samples, weighted_coords)) / total_weight
+                        else:
+                            value = sum(sample[channel] for sample in samples) / total_weight
+                        encoded = int(round(value))
+                    out[(y * next_w + x) * 4 + channel] = max(0, min(255, encoded))
+        current = bytes(out)
+        current_w, current_h = next_w, next_h
+        levels.append(MipLevel(level, current_w, current_h, current))
+        level += 1
+    return levels
+
+
+def _rgb565_unpack(value: int) -> Tuple[int, int, int]:
+    r = (value >> 11) & 31
+    g = (value >> 5) & 63
+    b = value & 31
+    return ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
+
+
+def _rgb565_pack(r: int, g: int, b: int) -> int:
+    return ((max(0, min(255, r)) >> 3) << 11) | ((max(0, min(255, g)) >> 2) << 5) | (max(0, min(255, b)) >> 3)
+
+
+def _bc1_block(pixels: Sequence[Tuple[int, int, int]], alpha: Optional[Sequence[int]] = None, alpha_threshold: int = 128) -> bytes:
+    if len(pixels) != 16:
+        raise ValueError("BC1 blocks require 16 pixels")
+    minimum = tuple(min(pixel[channel] for pixel in pixels) for channel in range(3))
+    maximum = tuple(max(pixel[channel] for pixel in pixels) for channel in range(3))
+    c_min, c_max = _rgb565_pack(*minimum), _rgb565_pack(*maximum)
+    punchthrough = alpha is not None and any(value < alpha_threshold for value in alpha)
+    if punchthrough:
+        if c_min > c_max:
+            c_min, c_max = c_max, c_min
+        palette = [_rgb565_unpack(c_min), _rgb565_unpack(c_max), tuple((a + b) // 2 for a, b in zip(_rgb565_unpack(c_min), _rgb565_unpack(c_max)))]
+        mask = 0
+        for idx, pixel in enumerate(pixels):
+            if alpha[idx] < alpha_threshold:
+                choice = 3
+            else:
+                choice = min(range(3), key=lambda candidate: sum((pixel[c] - palette[candidate][c]) ** 2 for c in range(3)))
+            mask |= choice << (idx * 2)
+    else:
+        if c_min >= c_max:
+            c_min, c_max = c_max, min(0xFFFF, c_min + 1)
+        first, second = _rgb565_unpack(c_min), _rgb565_unpack(c_max)
+        palette = [first, second, tuple((2 * a + b) // 3 for a, b in zip(first, second)), tuple((a + 2 * b) // 3 for a, b in zip(first, second))]
+        mask = 0
+        for idx, pixel in enumerate(pixels):
+            choice = min(range(4), key=lambda candidate: sum((pixel[c] - palette[candidate][c]) ** 2 for c in range(3)))
+            mask |= choice << (idx * 2)
+    return struct.pack("<HHI", c_min, c_max, mask)
+
+
+def _bc3_alpha_block(alpha: Sequence[int]) -> bytes:
+    if len(alpha) != 16:
+        raise ValueError("BC3 alpha blocks require 16 values")
+    a0, a1 = max(alpha), min(alpha)
+    if a0 == a1:
+        return struct.pack("<BBQ", a0, a1, 0)[:8]
+    palette = [a0, a1] + [int(round(((7 - k) * a0 + k * a1) / 7.0)) for k in range(1, 7)]
+    bits = 0
+    for idx, value in enumerate(alpha):
+        choice = min(range(8), key=lambda candidate: abs(value - palette[candidate]))
+        bits |= choice << (idx * 3)
+    return bytes((a0, a1)) + bits.to_bytes(6, "little")
+
+
+def _block_pixels(rgba: bytes, width: int, height: int, block_x: int, block_y: int) -> Tuple[List[Tuple[int, int, int]], List[int]]:
+    pixels: List[Tuple[int, int, int]] = []
+    alpha: List[int] = []
+    for local_y in range(4):
+        for local_x in range(4):
+            x, y = min(width - 1, block_x * 4 + local_x), min(height - 1, block_y * 4 + local_y)
+            offset = (y * width + x) * 4
+            pixels.append((rgba[offset], rgba[offset + 1], rgba[offset + 2]))
+            alpha.append(rgba[offset + 3])
+    return pixels, alpha
+
+
+def encode_dxt1(rgba: bytes, width: int, height: int, punchthrough_alpha: bool = False, alpha_threshold: int = 128) -> bytes:
+    _validate_rgba(rgba, width, height)
+    if isinstance(alpha_threshold, bool) or not isinstance(alpha_threshold, int) or not 0 <= alpha_threshold <= 255:
+        raise ValueError("alpha_threshold must be between 0 and 255")
+    output = bytearray()
+    source = bytes(rgba)
+    for block_y in range((height + 3) // 4):
+        for block_x in range((width + 3) // 4):
+            pixels, alpha = _block_pixels(source, width, height, block_x, block_y)
+            output.extend(_bc1_block(pixels, alpha if punchthrough_alpha else None, alpha_threshold))
+    return bytes(output)
+
+
+def encode_dxt5(rgba: bytes, width: int, height: int) -> bytes:
+    _validate_rgba(rgba, width, height)
+    output = bytearray()
+    source = bytes(rgba)
+    for block_y in range((height + 3) // 4):
+        for block_x in range((width + 3) // 4):
+            pixels, alpha = _block_pixels(source, width, height, block_x, block_y)
+            output.extend(_bc3_alpha_block(alpha))
+            output.extend(_bc1_block(pixels))
+    return bytes(output)
+
+
+def validate_texture_budget(
+    width: int,
+    height: int,
+    fmt: str = "BC3",
+    include_mips: bool = True,
+    max_levels: Optional[int] = None,
+    max_bytes: int = _MAX_TEXTURE_BYTES,
+    max_dimension: int = _MAX_DIFFUSE_DIMENSION,
+    require_multiple_of_4: bool = False,
+) -> TextureBudgetReport:
+    if isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        raise ValueError("texture dimensions must be positive integers")
+    normalized_format = str(fmt).upper()
+    bpp = {"RGBA8": 32, "RGB8": 24, "R8": 8, "BC1": 4, "DXT1": 4, "BC3": 8, "DXT5": 8}.get(normalized_format)
+    if bpp is None:
+        raise ValueError("unsupported texture format")
+    reasons: List[str] = []
+    if width > max_dimension or height > max_dimension:
+        reasons.append("dimension exceeds engine cap")
+    if normalized_format in {"BC1", "DXT1", "BC3", "DXT5"} and require_multiple_of_4 and (width % 4 or height % 4):
+        reasons.append("block-compressed dimensions must be multiples of four")
+    levels: List[Tuple[int, int]] = [(width, height)]
+    if include_mips:
+        while levels[-1] != (1, 1) and (max_levels is None or len(levels) < max(1, int(max_levels))):
+            prev_w, prev_h = levels[-1]
+            levels.append((max(1, prev_w // 2), max(1, prev_h // 2)))
+    per_level: List[int] = []
+    for level_w, level_h in levels:
+        if normalized_format in {"BC1", "DXT1", "BC3", "DXT5"}:
+            block_bytes = 8 if normalized_format in {"BC1", "DXT1"} else 16
+            per_level.append(max(1, (level_w + 3) // 4) * max(1, (level_h + 3) // 4) * block_bytes)
+        else:
+            per_level.append(level_w * level_h * (bpp // 8))
+    total = sum(per_level)
+    if total > max_bytes:
+        reasons.append("estimated texture memory exceeds budget")
+    return TextureBudgetReport(not reasons, total, int(max_bytes), len(levels), tuple(per_level), tuple(reasons))
+
+
+def validate_war3_texture_budget(width: int, height: int, texture_kind: str = "diffuse", fmt: str = "BC3", include_mips: bool = True) -> TextureBudgetReport:
+    kind = str(texture_kind).lower()
+    if kind not in {"diffuse", "normal", "metallic_roughness", "orm", "height"}:
+        raise ValueError("unsupported texture kind")
+    cap = _MAX_DIFFUSE_DIMENSION if kind == "diffuse" else _MAX_AUX_DIMENSION
+    return validate_texture_budget(width, height, fmt=fmt, include_mips=include_mips, max_dimension=cap)
+
+
+def compress_texture_dxt(
+    rgba: bytes,
+    width: int,
+    height: int,
+    fmt: str = "DXT5",
+    *,
+    mip_filter: str = "box",
+    srgb: bool = True,
+    texture_kind: str = "diffuse",
+) -> Dict[str, Any]:
+    budget = validate_war3_texture_budget(width, height, texture_kind, fmt, include_mips=True)
+    if not budget.valid:
+        raise ValueError("texture exceeds War3 budget: " + "; ".join(budget.reasons))
+    levels = generate_mip_pyramid(rgba, width, height, filter_mode=mip_filter, srgb=srgb)
+    normalized_format = str(fmt).upper()
+    compressed_levels: List[bytes] = []
+    for level in levels:
+        compressed_levels.append(encode_dxt1(level.rgba, level.width, level.height) if normalized_format in {"BC1", "DXT1"} else encode_dxt5(level.rgba, level.width, level.height))
+    return {"format": "BC1" if normalized_format in {"BC1", "DXT1"} else "BC3", "width": width, "height": height, "mip_count": len(levels), "mips": compressed_levels, "data": b"".join(compressed_levels), "budget": budget}
+
+
+def estimate_texture_memory(width: int, height: int, fmt: str = "BC3", include_mips: bool = True) -> int:
+    """Return the bounded byte estimate used by the War3 import budget."""
+    return validate_texture_budget(width, height, fmt=fmt, include_mips=include_mips).total_bytes
+
+
+def bake_pbr_and_compress(
+    rgba: bytes,
+    width: int,
+    height: int,
+    config: Optional[PbrBakeConfig] = None,
+    *,
+    diffuse_format: str = "BC1",
+    auxiliary_format: str = "BC3",
+) -> Dict[str, Any]:
+    """Bake PBR channels and return budget-checked compressed payloads."""
+    result = bake_pbr_from_rgba(rgba, width, height, config)
+    aux_width, aux_height = width, height
+    aux_normal, aux_orm = result.normal_rgba, result.orm_rgba
+    while aux_width > _MAX_AUX_DIMENSION or aux_height > _MAX_AUX_DIMENSION:
+        normal_level = generate_mip_pyramid(aux_normal, aux_width, aux_height, srgb=False, max_levels=2)[-1]
+        orm_level = generate_mip_pyramid(aux_orm, aux_width, aux_height, srgb=False, max_levels=2)[-1]
+        aux_normal, aux_orm = normal_level.rgba, orm_level.rgba
+        aux_width, aux_height = normal_level.width, normal_level.height
+    return {
+        "result": result,
+        "diffuse": compress_texture_dxt(bytes(rgba), width, height, diffuse_format, srgb=True, texture_kind="diffuse"),
+        "normal": compress_texture_dxt(aux_normal, aux_width, aux_height, auxiliary_format, srgb=False, texture_kind="normal"),
+        "metallic_roughness": compress_texture_dxt(aux_orm, aux_width, aux_height, auxiliary_format, srgb=False, texture_kind="metallic_roughness"),
+        "auxiliary_dimensions": (aux_width, aux_height),
+    }
+
+
+# Common spelling aliases retained as additive helpers for importers.
+compress_dxt1 = encode_dxt1
+compress_dxt5 = encode_dxt5
+generate_mipmaps = generate_mip_pyramid
+
+
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
 
@@ -298,7 +685,11 @@ def _decode_png(data: bytes) -> Tuple[bytes, int, int]:
             width, height, bit_depth, color_type, compression, filt, interlace = struct.unpack(">IIBBBBB", chunk)
             if bit_depth != 8 or compression != 0 or filt != 0 or interlace != 0 or color_type not in (0, 2, 4, 6):
                 raise ValueError("unsupported PNG format")
+            if width <= 0 or height <= 0 or width > _MAX_DIFFUSE_DIMENSION or height > _MAX_DIFFUSE_DIMENSION or width * height > 4_194_304:
+                raise ValueError("PNG dimensions exceed the engine cap")
         elif kind == b"IDAT":
+            if len(compressed) + size > 16 * 1024 * 1024:
+                raise ValueError("PNG compressed payload exceeds safety cap")
             compressed.extend(chunk)
         elif kind == b"IEND":
             break
@@ -363,6 +754,8 @@ def _decode_bmp(data: bytes) -> Tuple[bytes, int, int]:
     if width <= 0 or raw_height == 0 or planes != 1 or compression != 0 or bits not in (24, 32):
         raise ValueError("unsupported BMP")
     height = abs(raw_height)
+    if width > _MAX_DIFFUSE_DIMENSION or height > _MAX_DIFFUSE_DIMENSION or width * height > 4_194_304:
+        raise ValueError("BMP dimensions exceed the engine cap")
     row_stride = ((width * bits + 31) // 32) * 4
     rgba = bytearray(width * height * 4)
     for row in range(height):
@@ -387,6 +780,8 @@ def _decode_tga(data: bytes) -> Tuple[bytes, int, int]:
     width, height, bits = struct.unpack_from("<HHB", data, 12)
     if width <= 0 or height <= 0 or bits not in (8, 24, 32):
         raise ValueError("unsupported TGA")
+    if width > _MAX_DIFFUSE_DIMENSION or height > _MAX_DIFFUSE_DIMENSION or width * height > 4_194_304:
+        raise ValueError("TGA dimensions exceed the engine cap")
     channels = bits // 8
     start = 18 + id_length
     pixel_count = width * height
@@ -433,12 +828,19 @@ def _decode_tga(data: bytes) -> Tuple[bytes, int, int]:
 
 def _load_image(path: Path) -> Tuple[bytes, int, int]:
     try:
+        if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("image file exceeds the 16 MiB import limit")
+    except OSError as exc:
+        raise ValueError("unable to stat image file") from exc
+    try:
         from PIL import Image  # type: ignore
     except Exception:
         Image = None
     if Image is not None:
         try:
             with Image.open(path) as image:
+                if image.width <= 0 or image.height <= 0 or image.width > _MAX_DIFFUSE_DIMENSION or image.height > _MAX_DIFFUSE_DIMENSION:
+                    raise ValueError("image dimensions exceed the 1024px diffuse cap")
                 rgba = image.convert("RGBA")
                 return rgba.tobytes(), rgba.width, rgba.height
         except Exception:
@@ -446,12 +848,16 @@ def _load_image(path: Path) -> Tuple[bytes, int, int]:
     data = path.read_bytes()
     suffix = path.suffix.lower()
     if suffix == ".png":
-        return _decode_png(data)
-    if suffix == ".bmp":
-        return _decode_bmp(data)
-    if suffix == ".tga":
-        return _decode_tga(data)
-    raise ValueError("unsupported image format")
+        result = _decode_png(data)
+    elif suffix == ".bmp":
+        result = _decode_bmp(data)
+    elif suffix == ".tga":
+        result = _decode_tga(data)
+    else:
+        raise ValueError("unsupported image format")
+    if result[1] > _MAX_DIFFUSE_DIMENSION or result[2] > _MAX_DIFFUSE_DIMENSION:
+        raise ValueError("image dimensions exceed the 1024px diffuse cap")
+    return result
 
 
 def _save_rgba_png(path: Path, width: int, height: int, pixels: bytes) -> None:
@@ -482,6 +888,14 @@ def _save_pbr_png(path: Path, width: int, height: int, pixels: bytes) -> None:
     _save_rgba_png(path, width, height, pixels)
 
 
+def _fit_auxiliary_dimensions(pixels: bytes, width: int, height: int) -> Tuple[bytes, int, int]:
+    current_pixels, current_width, current_height = bytes(pixels), width, height
+    while current_width > _MAX_AUX_DIMENSION or current_height > _MAX_AUX_DIMENSION:
+        level = generate_mip_pyramid(current_pixels, current_width, current_height, srgb=False, max_levels=2)[-1]
+        current_pixels, current_width, current_height = level.rgba, level.width, level.height
+    return current_pixels, current_width, current_height
+
+
 def bake_pbr_from_image_file(
     src_path: Union[str, Path],
     out_dir: Union[str, Path],
@@ -491,13 +905,15 @@ def bake_pbr_from_image_file(
     output_dir = Path(out_dir)
     rgba, width, height = _load_image(source_path)
     result = bake_pbr_from_rgba(rgba, width, height, config)
+    normal_pixels, aux_width, aux_height = _fit_auxiliary_dimensions(result.normal_rgba, width, height)
+    orm_pixels, _, _ = _fit_auxiliary_dimensions(result.orm_rgba, width, height)
     output_dir.mkdir(parents=True, exist_ok=True)
     stem = source_path.stem
     normal_path = output_dir / f"{stem}_n.png"
     orm_path = output_dir / f"{stem}_orm.png"
     height_path = output_dir / f"{stem}_h.png"
-    _save_rgba_png(normal_path, width, height, result.normal_rgba)
-    _save_rgba_png(orm_path, width, height, result.orm_rgba)
+    _save_rgba_png(normal_path, aux_width, aux_height, normal_pixels)
+    _save_rgba_png(orm_path, aux_width, aux_height, orm_pixels)
     _save_gray_png(height_path, width, height, result.height_u8)
     return {"normal": normal_path, "orm": orm_path, "height": height_path}
 
@@ -551,7 +967,8 @@ def bake_pbr_pack_directory(
         rgba, width, height = _load_image(source_path)
         result = bake_pbr_from_rgba(rgba, width, height, cfg)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        _save_pbr_png(destination, width, height, result.pbr_rgba)
+        pbr_pixels, pbr_width, pbr_height = _fit_auxiliary_dimensions(result.pbr_rgba, width, height)
+        _save_pbr_png(destination, pbr_width, pbr_height, pbr_pixels)
         key = relative_source.as_posix()
         value = relative_output.as_posix()
         manifest[key] = value
@@ -566,10 +983,26 @@ def bake_pbr_pack_directory(
 
 
 __all__ = [
+    "MipLevel",
     "PbrBakeConfig",
     "PbrBakeResult",
+    "TextureBudgetReport",
+    "bake_pbr_and_compress",
     "bake_pbr_from_rgba",
     "bake_pbr_from_image_file",
     "batch_bake_directory",
     "bake_pbr_pack_directory",
+    "compress_texture_dxt",
+    "compress_dxt1",
+    "compress_dxt5",
+    "encode_dxt1",
+    "encode_dxt5",
+    "generate_mip_pyramid",
+    "generate_mipmaps",
+    "linear_f32_to_srgb_u8",
+    "merge_metallic_roughness_rgba",
+    "estimate_texture_memory",
+    "srgb_u8_to_linear_f32",
+    "validate_texture_budget",
+    "validate_war3_texture_budget",
 ]

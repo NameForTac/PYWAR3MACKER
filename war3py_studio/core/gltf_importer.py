@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import struct
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import unquote
 
 MAX_BYTES = 64 * 1024 * 1024
@@ -500,9 +500,552 @@ def inspect_glb_file(path: Union[os.PathLike[str], str]) -> GlbModelSummary:
     return inspect_glb_bytes(_read_bounded_file(path))
 
 
+# ---------------------------------------------------------------------------
+# Production-side geometry helpers.  These are deliberately additive so the
+# original inspector/importer API remains unchanged for existing callers.
+# ---------------------------------------------------------------------------
+
+_COMPONENT_INFO: Dict[int, Tuple[str, int, bool]] = {
+    5120: ("b", 1, True),  # BYTE
+    5121: ("B", 1, False),  # UNSIGNED_BYTE
+    5122: ("h", 2, True),  # SHORT
+    5123: ("H", 2, False),  # UNSIGNED_SHORT
+    5125: ("I", 4, False),  # UNSIGNED_INT
+    5126: ("f", 4, True),  # FLOAT
+}
+_TYPE_COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+
+
+def _load_glb_parts(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+) -> Tuple[bytes, Dict[str, Any], bytes]:
+    if isinstance(data_or_path, (bytes, bytearray)):
+        raw = bytes(data_or_path)
+    else:
+        raw = _read_bounded_file(data_or_path)
+    # Keep every new entry point on the same strict validation path.
+    inspect_glb_bytes(raw)
+    doc, blob = _chunks(raw)
+    return raw, doc, blob
+
+
+def _extract_accessor_values(
+    doc: Dict[str, Any],
+    blob: bytes,
+    accessor_index: int,
+    *,
+    expected_type: Optional[str] = None,
+    max_count: int = MAX_VERTICES,
+) -> List[Tuple[float, ...]]:
+    accessors = doc.get("accessors", [])
+    if not _is_strict_int(accessor_index) or accessor_index < 0 or accessor_index >= len(accessors):
+        raise ValueError("accessor index out of range")
+    acc = accessors[accessor_index]
+    if not isinstance(acc, dict):
+        raise ValueError("accessor must be an object")
+    kind = acc.get("type")
+    if expected_type is not None and kind != expected_type:
+        raise ValueError(f"accessor type must be {expected_type}")
+    components = _TYPE_COMPONENTS.get(kind)
+    component_type = acc.get("componentType")
+    info = _COMPONENT_INFO.get(component_type)
+    count = acc.get("count", 0)
+    if components is None or info is None or not _is_strict_int(count) or count < 0 or count > max_count:
+        raise ValueError("unsupported or out-of-bounds accessor")
+    fmt_char, component_size, _ = info
+    elem_size = component_size * components
+    raw, stride = _view_slice(doc, blob, acc, elem_size, count)
+    normalized = bool(acc.get("normalized", False)) and component_type != 5126
+    result: List[Tuple[float, ...]] = []
+    max_raw = {
+        5120: (127.0, -128.0), 5121: (255.0, 0.0),
+        5122: (32767.0, -32768.0), 5123: (65535.0, 0.0),
+    }.get(component_type)
+    for row in range(count):
+        values = struct.unpack_from("<" + fmt_char * components, raw, row * stride)
+        out: List[float] = []
+        for value in values:
+            number = float(value)
+            if normalized and max_raw is not None:
+                high, low = max_raw
+                number = number / high if number >= 0.0 else number / -low
+                number = max(-1.0, min(1.0, number))
+            if not math.isfinite(number):
+                raise ValueError("non-finite accessor value")
+            out.append(number)
+        result.append(tuple(out))
+    return result
+
+
+def _primitive_values(doc: Dict[str, Any], blob: bytes, primitive: Dict[str, Any]) -> Dict[str, Any]:
+    attrs = primitive.get("attributes")
+    if not isinstance(attrs, dict):
+        raise ValueError("primitive.attributes must be an object")
+    pos_index = attrs.get("POSITION")
+    positions = _extract_accessor_values(doc, blob, pos_index, expected_type="VEC3")
+    normals = None
+    if "NORMAL" in attrs:
+        normals = _extract_accessor_values(doc, blob, attrs["NORMAL"], expected_type="VEC3", max_count=len(positions))
+        if len(normals) != len(positions):
+            normals = None
+    uvs = None
+    if "TEXCOORD_0" in attrs:
+        uvs = _extract_accessor_values(doc, blob, attrs["TEXCOORD_0"], expected_type="VEC2", max_count=len(positions))
+        if len(uvs) != len(positions):
+            uvs = None
+    joints = None
+    if "JOINTS_0" in attrs:
+        joints = _extract_accessor_values(doc, blob, attrs["JOINTS_0"], expected_type="VEC4", max_count=len(positions))
+    weights = None
+    if "WEIGHTS_0" in attrs:
+        weights = _extract_accessor_values(doc, blob, attrs["WEIGHTS_0"], expected_type="VEC4", max_count=len(positions))
+    index_accessor = primitive.get("indices")
+    if index_accessor is None:
+        indices = list(range(len(positions)))
+    else:
+        values = _extract_accessor_values(doc, blob, index_accessor, expected_type="SCALAR", max_count=MAX_INDICES)
+        indices = [int(row[0]) for row in values]
+    if len(indices) % 3:
+        indices = indices[: len(indices) - (len(indices) % 3)]
+    return {
+        "positions": [tuple(float(v) for v in row) for row in positions],
+        "normals": [tuple(float(v) for v in row) for row in normals] if normals is not None else None,
+        "uvs": [tuple(float(v) for v in row) for row in uvs] if uvs is not None else None,
+        "joints": [tuple(float(v) for v in row) for row in joints] if joints is not None else None,
+        "weights": [tuple(float(v) for v in row) for row in weights] if weights is not None else None,
+        "indices": indices,
+        "material_index": primitive.get("material") if _is_strict_int(primitive.get("material")) else None,
+    }
+
+
+def extract_mesh_primitives(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+) -> List[Dict[str, Any]]:
+    """Extract validated mesh primitives into small, renderer-independent arrays."""
+    _raw, doc, blob = _load_glb_parts(data_or_path)
+    result: List[Dict[str, Any]] = []
+    for mesh_index, mesh in enumerate(doc.get("meshes", [])):
+        for primitive_index, primitive in enumerate(mesh.get("primitives", [])):
+            values = _primitive_values(doc, blob, primitive)
+            points = values["positions"]
+            if points:
+                values["bounds_min"] = [min(p[k] for p in points) for k in range(3)]
+                values["bounds_max"] = [max(p[k] for p in points) for k in range(3)]
+            else:
+                values["bounds_min"] = [0.0, 0.0, 0.0]
+                values["bounds_max"] = [0.0, 0.0, 0.0]
+            values["mesh_index"] = mesh_index
+            values["primitive_index"] = primitive_index
+            result.append(values)
+    return result
+
+
+def _normalize3(value: Sequence[float]) -> Tuple[float, float, float]:
+    length = math.sqrt(sum(float(v) * float(v) for v in value[:3]))
+    if not math.isfinite(length) or length <= 1.0e-12:
+        return (0.0, 0.0, 1.0)
+    return (float(value[0]) / length, float(value[1]) / length, float(value[2]) / length)
+
+
+def _cluster_lod(primitive: Dict[str, Any], ratio: float) -> Dict[str, Any]:
+    positions = primitive["positions"]
+    indices = primitive["indices"]
+    if ratio >= 0.999999 or len(positions) <= 4 or len(indices) <= 6:
+        out = {key: value for key, value in primitive.items() if key not in {"mesh_index", "primitive_index", "bounds_min", "bounds_max"}}
+        out["positions"] = list(positions)
+        out["indices"] = list(indices)
+        return out
+    mins = [min(p[k] for p in positions) for k in range(3)]
+    maxs = [max(p[k] for p in positions) for k in range(3)]
+    target = max(4, min(len(positions), int(round(len(positions) * math.sqrt(ratio)))))
+    resolution = max(2, min(256, int(round(target ** (1.0 / 3.0) * 2.0))))
+    spans = [maxs[k] - mins[k] for k in range(3)]
+    normals = primitive.get("normals")
+    uvs = primitive.get("uvs")
+    joints = primitive.get("joints")
+    weights = primitive.get("weights")
+    buckets: Dict[Tuple[Any, ...], List[int]] = {}
+    for idx, point in enumerate(positions):
+        cell: List[int] = []
+        for k in range(3):
+            t = 0.5 if spans[k] <= 1.0e-12 else (point[k] - mins[k]) / spans[k]
+            cell.append(max(0, min(resolution - 1, int(t * resolution))))
+        # Keep material/UV/normal seams intact while allowing same-chart points
+        # to collapse. Quantization is deterministic and bounded.
+        seam: Tuple[Any, ...] = ()
+        if uvs is not None and idx < len(uvs):
+            seam += tuple(int(round(max(-16.0, min(16.0, value)) * 8.0)) for value in uvs[idx])
+        if normals is not None and idx < len(normals):
+            seam += tuple(int(round(max(-1.0, min(1.0, value)) * 8.0)) for value in normals[idx])
+        buckets.setdefault(tuple(cell) + seam, []).append(idx)
+
+    remap: Dict[int, int] = {}
+    out_positions: List[Tuple[float, float, float]] = []
+    out_normals: Optional[List[Tuple[float, float, float]]] = [] if normals is not None else None
+    out_uvs: Optional[List[Tuple[float, float]]] = [] if uvs is not None else None
+    out_joints: Optional[List[Tuple[float, ...]]] = [] if joints is not None else None
+    out_weights: Optional[List[Tuple[float, ...]]] = [] if weights is not None else None
+    for members in buckets.values():
+        new_index = len(out_positions)
+        for old in members:
+            remap[old] = new_index
+        count = float(len(members))
+        out_positions.append(tuple(sum(positions[old][k] for old in members) / count for k in range(3)))
+        if out_normals is not None:
+            out_normals.append(_normalize3(tuple(sum(normals[old][k] for old in members) / count for k in range(3))))
+        if out_uvs is not None:
+            out_uvs.append(tuple(sum(uvs[old][k] for old in members) / count for k in range(2)))
+        if out_joints is not None:
+            # Preserve the dominant source weights.  This avoids inventing joint
+            # indices and keeps the skinning contract valid after clustering.
+            source = max(members, key=lambda old: sum(weights[old]) if weights is not None else 0.0)
+            out_joints.append(tuple(joints[source]))
+        if out_weights is not None:
+            source = max(members, key=lambda old: sum(weights[old]))
+            total = sum(max(0.0, w) for w in weights[source])
+            out_weights.append(tuple(max(0.0, w) / total for w in weights[source]) if total > 1.0e-12 else tuple(0.0 for _ in weights[source]))
+    out_indices: List[int] = []
+    for offset in range(0, len(indices) - 2, 3):
+        tri = tuple(remap.get(indices[offset + k], -1) for k in range(3))
+        if tri[0] < 0 or tri[1] < 0 or tri[2] < 0 or len(set(tri)) < 3:
+            continue
+        a, b, c = (out_positions[tri[0]], out_positions[tri[1]], out_positions[tri[2]])
+        cross = ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+                 (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                 (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+        if sum(v * v for v in cross) <= 1.0e-20:
+            continue
+        out_indices.extend(tri)
+    return {
+        "positions": out_positions,
+        "normals": out_normals,
+        "uvs": out_uvs,
+        "joints": out_joints,
+        "weights": out_weights,
+        "indices": out_indices,
+        "material_index": primitive.get("material_index"),
+    }
+
+
+def generate_mesh_lods(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    ratios: Sequence[float] = (1.0, 0.5, 0.25),
+    max_lods: int = 4,
+    include_geometry: bool = True,
+) -> Dict[str, Any]:
+    """Generate deterministic LOD0/LOD1/LOD2 geometry by seam-aware clustering."""
+    _raw, _doc, _blob = _load_glb_parts(data_or_path)
+    primitives = extract_mesh_primitives(data_or_path)
+    try:
+        lod_limit = max(1, min(8, int(max_lods)))
+    except (TypeError, ValueError, OverflowError):
+        lod_limit = 4
+    clean_ratios: List[float] = []
+    for raw_ratio in list(ratios)[:lod_limit]:
+        try:
+            value = float(raw_ratio)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(value):
+            clean_ratios.append(max(0.05, min(1.0, value)))
+    if not clean_ratios:
+        clean_ratios = [1.0]
+    clean_ratios = sorted(set(clean_ratios), reverse=True)[:lod_limit]
+    source_vertices = sum(len(p["positions"]) for p in primitives)
+    source_triangles = sum(len(p["indices"]) // 3 for p in primitives)
+    lods: List[Dict[str, Any]] = []
+    for level, ratio in enumerate(clean_ratios):
+        generated = [_cluster_lod(p, ratio) for p in primitives]
+        vertex_count = sum(len(p["positions"]) for p in generated)
+        triangle_count = sum(len(p["indices"]) // 3 for p in generated)
+        bounds_points = [point for p in generated for point in p["positions"]]
+        bounds_min = [min(point[k] for point in bounds_points) for k in range(3)] if bounds_points else [0.0] * 3
+        bounds_max = [max(point[k] for point in bounds_points) for k in range(3)] if bounds_points else [0.0] * 3
+        entry: Dict[str, Any] = {
+            "level": level,
+            "target_ratio": ratio,
+            "vertices": vertex_count,
+            "triangles": triangle_count,
+            "reduction_ratio": (float(triangle_count) / source_triangles) if source_triangles else 1.0,
+            "bounds_min": bounds_min,
+            "bounds_max": bounds_max,
+            "warnings": ["skin weights are reduced using dominant-source influence"] if any(p.get("weights") is not None for p in primitives) and level else [],
+        }
+        if include_geometry:
+            entry["primitives"] = generated
+        lods.append(entry)
+    return {
+        "version": 1,
+        "source_vertices": source_vertices,
+        "source_triangles": source_triangles,
+        "lods": lods,
+    }
+
+
+def _safe_fps(value: Any, default: float = 30.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return max(1.0, min(120.0, number)) if math.isfinite(number) else default
+
+
+def bake_vat_data(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    animation_index: int = 0,
+    fps: float = 30.0,
+    max_frames: int = 256,
+    max_vertices: int = 65536,
+    static_identity_pose: bool = True,
+) -> Dict[str, Any]:
+    """Bake a bounded frame-major VAT position atlas in normalized float space.
+
+    Static assets take the identity-pose fast path.  For animated assets we
+    sample translation channels when available, while retaining bind-pose
+    vertices for unsupported skin/morph channels and recording a warning.
+    """
+    _raw, doc, blob = _load_glb_parts(data_or_path)
+    primitives = extract_mesh_primitives(data_or_path)
+    vertices: List[Tuple[float, float, float]] = [point for p in primitives for point in p["positions"]]
+    if not vertices:
+        raise ValueError("VAT requires at least one vertex")
+    vertex_cap = max(1, min(65536, int(max_vertices)))
+    if len(vertices) > vertex_cap:
+        raise ValueError("VAT vertex budget exceeded")
+    safe_fps = _safe_fps(fps)
+    try:
+        frame_cap = max(1, min(1024, int(max_frames)))
+    except (TypeError, ValueError, OverflowError):
+        frame_cap = 256
+    animations = doc.get("animations", [])
+    warnings: List[str] = []
+    duration = 0.0
+    clip_name = "static_identity_pose"
+    if animations:
+        if not _is_strict_int(animation_index) or animation_index < 0 or animation_index >= len(animations):
+            raise ValueError("animation_index out of range")
+        animation = animations[animation_index]
+        clip_name = str(animation.get("name") or f"clip_{animation_index}")[:128]
+        for sampler in animation.get("samplers", []):
+            if isinstance(sampler, dict) and _is_strict_int(sampler.get("input")):
+                times = _extract_accessor_values(doc, blob, sampler["input"], expected_type="SCALAR", max_count=MAX_ANIM_KEYFRAMES)
+                if times:
+                    duration = max(duration, float(times[-1][0]))
+        frame_count = max(1, min(frame_cap, int(math.floor(duration * safe_fps + 0.5)) + 1))
+    else:
+        frame_count = 1
+        if not static_identity_pose:
+            warnings.append("asset has no animations, emitted bind pose")
+    if len(vertices) * frame_count > 4_194_304:
+        frame_count = max(1, 4_194_304 // len(vertices))
+        warnings.append("frame count reduced to VAT texel budget")
+
+    # Build a single translation-channel lookup. Full joint skinning remains in
+    # the engine path, while this deterministic fallback is safe and useful for
+    # static statues and simple transform clips.
+    translations: Dict[int, Tuple[List[float], List[Tuple[float, ...]]]] = {}
+    if animations:
+        for channel in animations[animation_index].get("channels", []):
+            if not isinstance(channel, dict):
+                continue
+            target = channel.get("target", {})
+            sampler_index = channel.get("sampler")
+            if not isinstance(target, dict) or target.get("path") != "translation" or not _is_strict_int(sampler_index):
+                continue
+            sampler_list = animations[animation_index].get("samplers", [])
+            if sampler_index < 0 or sampler_index >= len(sampler_list):
+                continue
+            sampler = sampler_list[sampler_index]
+            if not isinstance(sampler, dict) or not _is_strict_int(sampler.get("input")) or not _is_strict_int(sampler.get("output")):
+                continue
+            try:
+                times = [row[0] for row in _extract_accessor_values(doc, blob, sampler["input"], expected_type="SCALAR", max_count=MAX_ANIM_KEYFRAMES)]
+                values = _extract_accessor_values(doc, blob, sampler["output"], expected_type="VEC3", max_count=MAX_ANIM_KEYFRAMES)
+            except ValueError:
+                continue
+            node_index = target.get("node")
+            if _is_strict_int(node_index):
+                translations[node_index] = (times, values)
+        if not translations:
+            warnings.append("animation contains no supported translation channels, bind pose replicated")
+
+    rows: List[List[Tuple[float, float, float]]] = []
+    for frame in range(frame_count):
+        t = min(duration, frame / safe_fps)
+        offset = (0.0, 0.0, 0.0)
+        if translations:
+            times, values = next(iter(translations.values()))
+            if times:
+                if t <= times[0]:
+                    offset = tuple(values[0])
+                elif t >= times[-1]:
+                    offset = tuple(values[-1])
+                else:
+                    for idx in range(1, len(times)):
+                        if t <= times[idx]:
+                            alpha = (t - times[idx - 1]) / max(1.0e-12, times[idx] - times[idx - 1])
+                            offset = tuple(values[idx - 1][k] * (1.0 - alpha) + values[idx][k] * alpha for k in range(3))
+                            break
+        rows.append([(point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]) for point in vertices])
+    all_points = [point for row in rows for point in row]
+    bounds_min = [min(point[k] for point in all_points) for k in range(3)]
+    bounds_max = [max(point[k] for point in all_points) for k in range(3)]
+    spans = [bounds_max[k] - bounds_min[k] for k in range(3)]
+    positions_norm = [[tuple(0.0 if spans[k] <= 1.0e-12 else (point[k] - bounds_min[k]) / spans[k] for k in range(3)) for point in row] for row in rows]
+    return {
+        "version": 1,
+        "clip_name": clip_name,
+        "mode": "transform_translation" if translations else "static_identity_pose",
+        "animation_types": ["translation"] if translations else [],
+        "skinning_evaluated": False,
+        "morph_targets": sum(len(primitive.get("targets", [])) for mesh in doc.get("meshes", []) if isinstance(mesh, dict) for primitive in mesh.get("primitives", []) if isinstance(primitive, dict)),
+        "animation_index": animation_index if animations else None,
+        "fps": safe_fps,
+        "duration_ms": int(round(duration * 1000.0)),
+        "frame_count": frame_count,
+        "vertex_count": len(vertices),
+        "texture_width": len(vertices),
+        "texture_height": frame_count,
+        "pixel_format": "R32G32B32_FLOAT",
+        "layout": {"row_order": "frame-major", "texels_per_vertex": 1, "static_identity_pose": not bool(animations)},
+        "bounds_min": bounds_min,
+        "bounds_max": bounds_max,
+        "positions_norm": positions_norm,
+        "warnings": warnings,
+    }
+
+
+def build_vat_export_manifest(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    source_name: str = "model",
+    instance_count: int = 1,
+    fps: float = 30.0,
+    max_frames: int = 256,
+) -> Dict[str, Any]:
+    """Return the shared d3d9_instancing-compatible VAT manifest."""
+    _raw, doc, _blob = _load_glb_parts(data_or_path)
+    summary = inspect_glb_bytes(_raw)
+    try:
+        instances = max(1, min(1_000_000, int(instance_count)))
+    except (TypeError, ValueError, OverflowError):
+        instances = 1
+    vat = bake_vat_data(_raw, fps=fps, max_frames=max_frames)
+    high_poly = summary.vertices > 65535 or summary.triangles > 21845
+    return {
+        "version": 1,
+        "source": _safe_stem(source_name),
+        "geometry": {
+            "mesh_count": len(doc.get("meshes", [])),
+            "primitive_count": sum(len(m.get("primitives", [])) for m in doc.get("meshes", []) if isinstance(m, dict)),
+            "vertex_count": summary.vertices,
+            "triangle_count": summary.triangles,
+            "bounds_min": list(summary.bounds_min),
+            "bounds_max": list(summary.bounds_max),
+        },
+        "pbr_materials": extract_pbr_material_descriptors(_raw),
+        "vat": {
+            "supported": True,
+            "high_poly": high_poly,
+            "strategy": "vat" if high_poly else "skinned",
+            "instance_count": instances,
+            "vertex_count": summary.vertices,
+            "triangle_count": summary.triangles,
+            "fps": vat["fps"],
+            "frame_count": vat["frame_count"],
+            "texture_width": vat["texture_width"],
+            "texture_height": vat["texture_height"],
+            "pixel_format": vat["pixel_format"],
+            "layout": vat["layout"],
+            "clips": [{"name": vat["clip_name"], "duration_ms": vat["duration_ms"], "frame_count": vat["frame_count"], "start_frame": 0}],
+        },
+        "instancing": {"enabled": high_poly, "mode": "vat" if high_poly else "standard", "instance_count": instances},
+    }
+
+
+def generate_asset_qc_report(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    max_triangles: int = 50_000,
+    max_bones: int = 72,
+    max_materials: int = 32,
+    max_textures: int = 32,
+) -> Dict[str, Any]:
+    """Run bounded import-time quality checks and return repair suggestions."""
+    raw, doc, blob = _load_glb_parts(data_or_path)
+    summary = inspect_glb_bytes(raw)
+    checks: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    errors: List[str] = []
+    def add_check(identifier: str, passed: bool, severity: str, message: str, value: Any, limit: Any = None) -> None:
+        checks.append({"id": identifier, "passed": bool(passed), "severity": severity, "message": message, "value": value, "limit": limit})
+        if not passed and severity == "fail":
+            errors.append(message)
+        elif not passed:
+            warnings.append(message)
+    add_check("triangle_budget", summary.triangles <= max(1, int(max_triangles)), "fail", "triangle budget exceeded", summary.triangles, max_triangles)
+    add_check("bone_limit", summary.bones <= max(0, int(max_bones)), "fail", "bone count exceeds War3 runtime limit", summary.bones, max_bones)
+    add_check("material_budget", summary.materials <= max(0, int(max_materials)), "warn", "material count exceeds recommended budget", summary.materials, max_materials)
+    add_check("texture_budget", summary.embedded_textures <= max(0, int(max_textures)), "warn", "embedded texture count exceeds recommended budget", summary.embedded_textures, max_textures)
+    degenerate = 0
+    missing_uv = 0
+    missing_normal = 0
+    for mesh in doc.get("meshes", []):
+        for primitive in mesh.get("primitives", []):
+            values = _primitive_values(doc, blob, primitive)
+            attrs = primitive.get("attributes", {})
+            missing_uv += int("TEXCOORD_0" not in attrs)
+            missing_normal += int("NORMAL" not in attrs)
+            pts, inds = values["positions"], values["indices"]
+            for i in range(0, len(inds) - 2, 3):
+                a, b, c = (pts[inds[i]], pts[inds[i + 1]], pts[inds[i + 2]])
+                cross = ((b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+                         (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                         (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+                if sum(v * v for v in cross) <= 1.0e-20:
+                    degenerate += 1
+    add_check("degenerate_triangles", degenerate == 0, "warn", "degenerate triangles detected, consider weld/cleanup", degenerate, 0)
+    add_check("uv_attributes", missing_uv == 0, "warn", "one or more primitives have no TEXCOORD_0", missing_uv, 0)
+    add_check("normal_attributes", missing_normal == 0, "warn", "one or more primitives have no NORMAL", missing_normal, 0)
+    extents = [summary.bounds_max[k] - summary.bounds_min[k] for k in range(3)]
+    max_extent = max(extents) if extents else 0.0
+    add_check("finite_bounds", all(math.isfinite(v) for v in summary.bounds_min + summary.bounds_max), "fail", "bounds contain NaN or infinity", summary.bounds_min + summary.bounds_max)
+    if max_extent > 10000.0 or (summary.vertices and max_extent < 1.0e-4):
+        warnings.append("scene scale is outside the recommended War3 range, consider applying unit normalization")
+    texture_bytes = 0
+    for image in doc.get("images", []):
+        view_index = image.get("bufferView")
+        if _is_strict_int(view_index) and 0 <= view_index < len(doc.get("bufferViews", [])):
+            texture_bytes += int(doc["bufferViews"][view_index].get("byteLength", 0))
+    passed = not errors
+    return {
+        "version": 1,
+        "passed": passed,
+        "status": "fail" if errors else ("warn" if warnings else "pass"),
+        "checks": checks,
+        "metrics": {"vertices": summary.vertices, "triangles": summary.triangles, "bones": summary.bones, "skins": summary.skins, "materials": summary.materials, "embedded_textures": summary.embedded_textures, "degenerate_triangles": degenerate, "texture_bytes_estimate": texture_bytes, "max_extent": max_extent},
+        "warnings": warnings,
+        "errors": errors,
+        "repair_suggestions": (["reduce mesh density or enable generated LODs"] if summary.triangles > max_triangles else []) + (["merge or remove bones above 72"] if summary.bones > max_bones else []) + (["recompute normals and UVs"] if (missing_uv or missing_normal) else []) + (["remove zero-area triangles"] if degenerate else []),
+    }
+
+
+# Short additive aliases used by tooling integrations.
+generate_lods = generate_mesh_lods
+build_vat_manifest = build_vat_export_manifest
+quality_check_asset = generate_asset_qc_report
+bake_vat_animation = bake_vat_data
+
+
 def import_glb_to_project(
     data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
     project: Union[os.PathLike[str], str],
+    *,
+    generate_lods: bool = False,
+    include_vat: bool = False,
+    include_qc: bool = False,
 ) -> Dict[str, Any]:
     if isinstance(data_or_path, (bytes, bytearray)):
         data = bytes(data_or_path)
@@ -510,7 +1053,10 @@ def import_glb_to_project(
         data = _read_bounded_file(data_or_path)
     summary = inspect_glb_bytes(data)
     stem = _safe_stem(data_or_path)
-    out_dir = (Path(project) / "assets" / "models").resolve()
+    project_root = Path(project).resolve()
+    out_dir = (project_root / "assets" / "models").resolve()
+    if not out_dir.is_relative_to(project_root):
+        raise ValueError("unsafe output path escapes project directory")
     out_dir.mkdir(parents=True, exist_ok=True)
     glb_path = (out_dir / f"{stem}.glb").resolve()
     meta_path = (out_dir / f"{stem}.glb.meta.json").resolve()
@@ -522,5 +1068,46 @@ def import_glb_to_project(
         "summary": asdict(summary),
         "pbr_materials": extract_pbr_material_descriptors(data),
     }
+    if generate_lods:
+        lod_manifest = generate_mesh_lods(data)
+        lod_path = out_dir / f"{stem}.lods.json"
+        lod_path.write_text(json.dumps(lod_manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        manifest["lods"] = {"file": lod_path.name, "levels": [{key: value for key, value in level.items() if key != "primitives"} for level in lod_manifest["lods"]]}
+    if include_vat:
+        vat_manifest = build_vat_export_manifest(data, source_name=stem)
+        vat_bake = bake_vat_data(data)
+        vat_manifest["bake"] = vat_bake
+        vat_path = out_dir / f"{stem}.vat.json"
+        vat_path.write_text(json.dumps(vat_manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        manifest["vat_manifest"] = {"file": vat_path.name, "layout": vat_manifest["vat"]}
+    if include_qc:
+        qc_report = generate_asset_qc_report(data)
+        qc_path = out_dir / f"{stem}.qc.json"
+        qc_path.write_text(json.dumps(qc_report, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        manifest["qc_report"] = qc_report
     meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return manifest
+
+
+__all__ = [
+    "GlbModelSummary",
+    "MAX_ANIM_KEYFRAMES",
+    "MAX_ANIM_SEC",
+    "MAX_BYTES",
+    "MAX_INDICES",
+    "MAX_OBJECTS",
+    "MAX_VERTICES",
+    "bake_vat_data",
+    "bake_vat_animation",
+    "build_vat_export_manifest",
+    "build_vat_manifest",
+    "extract_mesh_primitives",
+    "extract_pbr_material_descriptors",
+    "generate_asset_qc_report",
+    "generate_lods",
+    "generate_mesh_lods",
+    "import_glb_to_project",
+    "inspect_glb_bytes",
+    "inspect_glb_file",
+    "quality_check_asset",
+]

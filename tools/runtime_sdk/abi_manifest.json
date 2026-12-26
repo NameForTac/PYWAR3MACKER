@@ -1,9 +1,9 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.6.0",
+    "sdk_version":  "0.8.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-26T14:51:03.1417518Z",
+    "generated_at_utc":  "2026-12-26T18:24:19.8536736Z",
     "capabilities":  [
                          "abi_v1",
                          "advanced_lighting_intz_dof",
@@ -63,15 +63,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "35ade82485718a5937eba0131a289e107665492e5efa47aae880ade0c4ae015e",
-                          "size_bytes":  4412232,
+                          "sha256":  "947591f3dbdef9444bcf3a1785164c07b01238e112d427b4be6deeb0b99c227a",
+                          "size_bytes":  4430928,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "35ade82485718a5937eba0131a289e107665492e5efa47aae880ade0c4ae015e",
-                          "size_bytes":  4412232,
+                          "sha256":  "947591f3dbdef9444bcf3a1785164c07b01238e112d427b4be6deeb0b99c227a",
+                          "size_bytes":  4430928,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },

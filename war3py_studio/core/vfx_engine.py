@@ -28,6 +28,17 @@ MAX_LAYERS = 4096
 MAX_PARTICLES = 1_000_000
 MAX_LIGHTS = 256
 MAX_DISTORTIONS = 256
+MAX_KEYFRAMES = 256
+LINEAR_HDR_SAFETY_MAX = 3.6
+THERMAL_PARTICLE_AREA_MAX = 0.35
+_KEYFRAME_CURVES = {"step", "constant", "linear", "smooth", "bezier", "cubic", "ease_in", "ease_out", "ease_in_out"}
+_THERMAL_BLEND_MODES = {"additive", "alpha", "multiply", "premultiplied", "alpha_additive"}
+_THERMAL_BRIGHTNESS_KEYS = {
+    "brightness", "thermal_brightness", "thermal_core_brightness", "emissive_brightness", "luminance", "radiance",
+    "hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity",
+    "emission", "emission_intensity",
+}
+_THERMAL_AREA_KEYS = {"particle_area_ratio", "particle_area_fraction", "area_ratio", "coverage_ratio", "screen_area_ratio", "particle_screen_area"}
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -119,6 +130,368 @@ def _sanitize_collection(value: Any, limit: int) -> list[Any]:
     return result
 
 
+def _normalize_keyframe_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _normalize_keyframe_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_keyframe_value(item) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _number(value, 0.0)
+    return value
+
+
+def normalize_keyframes(keyframes: Any, *, duration: Optional[float] = None) -> list[dict[str, Any]]:
+    """Normalize v2 keyframes into a deterministic time/curve/value list.
+
+    Keyframes are sorted, capped, and clamped to the document duration.  Both
+    ``curve`` and the older ``interpolation`` spelling are accepted so editor
+    exports can round-trip without special cases.
+    """
+    if isinstance(keyframes, Mapping):
+        entries = [{"time": time, "value": value} for time, value in keyframes.items()]
+    elif isinstance(keyframes, (list, tuple)):
+        entries = list(keyframes)
+    else:
+        return []
+    limit = _number(duration, MAX_PARAMETER) if duration is not None else MAX_PARAMETER
+    limit = max(0.0, min(MAX_PARAMETER, limit))
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(entries[:MAX_KEYFRAMES]):
+        if isinstance(item, Mapping):
+            time = _number(item.get("time", item.get("t", item.get("at", index))), float(index))
+            value = item.get("value", item.get("v", item.get("output", 0.0)))
+            curve = str(item.get("curve", item.get("interpolation", "linear"))).lower()
+            if curve not in _KEYFRAME_CURVES:
+                curve = "linear"
+            point = {str(key): _normalize_keyframe_value(child) for key, child in item.items()}
+            point["time"] = max(0.0, min(limit, time))
+            point["value"] = _normalize_keyframe_value(value)
+            point["curve"] = curve
+            point["interpolation"] = curve
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            point = {"time": max(0.0, min(limit, _number(item[0], float(index)))), "value": _normalize_keyframe_value(item[1]), "curve": "linear", "interpolation": "linear"}
+        else:
+            point = {"time": max(0.0, min(limit, float(index))), "value": _normalize_keyframe_value(item), "curve": "linear", "interpolation": "linear"}
+        normalized.append(point)
+    normalized.sort(key=lambda point: (float(point["time"]), str(point.get("curve", "linear"))))
+    return normalized
+
+
+def _interpolate_keyframe_value(left: Any, right: Any, alpha: float) -> Any:
+    alpha = max(0.0, min(1.0, float(alpha)))
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)) and not isinstance(left, bool) and not isinstance(right, bool):
+        return float(left) + (float(right) - float(left)) * alpha
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)) and len(left) == len(right):
+        return [_interpolate_keyframe_value(a, b, alpha) for a, b in zip(left, right)]
+    return right if alpha >= 1.0 else left
+
+
+def evaluate_keyframes(keyframes: Any, time: float, *, default: Any = 0.0) -> Any:
+    """Evaluate normalized or authored keyframes with deterministic curves."""
+    points = normalize_keyframes(keyframes)
+    if not points:
+        return default
+    point_time = _number(time, 0.0)
+    if point_time <= float(points[0]["time"]):
+        return copy.deepcopy(points[0].get("value", default))
+    if point_time >= float(points[-1]["time"]):
+        return copy.deepcopy(points[-1].get("value", default))
+    for left, right in zip(points, points[1:]):
+        start = float(left["time"])
+        end = float(right["time"])
+        if start <= point_time <= end:
+            alpha = 1.0 if end <= start else (point_time - start) / (end - start)
+            curve = str(left.get("curve", left.get("interpolation", "linear"))).lower()
+            if curve in {"step", "constant"}:
+                alpha = 0.0
+            elif curve in {"smooth", "bezier", "cubic"}:
+                alpha = alpha * alpha * (3.0 - 2.0 * alpha)
+            elif curve == "ease_in":
+                alpha = alpha * alpha
+            elif curve == "ease_out":
+                alpha = 1.0 - (1.0 - alpha) * (1.0 - alpha)
+            elif curve == "ease_in_out":
+                alpha = alpha * alpha * (3.0 - 2.0 * alpha) if alpha < 0.5 else 1.0 - ((1.0 - alpha) * (1.0 - alpha) * 2.0)
+            return _interpolate_keyframe_value(left.get("value", default), right.get("value", default), alpha)
+    return copy.deepcopy(points[-1].get("value", default))
+
+
+def _normalize_bindings(value: Any, *, binding_type: str) -> list[dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in list(value)[:MAX_LIGHTS if binding_type == "point_light" else MAX_LAYERS]:
+        if not isinstance(item, Mapping):
+            continue
+        binding = _safe_value(item)
+        if not isinstance(binding, dict):
+            continue
+        binding.setdefault("type", binding_type)
+        binding.setdefault("mode", "world_3d" if binding_type == "point_light" else "ground_decal")
+        if binding_type == "point_light":
+            position = binding.get("position", [0.0, 0.0, 0.0])
+            binding["position"] = [clamp_finite(value, -MAX_PARAMETER, MAX_PARAMETER) for value in (list(position)[:3] if isinstance(position, (list, tuple)) else [0.0, 0.0, 0.0])]
+            binding["position"] += [0.0] * (3 - len(binding["position"]))
+        if "keyframes" in binding:
+            binding["keyframes"] = normalize_keyframes(binding["keyframes"])
+        result.append(binding)
+    return result
+
+
+def bind_dynamic_point_lights(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Attach normalized world-space 3D point-light bindings to a VFX document."""
+    if not isinstance(spec, Mapping):
+        raise TypeError("spec must be an object")
+    result = copy.deepcopy(dict(spec))
+    source_keys = ("light_bindings", "dynamic_point_lights", "dynamic_lights")
+    if not any(key in result for key in source_keys):
+        return result
+    authored = result.get("light_bindings", result.get("dynamic_point_lights", result.get("dynamic_lights", [])))
+    bindings = _normalize_bindings(authored, binding_type="point_light")
+    result["light_bindings"] = bindings
+    result["dynamic_point_lights"] = copy.deepcopy(bindings)
+    return result
+
+
+def bind_ground_decals(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Attach normalized terrain-anchored decal bindings to a VFX document."""
+    if not isinstance(spec, Mapping):
+        raise TypeError("spec must be an object")
+    result = copy.deepcopy(dict(spec))
+    source_keys = ("decal_bindings", "ground_decal_bindings", "rune_decals", "ground_runes")
+    if not any(key in result for key in source_keys):
+        return result
+    authored = result.get("decal_bindings", result.get("ground_decal_bindings", result.get("rune_decals", result.get("ground_runes", []))))
+    bindings = _normalize_bindings(authored, binding_type="ground_decal")
+    result["decal_bindings"] = bindings
+    result["ground_decal_bindings"] = copy.deepcopy(bindings)
+    return result
+
+
+def normalize_vfx_timeline(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize timeline/keyframe, light-binding, and decal-binding authoring data."""
+    if not isinstance(spec, Mapping):
+        raise TypeError("spec must be an object")
+    result = copy.deepcopy(dict(spec))
+    duration = max(0.0, min(MAX_PARAMETER, _number(result.get("duration", 1.0), 1.0)))
+    for timeline_key in ("timeline", "phases"):
+        if isinstance(result.get(timeline_key), (list, tuple)):
+            entries: list[dict[str, Any]] = []
+            for index, item in enumerate(result[timeline_key][:MAX_KEYFRAMES]):
+                if not isinstance(item, Mapping):
+                    continue
+                entry = _safe_value(item)
+                start = clamp_finite(entry.get("start", entry.get("time", index)), 0.0, duration)
+                entry["start"] = start
+                entry["time"] = start
+                entry["duration"] = clamp_finite(entry.get("duration", 0.0), 0.0, duration)
+                curve = str(entry.get("curve", entry.get("interpolation", "linear"))).lower()
+                entry["curve"] = curve if curve in _KEYFRAME_CURVES else "linear"
+                entry["interpolation"] = entry["curve"]
+                entries.append(entry)
+            result[timeline_key] = entries
+    if isinstance(result.get("meta"), dict) and isinstance(result.get("phases"), list):
+        result["meta"]["phases"] = copy.deepcopy(result["phases"])
+    for layer in result.get("layers", []):
+        if isinstance(layer, dict):
+            layer["delay"] = clamp_finite(layer.get("delay", layer.get("emission_delay", 0.0)), 0.0, MAX_PARAMETER)
+            layer["emission_delay"] = layer["delay"]
+            if "keyframes" in layer:
+                layer["keyframes"] = normalize_keyframes(layer["keyframes"], duration=duration)
+            for key in ("position_keyframes", "size_keyframes", "color_keyframes", "intensity_keyframes"):
+                if key in layer:
+                    layer[key] = normalize_keyframes(layer[key], duration=duration)
+    result = bind_dynamic_point_lights(result)
+    result = bind_ground_decals(result)
+    return result
+
+
+def _iter_linear_hdr_fields(value: Any, path: str = ""):
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if path else str(key)
+            key_name = str(key).lower()
+            if key_name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)) and not isinstance(child, bool):
+                yield child_path, float(child)
+            yield from _iter_linear_hdr_fields(child, child_path)
+    elif isinstance(value, (list, tuple)):
+        for index, child in enumerate(value):
+            yield from _iter_linear_hdr_fields(child, f"{path}[{index}]")
+
+
+def validate_linear_hdr_vfx(spec: Any) -> dict[str, Any]:
+    """Return structured linear-HDR safety diagnostics for an MMRFX document."""
+    warnings: list[dict[str, Any]] = []
+    if not isinstance(spec, Mapping):
+        return {"safe": False, "valid": False, "warnings": [{"code": "invalid_spec", "message": "spec must be an object"}], "issues": ["spec must be an object"]}
+    for path, value in _iter_linear_hdr_fields(spec):
+        if not math.isfinite(value):
+            warnings.append({"code": "non_finite", "path": path, "value": repr(value), "message": "value must be finite"})
+        elif value > LINEAR_HDR_SAFETY_MAX:
+            warnings.append({"code": "hdr_intensity_exceeded", "path": path, "value": value, "limit": LINEAR_HDR_SAFETY_MAX, "message": "linear HDR intensity exceeds safety limit"})
+        elif value < 0.0:
+            warnings.append({"code": "negative_emission", "path": path, "value": value, "message": "emission cannot be negative"})
+    def walk(value: Any, path: str = ""):
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                child_path = f"{path}.{key}" if path else str(key)
+                key_name = str(key).lower()
+                if key_name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)) and (not math.isfinite(float(child)) or float(child) < 0.0):
+                    warnings.append({"code": "invalid_radius", "path": child_path, "value": child, "message": "radius must be finite and non-negative"})
+                if key_name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)) and (not math.isfinite(float(child)) or float(child) < 0.0 or float(child) > MAX_PARTICLES):
+                    warnings.append({"code": "particle_count_exceeded", "path": child_path, "value": child, "limit": MAX_PARTICLES, "message": "particle count is outside safety bounds"})
+                if key_name in {"color", "colors", "emission_color", "color_core", "color_glow"}:
+                    candidates = child if isinstance(child, (list, tuple)) else [child]
+                    if any(isinstance(item, str) and item.strip().upper() == "#FFFFFFFF" for item in candidates):
+                        warnings.append({"code": "full_white_emission", "path": child_path, "message": "full-white emission may overexpose"})
+                walk(child, child_path)
+        elif isinstance(value, (list, tuple)):
+            for index, child in enumerate(value):
+                walk(child, f"{path}[{index}]")
+    walk(spec)
+    return {"safe": not warnings, "valid": not warnings, "warnings": warnings, "issues": [item["message"] for item in warnings], "limit": LINEAR_HDR_SAFETY_MAX}
+
+
+def clamp_linear_hdr_safety(spec: Any) -> dict[str, Any]:
+    """Deep-copy and safely clamp linear-HDR fields and unsafe geometry counts."""
+    result = copy.deepcopy(spec)
+    if not isinstance(result, Mapping):
+        raise TypeError("spec must be an object")
+    def walk(value: Any):
+        if isinstance(value, dict):
+            for key, child in list(value.items()):
+                name = str(key).lower()
+                if name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)):
+                    value[key] = max(0.0, min(LINEAR_HDR_SAFETY_MAX, float(child))) if math.isfinite(float(child)) else 0.0
+                elif name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)):
+                    value[key] = max(0.0, float(child)) if math.isfinite(float(child)) else 0.0
+                elif name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)):
+                    value[key] = max(0, min(MAX_PARTICLES, int(child))) if math.isfinite(float(child)) else 0
+                elif name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, list):
+                    value[key] = [max(0.0, min(LINEAR_HDR_SAFETY_MAX, float(item))) if isinstance(item, (int, float)) and math.isfinite(float(item)) else 0.0 for item in child]
+                elif name in {"color", "colors", "emission_color", "color_core", "color_glow"}:
+                    if isinstance(child, str) and child.strip().upper() == "#FFFFFFFF":
+                        value[key] = "#E8D8C0FF"
+                    elif isinstance(child, list):
+                        value[key] = ["#E8D8C0FF" if isinstance(item, str) and item.strip().upper() == "#FFFFFFFF" else item for item in child]
+                walk(value[key])
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+    walk(result)
+    return dict(result)
+
+
+def validate_hdr_thermal_core(
+    spec: Any,
+    *,
+    auto_clamp: bool = False,
+    max_brightness: float = LINEAR_HDR_SAFETY_MAX,
+    max_particle_area_ratio: float = THERMAL_PARTICLE_AREA_MAX,
+) -> dict[str, Any]:
+    """Validate the linear-HDR thermal core of an MMRFX document.
+
+    The validator covers finite emissive brightness, legal blend modes, and
+    particle screen-area coverage.  ``auto_clamp=True`` returns a detached
+    ``clamped_spec`` that is safe to feed back into the editor or exporter.
+    """
+    if not isinstance(spec, Mapping):
+        return {"safe": False, "valid": False, "warnings": [{"code": "invalid_spec", "message": "spec must be an object"}], "issues": ["spec must be an object"], "clamped": False}
+    brightness_limit = max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(max_brightness, LINEAR_HDR_SAFETY_MAX)))
+    area_limit = max(0.0, min(1.0, _number(max_particle_area_ratio, THERMAL_PARTICLE_AREA_MAX)))
+    warnings: list[dict[str, Any]] = []
+
+    def walk(value: Any, path: str = "", parent: Optional[Mapping[str, Any]] = None) -> None:
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                child_path = f"{path}.{key}" if path else str(key)
+                name = str(key).lower()
+                if name in _THERMAL_BRIGHTNESS_KEYS:
+                    candidates = child if isinstance(child, (list, tuple)) else (child,)
+                    for candidate in candidates:
+                        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                            number = float(candidate)
+                            if not math.isfinite(number) or number < 0.0 or number > brightness_limit:
+                                warnings.append({"code": "thermal_brightness_exceeded", "path": child_path, "value": candidate, "limit": brightness_limit, "message": "thermal-core brightness must be finite and within the linear HDR limit"})
+                if name in _THERMAL_AREA_KEYS:
+                    candidates = child if isinstance(child, (list, tuple)) else (child,)
+                    for candidate in candidates:
+                        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                            number = float(candidate)
+                            if not math.isfinite(number) or number < 0.0 or number > area_limit:
+                                warnings.append({"code": "particle_area_ratio_exceeded", "path": child_path, "value": candidate, "limit": area_limit, "message": "particle screen-area coverage exceeds the thermal-core limit"})
+                if name in {"blend", "blend_mode", "thermal_blend_mode"} and isinstance(child, str) and child.lower() not in _THERMAL_BLEND_MODES:
+                    warnings.append({"code": "unsafe_blend_mode", "path": child_path, "value": child, "message": "thermal-core blend mode is unsupported"})
+                walk(child, child_path, value)
+        elif isinstance(value, (list, tuple)):
+            for index, child in enumerate(value):
+                walk(child, f"{path}[{index}]", parent)
+
+    walk(spec)
+    # If a layer exposes enough geometry to derive coverage, validate that too.
+    for index, layer in enumerate(spec.get("layers", [])) if isinstance(spec.get("layers"), (list, tuple)) else ():
+        if not isinstance(layer, Mapping):
+            continue
+        if not any(str(key).lower() in {"blend", "blend_mode", "thermal_blend_mode"} for key in layer):
+            warnings.append({"code": "missing_blend_mode", "path": f"layers[{index}]", "message": "thermal-core layer must declare a blend mode"})
+        if any(str(key).lower() in _THERMAL_AREA_KEYS for key in layer):
+            continue
+        count = layer.get("particle_count", layer.get("burst"))
+        size = layer.get("size")
+        if isinstance(count, (int, float)) and not isinstance(count, bool) and isinstance(size, (list, tuple)) and len(size) >= 2:
+            width = max(0.0, _number(size[0], 0.0))
+            height = max(0.0, _number(size[1], width))
+            derived = min(1.0, max(0.0, float(count)) * width * height / 1_000_000.0)
+            if derived > area_limit:
+                warnings.append({"code": "particle_area_ratio_exceeded", "path": f"layers[{index}]", "value": derived, "limit": area_limit, "message": "derived particle screen-area coverage exceeds the thermal-core limit"})
+    result: dict[str, Any] = {
+        "safe": not warnings,
+        "valid": not warnings,
+        "warnings": warnings,
+        "issues": [item["message"] for item in warnings],
+        "limit": brightness_limit,
+        "particle_area_limit": area_limit,
+        "clamped": False,
+    }
+    if auto_clamp:
+        clamped = copy.deepcopy(dict(spec))
+
+        def clamp_walk(value: Any) -> None:
+            if isinstance(value, dict):
+                for key, child in list(value.items()):
+                    name = str(key).lower()
+                    if name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (int, float)):
+                        number = float(child)
+                        value[key] = max(0.0, min(brightness_limit, number)) if math.isfinite(number) else 0.0
+                    elif name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, list):
+                        value[key] = [max(0.0, min(brightness_limit, float(item))) if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(float(item)) else 0.0 for item in child]
+                    elif name in _THERMAL_AREA_KEYS and isinstance(child, (int, float)):
+                        number = float(child)
+                        value[key] = max(0.0, min(area_limit, number)) if math.isfinite(number) else 0.0
+                    elif name in _THERMAL_AREA_KEYS and isinstance(child, list):
+                        value[key] = [max(0.0, min(area_limit, float(item))) if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(float(item)) else 0.0 for item in child]
+                    elif name in {"blend", "blend_mode", "thermal_blend_mode"} and isinstance(child, str) and child.lower() not in _THERMAL_BLEND_MODES:
+                        value[key] = "premultiplied"
+                    clamp_walk(value[key])
+            elif isinstance(value, list):
+                for child in value:
+                    clamp_walk(child)
+
+        clamp_walk(clamped)
+        result["clamped_spec"] = clamped
+        result["clamped"] = True
+        result["clamped_validation"] = validate_hdr_thermal_core(clamped, max_brightness=brightness_limit, max_particle_area_ratio=area_limit)
+    return result
+
+
+def clamp_hdr_thermal_core(spec: Any) -> dict[str, Any]:
+    """Return a detached document with thermal-core hazards clamped."""
+    result = validate_hdr_thermal_core(spec, auto_clamp=True)
+    if "clamped_spec" not in result:
+        raise TypeError("spec must be an object")
+    return result["clamped_spec"]
+
+
 def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize a preset while preserving old fields and clamping unsafe data."""
     if not isinstance(preset, Mapping):
@@ -172,6 +545,12 @@ def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
         burst["radius"] = clamp_finite(burst.get("radius", 0.0), 0.0, MAX_PARAMETER)
         burst["duration"] = clamp_finite(burst.get("duration", 0.5), 0.001, MAX_PARAMETER, 0.5)
         result["point_light_burst"] = burst
+    if (
+        "timeline" in result or "phases" in result or "light_bindings" in result
+        or "dynamic_point_lights" in result or "decal_bindings" in result
+        or "ground_decal_bindings" in result or any(isinstance(layer, Mapping) and "keyframes" in layer for layer in layers)
+    ):
+        result = normalize_vfx_timeline(result)
     return result
 
 
@@ -318,7 +697,7 @@ class VFXEngine:
     def validate(self, value: Any = None) -> VFXValidationResult:
         source = self.current_preset if value is None else value
         if source is None:
-            return False, ["no preset is loaded"]
+            return VFXValidationResult(False, ["no preset is loaded"])
         return validate_vfx_preset(source)
 
 
@@ -330,6 +709,18 @@ __all__ = [
     "MAX_PARTICLES",
     "MAX_LIGHTS",
     "MAX_DISTORTIONS",
+    "MAX_KEYFRAMES",
+    "LINEAR_HDR_SAFETY_MAX",
+    "THERMAL_PARTICLE_AREA_MAX",
+    "normalize_keyframes",
+    "evaluate_keyframes",
+    "normalize_vfx_timeline",
+    "bind_dynamic_point_lights",
+    "bind_ground_decals",
+    "validate_linear_hdr_vfx",
+    "clamp_linear_hdr_safety",
+    "validate_hdr_thermal_core",
+    "clamp_hdr_thermal_core",
     "normalize_vfx_preset",
     "sanitize_vfx_preset",
     "clamp_vfx_params",

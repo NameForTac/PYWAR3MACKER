@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -37,6 +39,13 @@ _PRESETS = (
     "DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity",
     "NeutralFilmic", "DarkSanctuary", "FrostCitadel", "EmeraldMeadow", "AbyssalVoid",
 )
+try:
+    from war3py_studio.core import render_preset_library as _render_preset_library
+    _BIOME_IDS = tuple(getattr(_render_preset_library, "BIOME_PRESET_NAMES", ()))
+except Exception:  # pragma: no cover - optional in isolated widget tests
+    _BIOME_IDS = ()
+_BIOME_LUT_PRESETS = tuple(f"Diablo4_{preset_id}" for preset_id in _BIOME_IDS)
+_PRESETS = _PRESETS + _BIOME_LUT_PRESETS
 _PRESET_LABELS_ZH = {
     "Identity": "原色 Identity",
     "DarkEpic": "暗夜史诗 DarkEpic",
@@ -49,6 +58,7 @@ _PRESET_LABELS_ZH = {
     "EmeraldMeadow": "翡翠草甸 EmeraldMeadow",
     "AbyssalVoid": "深渊虚空 AbyssalVoid",
 }
+_PRESET_LABELS_ZH.update({name: f"Diablo 4 biome LUT · {name[8:]}" for name in _BIOME_LUT_PRESETS})
 _AGX_SPLIT_CONTROLS = {
     "EmberDusk": {
         "agx": True, "shadow_tint": (0.030, 0.008, -0.004), "midtone_tint": (0.020, 0.006, 0.0),
@@ -144,18 +154,18 @@ def _apply_sample(raw: bytes, rgb: Tuple[float, float, float]) -> Tuple[int, int
             return tuple(_byte(_finite(result[index], 0.0, 0.0, 1.0) * 255.0) for index in range(3))  # type: ignore[return-value]
         except (TypeError, ValueError, OverflowError):
             pass
-    idx = (int(rgb[2] * 15) * 16 * 16 + int(rgb[1] * 15) * 16 + int(rgb[0] * 15)) * 4
+    safe_rgb = tuple(max(0.0, min(1.0, _finite(component, 0.0, 0.0, 1.0))) for component in rgb)
+    idx = (int(safe_rgb[1] * 15) * 16 * 16 + int(safe_rgb[2] * 15) * 16 + int(safe_rgb[0] * 15)) * 4
     return tuple(raw[idx + index] for index in range(3))
 
 
 def _identity_lut() -> bytes:
     out = bytearray(_LUT_SIZE)
-    i = 0
     for blue in range(16):
         for green in range(16):
             for red in range(16):
+                i = (green * 16 * 16 + blue * 16 + red) * 4
                 out[i : i + 4] = bytes((_byte(red * 17), _byte(green * 17), _byte(blue * 17), 255))
-                i += 4
     return bytes(out)
 
 
@@ -172,11 +182,11 @@ def _fallback_parametric(values: Dict[str, float], preset: str) -> bytes:
         for key, default in defaults.items()
     }
     out = bytearray(_LUT_SIZE)
-    i = 0
     exposure_scale = 2.0 ** p["exposure"]
     for blue in range(16):
         for green in range(16):
             for red in range(16):
+                i = (green * 16 * 16 + blue * 16 + red) * 4
                 rgb = [red / 15.0, green / 15.0, blue / 15.0]
                 rgb = [((c - 0.5) * p["contrast"] + 0.5) * exposure_scale for c in rgb]
                 rgb[0] += p["temperature"] * 0.18 + p["tint"] * 0.04
@@ -188,7 +198,6 @@ def _fallback_parametric(values: Dict[str, float], preset: str) -> bytes:
                 if values.get("fow_guard", 0.0):
                     rgb = [max(0.015, c) for c in rgb]
                 out[i : i + 4] = bytes(_byte(c * 255.0) for c in (*rgb, 1.0))
-                i += 4
     return bytes(out)
 
 
@@ -218,7 +227,6 @@ def _parse_cube_fallback(text: str) -> Optional[bytes]:
         return None
     values = values[: size ** 3]
     out = bytearray(_LUT_SIZE)
-    i = 0
     for blue in range(16):
         bz = blue / 15.0 * (size - 1)
         z0, z1, fz = min(size - 1, int(bz)), min(size - 1, int(bz) + 1), bz - int(bz)
@@ -226,6 +234,7 @@ def _parse_cube_fallback(text: str) -> Optional[bytes]:
             gy = green / 15.0 * (size - 1)
             y0, y1, fy = min(size - 1, int(gy)), min(size - 1, int(gy) + 1), gy - int(gy)
             for red in range(16):
+                i = (green * 16 * 16 + blue * 16 + red) * 4
                 rx = red / 15.0 * (size - 1)
                 x0, x1, fx = min(size - 1, int(rx)), min(size - 1, int(rx) + 1), rx - int(rx)
                 def sample(x: int, y: int, z: int) -> Tuple[float, float, float]:
@@ -240,7 +249,6 @@ def _parse_cube_fallback(text: str) -> Optional[bytes]:
                     c01 = c001 + (c101 - c001) * fx; c11 = c011 + (c111 - c011) * fx
                     channels.append(c00 * (1 - fy) * (1 - fz) + c10 * fy * (1 - fz) + c01 * (1 - fy) * fz + c11 * fy * fz)
                 out[i : i + 4] = bytes((_byte(_finite(channels[0], 0.0, 0.0, 1.0) * 255), _byte(_finite(channels[1], 0.0, 0.0, 1.0) * 255), _byte(_finite(channels[2], 0.0, 0.0, 1.0) * 255), 255))
-                i += 4
     return bytes(out)
 
 
@@ -321,6 +329,96 @@ class _CurvePreview(QWidget):
         painter.drawRect(0, 0, width - 1, height - 1)
 
 
+class _ColorWheelControl(QWidget):
+    """Compact RGB-tint wheel used by each tonal range."""
+
+    color_changed = Signal()
+
+    def __init__(self, title: str, owner: "QtLutEditorWidget") -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.title = title
+        self.sliders: Dict[str, QSlider] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        self.preview = QWidget(self)
+        self.preview.setMinimumHeight(42)
+        self.preview.paintEvent = self._paint_preview  # type: ignore[method-assign]
+        layout.addWidget(self.preview)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        for row, channel in enumerate(("R", "G", "B")):
+            slider = QSlider(Qt.Orientation.Horizontal, self)
+            slider.setRange(-100, 100)
+            slider.valueChanged.connect(self._changed)
+            self.sliders[channel] = slider
+            grid.addWidget(QLabel(channel, self), row, 0)
+            grid.addWidget(slider, row, 1)
+        layout.addLayout(grid)
+
+    def _changed(self, *_args: Any) -> None:
+        self.color_changed.emit()
+        self.preview.update()
+
+    def color(self) -> Tuple[float, float, float]:
+        return tuple(self.sliders[channel].value() / 100.0 for channel in ("R", "G", "B"))  # type: ignore[return-value]
+
+    def set_color(self, value: Sequence[float]) -> None:
+        for channel, component in zip(("R", "G", "B"), value):
+            slider = self.sliders[channel]
+            slider.blockSignals(True)
+            slider.setValue(round(_finite(component, 0.0, -1.0, 1.0) * 100))
+            slider.blockSignals(False)
+        self.preview.update()
+
+    def _paint_preview(self, event: Any) -> None:
+        del event
+        painter = QPainter(self.preview)
+        width, height = max(2, self.preview.width()), max(2, self.preview.height())
+        red, green, blue = self.color()
+        color = QColor(_byte((red + 1.0) * 127.5), _byte((green + 1.0) * 127.5), _byte((blue + 1.0) * 127.5))
+        painter.fillRect(0, 0, width, height, color)
+        painter.setPen(QPen(QColor("#ffffff"), 1))
+        painter.drawEllipse(2, 2, width - 4, height - 4)
+        painter.drawLine(width // 2, 2, width // 2, height - 2)
+        painter.drawLine(2, height // 2, width - 2, height // 2)
+
+
+class _HistogramPreview(QWidget):
+    """Before/after luminance histogram for quick clipping comparisons."""
+
+    def __init__(self, owner: "QtLutEditorWidget") -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.setMinimumHeight(78)
+
+    @staticmethod
+    def _histogram(data: bytes) -> List[int]:
+        bins = [0] * 32
+        for index in range(0, len(data), 4):
+            value = (0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2]) / 255.0
+            bins[min(31, max(0, int(value * 31)))] += 1
+        return bins
+
+    def paintEvent(self, event: Any) -> None:
+        del event
+        painter = QPainter(self)
+        width, height = max(2, self.width()), max(2, self.height())
+        painter.fillRect(0, 0, width, height, QColor("#171a1f"))
+        before = self._histogram(_identity_lut())
+        after = self._histogram(self.owner.current_lut_bytes())
+        maximum = max(1, max(before), max(after))
+        column = max(1, width // 32)
+        for index in range(32):
+            x = index * width // 32
+            before_height = int(before[index] / maximum * (height - 8))
+            after_height = int(after[index] / maximum * (height - 8))
+            painter.fillRect(x, height - before_height - 1, column, before_height, QColor(90, 120, 160, 130))
+            painter.fillRect(x + column // 3, height - after_height - 1, max(1, column // 2), after_height, QColor(240, 170, 80, 190))
+        painter.setPen(QPen(QColor("#ffffff"), 1))
+        painter.drawRect(0, 0, width - 1, height - 1)
+
+
 class QtLutEditorWidget(QWidget):
     """Interactive 16³ LUT editor with a live, synthetic terrain preview."""
 
@@ -338,6 +436,12 @@ class QtLutEditorWidget(QWidget):
             "gamma": 1.0, "gain": 1.0,
         }
         self._split_controls: Dict[str, Any] = {}
+        self._tonal_colors: Dict[str, Tuple[float, float, float]] = {
+            "shadow": (0.0, 0.0, 0.0),
+            "midtone": (0.0, 0.0, 0.0),
+            "highlight": (0.0, 0.0, 0.0),
+        }
+        self.color_wheels: Dict[str, _ColorWheelControl] = {}
         self._ranges = {
             "exposure": (-4.0, 4.0), "contrast": (0.0, 3.0), "saturation": (0.0, 3.0),
             "temperature": (-1.0, 1.0), "tint": (-1.0, 1.0), "lift": (-1.0, 1.0),
@@ -374,6 +478,20 @@ class QtLutEditorWidget(QWidget):
         self.swatch_preview = _SwatchPreview(self)
         root.addWidget(self.strip_preview)
         root.addWidget(self.swatch_preview)
+        self.histogram_preview = _HistogramPreview(self)
+        root.addWidget(self.histogram_preview)
+        wheel_box = QGroupBox("Three-band color wheels")
+        wheel_layout = QHBoxLayout(wheel_box)
+        for key, label in (("shadow", "Dark / Shadow"), ("midtone", "Mid-gray"), ("highlight", "Highlight")):
+            wheel = _ColorWheelControl(label, self)
+            wheel.setToolTip(label)
+            wheel.color_changed.connect(lambda name=key: self._wheel_changed(name))
+            self.color_wheels[key] = wheel
+            wheel_layout.addWidget(wheel, 1)
+        self.shadow_wheel = self.color_wheels["shadow"]
+        self.midtone_wheel = self.color_wheels["midtone"]
+        self.highlight_wheel = self.color_wheels["highlight"]
+        root.addWidget(wheel_box)
         form = QFormLayout()
         labels = {
             "exposure": "曝光 Exposure", "contrast": "对比度 Contrast", "saturation": "饱和度 Saturation",
@@ -405,10 +523,18 @@ class QtLutEditorWidget(QWidget):
         self._custom_lut = None
         self._controls_changed()
 
+    def _wheel_changed(self, name: str) -> None:
+        color = self.color_wheels[name].color()
+        self._tonal_colors[name] = color
+        self._split_controls[f"{name}_tint"] = color
+        self._custom_lut = None
+        self._controls_changed()
+
     def _controls_changed(self, *_args: Any) -> None:
         self.curve_preview.update()
         self.strip_preview.update()
         self.swatch_preview.update()
+        self.histogram_preview.update()
         self.lut_changed.emit(self.current_lut_bytes())
 
     def _guard_changed(self, *_args: Any) -> None:
@@ -442,9 +568,26 @@ class QtLutEditorWidget(QWidget):
         return result if len(result) == _LUT_SIZE else _identity_lut()
 
     def apply_preset(self, name: str) -> bytes:
-        if name not in _PRESETS:
+        if name not in _PRESETS and not str(name).startswith("Diablo4_"):
             name = "Identity"
         self._preset_name = name
+        recipe_name = name
+        if name.startswith("Diablo4_"):
+            lowered = name.lower()
+            if "frost" in lowered or "peak" in lowered:
+                recipe_name = "FrostCitadel"
+            elif "scosglen" in lowered or "meadow" in lowered:
+                recipe_name = "EmeraldMeadow"
+            elif "hawezar" in lowered or "swamp" in lowered:
+                recipe_name = "FrostWinter"
+            elif "kehjistan" in lowered or "desert" in lowered:
+                recipe_name = "EmberDusk"
+            elif "helltide" in lowered or "blood" in lowered:
+                recipe_name = "DarkSanctuary"
+            elif "vanilla" in lowered:
+                recipe_name = "Identity"
+            else:
+                recipe_name = "DarkEpic"
         preset = {
             "Identity": {"exposure": 0.0, "contrast": 1.0, "saturation": 1.0, "temperature": 0.0, "tint": 0.0, "lift": 0.0, "gamma": 1.0, "gain": 1.0},
             "DarkEpic": {"exposure": -0.35, "contrast": 1.16, "saturation": 0.84, "temperature": 0.08, "tint": 0.02, "lift": -0.02, "gamma": 0.95, "gain": 1.03},
@@ -456,9 +599,13 @@ class QtLutEditorWidget(QWidget):
             "FrostCitadel": {"exposure": -0.01, "contrast": 1.08, "saturation": 0.88, "temperature": -0.20, "tint": 0.04, "lift": 0.0, "gamma": 0.98, "gain": 1.03},
             "EmeraldMeadow": {"exposure": 0.04, "contrast": 1.03, "saturation": 1.08, "temperature": -0.02, "tint": 0.08, "lift": 0.0, "gamma": 1.02, "gain": 1.04},
             "AbyssalVoid": {"exposure": -0.36, "contrast": 1.24, "saturation": 0.96, "temperature": -0.10, "tint": -0.02, "lift": -0.01, "gamma": 1.10, "gain": 1.02},
-        }[name]
+        }[recipe_name]
         self._values.update(preset)
-        self._split_controls = dict(_AGX_SPLIT_CONTROLS.get(name, {}))
+        self._split_controls = dict(_AGX_SPLIT_CONTROLS.get(recipe_name, {}))
+        for band in ("shadow", "midtone", "highlight"):
+            color = self._split_controls.get(f"{band}_tint", (0.0, 0.0, 0.0))
+            self._tonal_colors[band] = tuple(color)  # type: ignore[assignment]
+            self.color_wheels[band].set_color(color)
         for key, value in preset.items():
             slider = self.sliders[key]
             slider.blockSignals(True)
@@ -471,10 +618,21 @@ class QtLutEditorWidget(QWidget):
         else:
             self._custom_lut = None
         self.preset_combo.blockSignals(True)
+        if self.preset_combo.findText(name) < 0:
+            self.preset_combo.addItem(name)
         self.preset_combo.setCurrentText(name)
         self.preset_combo.blockSignals(False)
         self._controls_changed()
         return self.current_lut_bytes()
+
+    def load_biome_lut(self, preset_id: str) -> bytes:
+        """Load one of the six Diablo 4 biome shortcuts by id or LUT name."""
+        name = preset_id if preset_id.startswith("Diablo4_") else f"Diablo4_{preset_id}"
+        return self.apply_preset(name)
+
+    def tonal_controls(self) -> Dict[str, Tuple[float, float, float]]:
+        """Return the three color-wheel tints as JSON-safe tuples."""
+        return {key: tuple(value) for key, value in self._tonal_colors.items()}
 
     def load_cube_text(self, text: str) -> bool:
         if not isinstance(text, str):
@@ -501,15 +659,20 @@ class QtLutEditorWidget(QWidget):
         if isinstance(exported, str) and exported:
             return exported
         lines = ["# War3PyStudio LUT", "LUT_3D_SIZE 16"]
-        for index in range(0, len(raw), 4):
-            lines.append("{:.9f} {:.9f} {:.9f}".format(raw[index] / 255.0, raw[index + 1] / 255.0, raw[index + 2] / 255.0))
+        for blue in range(16):
+            for green in range(16):
+                for red in range(16):
+                    index = (green * 16 * 16 + blue * 16 + red) * 4
+                    lines.append("{:.9f} {:.9f} {:.9f}".format(
+                        raw[index] / 255.0, raw[index + 1] / 255.0, raw[index + 2] / 255.0))
         return "\n".join(lines) + "\n"
 
     def push_to_bridge(self) -> dict:
         encoded = base64.b64encode(self.current_lut_bytes()).decode("ascii")
         result = {"command": "render.set_custom_lut_rgba", "rgba_b64": encoded, "strength": 1.0}
         fn = getattr(self.bridge, "send_command", None) if self.bridge is not None else None
-        if callable(fn):
+        connected = getattr(self.bridge, "connected", True) if self.bridge is not None else False
+        if callable(fn) and bool(connected):
             try:
                 fn("render.set_custom_lut_rgba", {"rgba_b64": encoded, "strength": 1.0})
             except TypeError:

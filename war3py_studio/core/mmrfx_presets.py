@@ -34,6 +34,13 @@ _SCHOOL_LIGHT_COLORS = {
     "ultimate": "#FFD36AFF",
 }
 
+DIABLO4_HERO_CLASSES = (
+    "barbarian", "sorcerer", "rogue", "druid", "necromancer", "spiritborn",
+    "paladin", "monk", "crusader", "demon_hunter", "blood_knight", "rune_master",
+    "witch_doctor", "assassin", "amazon",
+)
+DIABLO4_BOSS_CALAMITIES = ("ashava_plague", "duriel_rot", "andariel_torment")
+
 
 def _finite(value: Any, default: float = 0.0) -> float:
     try:
@@ -126,6 +133,21 @@ def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: 
     point_light_burst = {"enabled": light_gain > 0.0, "intensity": light_gain, "radius": soft_range, "duration": min(duration, 0.5), "color": light_color, "fullscreen": False}
     screen_distortion = {"enabled": distortion > 0.0, "strength": distortion * 0.5, "duration": min(duration, 1.0)}
     linkage = {"soft_depth_fade": soft_depth_fade, "hdr_emissive_gain": hdr, "distortion_shockwave": distortion_shockwave, "point_light_burst": point_light_burst, "screen_distortion": screen_distortion}
+    layer_keyframes = [
+        {"time": 0.0, "value": 0.0, "curve": "ease_in", "interpolation": "ease_in"},
+        {"time": round(duration * 0.42, 4), "value": 1.0, "curve": "smooth", "interpolation": "smooth"},
+        {"time": duration, "value": 0.0, "curve": "ease_out", "interpolation": "ease_out"},
+    ]
+    light_bindings = [{
+        "name": f"{name}_point_light_bind", "type": "point_light", "mode": "world_3d",
+        "source": "layers[0]", "target": "lights[0]", "position": [0.0, 0.0, 0.0],
+        "keyframes": layer_keyframes,
+    }]
+    decal_bindings = [{
+        "name": f"{name}_ground_decal_bind", "type": "ground_decal", "mode": "ground_projected",
+        "source": "layers[0]", "target": "ground_runes[0]", "normal": [0.0, 0.0, 1.0],
+        "height_offset": 0.02, "keyframes": layer_keyframes,
+    }]
     return {
         "name": name,
         "preset_id": name,
@@ -150,6 +172,9 @@ def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: 
                 "soft_depth_fade_range": soft_range,
                 "soft_range": soft_range,
                 "texture": texture,
+                "emission_delay": 0.0,
+                "keyframes": layer_keyframes,
+                "particle_area_ratio": 0.12,
             }
         ],
         "soft_depth_fade": soft_depth_fade,
@@ -160,8 +185,15 @@ def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: 
         "distortions": [{"name": f"{name}_shockwave", **distortion_shockwave}],
         "lights": [{"name": f"{name}_burst", "radius": soft_range, "intensity": light_gain, "color": light_color, "fullscreen": False}],
         "linkage": linkage,
-        "meta": {"school": school, "vfx_version": VFX_V060_VERSION},
-        "metadata": {"school": school, "vfx_version": VFX_V060_VERSION, "linkage": linkage},
+        "light_bindings": light_bindings,
+        "dynamic_point_lights": light_bindings,
+        "ground_runes": [{"name": f"{name}_ground_rune", "delay": 0.0, "duration": duration, "radius": soft_range, "opacity": [0.0, 0.8, 0.0]}],
+        "decal_bindings": decal_bindings,
+        "ground_decal_bindings": decal_bindings,
+        "hero_linkage": {"classes": list(DIABLO4_HERO_CLASSES), "active_class": None},
+        "boss_linkage": {"enabled": False, "calamities": list(DIABLO4_BOSS_CALAMITIES)},
+        "meta": {"school": school, "vfx_version": VFX_V060_VERSION, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
+        "metadata": {"school": school, "vfx_version": VFX_V060_VERSION, "linkage": linkage, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
     }
 
 
@@ -179,6 +211,17 @@ _PRESETS: dict[str, dict[str, Any]] = {
     "dark_sanctuary_boss_unseal_v060": _preset("dark_sanctuary_boss_unseal_v060", "dark_sanctuary", 6.5, hdr=4.5, soft_range=180.0, distortion=1.25, light_intensity=8.0, texture="vfx/dark_sanctuary.png"),
     "frost_citadel_blizzard_v060": _preset("frost_citadel_blizzard_v060", "frost", 7.0, hdr=4.5, soft_range=220.0, distortion=0.9, light_intensity=7.0, texture="vfx/frost_citadel.png"),
     "csm_ember_storm_v060": _preset("csm_ember_storm_v060", "csm_ember", 5.5, hdr=4.5, soft_range=140.0, distortion=1.1, light_intensity=8.0, texture="vfx/csm_ember_storm.png"),
+    "holy_judgment_pillar_v2": _preset("holy_judgment_pillar_v2", "holy", 3.1, hdr=3.6, soft_range=72.0, distortion=0.45, light_intensity=3.6, texture="vfx/holy_judgment_pillar.png"),
+    "shadow_vortex_v2": _preset("shadow_vortex_v2", "void", 3.8, hdr=3.4, soft_range=86.0, distortion=1.2, light_intensity=3.4, texture="vfx/shadow_vortex.png"),
+    "chain_lightning_storm_v2": _preset("chain_lightning_storm_v2", "storm", 2.7, hdr=3.6, soft_range=94.0, distortion=0.8, light_intensity=3.6, texture="vfx/chain_lightning_storm.png"),
+    "toxic_marsh_fog_v2": _preset("toxic_marsh_fog_v2", "abyss", 5.4, hdr=3.2, soft_range=120.0, distortion=0.35, light_intensity=2.8, texture="vfx/toxic_marsh_fog.png"),
+    "frost_crack_decal_v2": _preset("frost_crack_decal_v2", "frost", 4.2, hdr=3.3, soft_range=88.0, distortion=0.55, light_intensity=3.0, texture="vfx/frost_crack_decal.png"),
+    "temple_brazier_warmth_v2": _preset("temple_brazier_warmth_v2", "fire", 6.0, hdr=3.0, soft_range=44.0, distortion=0.08, light_intensity=2.6, texture="vfx/temple_brazier.png"),
+    "soul_siphon_beam_v2": _preset("soul_siphon_beam_v2", "void", 2.9, hdr=3.6, soft_range=110.0, distortion=0.65, light_intensity=3.6, texture="vfx/soul_siphon_beam.png"),
+    "necromancer_bone_spear_v2": _preset("necromancer_bone_spear_v2", "dark_sanctuary", 1.8, hdr=3.2, soft_range=70.0, distortion=0.3, light_intensity=2.8, texture="vfx/necromancer_bone_spear.png"),
+    "boss_ashava_plague_v2": _preset("boss_ashava_plague_v2", "boss", 7.2, hdr=3.6, soft_range=180.0, distortion=1.0, light_intensity=3.6, texture="vfx/boss_ashava_plague.png"),
+    "boss_duriel_rot_v2": _preset("boss_duriel_rot_v2", "boss", 6.8, hdr=3.5, soft_range=160.0, distortion=0.85, light_intensity=3.4, texture="vfx/boss_duriel_rot.png"),
+    "boss_andariel_torment_v2": _preset("boss_andariel_torment_v2", "boss", 7.4, hdr=3.6, soft_range=200.0, distortion=1.15, light_intensity=3.6, texture="vfx/boss_andariel_torment.png"),
 }
 
 
@@ -252,6 +295,8 @@ __all__ = [
     "PRESET_SCHEMA_VERSION",
     "HDR_EMISSIVE_MAX",
     "MAX_PARAMETER",
+    "DIABLO4_HERO_CLASSES",
+    "DIABLO4_BOSS_CALAMITIES",
     "clamp_finite",
     "clamp_preset_parameters",
     "sanitize_preset",

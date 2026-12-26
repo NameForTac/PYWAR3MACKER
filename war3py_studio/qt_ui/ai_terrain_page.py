@@ -106,6 +106,54 @@ from .terrain_dialogs import BiomeRenderSettingsDialog, V060BiomeRenderControls
 
 _CANVAS_SIZE = 600.0
 
+# One-click Diablo IV biome templates.  The keys match the terrain viewport's
+# LookDev contract while the theme keys remain valid Warcraft III terrain
+# themes, so an offline compiler can apply them without a GPU or asset pack.
+DIABLO4_BIOME_TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "scosglen_moss": {
+        "label": "索格伦暗苔 / Scosglen",
+        "theme": "lordaeron_meadow", "weather_id": "RLhr", "terrain_style": "classic",
+        "relief_amplitude": 92.0, "forest_density": 0.48, "fog_density": 0.12,
+        "water_reflection": 44.0, "water_absorption": 0.42, "pbr_strength": 78.0,
+        "lookdev": {"preset": "scosglen_moss", "hardware_tier": 2},
+    },
+    "fractured_peaks": {
+        "label": "破碎群峰雪原 / Fractured Peaks",
+        "theme": "northrend_glacier", "weather_id": "SNhs", "terrain_style": "ridged",
+        "relief_amplitude": 188.0, "forest_density": 0.12, "fog_density": 0.20,
+        "water_reflection": 54.0, "water_absorption": 0.22, "pbr_strength": 82.0,
+        "lookdev": {"preset": "fractured_peaks", "hardware_tier": 3},
+    },
+    "hawezar_swamp": {
+        "label": "哈维泽腐沼 / Hawezar",
+        "theme": "sunken_ruins", "weather_id": "RLhr", "terrain_style": "archipelago",
+        "relief_amplitude": 54.0, "forest_density": 0.62, "fog_density": 0.26,
+        "water_reflection": 88.0, "water_absorption": 0.78, "pbr_strength": 86.0,
+        "lookdev": {"preset": "hawezar_swamp", "hardware_tier": 2},
+    },
+    "dark_cathedral": {
+        "label": "暗黑大教堂 / Dark Cathedral",
+        "theme": "dungeon_volcano", "weather_id": "FDgh", "terrain_style": "terraced",
+        "relief_amplitude": 38.0, "forest_density": 0.0, "fog_density": 0.18,
+        "water_reflection": 28.0, "water_absorption": 0.30, "pbr_strength": 92.0,
+        "lookdev": {"preset": "dark_cathedral", "hardware_tier": 2},
+    },
+    "abyss_blood_moon": {
+        "label": "深渊血月 / Abyss",
+        "theme": "felwood_corruption", "weather_id": "FDgh", "terrain_style": "ridged",
+        "relief_amplitude": 116.0, "forest_density": 0.22, "fog_density": 0.16,
+        "water_reflection": 48.0, "water_absorption": 0.48, "pbr_strength": 88.0,
+        "lookdev": {"preset": "abyss_blood_moon", "hardware_tier": 3},
+    },
+    "vanilla_2002": {
+        "label": "2002 基线 / Vanilla",
+        "theme": "lordaeron_meadow", "weather_id": "", "terrain_style": "classic",
+        "relief_amplitude": 65.0, "forest_density": 0.16, "fog_density": 0.0,
+        "water_reflection": 35.0, "water_absorption": 0.35, "pbr_strength": 0.0,
+        "lookdev": {"preset": "vanilla_2002", "hardware_tier": 1},
+    },
+}
+
 
 def _pil_to_qpixmap(im) -> QPixmap:
     rgba = im.convert("RGBA")
@@ -873,6 +921,17 @@ class QtAITerrainDesignerPage(QWidget):
         self.btn_v060_render_dialog.clicked.connect(self._open_v060_render_dialog)
         ll.addWidget(self.btn_v060_render_dialog)
 
+        d4_row = QHBoxLayout()
+        self.cmb_diablo4_biome = QComboBox()
+        for biome_key, biome_spec in DIABLO4_BIOME_TEMPLATES.items():
+            self.cmb_diablo4_biome.addItem(str(biome_spec.get("label", biome_key)), biome_key)
+        self.btn_diablo4_biome = QPushButton("一键应用")
+        self.btn_diablo4_biome.setToolTip("同步地表纹理、地形起伏、雾、水体和 LookDev，并保留 Ctrl+Z 撤销")
+        self.btn_diablo4_biome.clicked.connect(lambda: self.apply_diablo4_biome_template())
+        d4_row.addWidget(self.cmb_diablo4_biome, 1)
+        d4_row.addWidget(self.btn_diablo4_biome)
+        ll.addLayout(d4_row)
+
         chk_row1 = QHBoxLayout()
         self.chk_border = QCheckBox("环山边界")
         self.chk_ramps = QCheckBox("自动坡道")
@@ -1637,6 +1696,13 @@ class QtAITerrainDesignerPage(QWidget):
             existing_units=ex_u,
             existing_regions=ex_r,
         )
+        # The shared schema predates the Diablo IV render extension. Preserve
+        # the normalized geometry while carrying the render contract forward
+        # to the 3D preview callback.
+        if isinstance(getattr(compiled, "doc", None), dict):
+            for key in ("render_v060_biome", "diablo4_biome", "diablo4_lookdev"):
+                if key in self._doc:
+                    compiled.doc[key] = copy.deepcopy(self._doc[key])
         self._last_compiled = compiled
         self._rebuild_canvas()
         self._refresh_qa_panel(compiled)
@@ -1933,6 +1999,59 @@ class QtAITerrainDesignerPage(QWidget):
         """导出包含生物群系、太阳方向和水体参数的完整 v0.6.0 设置。"""
         return self.v060_biome_controls.export_v060_terrain_render_config()
 
+    def apply_diablo4_biome_template(self, biome_key: Optional[str] = None) -> bool:
+        """Apply a complete Diablo IV biome template with one undo checkpoint."""
+        key = str(biome_key or self.cmb_diablo4_biome.currentData() or "vanilla_2002").strip().lower()
+        spec = DIABLO4_BIOME_TEMPLATES.get(key)
+        if spec is None:
+            return False
+        before = copy.deepcopy(self._doc)
+        self._push_undo()
+        if not self._undo_stack or self._undo_stack[-1] != before:
+            return False
+
+        macro = self._doc.setdefault("macro", {})
+        atmosphere = self._doc.setdefault("atmosphere", {})
+        rules = self._doc.setdefault("rules", {})
+        self._doc["theme"] = str(spec["theme"])
+        self._doc["diablo4_biome"] = key
+        self._doc["diablo4_lookdev"] = copy.deepcopy(spec.get("lookdev", {"preset": key}))
+        macro["terrain_style"] = str(spec["terrain_style"])
+        macro["relief_amplitude"] = float(spec["relief_amplitude"])
+        macro["ambient_forest_density"] = float(spec["forest_density"])
+        rules["sync_theme_tileset"] = True
+        atmosphere["weather_id"] = str(spec["weather_id"])
+        atmosphere["height_fog_density"] = float(spec["fog_density"])
+
+        shadow_defaults = {
+            "scosglen_moss": 95.0, "fractured_peaks": 90.0, "hawezar_swamp": 88.0,
+            "dark_cathedral": 88.0, "abyss_blood_moon": 92.0, "vanilla_2002": 0.0,
+        }
+        render_config = copy.deepcopy(self._v060_render_config)
+        render_config.update({
+            "biome": key,
+            "csm_shadow_strength": shadow_defaults.get(key, 72.0),
+            "water_reflection": float(spec["water_reflection"]),
+            "water_depth_absorption": float(spec["water_absorption"]),
+            "volumetric_light": max(0.0, min(100.0, float(spec["fog_density"]) * 100.0)),
+            "pbr_strength": float(spec["pbr_strength"]),
+            "sun_elevation": 42.0,
+            "sun_azimuth": 35.0,
+            "height_fog_density": float(spec["fog_density"]),
+            "texture_profile": key,
+        })
+        self._v060_render_config = render_config
+        self._doc["render_v060_biome"] = copy.deepcopy(render_config)
+        self._set_dirty(True)
+        self._sync_all_ui()
+        self.recompile_preview()
+        self.lbl_status.setText(f"已应用暗黑4生物群系模板：{spec['label']}")
+        self._log("OK", f"[AI terrain designer] Diablo4 biome template applied: {key}")
+        return True
+
+    def apply_diablo4_biome(self, biome_key: Optional[str] = None) -> bool:
+        return self.apply_diablo4_biome_template(biome_key)
+
     def _on_v060_render_changed(self, config: Dict[str, Any]) -> None:
         if self._rebuilding:
             return
@@ -1981,6 +2100,10 @@ class QtAITerrainDesignerPage(QWidget):
             if isinstance(render_config, dict):
                 self._v060_render_config = copy.deepcopy(render_config)
                 self.v060_biome_controls.set_config(self._v060_render_config)
+            biome_key = str(self._doc.get("diablo4_biome", self._v060_render_config.get("biome", "vanilla_2002")))
+            idx_d4 = self.cmb_diablo4_biome.findData(biome_key)
+            if idx_d4 >= 0:
+                self.cmb_diablo4_biome.setCurrentIndex(idx_d4)
             self._rebuild_outline()
             self._rebuild_inspector()
         finally:
@@ -2668,8 +2791,43 @@ class QtAITerrainDesignerPage(QWidget):
         compiled = self._last_compiled or self.recompile_preview()
         ok = bool(self._on_push_preview_3d(compiled))
         if ok:
+            self._push_diablo4_render_contract_to_viewport()
             self.lbl_status.setText("🚀 已热推至 3D 视口预览（不改盘，Ctrl+Z 可撤回）")
         return ok
+
+    def _push_diablo4_render_contract_to_viewport(self) -> None:
+        """Best-effort bridge for hosts that expose a TerrainGLWidget instance."""
+        callback = self._on_push_preview_3d
+        owner = getattr(callback, "__self__", None)
+        candidates = [owner]
+        pages = getattr(owner, "_pages", None)
+        if isinstance(pages, dict):
+            candidates.extend([pages.get("terrain"), pages.get("terrain_page")])
+        candidates.extend([getattr(owner, "terrain_page", None), getattr(owner, "gl_view", None)])
+        for candidate in candidates:
+            view = getattr(candidate, "gl_view", candidate)
+            if view is None or not hasattr(view, "apply_diablo4_lookdev_preview"):
+                continue
+            look = self._doc.get("diablo4_lookdev")
+            if not isinstance(look, dict):
+                look = {"preset": self._doc.get("diablo4_biome", "vanilla_2002")}
+            render = self._doc.get("render_v060_biome", {})
+            if isinstance(render, dict):
+                look = dict(look)
+                look.update({
+                    "hardware_tier": render.get("hardware_tier", look.get("hardware_tier", 2)),
+                    "sun_azimuth": render.get("sun_azimuth", 35.0),
+                    "sun_elevation": render.get("sun_elevation", 42.0),
+                })
+            try:
+                view.apply_diablo4_lookdev_preview(look)
+                weather = str(self._doc.get("atmosphere", {}).get("weather_id") or "none")
+                weather = {"RLhr": "RAhr", "FDgh": "FDwh"}.get(weather, weather)
+                if hasattr(view, "set_weather"):
+                    view.set_weather(weather)
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+            return
 
     def copy_ai_prompt(self) -> str:
         gw = self._last_compiled.w3e.grid_w if self._last_compiled else 65

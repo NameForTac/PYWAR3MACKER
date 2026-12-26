@@ -7,7 +7,8 @@ from collections.abc import Mapping
 from typing import Any, Optional
 
 from ..core.modern_fx_presets import DIABLO4_PRESETS, DIABLO4_PRESET_NAMES, get_preset
-from .modern_lookdev_panel import MOODS, QtModernLookdevPanel
+from ..core import render_preset_library
+from .modern_lookdev_panel import BIOME_MOODS, MOODS, QtModernLookdevPanel
 
 try:
     from PySide6.QtWidgets import QComboBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
@@ -25,6 +26,8 @@ _UNSET = object()
 
 
 def _config_from_preset(preset_id: str) -> dict[str, Any]:
+    if preset_id in BIOME_MOODS:
+        return copy.deepcopy(BIOME_MOODS[preset_id])
     preset = get_preset(preset_id)
     render = preset["render_params"]
     v060 = preset["v060_config"]
@@ -72,6 +75,8 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
 
     diablo4_presets = DIABLO4_PRESETS
     preset_names = DIABLO4_PRESET_NAMES
+    biome_presets = render_preset_library.BIOME_PRESETS
+    biome_preset_names = render_preset_library.BIOME_PRESET_NAMES
 
     def __init__(
         self,
@@ -145,6 +150,8 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         return self.apply_preset(self._selected_preset_id)
 
     def apply_preset(self, preset_id: str, *, dispatch: bool = True) -> dict[str, Any]:
+        if preset_id in BIOME_MOODS:
+            return self.apply_biome_preset(preset_id, dispatch=dispatch)
         if preset_id not in DIABLO4_PRESETS:
             raise KeyError(preset_id)
         config = _config_from_preset(preset_id)
@@ -159,6 +166,12 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
                 finally:
                     self.preset_combo.blockSignals(False)
         return result if isinstance(result, dict) else self.export_config()
+
+    def apply_biome_preset(self, preset_id: str, *, dispatch: bool = True) -> dict[str, Any]:
+        """Apply a v0.7.0 biome preset through the shared modern panel controls."""
+        return super().apply_biome_preset(preset_id, dispatch=dispatch)
+
+    export_map_render_config = QtModernLookdevPanel.export_map_render_config
 
     load_preset = apply_preset
     apply_diablo4_preset = apply_preset

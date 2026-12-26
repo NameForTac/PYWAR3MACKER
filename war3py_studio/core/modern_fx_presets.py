@@ -16,11 +16,16 @@ from . import render_preset_library as _render_library
 
 
 V060_VERSION = getattr(_render_library, "V060_VERSION", "0.6.0")
+V070_VERSION = getattr(_render_library, "V070_VERSION", "0.7.0")
+V080_VERSION = getattr(_render_library, "V080_VERSION", "0.8.0")
 SCHEMA_VERSION = getattr(_render_library, "SCHEMA_VERSION", 1)
 BLOOM_THRESHOLD_MIN = getattr(_render_library, "BLOOM_THRESHOLD_MIN", 1.25)
 HARDWARE_TIER_BUDGETS = getattr(_render_library, "HARDWARE_TIER_BUDGETS", {})
 VRAM_BUDGETS_MIB = getattr(_render_library, "VRAM_BUDGETS_MIB", {})
 V060_PIPELINE_LIMITS = getattr(_render_library, "V060_PIPELINE_LIMITS", {})
+BIOME_PRESETS = copy.deepcopy(getattr(_render_library, "BIOME_PRESETS", {}))
+BIOME_PRESET_NAMES = tuple(getattr(_render_library, "BIOME_PRESET_NAMES", tuple(BIOME_PRESETS)))
+HARDWARE_DEGRADATION_MATRIX = copy.deepcopy(getattr(_render_library, "HARDWARE_DEGRADATION_MATRIX", {}))
 
 
 def _finite(value: Any) -> bool:
@@ -235,6 +240,7 @@ PRESETS = PRESET_LIBRARY
 NEXTGEN_PRESETS = copy.deepcopy(getattr(_render_library, "NEXTGEN_PRESETS", {}))
 NEXTGEN_PRESETS.update(copy.deepcopy(DIABLO4_PRESETS))
 ALL_PRESETS = copy.deepcopy(getattr(_render_library, "ALL_PRESETS", {}))
+ALL_PRESETS.update(copy.deepcopy(BIOME_PRESETS))
 ALL_PRESETS.update(copy.deepcopy(DIABLO4_PRESETS))
 BUILTIN_PRESETS = ALL_PRESETS
 BUILTIN_PRESET_NAMES = tuple(ALL_PRESETS)
@@ -268,6 +274,18 @@ def list_diablo4_presets() -> tuple[str, ...]:
     return DIABLO4_PRESET_NAMES
 
 
+def list_biome_presets() -> tuple[str, ...]:
+    return BIOME_PRESET_NAMES
+
+
+def generate_map_runtime_config(name: str, hw_tier: int | str = "auto") -> dict[str, Any]:
+    return _render_library.generate_map_runtime_config(name, hw_tier)
+
+
+def export_hardware_degradation_matrix(name: str) -> dict[str, dict[str, Any]]:
+    return _render_library.export_hardware_degradation_matrix(name)
+
+
 def has_preset(name: str) -> bool:
     return isinstance(name, str) and name in ALL_PRESETS
 
@@ -282,19 +300,25 @@ __all__ = [
     "BUILTIN_PRESETS",
     "BUILTIN_PRESET_NAMES",
     "CURATED_PRESETS",
+    "BIOME_PRESETS",
+    "BIOME_PRESET_NAMES",
+    "HARDWARE_DEGRADATION_MATRIX",
     "DIABLO4_PRESETS",
     "DIABLO4_PRESET_NAMES",
     "NEXTGEN_PRESETS",
     "PRESET_LIBRARY",
     "PRESETS",
     "SCHEMA_VERSION",
-    "V060_VERSION", "BLOOM_THRESHOLD_MIN", "HARDWARE_TIER_BUDGETS",
+    "V060_VERSION", "V070_VERSION", "V080_VERSION", "BLOOM_THRESHOLD_MIN", "HARDWARE_TIER_BUDGETS",
     "VRAM_BUDGETS_MIB", "V060_PIPELINE_LIMITS",
     "get_preset",
+    "generate_map_runtime_config",
+    "export_hardware_degradation_matrix",
     "has_preset",
     "iter_presets",
     "list_all_presets",
     "list_diablo4_presets",
+    "list_biome_presets",
     "list_nextgen_presets",
     "list_presets",
     "validate_preset",

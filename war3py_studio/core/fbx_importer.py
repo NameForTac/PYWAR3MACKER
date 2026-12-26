@@ -80,6 +80,14 @@ class FbxConversionReport:
     warnings: List[str] = field(default_factory=list)
 
 
+@dataclass
+class FbxQcReport:
+    passed: bool = False
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    metrics: Dict[str, Any] = field(default_factory=dict)
+
+
 # ---------------------------------------------------------------------------
 # Path & Security Guards (no UNC, no '..', no symlinks/NTFS junctions, no reserved device names)
 # ---------------------------------------------------------------------------
@@ -1819,6 +1827,8 @@ def build_vat_export_manifest(
     *,
     source_name: str = "model",
     instance_count: int = 1,
+    vat_fps: float = 30.0,
+    include_animation_package: bool = False,
 ) -> Dict[str, Any]:
     """Build bounded PBR and high-poly instancing metadata for a converted GLB."""
     if isinstance(glb_bytes_or_path, (bytes, bytearray)):
@@ -1853,7 +1863,7 @@ def build_vat_export_manifest(
     pbr_materials = gltf_importer.extract_pbr_material_descriptors(glb_bytes)
     bounds_min = [float(value) if math.isfinite(float(value)) else 0.0 for value in summary.bounds_min]
     bounds_max = [float(value) if math.isfinite(float(value)) else 0.0 for value in summary.bounds_max]
-    return {
+    result = {
         "version": 1,
         "source": safe_source,
         "geometry": {
@@ -1879,6 +1889,137 @@ def build_vat_export_manifest(
             "instance_count": requested_instances,
         },
     }
+    try:
+        vat_data = gltf_importer.bake_vat_data(glb_bytes, fps=vat_fps)
+        result["vat"].update({
+            "fps": vat_data["fps"],
+            "frame_count": vat_data["frame_count"],
+            "texture_width": vat_data["texture_width"],
+            "texture_height": vat_data["texture_height"],
+            "pixel_format": vat_data["pixel_format"],
+            "layout": vat_data["layout"],
+            "clips": [{"name": vat_data["clip_name"], "duration_ms": vat_data["duration_ms"], "frame_count": vat_data["frame_count"], "start_frame": 0}],
+        })
+        if include_animation_package:
+            result["vat_animations"] = build_vat_animation_package(glb_bytes, source_name=source_name, fps=vat_fps)
+    except (ValueError, TypeError, OverflowError) as exc:
+        # Preserve the historical manifest contract.  Runtime VAT support is
+        # still true for the converted asset, while the pure-Python bake path
+        # reports its own capability separately.
+        result["vat"]["bake_supported"] = False
+        result["vat"]["warning"] = str(exc)[:240]
+    return result
+
+
+def build_glb_lod_variants(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    ratios: Sequence[float] = (1.0, 0.5, 0.25),
+    min_triangles: int = 1,
+) -> List[Dict[str, Any]]:
+    """Generate validated LOD metadata/geometry for an FBX-produced GLB."""
+    lod_manifest = gltf_importer.generate_mesh_lods(glb_bytes_or_path, ratios=ratios)
+    variants: List[Dict[str, Any]] = []
+    for entry in lod_manifest["lods"]:
+        if entry["level"] and entry["triangles"] < max(1, int(min_triangles)):
+            continue
+        variants.append({
+            "level": entry["level"],
+            "ratio": entry["target_ratio"],
+            "vertices": entry["vertices"],
+            "triangles": entry["triangles"],
+            "reduction_ratio": entry["reduction_ratio"],
+            "bounds_min": entry["bounds_min"],
+            "bounds_max": entry["bounds_max"],
+            "primitives": entry.get("primitives", []),
+            "validated": True,
+        })
+    return variants
+
+
+def build_vat_animation_package(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    source_name: str = "model",
+    fps: float = 30.0,
+    max_frames: int = 240,
+    max_tex_width: int = 2048,
+    include_data: bool = False,
+) -> Dict[str, Any]:
+    """Package static and animated clips using the shared frame-major VAT layout."""
+    raw = bytes(glb_bytes_or_path) if isinstance(glb_bytes_or_path, (bytes, bytearray)) else gltf_importer._read_bounded_file(glb_bytes_or_path)
+    doc, _blob = gltf_importer._chunks(raw)
+    summary = gltf_importer.inspect_glb_bytes(raw)
+    safe_width = max(64, min(4096, int(max_tex_width)))
+    clips: List[Dict[str, Any]] = []
+    animations = doc.get("animations", [])
+    if not animations:
+        animations = [None]
+    frame_cursor = 0
+    for index, animation in enumerate(animations):
+        data = gltf_importer.bake_vat_data(raw, animation_index=index, fps=fps, max_frames=max_frames)
+        width = min(safe_width, max(1, data["texture_width"]))
+        rows_per_frame = (data["texture_width"] + width - 1) // width
+        frame_count = data["frame_count"]
+        clip_entry = {
+            "name": data["clip_name"] if animation is not None else "static_identity_pose",
+            "duration_ms": data["duration_ms"],
+            "frame_count": frame_count,
+            "start_frame": frame_cursor,
+            "fps": data["fps"],
+            "texture_width": width,
+            "rows_per_frame": rows_per_frame,
+            "warnings": data["warnings"],
+        }
+        if include_data:
+            clip_entry["bake"] = data
+        clips.append(clip_entry)
+        frame_cursor += frame_count * rows_per_frame
+    return {
+        "version": 1,
+        "source": gltf_importer._safe_stem(source_name),
+        "vat_bake_ready": summary.vertices <= MAX_VERTICES and summary.bones <= 72 and len(doc.get("meshes", [])) <= 64,
+        "pixel_format": "R32G32B32_FLOAT",
+        "atlas": {"texture_width": safe_width, "texture_height": max(1, frame_cursor), "rows_per_frame": max((clip["rows_per_frame"] for clip in clips), default=1), "row_order": "frame-major"},
+        "clips": clips,
+        "geometry": {"vertex_count": summary.vertices, "triangle_count": summary.triangles},
+    }
+
+
+def evaluate_glb_qc(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    fbx_report: Optional[FbxConversionReport] = None,
+    vat_check: Optional[Dict[str, Any]] = None,
+) -> FbxQcReport:
+    """Adapt the shared glTF QC report to FBX conversion terminology."""
+    try:
+        raw = bytes(glb_bytes_or_path) if isinstance(glb_bytes_or_path, (bytes, bytearray)) else gltf_importer._read_bounded_file(glb_bytes_or_path)
+        summary = gltf_importer.inspect_glb_bytes(raw)
+        doc, _blob = gltf_importer._chunks(raw)
+        shared = gltf_importer.generate_asset_qc_report(raw, max_bones=72)
+        attrs = [p.get("attributes", {}) for m in doc.get("meshes", []) for p in m.get("primitives", [])]
+        has_uvs = bool(attrs) and all("TEXCOORD_0" in a for a in attrs)
+        has_normals = bool(attrs) and all("NORMAL" in a for a in attrs)
+        vat_compatible = summary.bones <= 72 and len(doc.get("meshes", [])) <= 64
+        if vat_check is not None and vat_check.get("available") and not (vat_check.get("parsed") and vat_check.get("vat_bake_ok")):
+            vat_compatible = False
+        errors = list(shared.get("errors", []))
+        warnings = list(shared.get("warnings", []))
+        if not has_uvs:
+            warnings.append("one or more primitives lack TEXCOORD_0")
+        if not has_normals:
+            warnings.append("one or more primitives lack NORMAL")
+        if not vat_compatible:
+            warnings.append("asset exceeds VAT runtime compatibility limits")
+        return FbxQcReport(
+            passed=not errors,
+            errors=errors,
+            warnings=warnings,
+            metrics={"vertices": summary.vertices, "triangles": summary.triangles, "sub_meshes": len(doc.get("meshes", [])), "bones": summary.bones, "skins": summary.skins, "animations": len(summary.animations), "u32_index_required": summary.vertices > 65535, "has_uvs": has_uvs, "has_normals": has_normals, "vat_compatible": vat_compatible},
+        )
+    except (ValueError, TypeError, OSError) as exc:
+        return FbxQcReport(passed=False, errors=[str(exc)[:300]], metrics={})
 
 
 # ---------------------------------------------------------------------------
@@ -2045,6 +2186,10 @@ def convert_fbx_file_to_glb(
     scale: str = "auto",
     bake_vat_check: bool = False,
     tools_dir: Optional[Union[os.PathLike[str], str]] = None,
+    generate_lods: bool = False,
+    lod_ratios: Sequence[float] = (1.0, 0.5, 0.25),
+    include_vat: bool = False,
+    include_qc: bool = False,
 ) -> Dict[str, Any]:
     src = validate_safe_fs_path(fbx_path, must_exist=True)
     dst = validate_safe_fs_path(out_glb_path, must_exist=False)
@@ -2067,6 +2212,12 @@ def convert_fbx_file_to_glb(
     }
     if bake_vat_check:
         result["vat_check"] = run_vat_bake_preflight(glb_bytes, tools_dir=tools_dir)
+    if generate_lods:
+        result["lods"] = build_glb_lod_variants(glb_bytes, ratios=lod_ratios)
+    if include_vat:
+        result["vat_animations"] = build_vat_animation_package(glb_bytes, source_name=stem, include_data=True)
+    if include_qc:
+        result["qc_report"] = asdict(evaluate_glb_qc(glb_bytes, fbx_report=report, vat_check=result.get("vat_check")))
     return result
 
 
@@ -2077,6 +2228,10 @@ def import_fbx_to_project(
     scale: str = "auto",
     bake_vat_check: bool = False,
     tools_dir: Optional[Union[os.PathLike[str], str]] = None,
+    generate_lods: bool = False,
+    lod_ratios: Sequence[float] = (1.0, 0.5, 0.25),
+    include_vat: bool = False,
+    include_qc: bool = False,
 ) -> Dict[str, Any]:
     src = validate_safe_fs_path(fbx_path, must_exist=True)
     proj = validate_safe_fs_path(project, must_exist=False)
@@ -2113,23 +2268,61 @@ def import_fbx_to_project(
     }
     if bake_vat_check:
         manifest["vat_check"] = run_vat_bake_preflight(glb_bytes, tools_dir=tools_dir)
+    if generate_lods:
+        manifest["lods"] = build_glb_lod_variants(glb_bytes, ratios=lod_ratios)
+    if include_vat:
+        manifest["vat_animations"] = build_vat_animation_package(glb_bytes, source_name=stem, include_data=True)
+    if include_qc:
+        manifest["qc_report"] = asdict(evaluate_glb_qc(glb_bytes, fbx_report=report, vat_check=manifest.get("vat_check")))
     meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return manifest
+
+
+def generate_mesh_lods(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    ratios: Sequence[float] = (1.0, 0.5, 0.25),
+    max_lods: int = 4,
+) -> Dict[str, Any]:
+    """FBX-facing alias for the shared seam-aware GLB LOD generator."""
+    return gltf_importer.generate_mesh_lods(glb_bytes_or_path, ratios=ratios, max_lods=max_lods)
+
+
+def generate_asset_qc_report(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    max_triangles: int = 50_000,
+    max_bones: int = 72,
+) -> Dict[str, Any]:
+    """Return the shared JSON QC report for a converted FBX GLB."""
+    return gltf_importer.generate_asset_qc_report(glb_bytes_or_path, max_triangles=max_triangles, max_bones=max_bones)
+
+
+bake_vat_data = gltf_importer.bake_vat_data
+bake_vat_animation_package = build_vat_animation_package
 
 
 __all__ = [
     "FBX_BINARY_MAGIC",
     "FBX_TICK_PER_SEC",
     "FbxConversionReport",
+    "FbxQcReport",
     "FbxNode",
     "MAX_DECOMPRESSED_BYTES",
     "MAX_FBX_BYTES",
     "convert_fbx_bytes_to_glb",
     "convert_fbx_file_to_glb",
     "build_vat_export_manifest",
+    "build_glb_lod_variants",
+    "build_vat_animation_package",
+    "bake_vat_animation_package",
+    "bake_vat_data",
     "extract_pbr_material_descriptors",
     "import_fbx_to_project",
     "parse_fbx_bytes",
     "run_vat_bake_preflight",
+    "evaluate_glb_qc",
+    "generate_asset_qc_report",
+    "generate_mesh_lods",
     "validate_safe_fs_path",
 ]

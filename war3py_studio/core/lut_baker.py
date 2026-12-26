@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import struct
-from typing import List, Sequence, Tuple, Union
+from typing import Any, List, Mapping, Optional, Sequence, Tuple, Union
 import zlib
 
 
@@ -15,6 +15,7 @@ LUT_STRIP_WIDTH = 256
 LUT_STRIP_HEIGHT = 16
 LUT_RGBA_BYTES = LUT_STRIP_WIDTH * LUT_STRIP_HEIGHT * 4
 _GRID_VALUES = LUT_DIM * LUT_DIM * LUT_DIM
+LUT_SIZE = LUT_DIM
 
 
 def _strip_comment(line: str) -> str:
@@ -348,7 +349,30 @@ def generate_parametric_lut_rgba(
     highlight_saturation: float = 1.0,
     shadow_contrast: float = 1.0, midtone_contrast: float = 1.0,
     highlight_contrast: float = 1.0,
+    agx_filmic: Optional[bool] = None,
+    agx_pre_response: bool = False,
+    shadow_wheel: Optional[Tuple[float, float, float]] = None,
+    midtone_wheel: Optional[Tuple[float, float, float]] = None,
+    highlight_wheel: Optional[Tuple[float, float, float]] = None,
+    agx_exposure: Optional[float] = None,
+    wet_moss_degreen_strength: float = 0.0,
 ) -> bytes:
+    if agx_exposure is not None:
+        exposure = agx_exposure
+    if not math.isfinite(float(wet_moss_degreen_strength)) or not 0.0 <= float(wet_moss_degreen_strength) <= 1.0:
+        raise ValueError("wet_moss_degreen_strength must be within [0, 1]")
+    if agx_filmic is not None:
+        if not isinstance(agx_filmic, bool):
+            raise ValueError("agx_filmic must be a boolean")
+        agx = agx_filmic
+    if not isinstance(agx_pre_response, bool):
+        raise ValueError("agx_pre_response must be a boolean")
+    if shadow_wheel is not None:
+        shadow_tint = shadow_wheel
+    if midtone_wheel is not None:
+        midtone_tint = midtone_wheel
+    if highlight_wheel is not None:
+        highlight_tint = highlight_wheel
     triplets = (lift, gamma, gain, shadow_tint, midtone_tint, highlight_tint)
     try:
         invalid_triplet = any(len(channel_values) != 3 for channel_values in triplets)
@@ -380,11 +404,25 @@ def generate_parametric_lut_rgba(
                 channels[0] += temperature * 0.1
                 channels[2] -= temperature * 0.1
                 channels[1] += tint * 0.1
+                if agx and agx_pre_response:
+                    channels = _apply_agx_filmic(
+                        channels,
+                        shadow_tint=tuple(float(value) for value in shadow_tint),  # type: ignore[arg-type]
+                        midtone_tint=tuple(float(value) for value in midtone_tint),  # type: ignore[arg-type]
+                        highlight_tint=tuple(float(value) for value in highlight_tint),  # type: ignore[arg-type]
+                        shadow_saturation=float(shadow_saturation),
+                        midtone_saturation=float(midtone_saturation),
+                        highlight_saturation=float(highlight_saturation),
+                        shadow_contrast=float(shadow_contrast),
+                        midtone_contrast=float(midtone_contrast),
+                        highlight_contrast=float(highlight_contrast),
+                    )
                 channels = [(channel - 0.5) * contrast + 0.5 for channel in channels]
                 luma = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
                 channels = [luma + (channel - luma) * saturation for channel in channels]
+                channels[1] -= float(wet_moss_degreen_strength) * max(0.0, channels[1] - channels[0] * 0.9)
                 channels = [channels[i] + float(lift[i]) for i in range(3)]
-                if agx:
+                if agx and not agx_pre_response:
                     channels = _apply_agx_filmic(
                         channels,
                         shadow_tint=tuple(float(value) for value in shadow_tint),  # type: ignore[arg-type]
@@ -439,6 +477,87 @@ def export_cube_text(grid_16: Sequence[Tuple[float, float, float]], title: str =
     return "\n".join(lines) + "\n"
 
 
+def cube_text_to_lut_rgba(text: str) -> bytes:
+    """Read any supported .cube size and bake it into the Studio 16³ strip."""
+    return pack_lut_256x16_rgba(resample_lut_3d_to_16(parse_cube_text(text)))
+
+
+def cube_file_to_lut_rgba(path: Union[str, Path]) -> bytes:
+    return cube_text_to_lut_rgba(Path(path).read_text(encoding="utf-8"))
+
+
+def export_cube_file(
+    grid_16: Sequence[Tuple[float, float, float]], path: Union[str, Path],
+    title: str = "War3PyStudio LUT"
+) -> Path:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(export_cube_text(grid_16, title), encoding="utf-8", newline="\n")
+    return destination
+
+
+def rgba_to_cube_text(rgba: bytes, title: str = "War3PyStudio LUT") -> str:
+    return export_cube_text(unpack_lut_256x16_rgba(rgba), title)
+
+
+def rgba_to_cube_file(rgba: bytes, path: Union[str, Path], title: str = "War3PyStudio LUT") -> Path:
+    return export_cube_file(unpack_lut_256x16_rgba(rgba), path, title)
+
+
+def cube_roundtrip_error(value: Union[str, CubeLutData, bytes, bytearray, memoryview]) -> float:
+    """Return the maximum channel error after a .cube/16³ strip round trip."""
+    if isinstance(value, CubeLutData):
+        source = resample_lut_3d_to_16(value)
+    elif isinstance(value, str):
+        source = resample_lut_3d_to_16(parse_cube_text(value))
+    elif isinstance(value, (bytes, bytearray, memoryview)):
+        source = unpack_lut_256x16_rgba(value)
+    else:
+        raise TypeError("value must be cube text, CubeLutData, or RGBA strip bytes")
+    encoded = pack_lut_256x16_rgba(source)
+    decoded = unpack_lut_256x16_rgba(encoded)
+    return max(abs(float(a) - float(b)) for left, right in zip(source, decoded) for a, b in zip(left, right))
+
+
+def verify_cube_roundtrip(value: Union[str, CubeLutData, bytes, bytearray, memoryview], tolerance: float = 1.0 / 255.0 + 1e-9) -> bool:
+    if not math.isfinite(float(tolerance)) or float(tolerance) < 0.0:
+        raise ValueError("tolerance must be finite and non-negative")
+    return cube_roundtrip_error(value) <= float(tolerance)
+
+
+def identity_lut_error(rgba: bytes) -> float:
+    """Measure the maximum error from the 16³ identity transform."""
+    grid = unpack_lut_256x16_rgba(rgba)
+    maximum = 0.0
+    index = 0
+    for b in range(LUT_DIM):
+        for g in range(LUT_DIM):
+            for r in range(LUT_DIM):
+                expected = (r / 15.0, g / 15.0, b / 15.0)
+                maximum = max(maximum, *(abs(grid[index][channel] - expected[channel]) for channel in range(3)))
+                index += 1
+    return maximum
+
+
+def check_identity_error(rgba: bytes, tolerance: float = 1.0 / 255.0 + 1e-9) -> float:
+    if not math.isfinite(float(tolerance)) or float(tolerance) < 0.0:
+        raise ValueError("tolerance must be finite and non-negative")
+    error = identity_lut_error(rgba)
+    if error > float(tolerance):
+        raise ValueError(f"identity LUT error {error:.9g} exceeds tolerance {float(tolerance):.9g}")
+    return error
+
+
+def assert_identity_lut(rgba: bytes, tolerance: float = 1.0 / 255.0 + 1e-9) -> None:
+    check_identity_error(rgba, tolerance)
+
+
+def roundtrip_cube_text(text: str, title: Optional[str] = None) -> str:
+    lut = parse_cube_text(text)
+    grid = resample_lut_3d_to_16(lut)
+    return export_cube_text(grid, lut.title if title is None else title)
+
+
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
 
@@ -460,4 +579,94 @@ def export_lut_strip_png(rgba: bytes, out_path: Union[str, Path]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(bytes(png))
     return path
+
+
+BIOME_LUT_NAMES = (
+    "scosglen_moss", "fractured_peaks", "hawezar_swamp",
+    "dark_cathedral", "blood_moon", "vanilla_2002",
+)
+_BIOME_LUT_RECIPES: Mapping[str, Mapping[str, Any]] = {
+    "scosglen_moss": {
+        "exposure": 0.92, "contrast": 1.16, "saturation": 0.94,
+        "temperature": 0.03, "tint": 0.01, "agx": True,
+        "wet_moss_degreen_strength": 0.72,
+        "shadow_tint": (-0.005, 0.0, 0.008),
+        "midtone_tint": (0.0, 0.008, 0.0),
+        "highlight_tint": (0.01, 0.015, 0.0),
+    },
+    "fractured_peaks": {
+        "exposure": 0.72, "contrast": 1.14, "saturation": 0.88,
+        "temperature": -0.22, "tint": 0.02, "agx": True,
+        "shadow_tint": (0.0, 0.004, 0.02),
+        "midtone_tint": (0.0, 0.0, 0.01),
+        "highlight_tint": (0.01, 0.015, 0.025),
+    },
+    "hawezar_swamp": {
+        "exposure": 0.78, "contrast": 1.18, "saturation": 0.90,
+        "temperature": -0.04, "tint": -0.02, "agx": True,
+        "shadow_tint": (0.0, 0.006, 0.0),
+        "midtone_tint": (-0.004, 0.01, 0.0),
+        "highlight_tint": (0.0, 0.01, 0.004),
+    },
+    "dark_cathedral": {
+        "exposure": 0.68, "contrast": 1.22, "saturation": 0.82,
+        "temperature": 0.08, "tint": 0.0, "agx": True,
+        "shadow_tint": (-0.008, -0.006, -0.002),
+        "midtone_tint": (0.01, 0.002, -0.004),
+        "highlight_tint": (0.02, 0.008, -0.004),
+    },
+    "blood_moon": {
+        "exposure": 0.74, "contrast": 1.20, "saturation": 1.08,
+        "temperature": 0.34, "tint": 0.02, "agx": True,
+        "shadow_tint": (0.012, -0.004, -0.002),
+        "midtone_tint": (0.024, 0.0, -0.004),
+        "highlight_tint": (0.032, 0.006, 0.0),
+    },
+    "vanilla_2002": {
+        "exposure": 1.0, "contrast": 1.0, "saturation": 1.0,
+        "temperature": 0.0, "tint": 0.0, "agx": False,
+    },
+}
+
+
+def bake_biome_lut_rgba(name: str, **overrides: Any) -> bytes:
+    if not isinstance(name, str) or name not in _BIOME_LUT_RECIPES:
+        raise ValueError(f"unknown biome LUT {name!r}")
+    recipe = dict(_BIOME_LUT_RECIPES[name])
+    recipe.update(overrides)
+    return generate_parametric_lut_rgba(**recipe)
+
+
+def get_biome_lut_rgba(name: str) -> bytes:
+    return bake_biome_lut_rgba(name)
+
+
+def bake_lut_rgba(recipe: Mapping[str, Any]) -> bytes:
+    if not isinstance(recipe, Mapping):
+        raise TypeError("recipe must be a mapping")
+    return generate_parametric_lut_rgba(**dict(recipe))
+
+
+# Short aliases used by offline Studio tools.
+read_cube_file = parse_cube_file
+write_cube_file = export_cube_file
+bake_biome_lut = bake_biome_lut_rgba
+bake_lut = bake_lut_rgba
+read_cube = parse_cube_file
+write_cube = export_cube_file
+identity_error = identity_lut_error
+
+
+__all__ = [
+    "BIOME_LUT_NAMES", "CubeLutData", "LUT_DIM", "LUT_SIZE", "LUT_RGBA_BYTES",
+    "LUT_STRIP_HEIGHT", "LUT_STRIP_WIDTH", "apply_lut_rgba_to_rgb",
+    "assert_identity_lut", "bake_biome_lut", "bake_biome_lut_rgba", "bake_lut", "bake_lut_rgba",
+    "check_identity_error", "cube_file_to_lut_rgba", "cube_roundtrip_error",
+    "cube_text_to_lut_rgba", "export_cube_file", "export_cube_text", "export_lut_strip_png",
+    "generate_parametric_lut_rgba", "get_biome_lut_rgba", "get_builtin_lut_rgba",
+    "identity_error", "identity_lut_error", "pack_lut_256x16_rgba", "parse_cube_file",
+    "parse_cube_text", "read_cube", "read_cube_file", "resample_lut_3d_to_16", "rgba_to_cube_file",
+    "rgba_to_cube_text", "roundtrip_cube_text", "unpack_lut_256x16_rgba", "verify_cube_roundtrip",
+    "write_cube", "write_cube_file",
+]
 
