@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "name": "blade_distortion_v2",
+  "duration": 0.92,
+  "loop": false,
+  "textures": [{"path": "vfx/blade_arc_hdr.png"}, {"path": "vfx/heat_distortion.png"}],
+  "layers": [
+    {"type": "ribbon", "mode": "blade_arc", "blend": "additive", "delay": 0.0, "duration": 0.46, "life": 0.38, "width": 42.0, "width_tail": 3.0, "uv_scroll": 5.5, "hdr_intensity": 7.2, "subdiv": 4, "offset": [0.0, 0.0, 52.0], "color_head": "#FFFFFFFF", "color_tail": "#FF7B2A00"},
+    {"type": "ring", "blend": "additive", "delay": 0.04, "duration": 0.32, "inner_radius": [4.0, 30.0], "outer_radius": [10.0, 54.0], "segments": 32, "uv_scroll": [4.0, 0.0], "hdr_intensity": 4.8, "distortion_strength": 1.15, "dissolve_edge_width": 0.08, "offset": [48.0, 0.0, 48.0], "colors": ["#FFFCE0FF", "#3C120000"]},
+    {"type": "emitter", "render_mode": "stretched", "blend": "additive", "delay": 0.02, "duration": 0.38, "burst": 32, "rate": 54.0, "spread_deg": 105.0, "speed": [160.0, 360.0], "life": [0.18, 0.46], "size": [17.0, 3.0], "gravity": -100.0, "drag": 1.4, "vortex": 36.0, "hdr_intensity": 5.4, "distortion_strength": 0.25, "offset": [38.0, 0.0, 48.0], "dir": [1.0, 0.0, 0.2], "colors": ["#FFF9D0FF", "#FFB84AF0", "#E34A1780", "#300A0200"]}
+  ]
+}

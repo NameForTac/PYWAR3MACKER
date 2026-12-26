@@ -1,0 +1,112 @@
+{
+  "schema_version": 2,
+  "name": "blood_moon_cleave_v2",
+  "duration": 1.35,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/blood_moon_arc.png"
+    },
+    {
+      "path": "vfx/red_spark.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.04,
+      "duration": 0.6,
+      "render_mode": "stretched",
+      "burst": 38,
+      "speed": [
+        120.0,
+        340.0
+      ],
+      "life": [
+        0.2,
+        0.55
+      ],
+      "size": [
+        18.0,
+        4.0
+      ],
+      "gravity": -90.0,
+      "hdr_intensity": 5.1,
+      "colors": [
+        "#FFE4C7FF",
+        "#D52A46A0",
+        "#25030B00"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "drag": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.0,
+      "duration": 0.58,
+      "mode": "blade_arc",
+      "life": 0.45,
+      "width": 58.0,
+      "width_tail": 4.0,
+      "uv_scroll": 6.0,
+      "hdr_intensity": 7.4,
+      "subdiv": 4,
+      "offset": [
+        0.0,
+        0.0,
+        48.0
+      ],
+      "color_head": "#FFF0D0FF",
+      "color_tail": "#C21F3900",
+      "type": "ribbon",
+      "blend": "additive"
+    },
+    {
+      "delay": 0.1,
+      "duration": 0.45,
+      "inner_radius": [
+        8.0,
+        38.0
+      ],
+      "outer_radius": [
+        16.0,
+        64.0
+      ],
+      "segments": 40,
+      "hdr_intensity": 3.8,
+      "colors": [
+        "#FFB0A8FF",
+        "#37061000"
+      ],
+      "type": "ring",
+      "blend": "additive",
+      "uv_scroll": [
+        0.0,
+        0.0
+      ],
+      "distortion_strength": 0.0,
+      "dissolve_edge_width": 0.0,
+      "polar_uv": false,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "meta": {
+    "school": "blood",
+    "hero_ultimate": true
+  }
+}

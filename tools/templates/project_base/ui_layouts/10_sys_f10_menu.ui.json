@@ -1,0 +1,811 @@
+{
+  "schema_version": 1,
+  "id": "10_sys_f10_menu",
+  "name": "F10 System Menu",
+  "description": "Generic project_base F10 system menu layout with modern rendering controls.",
+  "theme": "minimal_dark",
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
+  "preview_data": {},
+  "widgets": [
+    {
+      "id": "ig_sys_menu",
+      "type": "panel",
+      "name": "System Menu and Settings (F10)",
+      "parent": "",
+      "anchor": "top_left",
+      "x": 580.0,
+      "y": 110.0,
+      "w": 760.0,
+      "h": 640.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": true,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f10_header",
+      "type": "header_banner",
+      "name": "System Menu and Settings (F10)",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 20.0,
+      "w": 712.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "System Menu and Settings (F10)",
+        "right": "ESC resumes the game",
+        "accent": "#C5A56A",
+        "bg_texture": "src/assets/ui_skin_v2/header_banner.png",
+        "bg_slice": [
+          0.04,
+          0.16,
+          0.04,
+          0.16
+        ],
+        "bg_slice_px": [
+          12,
+          6,
+          12,
+          6
+        ]
+      }
+    },
+    {
+      "id": "f10_tabs",
+      "type": "tabs",
+      "name": "Tabs",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 64.0,
+      "w": 426.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "active_index": 0,
+        "items": [
+          {
+            "id": "f10_display",
+            "label": "画面与镜头",
+            "action": "sys:tab:display",
+            "w": 108
+          },
+          {
+            "id": "f10_audio",
+            "label": "音频设置",
+            "action": "sys:tab:audio",
+            "w": 96
+          },
+          {
+            "id": "f10_assist",
+            "label": "操作辅助",
+            "action": "sys:tab:assist",
+            "w": 96
+          },
+          {
+            "id": "f10_help",
+            "label": "操作说明",
+            "action": "sys:tab:help",
+            "w": 96
+          }
+        ],
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "active_bg_texture": "src/assets/ui_skin_v2/btn_tab_active.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f10_reset",
+      "type": "button",
+      "name": "Reset",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 460.0,
+      "y": 64.0,
+      "w": 90.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_reset",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Reset",
+        "color": "#242A36",
+        "text_color": "#ECE8DF",
+        "border_color": "#00000000",
+        "disabled": false,
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f10_sep_top",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 102.0,
+      "w": 712.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f10_body",
+      "type": "panel",
+      "name": "Settings cards",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 116.0,
+      "w": 712.0,
+      "h": 380.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": false,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free",
+        "scroll": true
+      }
+    },
+    {
+      "id": "sys_card_camera",
+      "type": "panel",
+      "name": "Camera",
+      "parent": "f10_body",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 12.0,
+      "w": 688.0,
+      "h": 128.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "camera_title",
+      "type": "text",
+      "name": "Camera",
+      "parent": "sys_card_camera",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 10.0,
+      "w": 640.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "Camera",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "camera_height",
+      "type": "slider",
+      "name": "Camera height",
+      "parent": "sys_card_camera",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 360.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_cam",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Default camera height",
+        "value": 1650,
+        "min": 1000,
+        "max": 3200,
+        "format": "%.0f",
+        "color": "#C89B54"
+      }
+    },
+    {
+      "id": "camera_lock",
+      "type": "checkbox",
+      "name": "Lock hero camera",
+      "parent": "sys_card_camera",
+      "anchor": "top_left",
+      "x": 400.0,
+      "y": 42.0,
+      "w": 260.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_lock_cam",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Lock hero camera",
+        "checked": false,
+        "color": "#C89B54"
+      }
+    },
+    {
+      "id": "camera_focus",
+      "type": "checkbox",
+      "name": "Space focus",
+      "parent": "sys_card_camera",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 78.0,
+      "w": 400.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_space",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Space focuses the hero",
+        "checked": true,
+        "color": "#C89B54"
+      }
+    },
+    {
+      "id": "sys_card_visuals",
+      "type": "panel",
+      "name": "Visuals",
+      "parent": "f10_body",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 150.0,
+      "w": 688.0,
+      "h": 128.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "visuals_title",
+      "type": "text",
+      "name": "Visuals",
+      "parent": "sys_card_visuals",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 10.0,
+      "w": 640.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "Visuals",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "visuals_bars",
+      "type": "checkbox",
+      "name": "Unit health bars",
+      "parent": "sys_card_visuals",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 320.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_bars",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Show unit health bars",
+        "checked": true,
+        "color": "#C89B54"
+      }
+    },
+    {
+      "id": "visuals_damage",
+      "type": "checkbox",
+      "name": "Damage text",
+      "parent": "sys_card_visuals",
+      "anchor": "top_left",
+      "x": 360.0,
+      "y": 42.0,
+      "w": 300.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_ftext",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Show combat damage text",
+        "checked": true,
+        "color": "#C89B54"
+      }
+    },
+    {
+      "id": "visuals_mode",
+      "type": "combo",
+      "name": "Visual quality",
+      "parent": "sys_card_visuals",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 78.0,
+      "w": 300.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_visual_quality",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Visual quality",
+        "value": 1,
+        "items": [
+          "Low",
+          "Balanced",
+          "High"
+        ]
+      }
+    },
+    {
+      "id": "sys_card_render_v050",
+      "type": "panel",
+      "name": "现代渲染与特效 (v0.5.0)",
+      "parent": "f10_body",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 288.0,
+      "w": 688.0,
+      "h": 190.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "render_title",
+      "type": "text",
+      "name": "现代渲染与特效 (v0.5.0)",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 10.0,
+      "w": 640.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "现代渲染与特效 (v0.5.0)",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "render_mode",
+      "type": "combo",
+      "name": "渲染模式",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 200.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_render_mode",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "渲染模式",
+        "value": 1,
+        "items": [
+          "??",
+          "??",
+          "??"
+        ]
+      }
+    },
+    {
+      "id": "render_lut",
+      "type": "combo",
+      "name": "色彩预设",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 236.0,
+      "y": 42.0,
+      "w": 200.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_lut_preset",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "色彩预设",
+        "value": 0,
+        "items": [
+          "??",
+          "??",
+          "???"
+        ]
+      }
+    },
+    {
+      "id": "render_ssao",
+      "type": "checkbox",
+      "name": "环境光遮蔽",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 456.0,
+      "y": 42.0,
+      "w": 190.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_ssao_on",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "环境光遮蔽",
+        "checked": true
+      }
+    },
+    {
+      "id": "render_bloom",
+      "type": "slider",
+      "name": "Bloom 强度",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 86.0,
+      "w": 300.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_bloom_intensity",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Bloom 强度",
+        "value": 0.35,
+        "min": 0.0,
+        "max": 1.0,
+        "format": "%.2f"
+      }
+    },
+    {
+      "id": "render_cas",
+      "type": "slider",
+      "name": "CAS 锐化",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 336.0,
+      "y": 86.0,
+      "w": 300.0,
+      "h": 24.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_cas_sharpness",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "CAS 锐化",
+        "value": 0.5,
+        "min": 0.0,
+        "max": 1.0,
+        "format": "%.2f"
+      }
+    },
+    {
+      "id": "render_vfx",
+      "type": "combo",
+      "name": "特效等级",
+      "parent": "sys_card_render_v050",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 130.0,
+      "w": 240.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:cfg_vfx_tier",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "特效等级",
+        "value": 1,
+        "items": [
+          "?",
+          "?",
+          "?"
+        ]
+      }
+    },
+    {
+      "id": "f10_sep_footer",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 510.0,
+      "w": 712.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f10_footer",
+      "type": "button_row",
+      "name": "Footer buttons",
+      "parent": "ig_sys_menu",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 524.0,
+      "w": 712.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:open_f9",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "buttons": [
+          {
+            "id": "f10_quest",
+            "label": "任务 (F9)",
+            "action": "sys:open_f9"
+          },
+          {
+            "id": "f10_log",
+            "label": "记录 (F12)",
+            "action": "sys:open_f12"
+          },
+          {
+            "id": "f10_leave",
+            "label": "退出对局",
+            "action": "sys:leave_match"
+          },
+          {
+            "id": "f10_quit",
+            "label": "退出魔兽",
+            "action": "sys:quit_war3"
+          },
+          {
+            "id": "f10_resume",
+            "label": "继续游戏",
+            "action": "sys:resume"
+          }
+        ]
+      }
+    }
+  ]
+}

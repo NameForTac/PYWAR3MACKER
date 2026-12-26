@@ -102,6 +102,12 @@ WIDGET_TYPE_META: Dict[str, Dict[str, Any]] = {
         "default_size": (260, 28),
         "desc": "原生拖动数值滑块，支持最小/最大值与格式化显示",
     },
+    "combo": {
+        "label": "Combo",
+        "icon": "C",
+        "default_size": (260, 30),
+        "desc": "Dropdown selection control",
+    },
     "input_text": {
         "label": "文本输入框",
         "icon": "⌨",
@@ -518,7 +524,7 @@ def create_default_widget(
         "locked": False,
         "bind_key": "",
         "visible_key": "",
-        "action_mode": "callback" if wtype in ("button", "icon_slot", "model3d", "checkbox", "slider", "input_text") else "none",
+        "action_mode": "callback" if wtype in ("button", "icon_slot", "model3d", "checkbox", "slider", "combo", "input_text") else "none",
         "action": "",
         "action_payload": "",
         "tooltip": "",
@@ -617,6 +623,16 @@ def create_default_widget(
             "format": "%.2f",
             "color": "#D9A844",
             "text_color": "#F2EAD9",
+            "disabled": False,
+        }
+    elif wtype == "combo":
+        node["action"] = f"ui:{widget_id}"
+        node["props"] = {
+            "label": "Select option",
+            "value": 0,
+            "items": ["Option 1", "Option 2", "Option 3"],
+            "color": "#D9A844",
+            "text_color": "#F2EAD2",
             "disabled": False,
         }
     elif wtype == "input_text":
@@ -1016,6 +1032,30 @@ def _compile_leaf_widget(
         out["action"] = action or f"ui:{wid}"
         if props.get("color"):
             out["color"] = str(props["color"])
+        if props.get("disabled"):
+            out["disabled"] = True
+        if tooltip:
+            out["tooltip"] = tooltip
+    elif wtype == "combo":
+        raw_items = props.get("items") or props.get("options") or []
+        items = [str(item) for item in raw_items if item is not None]
+        if not items:
+            items = ["Select option"]
+        raw_value = data[bind_key] if (bind_key and bind_key in data) else props.get("value", 0)
+        try:
+            value = int(raw_value)
+        except (TypeError, ValueError):
+            value = 0
+        value = max(0, min(len(items) - 1, value))
+        out["label"] = _render_template_str(str(props.get("label", "")), data)
+        out["items"] = items
+        out["value"] = value
+        out["action"] = action or f"ui:{wid}"
+        out["w"] = w
+        if props.get("color"):
+            out["color"] = str(props["color"])
+        if props.get("text_color"):
+            out["text_color"] = str(props["text_color"])
         if props.get("disabled"):
             out["disabled"] = True
         if tooltip:

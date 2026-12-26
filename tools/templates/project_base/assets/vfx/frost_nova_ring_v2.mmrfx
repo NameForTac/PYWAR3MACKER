@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "name": "frost_nova_ring_v2",
+  "duration": 1.65,
+  "loop": false,
+  "textures": [{"path": "vfx/frost_crystal.png"}, {"path": "vfx/frost_noise.png"}],
+  "layers": [
+    {"type": "ring", "blend": "additive", "delay": 0.0, "duration": 0.72, "inner_radius": [12.0, 180.0], "outer_radius": [28.0, 230.0], "segments": 56, "uv_scroll": [-1.5, 2.0], "hdr_intensity": 4.2, "distortion_strength": 0.28, "dissolve_edge_width": 0.18, "polar_uv": true, "offset": [0.0, 0.0, 3.0], "colors": ["#D8FFFFFF", "#06132B00"]},
+    {"type": "emitter", "render_mode": "mesh_quad", "blend": "additive", "delay": 0.04, "duration": 0.62, "burst": 44, "rate": 12.0, "spread_deg": 180.0, "speed": [80.0, 220.0], "life": [0.48, 0.95], "size": [24.0, 7.0], "gravity": -120.0, "drag": 0.8, "vortex": 26.0, "hdr_intensity": 3.8, "offset": [0.0, 0.0, 10.0], "dir": [0.0, 0.0, 1.0], "colors": ["#EAFBFFFF", "#88D9FFF0", "#2E75B880", "#09162A00"]},
+    {"type": "emitter", "render_mode": "billboard", "blend": "alpha", "delay": 0.1, "duration": 1.0, "burst": 28, "rate": 8.0, "spread_deg": 150.0, "speed": [12.0, 44.0], "life": [0.7, 1.25], "size": [54.0, 136.0], "gravity": 8.0, "drag": 1.0, "hdr_intensity": 0.65, "soft_range": 76.0, "soft_depth": true, "dissolve_edge_width": 0.3, "offset": [0.0, 0.0, 20.0], "dir": [0.0, 0.0, 1.0], "colors": ["#B6E8FCA0", "#5C9EC86A", "#1E3D5D20", "#07101A00"]},
+    {"type": "emitter", "render_mode": "billboard", "blend": "additive", "delay": 0.02, "duration": 0.5, "burst": 1, "rate": 0.0, "spread_deg": 0.0, "speed": [0.0, 0.0], "life": [0.5, 0.5], "size": [1.0, 1.0], "gravity": 0.0, "drag": 0.0, "hdr_intensity": 3.4, "light": {"enable": true, "radius": 210.0, "intensity": 4.2, "color": "#7DCBFFFF"}, "colors": ["#9DE9FFFF", "#9DE9FF00"]}
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "schema_version": 2,
+  "name": "abyss_meteor_storm_v2",
+  "duration": 3.2,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/abyss_meteor.png"
+    },
+    {
+      "path": "vfx/ember_noise.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.0,
+      "duration": 0.7,
+      "render_mode": "stretched",
+      "burst": 28,
+      "speed": [
+        300.0,
+        600.0
+      ],
+      "life": [
+        0.45,
+        0.9
+      ],
+      "size": [
+        46.0,
+        11.0
+      ],
+      "gravity": -360.0,
+      "drag": 0.4,
+      "hdr_intensity": 6.0,
+      "offset": [
+        0.0,
+        0.0,
+        420.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "colors": [
+        "#FFF3C8FF",
+        "#C82E16DD",
+        "#16020800"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "rate": 0.0,
+      "spread_deg": 180.0
+    },
+    {
+      "delay": 0.7,
+      "duration": 2.2,
+      "blend": "alpha",
+      "burst": 34,
+      "rate": 14.0,
+      "speed": [
+        6.0,
+        24.0
+      ],
+      "life": [
+        1.0,
+        2.4
+      ],
+      "size": [
+        72.0,
+        180.0
+      ],
+      "hdr_intensity": 0.65,
+      "soft_range": 80.0,
+      "colors": [
+        "#47232FC0",
+        "#09060D00"
+      ],
+      "type": "emitter",
+      "render_mode": "billboard",
+      "spread_deg": 180.0,
+      "gravity": 0.0,
+      "drag": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.72,
+      "duration": 0.8,
+      "inner_radius": [
+        8.0,
+        100.0
+      ],
+      "outer_radius": [
+        22.0,
+        160.0
+      ],
+      "segments": 48,
+      "distortion_strength": 0.7,
+      "hdr_intensity": 4.4,
+      "polar_uv": true,
+      "colors": [
+        "#FFB347FF",
+        "#2B071000"
+      ],
+      "type": "ring",
+      "blend": "additive",
+      "uv_scroll": [
+        0.0,
+        0.0
+      ],
+      "dissolve_edge_width": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "name": "abyss_impact",
+      "radius": 220.0,
+      "intensity": 5.5,
+      "color": "#FF6A32FF"
+    }
+  ],
+  "meta": {
+    "school": "abyss",
+    "hero_ultimate": true
+  }
+}

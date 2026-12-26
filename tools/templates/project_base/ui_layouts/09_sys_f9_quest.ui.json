@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "id": "09_sys_f9_quest",
+  "name": "F9 Quest and Gameplay Guide",
+  "description": "Generic project_base F9 system menu layout.",
+  "theme": "minimal_dark",
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
+  "preview_data": {},
+  "widgets": [
+    {
+      "id": "ig_quest_log",
+      "type": "panel",
+      "name": "Quests and Gameplay Guide (F9)",
+      "parent": "",
+      "anchor": "top_left",
+      "x": 560.0,
+      "y": 120.0,
+      "w": 800.0,
+      "h": 576.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": true,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f9_header",
+      "type": "header_banner",
+      "name": "Quests and Gameplay Guide (F9)",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 20.0,
+      "w": 752.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "Quests and Gameplay Guide (F9)",
+        "right": "Select a section for details",
+        "accent": "#C5A56A",
+        "bg_texture": "src/assets/ui_skin_v2/header_banner.png",
+        "bg_slice": [
+          0.04,
+          0.16,
+          0.04,
+          0.16
+        ],
+        "bg_slice_px": [
+          12,
+          6,
+          12,
+          6
+        ]
+      }
+    },
+    {
+      "id": "f9_tabs",
+      "type": "tabs",
+      "name": "Tabs",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 64.0,
+      "w": 500.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "active_index": 0,
+        "items": [
+          {
+            "id": "f9_main",
+            "label": "Main Story",
+            "action": "sys:quest_tab:main_story",
+            "w": 116
+          },
+          {
+            "id": "f9_world",
+            "label": "World Quests",
+            "action": "sys:quest_tab:world",
+            "w": 116
+          },
+          {
+            "id": "f9_goal",
+            "label": "Current Goal",
+            "action": "sys:quest_tab:goal",
+            "w": 116
+          },
+          {
+            "id": "f9_help",
+            "label": "Quick Guide",
+            "action": "sys:quest_tab:help",
+            "w": 116
+          }
+        ],
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "active_bg_texture": "src/assets/ui_skin_v2/btn_tab_active.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f9_sep",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 102.0,
+      "w": 752.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f9_content",
+      "type": "clip_box",
+      "name": "Quest content",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 116.0,
+      "w": 752.0,
+      "h": 368.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": false,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free",
+        "scroll": true,
+        "clip": true
+      }
+    },
+    {
+      "id": "f9_goal_0",
+      "type": "button",
+      "name": "Current objective",
+      "parent": "f9_content",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 12.0,
+      "w": 728.0,
+      "h": 34.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:quest_select:current",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Current objective",
+        "color": "#242A36",
+        "text_color": "#ECE8DF",
+        "border_color": "#00000000",
+        "disabled": false,
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f9_text_0",
+      "type": "text",
+      "name": "Complete the current objective to unlock the next chapter.",
+      "parent": "f9_content",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 56.0,
+      "w": 728.0,
+      "h": 42.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "Complete the current objective to unlock the next chapter.",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "f9_goal_1",
+      "type": "button",
+      "name": "Gameplay basics",
+      "parent": "f9_content",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 108.0,
+      "w": 728.0,
+      "h": 34.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:quest_select:basics",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "label": "Gameplay basics",
+        "color": "#242A36",
+        "text_color": "#ECE8DF",
+        "border_color": "#00000000",
+        "disabled": false,
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f9_text_1",
+      "type": "text",
+      "name": "Use the guide to review controls, upgrades, and encounter tips.",
+      "parent": "f9_content",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 152.0,
+      "w": 728.0,
+      "h": 42.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "Use the guide to review controls, upgrades, and encounter tips.",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "f9_sep_footer",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 492.0,
+      "w": 752.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f9_footer",
+      "type": "button_row",
+      "name": "Footer buttons",
+      "parent": "ig_quest_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 506.0,
+      "w": 752.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:quest_expand_all",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "buttons": [
+          {
+            "id": "f9_expand",
+            "label": "Expand all",
+            "action": "sys:quest_expand_all"
+          },
+          {
+            "id": "f9_collapse",
+            "label": "Collapse all",
+            "action": "sys:quest_collapse_all"
+          },
+          {
+            "id": "f9_close",
+            "label": "Close",
+            "action": "sys:quest_close"
+          }
+        ]
+      }
+    }
+  ]
+}

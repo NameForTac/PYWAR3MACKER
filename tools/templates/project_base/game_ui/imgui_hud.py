@@ -23,7 +23,7 @@ from combat.c08_caster import skill_caster
 from core.m01_platform import cj, in_war3
 from core.m04_object_manager import ObjectManager
 from core.m05_timer import clock as logic_clock_ms
-from core.m10_player import Player
+from core.m10_player import Player, get_player_message_log
 from core.m12_unit import Unit
 from core.m13_hero import Hero
 from game_ui.war3_assets import (
@@ -36,6 +36,7 @@ from game_ui.war3_assets import (
     WAR3_INFOCARD_ATTR_AGI,
     WAR3_INFOCARD_ATTR_INT,
 )
+from game_ui.imgui_system_menus import ImGuiSystemMenusMixin, _GRAPHICS_DEFAULTS
 from ui.u01_constants import format_big_number
 from ui.u14_imgui_bridge import hex_to_abgr_u32, imgui_overlay
 
@@ -98,7 +99,7 @@ def _strip_wc3_colors(text: str) -> str:
     return _WC3_COLOR_RE.sub("", str(text))
 
 
-class ImGuiBottomHUDRenderer:
+class ImGuiBottomHUDRenderer(ImGuiSystemMenusMixin):
     """CustomWar3HUD 的原生 Dear ImGui 魔兽重制版主界面渲染器。"""
 
     WIN_TOP_MENU = "ig_hud_top_menu"
@@ -111,12 +112,17 @@ class ImGuiBottomHUDRenderer:
     WIN_CENTER = "ig_hud_center"
     WIN_ITEMS = "ig_hud_items"
     WIN_SKILLS = "ig_hud_skills"
+    WIN_SYS_MENU = "ig_sys_menu"
+    WIN_SYS_CONFIRM = "ig_sys_confirm"
+    WIN_MSG_LOG = "ig_msg_log"
+    WIN_QUEST_LOG = "ig_quest_log"
 
     def __init__(self, hud: Any) -> None:
         self._hud = hud
         self._destroyed = False
         self._top_menu_sent = False
         self._minimap_win_sent = False
+        self._last_minimap_widget_sig: Optional[tuple] = None
         self._mm_tick = 0
         self._top_tick = 0
         self._last_top_res_sig: Optional[tuple] = None
@@ -126,7 +132,63 @@ class ImGuiBottomHUDRenderer:
         self._last_center_sig: Optional[tuple] = None
         self._last_items_sig: Optional[tuple] = None
         self._last_skills_sig: Optional[tuple] = None
+        self._sys_menu_open = False
+        self._sys_menu_tab = "display"
+        self._sys_confirm_action: Optional[str] = None
+        self._last_confirm_rendered: Optional[str] = None
+        self._game_paused_by_menu = False
+        self._last_sys_menu_sig: Optional[tuple] = None
+        self._last_quest_sig: Optional[tuple] = None
+        self._last_msg_log_sig: Optional[tuple] = None
+        self._cfg_reset_ver = 0
+        self._cfg_cam_dist = 1650.0
+        self._cfg_wheel_height = True
+        self._cfg_lock_camera = False
+        self._cfg_space_focus = True
+        self._cfg_cast_indicator = True
+        self._cfg_music_enabled = True
+        self._cfg_sfx_enabled = True
+        self._cfg_music_vol = 80.0
+        self._cfg_sfx_vol = 100.0
+        self._cfg_muted = False
+        self._cfg_overhead_bars = True
+        self._cfg_floating_text = True
+        self._cfg_custom_cursor = True
+        for key, value in _GRAPHICS_DEFAULTS.items():
+            setattr(self, key, value)
+        self._msg_log_open = False
+        self._msg_log_filter = "鍏ㄩ儴"
+        self._last_msg_log_ver = -1
+        self._quest_log_open = False
+        self._quest_log_tab = "goal"
+        self._world_rows: List[Any] = []
+        self._main_story_rows: List[Any] = []
+        self._realm_story_rows: List[Any] = []
+        self._world_voting = False
+        self._main_story_voting = False
+        self._realm_story_voting = False
+        self._esc_closers: List[Any] = []
+        try:
+            setattr(hud, "_imgui_system_menu_dispatch", self._route_top_menu_click)
+        except Exception:
+            pass
         imgui_overlay.on_action("hud:", self._on_action)
+        imgui_overlay.on_action("sys:", self._on_sys_action)
+        try:
+            self._load_user_settings()
+        except Exception:
+            pass
+        try:
+            set_wheel_capture = getattr(imgui_overlay, "set_world_wheel_capture", None)
+            if callable(set_wheel_capture):
+                set_wheel_capture(self._cfg_wheel_height)
+            set_space_focus = getattr(imgui_overlay, "set_space_focus_enabled", None)
+            if callable(set_space_focus):
+                set_space_focus(self._cfg_space_focus)
+            self._apply_camera_distance(self._cfg_cam_dist)
+        except Exception:
+            pass
+        self._apply_graphics_settings()
         # 注册底部居中控制台与顶栏的 C++ WndProc 硬拦截矩形，彻底杜绝点击缝隙穿透到 3D 地面取消选人
         imgui_overlay.set_input_guard_rects([
             (264.0, 792.0, 1392.0, 288.0),
@@ -247,7 +309,8 @@ class ImGuiBottomHUDRenderer:
         elif ev.startswith("hud:top_menu:"):
             try:
                 idx = int(ev[len("hud:top_menu:"):])
-                self._hud._on_top_menu_click(idx, None)
+                if not self._route_top_menu_click(idx):
+                    self._hud._on_top_menu_click(idx, None)
             except Exception:
                 pass
         elif ev.startswith("hud:select_hero:"):
@@ -320,6 +383,15 @@ class ImGuiBottomHUDRenderer:
                     except Exception:
                         pass
 
+    def _route_top_menu_click(self, index: int) -> bool:
+        """Route F9/F10/F12 into the full ImGui takeover before native War3 UI."""
+        actions = {0: "sys:toggle_quest", 1: "sys:toggle_menu", 3: "sys:toggle_log"}
+        action = actions.get(int(index)) if isinstance(index, int) else None
+        if action is None:
+            return False
+        self._on_sys_action(action)
+        return True
+
     def sync(self) -> None:
         if self._destroyed:
             return
@@ -330,6 +402,17 @@ class ImGuiBottomHUDRenderer:
         self._sync_center()
         self._sync_items()
         self._sync_skills()
+        if self._sys_menu_open:
+            self._sync_system_menu()
+        if self._quest_log_open:
+            self._sync_quest_log(refresh=True)
+        if self._msg_log_open:
+            try:
+                ver, _entries = get_player_message_log()
+                if ver != self._last_msg_log_ver:
+                    self._sync_message_log()
+            except Exception:
+                pass
 
     def _sync_cursor_state(self) -> None:
         bc = getattr(self._hud, "build_controller", None)
@@ -569,8 +652,17 @@ class ImGuiBottomHUDRenderer:
 
     def _sync_minimap(self) -> None:
         h = self._hud
-        if not self._minimap_win_sent:
+        widget_sig = (
+            bool(getattr(h, "_mm_show_terrain", True)),
+            bool(getattr(h, "_mm_ping_mode", False)),
+            bool(getattr(h, "_mm_show_creeps", True)),
+            bool(getattr(h, "_mm_formation_on", True)),
+            int(getattr(h, "_mm_ally_color_mode", 0) or 0),
+            str(getattr(h, "_minimap_terrain_tex", "") or ""),
+        )
+        if not self._minimap_win_sent or widget_sig != self._last_minimap_widget_sig:
             self._minimap_win_sent = True
+            self._last_minimap_widget_sig = widget_sig
             tex_path = getattr(h, "_minimap_terrain_tex", "") if getattr(h, "_mm_show_terrain", True) else ""
             imgui_overlay.set_window(self.WIN_MINIMAP, {
                 "title": "小地图",
@@ -1410,9 +1502,26 @@ class ImGuiBottomHUDRenderer:
     def destroy(self) -> None:
         if self._destroyed:
             return
+        if self._game_paused_by_menu:
+            try:
+                self._set_single_player_pause(False)
+            except Exception:
+                pass
         self._destroyed = True
         imgui_overlay.off_action(self._on_action)
+        imgui_overlay.off_action(self._on_sys_action)
+        if getattr(self._hud, "_imgui_system_menu_dispatch", None) == self._route_top_menu_click:
+            try:
+                delattr(self._hud, "_imgui_system_menu_dispatch")
+            except Exception:
+                pass
         imgui_overlay.set_input_guard_rects([])
+        try:
+            imgui_overlay.set_world_wheel_capture(False)
+            imgui_overlay.set_space_focus_enabled(False)
+            imgui_overlay.set_cursor("normal", enabled=True)
+        except Exception:
+            pass
         imgui_overlay.submit_minimap_dots_bin([])
         imgui_overlay.set_minimap_camera(0.0, 0.0, 0.0, 0.0)
         for wid in (
@@ -1426,8 +1535,52 @@ class ImGuiBottomHUDRenderer:
             self.WIN_CENTER,
             self.WIN_ITEMS,
             self.WIN_SKILLS,
+            self.WIN_SYS_MENU,
+            self.WIN_SYS_CONFIRM,
+            self.WIN_MSG_LOG,
+            self.WIN_QUEST_LOG,
         ):
             imgui_overlay.remove_window(wid)
+        self._sys_menu_open = False
+        self._msg_log_open = False
+        self._quest_log_open = False
+        self._sys_confirm_action = None
+        self._last_confirm_rendered = None
+        self._esc_closers.clear()
+        self._hero_bar_units.clear()
+        self._last_minimap_widget_sig = None
+        self._last_sys_menu_sig = None
+        self._last_quest_sig = None
+        self._last_msg_log_sig = None
+        imgui_overlay.flush()
+
+    def shutdown(self) -> None:
+        self.destroy()
+
+    def reset(self) -> None:
+        """Close transient UI and restore input capture without unregistering handlers."""
+        if self._destroyed:
+            return
+        if self._game_paused_by_menu:
+            self._set_single_player_pause(False)
+        self._game_paused_by_menu = False
+        self._sys_menu_open = False
+        self._msg_log_open = False
+        self._quest_log_open = False
+        self._sys_confirm_action = None
+        self._last_confirm_rendered = None
+        self._last_sys_menu_sig = None
+        self._last_quest_sig = None
+        self._last_msg_log_sig = None
+        try:
+            imgui_overlay.set_world_wheel_capture(bool(self._cfg_wheel_height))
+            imgui_overlay.set_space_focus_enabled(bool(self._cfg_space_focus))
+            imgui_overlay.set_cursor("normal", enabled=bool(self._cfg_custom_cursor))
+        except Exception:
+            pass
+        for wid in (self.WIN_SYS_MENU, self.WIN_SYS_CONFIRM, self.WIN_MSG_LOG, self.WIN_QUEST_LOG):
+            imgui_overlay.remove_window(wid)
+        imgui_overlay.flush()
 
 
 __all__ = ["ImGuiBottomHUDRenderer"]

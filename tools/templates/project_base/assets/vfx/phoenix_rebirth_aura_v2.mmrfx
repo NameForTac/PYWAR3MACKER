@@ -1,0 +1,142 @@
+{
+  "schema_version": 2,
+  "name": "phoenix_rebirth_aura_v2",
+  "duration": 3.4,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/phoenix_flame.png"
+    },
+    {
+      "path": "vfx/ember_glow.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.0,
+      "duration": 2.7,
+      "burst": 74,
+      "rate": 26.0,
+      "speed": [
+        20.0,
+        100.0
+      ],
+      "life": [
+        0.65,
+        1.8
+      ],
+      "size": [
+        14.0,
+        44.0
+      ],
+      "gravity": -26.0,
+      "drag": 0.35,
+      "vortex": 24.0,
+      "hdr_intensity": 5.3,
+      "offset": [
+        0.0,
+        0.0,
+        20.0
+      ],
+      "colors": [
+        "#FFF5B8FF",
+        "#FF7C24E0",
+        "#C52A1780",
+        "#21040A00"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "render_mode": "billboard",
+      "spread_deg": 180.0,
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 1.0,
+      "duration": 2.1,
+      "blend": "alpha",
+      "burst": 32,
+      "rate": 10.0,
+      "speed": [
+        4.0,
+        20.0
+      ],
+      "life": [
+        1.0,
+        2.2
+      ],
+      "size": [
+        80.0,
+        180.0
+      ],
+      "hdr_intensity": 0.6,
+      "soft_range": 88.0,
+      "colors": [
+        "#FFB24B55",
+        "#4A151500"
+      ],
+      "type": "emitter",
+      "render_mode": "billboard",
+      "spread_deg": 180.0,
+      "gravity": 0.0,
+      "drag": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.0,
+      "duration": 1.2,
+      "inner_radius": [
+        10.0,
+        190.0
+      ],
+      "outer_radius": [
+        26.0,
+        236.0
+      ],
+      "segments": 56,
+      "uv_scroll": [
+        1.2,
+        -0.8
+      ],
+      "hdr_intensity": 4.8,
+      "polar_uv": true,
+      "colors": [
+        "#FFD56FFF",
+        "#6B170000"
+      ],
+      "type": "ring",
+      "blend": "additive",
+      "distortion_strength": 0.0,
+      "dissolve_edge_width": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "name": "phoenix_core",
+      "radius": 240.0,
+      "intensity": 6.0,
+      "color": "#FF9A3DFF"
+    }
+  ],
+  "meta": {
+    "school": "fire",
+    "hero_ultimate": true
+  }
+}

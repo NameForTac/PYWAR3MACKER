@@ -48,6 +48,13 @@ class HUDActionBarMixin:
         return self
 
     def _on_top_menu_click(self, index: int, btn: Button) -> None:
+        takeover_router = getattr(self, "_imgui_system_menu_dispatch", None)
+        if callable(takeover_router):
+            try:
+                if takeover_router(index):
+                    return
+            except Exception:
+                pass
         handlers = getattr(self, "_top_menu_handlers", None)
         handler = handlers.get(index) if isinstance(handlers, dict) else None
         if handler is not None:

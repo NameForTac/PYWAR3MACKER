@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "name": "sacred_polar_circle_v2",
+  "duration": 2.4,
+  "loop": true,
+  "textures": [{"path": "vfx/sacred_rune_atlas.png"}, {"path": "vfx/curl_spark.png"}],
+  "layers": [
+    {"type": "ring", "blend": "additive", "delay": 0.0, "duration": 2.3, "inner_radius": [92.0, 112.0], "outer_radius": [124.0, 148.0], "segments": 64, "uv_scroll": [0.8, -1.4], "hdr_intensity": 3.9, "distortion_strength": 0.18, "dissolve_edge_width": 0.04, "polar_uv": true, "offset": [0.0, 0.0, 2.0], "colors": ["#FFF5C8FF", "#15082A00"]},
+    {"type": "beam", "mode": "energy", "blend": "additive", "delay": 0.0, "duration": 2.2, "width": 7.0, "jitter": 4.0, "jitter_hz": 3.0, "uv_scroll": 1.8, "hdr_intensity": 3.5, "segments": 8, "branches": 0, "offset": [0.0, 0.0, 4.0], "end_offset": [0.0, 0.0, 220.0], "color_core": "#FFF9D8FF", "color_glow": "#A87CFFFF"},
+    {"type": "emitter", "render_mode": "billboard", "blend": "additive", "delay": 0.0, "duration": 2.2, "burst": 46, "rate": 22.0, "spread_deg": 180.0, "speed": [6.0, 28.0], "life": [0.7, 1.8], "size": [10.0, 3.0], "gravity": 10.0, "drag": 0.4, "vortex": 16.0, "hdr_intensity": 3.2, "offset": [0.0, 0.0, 12.0], "dir": [0.0, 0.0, 1.0], "colors": ["#FFF2C8FF", "#160A2A00"]}
+  ]
+}

@@ -249,6 +249,13 @@ function mmr_engine.mmr_d3d9_get_pipeline_stats_json(buf, cap) end
 function mmr_engine.mmr_d3d9_get_takeover_mode() end
 
 ---@return integer
+---@param out_active integer
+---@param out_d3dfmt integer
+---@param out_w integer
+---@param out_h integer
+function mmr_engine.mmr_d3d9_hub_get_depth_capture_stats(out_active, out_d3dfmt, out_w, out_h) end
+
+---@return integer
 function mmr_engine.mmr_d3d9_hub_get_evict_managed_count() end
 
 ---@return integer
@@ -279,6 +286,10 @@ function mmr_engine.mmr_d3d9_hub_request_memory_trim(pressure_level) end
 ---@return nil
 function mmr_engine.mmr_d3d9_hub_reset_match() end
 
+---@return integer
+---@param enabled integer
+function mmr_engine.mmr_d3d9_hub_set_depth_capture_enabled(enabled) end
+
 ---@return nil
 ---@param throttle_ms integer
 function mmr_engine.mmr_d3d9_hub_set_trim_throttle_ms(throttle_ms) end
@@ -304,6 +315,16 @@ function mmr_engine.mmr_d3d9_set_takeover_mode(mode) end
 ---@param sample_fps number
 ---@param max_frames integer
 function mmr_engine.mmr_engine_bake_glb_vat_archetype(archetype_id, glb_bytes, glb_len, mesh_index, seq_index, sample_fps, max_frames) end
+
+---@return integer
+---@param archetype_id integer
+---@param glb_bytes integer
+---@param glb_size integer
+---@param clip_indices integer
+---@param clip_count integer
+---@param frames_per_clip integer
+---@param flags integer
+function mmr_engine.mmr_engine_bake_glb_vat_multi_clip(archetype_id, glb_bytes, glb_size, clip_indices, clip_count, frames_per_clip, flags) end
 
 ---@return integer
 function mmr_engine.mmr_engine_d3d9_get_device() end
@@ -530,6 +551,15 @@ function mmr_engine.mmr_fx_get_param(key, out_value) end
 function mmr_engine.mmr_fx_get_stats_json(buf, cap) end
 
 ---@return integer
+---@param out_cfg integer
+function mmr_engine.mmr_fx_get_v050_config(out_cfg) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_fx_get_v050_stats_json(buf, cap) end
+
+---@return integer
 ---@param height integer
 ---@param height_ctx integer
 ---@param draw integer
@@ -538,6 +568,17 @@ function mmr_engine.mmr_fx_init(height, height_ctx, draw, draw_ctx) end
 
 ---@return integer
 function mmr_engine.mmr_fx_install_127a() end
+
+---@return integer
+---@param rgba_256x16 integer
+---@param byte_len integer
+function mmr_engine.mmr_fx_load_lut_strip_memory(rgba_256x16, byte_len) end
+
+---@return integer
+---@param tag string
+---@param bytes_ptr integer
+---@param byte_len integer
+function mmr_engine.mmr_fx_register_decal_texture_memory(tag, bytes_ptr, byte_len) end
 
 ---@return integer
 ---@param unit integer
@@ -558,9 +599,17 @@ function mmr_engine.mmr_fx_reset_match() end
 ---@param device integer
 function mmr_engine.mmr_fx_restore_unit_shader_d3d9(device) end
 
+---@return nil
+---@param unit_id integer
+function mmr_engine.mmr_fx_set_active_unit_context(unit_id) end
+
 ---@return integer
 ---@param desc integer
 function mmr_engine.mmr_fx_set_bar(desc) end
+
+---@return integer
+---@param style integer
+function mmr_engine.mmr_fx_set_decal_style(style) end
 
 ---@return integer
 ---@param key string
@@ -573,6 +622,10 @@ function mmr_engine.mmr_fx_set_param(key, value) end
 ---@param intensity number
 ---@param duration number
 function mmr_engine.mmr_fx_set_shader_effect(unit, effect, intensity, duration) end
+
+---@return integer
+---@param cfg integer
+function mmr_engine.mmr_fx_set_v050_config(cfg) end
 
 ---@return nil
 function mmr_engine.mmr_fx_shutdown() end
@@ -588,6 +641,17 @@ function mmr_engine.mmr_fx_step_bars(dt, out, cap) end
 ---@param out integer
 ---@param cap integer
 function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
+
+---@return integer
+---@param x number
+---@param y number
+---@param z number
+---@param radius number
+---@param strength number
+---@param dir_x number
+---@param dir_y number
+---@param flags integer
+function mmr_engine.mmr_fx_submit_distortion_quad(x, y, z, radius, strength, dir_x, dir_y, flags) end
 
 ---@return integer
 function mmr_engine.mmr_inline_hook_get_chained_install_count() end
@@ -610,6 +674,9 @@ function mmr_engine.mmr_inst_bake_vat_from_frames(archetype_id, base_pos_norm_uv
 function mmr_engine.mmr_inst_can_short_circuit_native() end
 
 ---@return nil
+function mmr_engine.mmr_inst_clear_short_circuit_sigs() end
+
+---@return nil
 function mmr_engine.mmr_inst_clear_short_circuit_zones() end
 
 ---@return integer
@@ -630,12 +697,22 @@ function mmr_engine.mmr_inst_probe_vtf_support(device) end
 function mmr_engine.mmr_inst_register_crowd_archetype(archetype_id, desc) end
 
 ---@return integer
+---@param sig integer
+function mmr_engine.mmr_inst_register_short_circuit_sig(sig) end
+
+---@return integer
 ---@param zone_id integer
 ---@param x number
 ---@param y number
 ---@param z number
 ---@param radius number
 function mmr_engine.mmr_inst_register_short_circuit_zone(zone_id, x, y, z, radius) end
+
+---@return integer
+---@param tag string
+---@param bytes_ptr integer
+---@param byte_len integer
+function mmr_engine.mmr_inst_register_texture_memory(tag, bytes_ptr, byte_len) end
 
 ---@return integer
 ---@param device integer
@@ -650,9 +727,40 @@ function mmr_engine.mmr_inst_render_projectiles_d3d9(device, view_proj_4x4) end
 ---@return nil
 function mmr_engine.mmr_inst_reset_match() end
 
+---@return integer
+---@param archetype_id integer
+---@param clips integer
+---@param clip_count integer
+function mmr_engine.mmr_inst_set_archetype_clips(archetype_id, clips, clip_count) end
+
+---@return integer
+---@param archetype_id integer
+---@param lod_level integer
+---@param verts integer
+---@param vcount integer
+---@param indices integer
+---@param icount integer
+function mmr_engine.mmr_inst_set_archetype_lod_mesh(archetype_id, lod_level, verts, vcount, indices, icount) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_inst_set_archetype_material(desc) end
+
+---@return integer
+---@param enable_cull integer
+---@param lod1_dist number
+---@param lod2_dist number
+---@param lod3_dist number
+---@param max_cull_dist number
+function mmr_engine.mmr_inst_set_cull_lod_config(enable_cull, lod1_dist, lod2_dist, lod3_dist, max_cull_dist) end
+
 ---@return nil
 ---@param enabled integer
 function mmr_engine.mmr_inst_set_force_legacy_fallback(enabled) end
+
+---@return integer
+---@param style integer
+function mmr_engine.mmr_inst_set_projectile_style(style) end
 
 ---@return nil
 ---@param policy integer
@@ -685,6 +793,21 @@ function mmr_engine.mmr_inst_trim_memory(pressure_level) end
 ---@return integer
 ---@param archetype_id integer
 function mmr_engine.mmr_inst_unregister_crowd_archetype(archetype_id) end
+
+---@return integer
+---@param tex_id integer
+function mmr_engine.mmr_inst_unregister_texture(tex_id) end
+
+---@return integer
+---@param model integer
+---@param clip_indices integer
+---@param clip_count integer
+---@param frames_per_clip integer
+---@param out_mat3x4_frames integer
+---@param max_floats integer
+---@param out_bone_count integer
+---@param out_total_frames integer
+function mmr_engine.mmr_mdx_bake_multi_clip_bone_vat(model, clip_indices, clip_count, frames_per_clip, out_mat3x4_frames, max_floats, out_bone_count, out_total_frames) end
 
 ---@return integer
 ---@param frustum_planes integer
@@ -733,6 +856,26 @@ function mmr_engine.mmr_mdx_eval_pose_blend(model, seq_a, time_a_ms, seq_b, time
 ---@param out_xyz_3f integer
 ---@param max_verts integer
 function mmr_engine.mmr_mdx_eval_skinned_mesh_blend(model, mesh_index, seq_a, time_a_ms, seq_b, time_b_ms, blend_alpha, out_xyz_3f, max_verts) end
+
+---@return integer
+---@param model integer
+---@param material_index integer
+---@param out_diffuse_tex integer
+---@param out_normal_tex integer
+---@param out_emissive_tex integer
+---@param out_base_color integer
+function mmr_engine.mmr_mdx_get_material_textures(model, material_index, out_diffuse_tex, out_normal_tex, out_emissive_tex, out_base_color) end
+
+---@return integer
+---@param model integer
+---@param out_pos_norm_uv integer
+---@param max_verts integer
+---@param out_vert_count integer
+---@param out_indices integer
+---@param max_indices integer
+---@param out_index_count integer
+---@param out_primary_tex_index integer
+function mmr_engine.mmr_mdx_get_merged_mesh_geometry(model, out_pos_norm_uv, max_verts, out_vert_count, out_indices, max_indices, out_index_count, out_primary_tex_index) end
 
 ---@return integer
 ---@param model integer
@@ -1125,8 +1268,44 @@ function mmr_engine.mmr_va_vault_read(vault_handle, rel_offset, dst, byte_len) e
 ---@param pressure_level integer
 function mmr_engine.mmr_va_vault_trim_memory(pressure_level) end
 
+---@return integer
+---@param beam_id integer
+---@param ctrl_x number
+---@param ctrl_y number
+---@param ctrl_z number
+---@param taper_end number
+---@param ghost_fade_sec number
+function mmr_engine.mmr_vfx_beam_set_bezier(beam_id, ctrl_x, ctrl_y, ctrl_z, taper_end, ghost_fade_sec) end
+
+---@return integer
+---@param beam_id integer
+---@param sx number
+---@param sy number
+---@param sz number
+---@param ex number
+---@param ey number
+---@param ez number
+function mmr_engine.mmr_vfx_beam_update_endpoints(beam_id, sx, sy, sz, ex, ey, ez) end
+
 ---@return nil
 function mmr_engine.mmr_vfx_clear_all() end
+
+---@return integer
+---@param emitter_id integer
+---@param count integer
+function mmr_engine.mmr_vfx_emitter_burst(emitter_id, count) end
+
+---@return integer
+---@param ext integer
+function mmr_engine.mmr_vfx_emitter_set_ext(ext) end
+
+---@return integer
+---@param emitter_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param yaw number
+function mmr_engine.mmr_vfx_emitter_set_transform(emitter_id, x, y, z, yaw) end
 
 ---@return integer
 ---@param buf integer
@@ -1140,12 +1319,36 @@ function mmr_engine.mmr_vfx_get_stats_json(buf, cap) end
 function mmr_engine.mmr_vfx_load_asset_memory(tag, bytes_ptr, byte_len) end
 
 ---@return integer
+---@param tag string
+---@param bytes_ptr integer
+---@param byte_len integer
+function mmr_engine.mmr_vfx_register_texture_memory(tag, bytes_ptr, byte_len) end
+
+---@return integer
 ---@param desc integer
 function mmr_engine.mmr_vfx_ribbon_create(desc) end
 
 ---@return integer
 ---@param ribbon_id integer
 function mmr_engine.mmr_vfx_ribbon_destroy(ribbon_id) end
+
+---@return integer
+---@param ribbon_id integer
+---@param base_x number
+---@param base_y number
+---@param base_z number
+---@param tip_x number
+---@param tip_y number
+---@param tip_z number
+function mmr_engine.mmr_vfx_ribbon_push_blade(ribbon_id, base_x, base_y, base_z, tip_x, tip_y, tip_z) end
+
+---@return integer
+---@param ribbon_id integer
+---@param x number
+---@param y number
+---@param z number
+---@param width_override number
+function mmr_engine.mmr_vfx_ribbon_push_point(ribbon_id, x, y, z, width_override) end
 
 ---@return integer
 ---@param ribbon_id integer
@@ -1157,6 +1360,18 @@ function mmr_engine.mmr_vfx_ribbon_destroy(ribbon_id) end
 ---@param bz number
 ---@param width_override number
 function mmr_engine.mmr_vfx_ribbon_push_sample(ribbon_id, ax, ay, az, bx, by, bz, width_override) end
+
+---@return integer
+---@param enabled integer
+function mmr_engine.mmr_vfx_set_auto_light_enabled(enabled) end
+
+---@return integer
+---@param enabled integer
+function mmr_engine.mmr_vfx_set_distortion_enabled(enabled) end
+
+---@return integer
+---@param enabled integer
+function mmr_engine.mmr_vfx_set_terrain_height_enabled(enabled) end
 
 ---@return integer
 ---@param asset_id integer
@@ -1173,7 +1388,24 @@ function mmr_engine.mmr_vfx_spawn_beam(desc) end
 
 ---@return integer
 ---@param desc integer
+function mmr_engine.mmr_vfx_spawn_chain_lightning(desc) end
+
+---@return integer
+---@param desc integer
 function mmr_engine.mmr_vfx_spawn_emitter(desc) end
+
+---@return integer
+---@param desc integer
+---@param count integer
+function mmr_engine.mmr_vfx_spawn_particles(desc, count) end
+
+---@return integer
+---@param desc integer
+function mmr_engine.mmr_vfx_spawn_ring(desc) end
+
+---@return integer
+---@param instance_id integer
+function mmr_engine.mmr_vfx_stop_asset_instance(instance_id) end
 
 ---@return integer
 ---@param beam_id integer
@@ -1184,12 +1416,20 @@ function mmr_engine.mmr_vfx_stop_beam(beam_id) end
 function mmr_engine.mmr_vfx_stop_emitter(emitter_id) end
 
 ---@return integer
+---@param ring_id integer
+function mmr_engine.mmr_vfx_stop_ring(ring_id) end
+
+---@return integer
 ---@param pressure_level integer
 function mmr_engine.mmr_vfx_trim_memory(pressure_level) end
 
 ---@return integer
 ---@param asset_id integer
 function mmr_engine.mmr_vfx_unload_asset(asset_id) end
+
+---@return integer
+---@param tex_id integer
+function mmr_engine.mmr_vfx_unregister_texture(tex_id) end
 
 ---@return integer
 function mmr_engine.mmr_w3ui_get_perf_hud_visible() end

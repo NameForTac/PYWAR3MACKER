@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Set, Tuple
 # 最长前缀优先匹配，防止 mmr_engine_ 吞噬 mmr_engine_d3d9_ / jass_ / py_ / mh_
 PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_engine_d3d9_", "D3D9Hub"),
+    ("mmr_d3d9_hub_", "D3D9Hub"),
     ("mmr_d3d9_", "D3D9Hub"),
     ("mmr_engine_jass_", "JASS"),
     ("mmr_engine_py_", "PyHost"),
@@ -85,13 +86,30 @@ _JASS_RESERVED = {
 
 _PY_TYPES = {
     "void": "None",
+    "int8": "int",
+    "int8_t": "int",
+    "uint8": "int",
+    "uint8_t": "int",
+    "int16": "int",
+    "int16_t": "int",
+    "uint16": "int",
+    "uint16_t": "int",
+    "int": "int",
+    "unsigned": "int",
+    "unsigned int": "int",
     "uint32": "int",
+    "uint32_t": "int",
     "uint64": "int",
     "uint64_t": "int",
     "size_t": "int",
+    "ssize_t": "int",
+    "ptrdiff_t": "int",
+    "uintptr_t": "int",
+    "intptr_t": "int",
     "void*": "int",
     "const void*": "int",
     "int32": "int",
+    "int32_t": "int",
     "int64": "int",
     "int64_t": "int",
     "bool": "bool",
@@ -104,13 +122,30 @@ _PY_TYPES = {
 
 _LUA_TYPES = {
     "void": "nil",
+    "int8": "integer",
+    "int8_t": "integer",
+    "uint8": "integer",
+    "uint8_t": "integer",
+    "int16": "integer",
+    "int16_t": "integer",
+    "uint16": "integer",
+    "uint16_t": "integer",
+    "int": "integer",
+    "unsigned": "integer",
+    "unsigned int": "integer",
     "uint32": "integer",
+    "uint32_t": "integer",
     "uint64": "integer",
     "uint64_t": "integer",
     "size_t": "integer",
+    "ssize_t": "integer",
+    "ptrdiff_t": "integer",
+    "uintptr_t": "integer",
+    "intptr_t": "integer",
     "void*": "integer",
     "const void*": "integer",
     "int32": "integer",
+    "int32_t": "integer",
     "int64": "integer",
     "int64_t": "integer",
     "bool": "boolean",
@@ -123,13 +158,30 @@ _LUA_TYPES = {
 
 _JASS_TYPES = {
     "void": "nothing",
+    "int8": "integer",
+    "int8_t": "integer",
+    "uint8": "integer",
+    "uint8_t": "integer",
+    "int16": "integer",
+    "int16_t": "integer",
+    "uint16": "integer",
+    "uint16_t": "integer",
+    "int": "integer",
+    "unsigned": "integer",
+    "unsigned int": "integer",
     "uint32": "integer",
+    "uint32_t": "integer",
     "uint64": "integer",
     "uint64_t": "integer",
     "size_t": "integer",
+    "ssize_t": "integer",
+    "ptrdiff_t": "integer",
+    "uintptr_t": "integer",
+    "intptr_t": "integer",
     "void*": "integer",
     "const void*": "integer",
     "int32": "integer",
+    "int32_t": "integer",
     "int64": "integer",
     "int64_t": "integer",
     "bool": "boolean",
@@ -179,25 +231,25 @@ def _safe_ascii_param(name: str, idx: int, reserved: Set[str], used: Set[str]) -
 
 
 def _py_type(raw: str) -> str:
-    return _PY_TYPES.get(raw, "Any")
+    return _PY_TYPES.get(raw.strip(), "Any")
 
 
 def _lua_type(raw: str) -> str:
-    return _LUA_TYPES.get(raw, "any")
+    return _LUA_TYPES.get(raw.strip(), "any")
 
 
 def _jass_return(entry: Dict[str, Any]) -> str:
     explicit = entry.get("jass_return")
     if explicit:
         return _req_ascii_ident(explicit, "jass_return")
-    return _JASS_TYPES.get(str(entry.get("return_type", "void")), "nothing")
+    return _JASS_TYPES.get(str(entry.get("return_type", "void")).strip(), "nothing")
 
 
 def _jass_param_type(param: Dict[str, Any]) -> str:
     explicit = param.get("jass_type")
     if explicit:
         return _req_ascii_ident(explicit, "jass_type")
-    return _JASS_TYPES.get(str(param.get("type", "uint32")), "integer")
+    return _JASS_TYPES.get(str(param.get("type", "uint32")).strip(), "integer")
 
 
 def _escape_py_doc(text: str) -> str:

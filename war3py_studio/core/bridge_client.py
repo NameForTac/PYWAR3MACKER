@@ -166,6 +166,18 @@ class StudioBridgeClient:
         except (queue.Full, TypeError, ValueError):
             return False
 
+    def send_command(self, cmd: Any, payload: Optional[Dict[str, Any]] = None) -> bool:
+        """Send a named command using the same NDJSON transport as ``send``."""
+        if isinstance(cmd, dict) and payload is None:
+            message = dict(cmd)
+        elif isinstance(cmd, str) and cmd and (payload is None or isinstance(payload, dict)):
+            message = {"type": cmd}
+            if payload:
+                message.update(payload)
+        else:
+            return False
+        return self.send(message)
+
     def send_render_param(self, key: str, value: Any) -> bool:
         if not isinstance(key, str) or not key or len(key) > 64:
             return False

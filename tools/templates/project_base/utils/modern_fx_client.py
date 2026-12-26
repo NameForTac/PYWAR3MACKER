@@ -19,6 +19,15 @@ PARAM_RANGES: Dict[str, tuple[float, float]] = {
     "contrast": (0.2, 3.0),
     "z_bias": (0.0, 128.0),
     "enabled": (0.0, 1.0),
+    "cas_sharpness": (0.0, 1.0),
+    "ssao_strength": (0.0, 2.0),
+    "bloom_radius": (0.25, 4.0),
+    "lut_preset": (0.0, 16.0),
+    "lut_strength": (0.0, 1.0),
+    "water_enhance": (0.0, 1.0),
+    "terrain_2stage": (0.0, 1.0),
+    "height_fog_density": (0.0, 1.0),
+    "distortion_enable": (0.0, 1.0),
 }
 
 PARAM_DEFAULTS: Dict[str, float] = {
@@ -32,7 +41,20 @@ PARAM_DEFAULTS: Dict[str, float] = {
     "contrast": 1.0,
     "z_bias": 6.0,
     "enabled": 1.0,
+    "cas_sharpness": 0.0,
+    "ssao_strength": 0.0,
+    "bloom_radius": 1.0,
+    "lut_preset": 0.0,
+    "lut_strength": 0.0,
+    "water_enhance": 0.0,
+    "terrain_2stage": 0.0,
+    "height_fog_density": 0.0,
+    "distortion_enable": 0.0,
 }
+
+MMR_FX_MAX_LUT_BYTES = 4 * 1024 * 1024
+MMR_FX_MAX_DECAL_TEX_BYTES = 16 * 1024 * 1024
+MMR_FX_MAX_DISTORTION_QUADS = 128
 
 # ---- D3D9 Hub GPU Profile & Render Takeover ABI constants (mmr_d3d9_hub.h) ----
 MMR_D3D9_TAKEOVER_PASSTHROUGH = 0
@@ -218,6 +240,126 @@ class ShaderState(ctypes.Structure):
     ]
 
 
+class MmrFxV050RenderConfig(ctypes.Structure):
+    """Frozen 68-byte POD matching v0.5.0 `mmr_fx_v050_render_config_t`."""
+
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("bloom_levels", ctypes.c_uint32),
+        ("bloom_radius", ctypes.c_float),
+        ("bloom_karis_enable", ctypes.c_uint32),
+        ("ssao_enable", ctypes.c_uint32),
+        ("ssao_strength", ctypes.c_float),
+        ("ssao_radius", ctypes.c_float),
+        ("ssao_bias", ctypes.c_float),
+        ("cas_sharpness", ctypes.c_float),
+        ("lut_preset", ctypes.c_uint32),
+        ("lut_strength", ctypes.c_float),
+        ("water_enhance_enable", ctypes.c_uint32),
+        ("terrain_2stage_enable", ctypes.c_uint32),
+        ("height_fog_enable", ctypes.c_uint32),
+        ("height_fog_base_z", ctypes.c_float),
+        ("height_fog_density", ctypes.c_float),
+        ("distortion_enable", ctypes.c_uint32),
+    ]
+
+
+class MmrFxDecalStyle(ctypes.Structure):
+    """Frozen 32-byte POD matching v0.5.0 `mmr_fx_decal_style_t`."""
+
+    _fields_ = [
+        ("id", ctypes.c_uint32),
+        ("tex_id", ctypes.c_uint32),
+        ("soft_edge", ctypes.c_float),
+        ("pulse_speed", ctypes.c_float),
+        ("pulse_amp", ctypes.c_float),
+        ("uv_rotate_speed", ctypes.c_float),
+        ("hdr_glow", ctypes.c_float),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+assert ctypes.sizeof(MmrFxV050RenderConfig) == 68
+assert ctypes.sizeof(MmrFxDecalStyle) == 32
+
+
+def make_v050_render_config(**kwargs: Any) -> MmrFxV050RenderConfig:
+    ssao_strength = float(kwargs.get("ssao_strength", 0.0))
+    height_fog_density = float(kwargs.get("height_fog_density", 0.0))
+    water_raw = kwargs.get("water_enhance_enable", kwargs.get("water_enhance", 0))
+    terrain_raw = kwargs.get("terrain_2stage_enable", kwargs.get("terrain_2stage", 0))
+    ssao_en_raw = kwargs.get("ssao_enable", 1 if ssao_strength > 0.0 else 0)
+    hf_en_raw = kwargs.get("height_fog_enable", 1 if height_fog_density > 0.0 else 0)
+    cfg = MmrFxV050RenderConfig(
+        struct_size=68,
+        bloom_levels=int(kwargs.get("bloom_levels", 5)) & 0xFFFFFFFF,
+        bloom_radius=float(kwargs.get("bloom_radius", 1.0)),
+        bloom_karis_enable=int(bool(kwargs.get("bloom_karis_enable", 1))),
+        ssao_enable=int(bool(ssao_en_raw)),
+        ssao_strength=ssao_strength,
+        ssao_radius=float(kwargs.get("ssao_radius", 24.0)),
+        ssao_bias=float(kwargs.get("ssao_bias", 0.05)),
+        cas_sharpness=float(kwargs.get("cas_sharpness", 0.0)),
+        lut_preset=int(kwargs.get("lut_preset", 0)) & 0xFFFFFFFF,
+        lut_strength=float(kwargs.get("lut_strength", 0.0)),
+        water_enhance_enable=int(bool(water_raw)),
+        terrain_2stage_enable=int(bool(terrain_raw)),
+        height_fog_enable=int(bool(hf_en_raw)),
+        height_fog_base_z=float(kwargs.get("height_fog_base_z", 0.0)),
+        height_fog_density=height_fog_density,
+        distortion_enable=int(bool(kwargs.get("distortion_enable", 0))),
+    )
+    return cfg
+
+
+def _validate_v050_config(cfg: MmrFxV050RenderConfig) -> bool:
+    if not isinstance(cfg, MmrFxV050RenderConfig):
+        return False
+    if int(cfg.struct_size) not in (0, ctypes.sizeof(MmrFxV050RenderConfig)):
+        return False
+    floats = (
+        cfg.bloom_radius,
+        cfg.ssao_strength,
+        cfg.ssao_radius,
+        cfg.ssao_bias,
+        cfg.cas_sharpness,
+        cfg.lut_strength,
+        cfg.height_fog_base_z,
+        cfg.height_fog_density,
+    )
+    if not all(math.isfinite(float(v)) for v in floats):
+        return False
+    if int(cfg.bloom_levels) > 16 or not (0.25 <= cfg.bloom_radius <= 4.0):
+        return False
+    if not (0.0 <= cfg.ssao_strength <= 2.0) or cfg.ssao_radius < 0.0 or not (0.0 <= cfg.ssao_bias <= 1.0):
+        return False
+    if not (0.0 <= cfg.cas_sharpness <= 1.0):
+        return False
+    if int(cfg.lut_preset) > 16 or not (0.0 <= cfg.lut_strength <= 1.0):
+        return False
+    if not (0.0 <= cfg.height_fog_density <= 1.0):
+        return False
+    return True
+
+
+def _validate_decal_style(style: MmrFxDecalStyle) -> bool:
+    if not isinstance(style, MmrFxDecalStyle):
+        return False
+    if int(style.id) == 0:
+        return False
+    floats = (style.soft_edge, style.pulse_speed, style.pulse_amp, style.uv_rotate_speed, style.hdr_glow)
+    if not all(math.isfinite(float(v)) for v in floats):
+        return False
+    if (
+        not (0.0 <= style.soft_edge <= 1.0)
+        or style.pulse_speed < 0.0
+        or not (0.0 <= style.pulse_amp <= 4.0)
+        or not (0.0 <= style.hdr_glow <= 16.0)
+    ):
+        return False
+    return True
+
+
 def _finite(val: Any, default: float = 0.0) -> Optional[float]:
     if isinstance(val, bool):
         return None
@@ -226,6 +368,12 @@ def _finite(val: Any, default: float = 0.0) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def _uint32_value(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None
+    return val if 0 <= val <= 0xFFFFFFFF else None
 
 
 class MockModernFxClient:
@@ -239,6 +387,14 @@ class MockModernFxClient:
         self.match_resets = 0
         self._anon_seq = -1
         self._takeover_mode: int = MMR_D3D9_TAKEOVER_PASSTHROUGH
+        self._depth_capture_enabled: bool = False
+        self._v050_config: MmrFxV050RenderConfig = make_v050_render_config()
+        self._decal_styles: Dict[int, MmrFxDecalStyle] = {}
+        self._luts: Dict[int, tuple[str, int]] = {}
+        self._decal_textures: Dict[int, tuple[str, int]] = {}
+        self._distortion_quads: list[tuple[float, float, float, float, float, float, int]] = []
+        self._active_unit_context: tuple[int, int, int] = (0, 0, 0)
+        self._next_v050_id: int = 1
         self._gpu_profile: Dict[str, Any] = {
             "probed": 0,
             "vendor_id": 0,
@@ -403,6 +559,29 @@ class MockModernFxClient:
     def remove_unit_shader(self, unit: int) -> bool:
         return self.shaders.pop(int(unit), None) is not None
 
+    def _sync_param_to_v050_config(self, key: str, clamped: float) -> None:
+        cfg = self._v050_config
+        if key == "cas_sharpness":
+            cfg.cas_sharpness = clamped
+        elif key == "ssao_strength":
+            cfg.ssao_strength = clamped
+            cfg.ssao_enable = 1 if clamped > 0.0 else 0
+        elif key == "bloom_radius":
+            cfg.bloom_radius = clamped
+        elif key == "lut_preset":
+            cfg.lut_preset = int(round(clamped)) & 0xFFFFFFFF
+        elif key == "lut_strength":
+            cfg.lut_strength = clamped
+        elif key == "water_enhance":
+            cfg.water_enhance_enable = 1 if clamped >= 0.5 else 0
+        elif key == "terrain_2stage":
+            cfg.terrain_2stage_enable = 1 if clamped >= 0.5 else 0
+        elif key == "height_fog_density":
+            cfg.height_fog_density = clamped
+            cfg.height_fog_enable = 1 if clamped > 0.0 else 0
+        elif key == "distortion_enable":
+            cfg.distortion_enable = 1 if clamped >= 0.5 else 0
+
     def set_render_param(self, key: str, value: float) -> float:
         if key not in PARAM_RANGES or isinstance(value, bool):
             raise ValueError(f"invalid parameter: {key!r}")
@@ -412,6 +591,7 @@ class MockModernFxClient:
         lo, hi = PARAM_RANGES[key]
         clamped = max(lo, min(hi, fval))
         self.params[key] = clamped
+        self._sync_param_to_v050_config(key, clamped)
         return clamped
 
     def set_param(self, key: str, value: float) -> bool:
@@ -471,11 +651,133 @@ class MockModernFxClient:
     def get_takeover_mode(self) -> int:
         return int(self._takeover_mode)
 
+    def set_depth_capture_enabled(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            return False
+        self._depth_capture_enabled = enabled
+        return True
+
+    def get_depth_capture_stats(self) -> Dict[str, Any]:
+        return {
+            "enabled": 1 if self._depth_capture_enabled else 0,
+            "captured_frames": 0,
+            "depth_format": self._gpu_profile.get("selected_depth_format", "APPROX"),
+            "resolve_us": 0.0,
+        }
+
+    def set_v050_config(self, cfg: MmrFxV050RenderConfig) -> bool:
+        if not _validate_v050_config(cfg):
+            return False
+        copied = MmrFxV050RenderConfig.from_buffer_copy(cfg)
+        if copied.struct_size == 0:
+            copied.struct_size = ctypes.sizeof(MmrFxV050RenderConfig)
+        self._v050_config = copied
+        self.params["cas_sharpness"] = float(copied.cas_sharpness)
+        self.params["ssao_strength"] = float(copied.ssao_strength)
+        self.params["bloom_radius"] = float(copied.bloom_radius)
+        self.params["lut_preset"] = float(copied.lut_preset)
+        self.params["lut_strength"] = float(copied.lut_strength)
+        self.params["water_enhance"] = 1.0 if copied.water_enhance_enable else 0.0
+        self.params["terrain_2stage"] = 1.0 if copied.terrain_2stage_enable else 0.0
+        self.params["height_fog_density"] = float(copied.height_fog_density)
+        self.params["distortion_enable"] = 1.0 if copied.distortion_enable else 0.0
+        return True
+
+    def get_v050_config(self) -> MmrFxV050RenderConfig:
+        return MmrFxV050RenderConfig.from_buffer_copy(self._v050_config)
+
+    def load_lut_strip_memory(self, tag: str, data: bytes) -> int:
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_LUT_BYTES:
+            return 0
+        lid = self._next_v050_id
+        self._next_v050_id += 1
+        self._luts[lid] = (str(tag or "lut")[:63], len(raw))
+        return lid
+
+    def set_decal_style(self, style: MmrFxDecalStyle) -> bool:
+        if not _validate_decal_style(style):
+            return False
+        self._decal_styles[int(style.id)] = MmrFxDecalStyle.from_buffer_copy(style)
+        return True
+
+    def register_decal_texture_memory(self, tag: str, data: bytes) -> int:
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_DECAL_TEX_BYTES:
+            return 0
+        tid = self._next_v050_id
+        self._next_v050_id += 1
+        self._decal_textures[tid] = (str(tag or "decal_tex")[:63], len(raw))
+        return tid
+
+    def submit_distortion_quad(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        radius: float,
+        strength: float,
+        dir_x: float = 0.5,
+        dir_y: float = 0.0,
+        flags: int = 0,
+        *,
+        duration: Optional[float] = None,
+    ) -> bool:
+        if duration is not None:
+            dir_x = duration
+        elif isinstance(dir_y, int) and not isinstance(dir_y, bool) and flags == 0:
+            flags, dir_y = dir_y, 0.0
+        if isinstance(flags, bool):
+            return False
+        vals = (_finite(x), _finite(y), _finite(z), _finite(radius), _finite(strength), _finite(dir_x), _finite(dir_y))
+        if any(v is None for v in vals):
+            return False
+        fx, fy, fz, fr, fst, fdx, fdy = (float(v) for v in vals)  # type: ignore[arg-type]
+        if fr <= 0.0 or not (0.0 <= fst <= 8.0):
+            return False
+        if len(self._distortion_quads) >= MMR_FX_MAX_DISTORTION_QUADS:
+            return False
+        self._distortion_quads.append((fx, fy, fz, fr, fst, fdx, int(flags) & 0xFFFFFFFF))
+        return True
+
+    def set_active_unit_context(self, unit_id: int, team_id: int = 0, flags: int = 0) -> bool:
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (unit_id, team_id, flags)):
+            return False
+        if unit_id < 0 or unit_id > 0xFFFFFFFF or team_id < 0 or team_id > 0xFFFFFFFF or flags < 0 or flags > 0xFFFFFFFF:
+            return False
+        self._active_unit_context = (unit_id, team_id, flags)
+        return True
+
+    def get_v050_stats(self) -> Dict[str, Any]:
+        return {
+            "depth_capture_enabled": 1 if self._depth_capture_enabled else 0,
+            "loaded_luts": len(self._luts),
+            "decal_styles": len(self._decal_styles),
+            "decal_textures": len(self._decal_textures),
+            "distortion_quads": len(self._distortion_quads),
+            "active_unit_id": self._active_unit_context[0],
+            "cas_sharpness": float(self._v050_config.cas_sharpness),
+            "ssao_strength": float(self._v050_config.ssao_strength),
+            "bloom_radius": float(self._v050_config.bloom_radius),
+            "lut_preset": int(self._v050_config.lut_preset),
+            "lut_strength": float(self._v050_config.lut_strength),
+            "water_enhance_enable": int(self._v050_config.water_enhance_enable),
+            "terrain_2stage_enable": int(self._v050_config.terrain_2stage_enable),
+            "height_fog_enable": int(self._v050_config.height_fog_enable),
+            "height_fog_density": float(self._v050_config.height_fog_density),
+            "distortion_enable": int(self._v050_config.distortion_enable),
+        }
+
+    def get_v050_stats_json(self) -> Dict[str, Any]:
+        return self.get_v050_stats()
+
     def reset_match(self) -> None:
         self.decals.clear()
         self.texts.clear()
         self.bars.clear()
         self.shaders.clear()
+        self._distortion_quads.clear()
+        self._active_unit_context = (0, 0, 0)
         self._takeover_mode = MMR_D3D9_TAKEOVER_PASSTHROUGH
         self.match_resets += 1
 
@@ -552,6 +854,22 @@ class ModernFxClient(MockModernFxClient):
             "mmr_d3d9_get_perf_telemetry_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
             "mmr_d3d9_set_split_compare": (ctypes.c_int, [ctypes.c_float]),
             "mmr_d3d9_get_pipeline_stats_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            "mmr_d3d9_hub_set_depth_capture_enabled": (ctypes.c_int, [ctypes.c_int]),
+            "mmr_d3d9_hub_get_depth_capture_stats": (
+                ctypes.c_int,
+                [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)],
+            ),
+            "mmr_fx_set_v050_config": (ctypes.c_int, [ctypes.POINTER(MmrFxV050RenderConfig)]),
+            "mmr_fx_get_v050_config": (ctypes.c_int, [ctypes.POINTER(MmrFxV050RenderConfig)]),
+            "mmr_fx_load_lut_strip_memory": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_size_t]),
+            "mmr_fx_set_decal_style": (ctypes.c_int, [ctypes.POINTER(MmrFxDecalStyle)]),
+            "mmr_fx_register_decal_texture_memory": (ctypes.c_uint32, [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]),
+            "mmr_fx_submit_distortion_quad": (
+                ctypes.c_int,
+                [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint32],
+            ),
+            "mmr_fx_set_active_unit_context": (None, [ctypes.c_uint32]),
+            "mmr_fx_get_v050_stats_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
         }
         for name, (restype, argtypes) in hub_specs.items():
             try:
@@ -591,22 +909,30 @@ class ModernFxClient(MockModernFxClient):
         fn = getattr(self, "_mmr_fx_add_decal", None)
         if fn is None:
             return super().add_decal(**k)
+        decal_id = _uint32_value(k.get("id", 0))
+        try:
+            shape = int(k.get("shape", 0))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if decal_id is None or isinstance(k.get("shape", 0), bool) or not (0 <= shape <= 4):
+            return False
+        values = {name: _finite(k.get(name, default)) for name, default in {
+            "x": 0.0, "y": 0.0, "radius": 0.0, "inner_radius": 0.0,
+            "angle": 0.0, "arc": 0.0, "width": 0.0, "length": 0.0,
+            "progress": 1.0, "z_bias": 0.0, "duration": 0.0,
+        }.items()}
+        if any(v is None for v in values.values()):
+            return False
+        if any(float(values[name]) < 0.0 for name in ("radius", "inner_radius", "width", "length", "duration")):
+            return False
+        inner_color = _uint32_value(k.get("inner_color", 0xFFFFFFFF))
+        outer_color = _uint32_value(k.get("outer_color", 0xFFFFFFFF))
+        if inner_color is None or outer_color is None:
+            return False
         d = DecalDesc(
-            int(k.get("id", 0)),
-            int(k.get("shape", 0)),
-            float(k.get("x", 0.0)),
-            float(k.get("y", 0.0)),
-            float(k.get("radius", 0.0)),
-            float(k.get("inner_radius", 0.0)),
-            float(k.get("angle", 0.0)),
-            float(k.get("arc", 0.0)),
-            float(k.get("width", 0.0)),
-            float(k.get("length", 0.0)),
-            float(k.get("progress", 1.0)),
-            float(k.get("z_bias", 0.0)),
-            float(k.get("duration", 0.0)),
-            int(k.get("inner_color", 0xFFFFFFFF)),
-            int(k.get("outer_color", 0xFFFFFFFF)),
+            decal_id, shape,
+            *(float(values[name]) for name in ("x", "y", "radius", "inner_radius", "angle", "arc", "width", "length", "progress", "z_bias", "duration")),
+            inner_color, outer_color,
         )
         return bool(fn(ctypes.byref(d)))
 
@@ -614,21 +940,34 @@ class ModernFxClient(MockModernFxClient):
         fn = getattr(self, "_mmr_fx_remove_decal", None)
         if fn is None:
             return super().remove_decal(decal_id)
-        return bool(fn(int(decal_id)))
+        value = _uint32_value(decal_id)
+        if value is None:
+            return False
+        return bool(fn(value))
 
     def add_floating_text(self, **k: Any) -> bool:
         fn = getattr(self, "_mmr_fx_add_text", None)
         if fn is None:
             return super().add_floating_text(**k)
+        text_id = _uint32_value(k.get("id", 0))
+        try:
+            style = int(k.get("style", 0))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if text_id is None or isinstance(k.get("style", 0), bool) or not (0 <= style <= 4):
+            return False
+        values = {name: _finite(k.get(name, default)) for name, default in {
+            "x": 0.0, "y": 0.0, "z": 0.0, "value": 0.0, "lifetime": 1.2,
+        }.items()}
+        if any(v is None for v in values.values()) or float(values["lifetime"]) <= 0.0:
+            return False
+        color = _uint32_value(k.get("color", 0xFFFFFFFF))
+        if color is None:
+            return False
         t = TextDesc(
-            int(k.get("id", 0)),
-            float(k.get("x", 0.0)),
-            float(k.get("y", 0.0)),
-            float(k.get("z", 0.0)),
-            float(k.get("value", 0.0)),
-            int(k.get("style", 0)),
-            int(k.get("color", 0xFFFFFFFF)),
-            float(k.get("lifetime", 1.2)),
+            text_id,
+            *(float(values[name]) for name in ("x", "y", "z", "value")),
+            style, color, float(values["lifetime"]),
         )
         return bool(fn(ctypes.byref(t)))
 
@@ -659,7 +998,10 @@ class ModernFxClient(MockModernFxClient):
         fn = getattr(self, "_mmr_fx_remove_bar", None)
         if fn is None:
             return super().remove_unit_bar(unit)
-        return bool(fn(int(unit)))
+        value = _uint32_value(unit)
+        if value is None:
+            return False
+        return bool(fn(value))
 
     def bind_unit_shader(
         self,
@@ -671,35 +1013,62 @@ class ModernFxClient(MockModernFxClient):
         fn = getattr(self, "_mmr_fx_bind_shader", None)
         if fn is None:
             return super().bind_unit_shader(unit, effects, intensities, durations)
-        ints = [float(v) for v in (intensities or [0.0] * 6)][:6]
-        durs = [float(v) for v in (durations or [0.0] * 6)][:6]
+        unit_value = _uint32_value(unit)
+        effects_value = _uint32_value(effects)
+        if unit_value is None or effects_value is None or effects_value > 0x3F:
+            return False
+        try:
+            ints = list(intensities or [0.0] * 6)[:6]
+            durs = list(durations or [0.0] * 6)[:6]
+        except TypeError:
+            return False
+        if any(_finite(v) is None for v in ints + durs):
+            return False
+        ints = [float(v) for v in ints]
+        durs = [float(v) for v in durs]
         while len(ints) < 6:
             ints.append(0.0)
         while len(durs) < 6:
             durs.append(0.0)
-        st = ShaderState(int(unit), int(effects) & 0x3F, (ctypes.c_float * 6)(*ints), (ctypes.c_float * 6)(*durs))
+        st = ShaderState(unit_value, effects_value, (ctypes.c_float * 6)(*ints), (ctypes.c_float * 6)(*durs))
         return bool(fn(ctypes.byref(st)))
 
     def set_unit_shader_effect(self, unit: int, effect: int, intensity: float, duration: float = 0.0) -> bool:
         fn = getattr(self, "_mmr_fx_set_shader_effect", None)
         if fn is None:
             return super().set_unit_shader_effect(unit, effect, intensity, duration)
-        return bool(fn(int(unit), int(effect), float(intensity), float(duration)))
+        unit_value = _uint32_value(unit)
+        try:
+            effect_value = int(effect)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if unit_value is None or isinstance(effect, bool) or not (0 <= effect_value < 6):
+            return False
+        iv = _finite(intensity)
+        dv = _finite(duration)
+        if iv is None or dv is None:
+            return False
+        return bool(fn(unit_value, effect_value, max(0.0, min(4.0, float(iv))), max(0.0, float(dv))))
 
     def remove_unit_shader(self, unit: int) -> bool:
         fn = getattr(self, "_mmr_fx_remove_shader", None)
         if fn is None:
             return super().remove_unit_shader(unit)
-        return bool(fn(int(unit)))
+        value = _uint32_value(unit)
+        if value is None:
+            return False
+        return bool(fn(value))
 
     def set_render_param(self, key: str, value: float) -> float:
         prev = self.params.get(key)
+        prev_cfg = MmrFxV050RenderConfig.from_buffer_copy(self._v050_config)
         clamped = super().set_render_param(key, value)
         fn = getattr(self, "_mmr_fx_set_param", None)
         if fn is not None:
             if not fn(key.encode("ascii"), ctypes.c_float(clamped)):
                 if prev is not None:
                     self.params[key] = prev
+                self._v050_config = prev_cfg
                 raise RuntimeError(f"native mmr_fx_set_param failed for {key!r}")
         return clamped
 
@@ -862,6 +1231,150 @@ class ModernFxClient(MockModernFxClient):
             "gpu_pass_us_p50": 0.0,
             "gpu_pass_us_p95": 0.0,
         }
+
+    def set_depth_capture_enabled(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            return False
+        fn = getattr(self, "_mmr_d3d9_hub_set_depth_capture_enabled", None)
+        if self.is_native and fn is not None:
+            ok = bool(fn(1 if enabled else 0))
+            if ok:
+                super().set_depth_capture_enabled(enabled)
+            return ok
+        return super().set_depth_capture_enabled(enabled)
+
+    def get_depth_capture_stats(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_d3d9_hub_get_depth_capture_stats", None)
+        if self.is_native and fn is not None:
+            active = ctypes.c_uint32(0)
+            d3dfmt = ctypes.c_uint32(0)
+            width = ctypes.c_uint32(0)
+            height = ctypes.c_uint32(0)
+            if int(fn(ctypes.byref(active), ctypes.byref(d3dfmt), ctypes.byref(width), ctypes.byref(height))):
+                return {"active": int(active.value), "d3dfmt": int(d3dfmt.value), "width": int(width.value), "height": int(height.value)}
+        return super().get_depth_capture_stats()
+
+    def set_v050_config(self, cfg: MmrFxV050RenderConfig) -> bool:
+        if not _validate_v050_config(cfg):
+            return False
+        copied = MmrFxV050RenderConfig.from_buffer_copy(cfg)
+        if copied.struct_size == 0:
+            copied.struct_size = ctypes.sizeof(MmrFxV050RenderConfig)
+        fn = getattr(self, "_mmr_fx_set_v050_config", None)
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.byref(copied)))
+            if ok:
+                super().set_v050_config(copied)
+            return ok
+        return super().set_v050_config(copied)
+
+    def get_v050_config(self) -> MmrFxV050RenderConfig:
+        fn = getattr(self, "_mmr_fx_get_v050_config", None)
+        if self.is_native and fn is not None:
+            out = make_v050_render_config()
+            if fn(ctypes.byref(out)):
+                return out
+        return super().get_v050_config()
+
+    def load_lut_strip_memory(self, tag: str, data: bytes) -> int:
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_LUT_BYTES:
+            return 0
+        fn = getattr(self, "_mmr_fx_load_lut_strip_memory", None)
+        if self.is_native and fn is not None:
+            if len(raw) != 16384:
+                return 0
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            return int(fn(buf, len(raw)))
+        return super().load_lut_strip_memory(tag, raw)
+
+    def set_decal_style(self, style: MmrFxDecalStyle) -> bool:
+        if not _validate_decal_style(style):
+            return False
+        copied = MmrFxDecalStyle.from_buffer_copy(style)
+        fn = getattr(self, "_mmr_fx_set_decal_style", None)
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.byref(copied)))
+            if ok:
+                super().set_decal_style(copied)
+            return ok
+        return super().set_decal_style(copied)
+
+    def register_decal_texture_memory(self, tag: str, data: bytes) -> int:
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_DECAL_TEX_BYTES:
+            return 0
+        fn = getattr(self, "_mmr_fx_register_decal_texture_memory", None)
+        if self.is_native and fn is not None:
+            tag_b = str(tag or "decal_tex").encode("utf-8", errors="ignore")[:63]
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            return int(fn(tag_b, ctypes.cast(buf, ctypes.c_void_p), len(raw)))
+        return super().register_decal_texture_memory(tag, raw)
+
+    def submit_distortion_quad(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        radius: float,
+        strength: float,
+        dir_x: float = 0.5,
+        dir_y: float = 0.0,
+        flags: int = 0,
+        *,
+        duration: Optional[float] = None,
+    ) -> bool:
+        if duration is not None:
+            dir_x = duration
+        elif isinstance(dir_y, int) and not isinstance(dir_y, bool) and flags == 0:
+            flags, dir_y = dir_y, 0.0
+        if isinstance(flags, bool):
+            return False
+        vals = (_finite(x), _finite(y), _finite(z), _finite(radius), _finite(strength), _finite(dir_x), _finite(dir_y))
+        if any(v is None for v in vals):
+            return False
+        fx, fy, fz, fr, fst, fdx, fdy = (float(v) for v in vals)  # type: ignore[arg-type]
+        if fr <= 0.0 or not (0.0 <= fst <= 8.0):
+            return False
+        fn = getattr(self, "_mmr_fx_submit_distortion_quad", None)
+        if self.is_native and fn is not None:
+            flag_value = _uint32_value(flags)
+            if flag_value is None:
+                return False
+            return bool(fn(fx, fy, fz, fr, fst, fdx, fdy, flag_value))
+        return super().submit_distortion_quad(fx, fy, fz, fr, fst, fdx, flags)
+
+    def set_active_unit_context(self, unit_id: int, team_id: int = 0, flags: int = 0) -> bool:
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (unit_id, team_id, flags)):
+            return False
+        if unit_id < 0 or unit_id > 0xFFFFFFFF or team_id < 0 or team_id > 0xFFFFFFFF or flags < 0 or flags > 0xFFFFFFFF:
+            return False
+        fn = getattr(self, "_mmr_fx_set_active_unit_context", None)
+        if self.is_native and fn is not None:
+            fn(unit_id)
+            super().set_active_unit_context(unit_id, team_id, flags)
+            return True
+        return super().set_active_unit_context(unit_id, team_id, flags)
+
+    def get_v050_stats(self) -> Dict[str, Any]:
+        fn = getattr(self, "_mmr_fx_get_v050_stats_json", None)
+        if self.is_native and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        data = json.loads(buf.value.decode("utf-8"))
+                        if isinstance(data, dict):
+                            return data
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        return super().get_v050_stats()
+
+    def get_v050_stats_json(self) -> Dict[str, Any]:
+        return self.get_v050_stats()
 
     def reset_match(self) -> None:
         super().reset_match()

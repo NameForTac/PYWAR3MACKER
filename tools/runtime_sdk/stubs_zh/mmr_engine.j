@@ -1,5 +1,5 @@
-// MMR Engine SDK v0.4.1 (ABI v1) JASS 原生函数声明（中文分组版）
-// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vfx_modern_4in1, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
+// MMR Engine SDK v0.5.0 (ABI v1) JASS 原生函数声明（中文分组版）
+// CAPABILITIES: advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_intz_scene_depth, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, kk_coexist_chain_e9, mdx_glb_blend_vat_bake, mh_compat, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, planb_3d_lut_cas, planb_distortion_map, planb_dual_kawase_bloom, planb_ssao_contact, planb_water_terrain2, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, va_guard_laa_trim, va_vault_pagefile_2gb, vat_pbr_multiclip_lod, vfx_modern_4in1, vfx_v2_nextgen, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
 
 // ==================== D3D9Hub：D3D9 设备中心、GPU 画像与渲染接管 ====================
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query D3D9 GPU vendor/caps/depth-ladder/takeover profile as JSON.（调用约定：cdecl）
@@ -8,6 +8,8 @@ native mmr_d3d9_get_gpu_profile_json takes integer buf, integer cap returns inte
 native mmr_d3d9_get_pipeline_stats_json takes integer buf, integer cap returns integer
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return current render takeover mode (0/1/2).（调用约定：cdecl）
 native mmr_d3d9_get_takeover_mode takes nothing returns integer
+// [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query active readable main-scene depth capture status, format and dimensions.（调用约定：cdecl）
+native mmr_d3d9_hub_get_depth_capture_stats takes integer out_active, integer out_d3dfmt, integer out_w, integer out_h returns integer
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Return cumulative D3D9 EvictManagedResources() invocations.（调用约定：cdecl）
 native mmr_d3d9_hub_get_evict_managed_count takes nothing returns integer
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Query 40-byte non-blocking D3DQUERYTYPE_TIMESTAMP GPU latency and StateGuard reduction stats.（调用约定：cdecl）
@@ -24,6 +26,8 @@ native mmr_d3d9_hub_register_trim_handler takes integer cb, integer user_data re
 native mmr_d3d9_hub_request_memory_trim takes integer pressure_level returns integer
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Clear match-scoped render snapshots, camera and takeover telemetry.（调用约定：cdecl）
 native mmr_d3d9_hub_reset_match takes nothing returns nothing
+// [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Enable or disable Mode 2 readable INTZ/DF24 main-scene depth capture (Render-Only).（调用约定：cdecl）
+native mmr_d3d9_hub_set_depth_capture_enabled takes integer enabled returns integer
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Configure minimum interval in milliseconds between GPU memory trims (default 5000).（调用约定：cdecl）
 native mmr_d3d9_hub_set_trim_throttle_ms takes integer throttle_ms returns nothing
 // [D3D9Hub | D3D9 设备中心、GPU 画像与渲染接管] Unregister a render-thread GPU memory trim handler.（调用约定：cdecl）
@@ -144,6 +148,8 @@ native mmr_va_guard_tick_fast takes nothing returns integer
 // [VAGuard | 32 位 LAA 虚拟地址水位监控与长局压力瘦身] Unregister a named memory-pressure trim callback.（调用约定：cdecl）
 native mmr_va_guard_unregister_trim_cb takes string name returns integer
 // ==================== MdxAlgo：MDX 骨骼蒙皮与批量视锥 LOD 算法 ====================
+// [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Bake multiple skeletal animation clips into a contiguous row-major 3x4 bone matrix VAT buffer.（调用约定：cdecl）
+native mmr_mdx_bake_multi_clip_bone_vat takes integer model, integer clip_indices, integer clip_count, integer frames_per_clip, integer out_mat3x4_frames, integer max_floats, integer out_bone_count, integer out_total_frames returns integer
 // [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] 4-wide SSE2 batch frustum culling and exact double squared-distance LOD tiering.（调用约定：cdecl）
 native mmr_mdx_cull_and_lod_batch takes integer frustum_planes, integer camera_xyz, integer lod_dist_sq, real max_cull_dist_sq, integer aabbs_6f, integer count, integer out_lod_tier returns integer
 // [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Destroy a model handle returned by mmr_mdx_parse_memory.（调用约定：cdecl）
@@ -154,37 +160,75 @@ native mmr_mdx_eval_lod_q16_batch takes integer cam_x_q16, integer cam_y_q16, in
 native mmr_mdx_eval_pose_blend takes integer model, integer seq_a, real time_a_ms, integer seq_b, real time_b_ms, real blend_alpha, integer out_mat4x4, integer max_bones returns integer
 // [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Evaluate skinned vertex positions for a dual-clip blended skeletal pose.（调用约定：cdecl）
 native mmr_mdx_eval_skinned_mesh_blend takes integer model, integer mesh_index, integer seq_a, real time_a_ms, integer seq_b, real time_b_ms, real blend_alpha, integer out_xyz_3f, integer max_verts returns integer
+// [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Query diffuse, normal and emissive texture indices plus base color factor for a model material.（调用约定：cdecl）
+native mmr_mdx_get_material_textures takes integer model, integer material_index, integer out_diffuse_tex, integer out_normal_tex, integer out_emissive_tex, integer out_base_color returns integer
+// [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Merge all model submeshes into a single interleaved vertex/index stream.（调用约定：cdecl）
+native mmr_mdx_get_merged_mesh_geometry takes integer model, integer out_pos_norm_uv, integer max_verts, integer out_vert_count, integer out_indices, integer max_indices, integer out_index_count, integer out_primary_tex_index returns integer
 // [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Extract read-only interleaved static mesh vertices (8 floats/vert) and uint32 triangle indices.（调用约定：cdecl）
 native mmr_mdx_get_mesh_geometry takes integer model, integer mesh_index, integer out_pos_norm_uv, integer max_verts, integer out_vert_count, integer out_indices, integer max_indices, integer out_index_count returns integer
 // [MdxAlgo | MDX 骨骼蒙皮与批量视锥 LOD 算法] Parse a .glb or .mdx model from memory with bounded anti-DoS budget.（调用约定：cdecl）
 native mmr_mdx_parse_memory takes integer data, integer byte_len, integer out_model returns integer
 // ==================== VfxSystem：四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk） ====================
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Configure quadratic Bezier curve, taper and crossfade ghost duration on an active 3D beam.（调用约定：cdecl）
+native mmr_vfx_beam_set_bezier takes integer beam_id, real ctrl_x, real ctrl_y, real ctrl_z, real taper_end, real ghost_fade_sec returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Update start and end world positions of an active 3D beam or lightning bolt.（调用约定：cdecl）
+native mmr_vfx_beam_update_endpoints takes integer beam_id, real sx, real sy, real sz, real ex, real ey, real ez returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Clear all active VFX particles, emitters, ribbons, beams and asset instances.（调用约定：cdecl）
 native mmr_vfx_clear_all takes nothing returns nothing
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Trigger an immediate particle burst on an active VFX emitter.（调用约定：cdecl）
+native mmr_vfx_emitter_burst takes integer emitter_id, integer count returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Attach 116-byte v2 extension (render mode, shape, Curl Noise, terrain bounce, dissolve, distortion, auto-light, sub-emitter) to an emitter.（调用约定：cdecl）
+native mmr_vfx_emitter_set_ext takes integer ext returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Update an active VFX emitter world position and yaw orientation.（调用约定：cdecl）
+native mmr_vfx_emitter_set_transform takes integer emitter_id, real x, real y, real z, real yaw returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Query Wait-Free VFX active particle/ribbon/beam/asset counts and step latency JSON.（调用约定：cdecl）
 native mmr_vfx_get_stats_json takes integer buf, integer cap returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Load a composite .mmrfx JSON or Effekseer .efk/.efkefc VFX asset from memory (<=4 MiB).（调用约定：cdecl）
 native mmr_vfx_load_asset_memory takes string tag, integer bytes_ptr, integer byte_len returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Decode and register a custom VFX texture (PNG/WebP/DDS/TGA) from memory.（调用约定：cdecl）
+native mmr_vfx_register_texture_memory takes string tag, integer bytes_ptr, integer byte_len returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Create a 3D blade-arc Catmull-Rom or projectile camera-facing ribbon trail (52-byte desc).（调用约定：cdecl）
 native mmr_vfx_ribbon_create takes integer desc returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Destroy a 3D ribbon trail handle.（调用约定：cdecl）
 native mmr_vfx_ribbon_destroy takes integer ribbon_id returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Append a dual-anchor sword blade base+tip sample to a 3D ribbon arc.（调用约定：cdecl）
+native mmr_vfx_ribbon_push_blade takes integer ribbon_id, real base_x, real base_y, real base_z, real tip_x, real tip_y, real tip_z returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Append a single camera-facing projectile sample point to a 3D ribbon trail.（调用约定：cdecl）
+native mmr_vfx_ribbon_push_point takes integer ribbon_id, real x, real y, real z, real width_override returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Append a world-space point or dual-anchor blade sample to a 3D ribbon trail.（调用约定：cdecl）
 native mmr_vfx_ribbon_push_sample takes integer ribbon_id, real ax, real ay, real az, real bx, real by, real bz, real width_override returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Enable or disable automatic dynamic point light submission from bright VFX.（调用约定：cdecl）
+native mmr_vfx_set_auto_light_enabled takes integer enabled returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Enable or disable screen-space distortion quad submission from VFX.（调用约定：cdecl）
+native mmr_vfx_set_distortion_enabled takes integer enabled returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Enable or disable terrain height collision bounce for VFX particles.（调用约定：cdecl）
+native mmr_vfx_set_terrain_height_enabled takes integer enabled returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a multi-layer composite .mmrfx or .efk VFX instance at a world transform.（调用约定：cdecl）
 native mmr_vfx_spawn_asset takes integer asset_id, real x, real y, real z, real yaw, real scale returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a 3D procedural energy beam or fractal branching lightning bolt (76-byte desc).（调用约定：cdecl）
 native mmr_vfx_spawn_beam takes integer desc returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a 92-byte multi-hop chain lightning bolt (A->B->C->D) with Bezier bend, ghost fade, impact sparks and auto dynamic lights.（调用约定：cdecl）
+native mmr_vfx_spawn_chain_lightning takes integer desc returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a GPU soft-flipbook particle emitter (140-byte mmr_vfx_emitter_desc_t).（调用约定：cdecl）
 native mmr_vfx_spawn_emitter takes integer desc returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Directly spawn one-shot burst particles from a 140-byte emitter descriptor.（调用约定：cdecl）
+native mmr_vfx_spawn_particles takes integer desc, integer count returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Spawn a true 3D Ring shockwave/magic-circle geometry instance (96-byte desc).（调用约定：cdecl）
+native mmr_vfx_spawn_ring takes integer desc returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop a spawned composite .mmrfx/.efk VFX asset instance by handle.（调用约定：cdecl）
+native mmr_vfx_stop_asset_instance takes integer instance_id returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active 3D beam or lightning bolt by handle.（调用约定：cdecl）
 native mmr_vfx_stop_beam takes integer beam_id returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active particle emitter by handle.（调用约定：cdecl）
 native mmr_vfx_stop_emitter takes integer emitter_id returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Stop an active 3D Ring VFX instance by handle.（调用约定：cdecl）
+native mmr_vfx_stop_ring takes integer ring_id returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Apply VA-Guard pressure level (0..3) to trim cold VFX textures and assets (<=12 MiB cap).（调用约定：cdecl）
 native mmr_vfx_trim_memory takes integer pressure_level returns integer
 // [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Unload a previously loaded VFX composite asset.（调用约定：cdecl）
 native mmr_vfx_unload_asset takes integer asset_id returns integer
+// [VfxSystem | 四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）] Unregister a custom VFX texture by handle.（调用约定：cdecl）
+native mmr_vfx_unregister_texture takes integer tex_id returns integer
 // ==================== AdvancedLighting：高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾） ====================
 // [AdvancedLighting | 高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）] Upsert a localized heat haze screen-space distortion emitter (max 64).（调用约定：cdecl）
 native mmr_fx_adv_add_heat_emitter takes integer emitter returns integer
@@ -383,6 +427,8 @@ native mmr_asset_trim_memory takes integer pressure_level returns integer
 native mmr_inst_bake_vat_from_frames takes integer archetype_id, integer base_pos_norm_uv, integer vert_count, integer indices, integer idx_count, integer baked_frames_xyz, integer frame_count, real duration_sec returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Return 1 only when both shadow and picking consumers are closed and short-circuit is allowed.（调用约定：cdecl）
 native mmr_inst_can_short_circuit_native takes nothing returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Clear all registered archetype short-circuit DrawCall signatures.（调用约定：cdecl）
+native mmr_inst_clear_short_circuit_sigs takes nothing returns nothing
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Clear all registered native draw short-circuit zones.（调用约定：cdecl）
 native mmr_inst_clear_short_circuit_zones takes nothing returns nothing
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Query hardware instancing and VAT telemetry counters as JSON.（调用约定：cdecl）
@@ -393,16 +439,30 @@ native mmr_inst_init takes nothing returns integer
 native mmr_inst_probe_vtf_support takes integer device returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a skinned crowd archetype mesh and VAT bone matrix table.（调用约定：cdecl）
 native mmr_inst_register_crowd_archetype takes integer archetype_id, integer desc returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a 24-byte precise DrawCall vertex/prim signature for safe archetype-level native short-circuiting.（调用约定：cdecl）
+native mmr_inst_register_short_circuit_sig takes integer sig returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a 3D world zone where native War3 unit draws are short-circuited by VAT instancing.（调用约定：cdecl）
 native mmr_inst_register_short_circuit_zone takes integer zone_id, real x, real y, real z, real radius returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register a D3DPOOL_DEFAULT texture in the shared instancing material LRU pool.（调用约定：cdecl）
+native mmr_inst_register_texture_memory takes string tag, integer bytes_ptr, integer byte_len returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Render submitted crowd archetypes via Tier A VAT VTF or Tier B legacy fallback.（调用约定：cdecl）
 native mmr_inst_render_crowd_d3d9 takes integer device, integer view_proj_4x4 returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Render submitted projectiles in a single SetStreamSourceFreq instanced DrawCall.（调用约定：cdecl）
 native mmr_inst_render_projectiles_d3d9 takes integer device, integer view_proj_4x4 returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Clear submitted projectile and crowd instance buffers on match reset.（调用约定：cdecl）
 native mmr_inst_reset_match takes nothing returns nothing
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Register multi-clip animation ranges inside a single VAT atlas for a crowd archetype.（调用约定：cdecl）
+native mmr_inst_set_archetype_clips takes integer archetype_id, integer clips, integer clip_count returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Attach a simplified LOD 1..3 mesh to a VAT crowd archetype.（调用约定：cdecl）
+native mmr_inst_set_archetype_lod_mesh takes integer archetype_id, integer lod_level, integer verts, integer vcount, integer indices, integer icount returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Bind 48-byte PBR-Lite texture/team-mask/lighting material descriptor to a VAT crowd archetype.（调用约定：cdecl）
+native mmr_inst_set_archetype_material takes integer desc returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Configure render-thread frustum culling and 4-tier distance LOD thresholds for VAT crowds.（调用约定：cdecl）
+native mmr_inst_set_cull_lod_config takes integer enable_cull, real lod1_dist, real lod2_dist, real lod3_dist, real max_cull_dist returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Force Tier B legacy shared-pose constant-table fallback mode (<=16 buckets).（调用约定：cdecl）
 native mmr_inst_set_force_legacy_fallback takes integer enabled returns nothing
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Configure 28-byte projectile instancing visual style (texture, Additive/Alpha, billboard, velocity stretch, HDR).（调用约定：cdecl）
+native mmr_inst_set_projectile_style takes integer style returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Configure native scene takeover safety policy (shadow & picking consumer gate).（调用约定：cdecl）
 native mmr_inst_set_takeover_policy takes integer policy returns nothing
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Shut down D3D9 hardware instancing subsystem and release GPU resources.（调用约定：cdecl）
@@ -417,6 +477,8 @@ native mmr_inst_submit_projectiles takes integer items, integer count returns in
 native mmr_inst_trim_memory takes integer pressure_level returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Unregister a crowd archetype and release its GPU mesh/VAT resources.（调用约定：cdecl）
 native mmr_inst_unregister_crowd_archetype takes integer archetype_id returns integer
+// [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Unregister a texture from the instancing material pool.（调用约定：cdecl）
+native mmr_inst_unregister_texture takes integer tex_id returns integer
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Free a mesh chunking result allocated by mmr_skin_chunk_mesh.（调用约定：cdecl）
 native mmr_skin_chunk_free takes integer result returns nothing
 // [Instancing | D3D9Ex SM3.0 硬件实例化与千怪 VAT] Partition a skinned mesh into <=72-bone hardware skinning chunks.（调用约定：cdecl）
@@ -467,6 +529,8 @@ native anim_hook_shutdown takes nothing returns nothing
 // ==================== Core：核心引擎与生命周期 ====================
 // [Core | 核心引擎与生命周期] One-step .glb skeletal parse, frame bake and VAT crowd archetype registration (<=16 MiB / 120 frames).（调用约定：cdecl）
 native mmr_engine_bake_glb_vat_archetype takes integer archetype_id, integer glb_bytes, integer glb_len, integer mesh_index, integer seq_index, real sample_fps, integer max_frames returns integer
+// [Core | 核心引擎与生命周期] One-step multi-submesh .glb merge, embedded PBR texture registration and multi-clip bone VAT baking.（调用约定：cdecl）
+native mmr_engine_bake_glb_vat_multi_clip takes integer archetype_id, integer glb_bytes, integer glb_size, integer clip_indices, integer clip_count, integer frames_per_clip, integer flags returns integer
 // [Core | 核心引擎与生命周期] Return engine ABI version.（调用约定：cdecl）
 native mmr_engine_get_abi_version takes nothing returns integer
 // [Core | 核心引擎与生命周期] Return comma-separated runtime capabilities.（调用约定：cdecl）
@@ -498,10 +562,18 @@ native mmr_fx_bind_shader takes integer state returns integer
 native mmr_fx_get_param takes string key, integer out_value returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Query modern FX telemetry counters as JSON.（调用约定：cdecl）
 native mmr_fx_get_stats_json takes integer buf, integer cap returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Read current 68-byte mmr_fx_v050_render_config_t snapshot.（调用约定：cdecl）
+native mmr_fx_get_v050_config takes integer out_cfg returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Query v0.5.0 Plan B sub-pass telemetry JSON (Bloom levels, SSAO, 3D LUT, Distortion, Stage1 variants).（调用约定：cdecl）
+native mmr_fx_get_v050_stats_json takes integer buf, integer cap returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Initialize terrain decal, combat HUD and post-processing subsystem.（调用约定：cdecl）
 native mmr_fx_init takes integer height, integer height_ctx, integer draw, integer draw_ctx returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Install verified 1.27a world-end post-process and terrain-height hooks.（调用约定：cdecl）
 native mmr_fx_install_127a takes nothing returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Upload a custom 256x16 RGBA8 2D-strip 3D color-grading LUT (16384 bytes).（调用约定：cdecl）
+native mmr_fx_load_lut_strip_memory takes integer rgba_256x16, integer byte_len returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Register an encoded PNG/WebP/DDS/TGA decal texture from memory.（调用约定：cdecl）
+native mmr_fx_register_decal_texture_memory takes string tag, integer bytes_ptr, integer byte_len returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Remove a unit combat bar.（调用约定：cdecl）
 native mmr_fx_remove_bar takes integer unit returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Remove an active decal by identifier.（调用约定：cdecl）
@@ -512,18 +584,26 @@ native mmr_fx_remove_shader takes integer unit returns integer
 native mmr_fx_reset_match takes nothing returns nothing
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Restore prior D3D9 pixel shader and constants after unit draw.（调用约定：cdecl）
 native mmr_fx_restore_unit_shader_d3d9 takes integer device returns nothing
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Bind current unit ID for Plan B Stage 1 fused 6-channel unit material FX.（调用约定：cdecl）
+native mmr_fx_set_active_unit_context takes integer unit_id returns nothing
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Upsert a multi-segment HP/delayed-HP/shield/MP combat bar.（调用约定：cdecl）
 native mmr_fx_set_bar takes integer desc returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Configure 32-byte next-gen SDF/texture shader style for terrain decals (soft edge, pulse, rotation, HDR glow).（调用约定：cdecl）
+native mmr_fx_set_decal_style takes integer style returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Set a live world post-process tuning parameter.（调用约定：cdecl）
 native mmr_fx_set_param takes string key, real value returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Set one unit HLSL material effect channel (hit flash/frost/petrify/dissolve/rim/sheen).（调用约定：cdecl）
 native mmr_fx_set_shader_effect takes integer unit, integer effect, real intensity, real duration returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Apply 68-byte mmr_fx_v050_render_config_t (4-level Dual-Kawase Bloom, SSAO, CAS, 3D LUT, water/terrain2, height fog, distortion).（调用约定：cdecl）
+native mmr_fx_set_v050_config takes integer cfg returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Shut down modern FX subsystem and release all GPU resources.（调用约定：cdecl）
 native mmr_fx_shutdown takes nothing returns nothing
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Advance delayed-HP combat bars and emit normalized bar ratios.（调用约定：cdecl）
 native mmr_fx_step_bars takes real dt, integer out, integer cap returns integer
 // [ModernFX | 现代地表预警、合批飘字与后处理栈] Advance batched floating combat text pool and emit active glyph transforms.（调用约定：cdecl）
 native mmr_fx_step_texts takes real dt, integer out, integer cap returns integer
+// [ModernFX | 现代地表预警、合批飘字与后处理栈] Submit a world or screen distortion quad into the single-pass half-res RG Distortion Map.（调用约定：cdecl）
+native mmr_fx_submit_distortion_quad takes real x, real y, real z, real radius, real strength, real dir_x, real dir_y, integer flags returns integer
 // ==================== ImGui：Dear ImGui 现代界面叠加层 ====================
 // [ImGui | Dear ImGui 现代界面叠加层] Return active Render-Only telemetry HUD mode (0/1/2).（调用约定：cdecl）
 native mmr_w3ui_get_perf_hud_visible takes nothing returns integer

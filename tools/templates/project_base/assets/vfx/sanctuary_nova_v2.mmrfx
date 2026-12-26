@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "name": "sanctuary_nova_v2",
+  "duration": 2.6,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/sanctuary_rune.png"
+    },
+    {
+      "path": "vfx/holy_spark.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.05,
+      "duration": 1.8,
+      "render_mode": "billboard",
+      "burst": 52,
+      "rate": 18.0,
+      "speed": [
+        18.0,
+        86.0
+      ],
+      "life": [
+        0.7,
+        1.7
+      ],
+      "size": [
+        12.0,
+        34.0
+      ],
+      "gravity": 8.0,
+      "vortex": 18.0,
+      "hdr_intensity": 3.8,
+      "colors": [
+        "#FFF8D8FF",
+        "#B78BFFFF",
+        "#26104B00"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "spread_deg": 180.0,
+      "drag": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.0,
+      "duration": 1.0,
+      "inner_radius": [
+        12.0,
+        170.0
+      ],
+      "outer_radius": [
+        28.0,
+        210.0
+      ],
+      "segments": 64,
+      "uv_scroll": [
+        0.8,
+        -1.2
+      ],
+      "hdr_intensity": 4.2,
+      "polar_uv": true,
+      "colors": [
+        "#FFF5C8FF",
+        "#6B35C000"
+      ],
+      "type": "ring",
+      "blend": "additive",
+      "distortion_strength": 0.0,
+      "dissolve_edge_width": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "name": "sanctuary_flash",
+      "radius": 180.0,
+      "intensity": 4.5,
+      "color": "#FFE9A8FF"
+    }
+  ],
+  "meta": {
+    "school": "holy",
+    "hero_ultimate": true
+  }
+}

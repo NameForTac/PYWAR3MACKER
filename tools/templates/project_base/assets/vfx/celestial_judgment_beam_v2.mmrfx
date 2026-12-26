@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "name": "celestial_judgment_beam_v2",
+  "duration": 2.4,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/celestial_beam.png"
+    },
+    {
+      "path": "vfx/star_glint.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.0,
+      "duration": 0.5,
+      "burst": 1,
+      "speed": [
+        0.0,
+        0.0
+      ],
+      "life": [
+        0.45,
+        0.45
+      ],
+      "size": [
+        2.0,
+        2.0
+      ],
+      "hdr_intensity": 6.2,
+      "colors": [
+        "#FFFFFFFF",
+        "#B4C8FF00"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "render_mode": "billboard",
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "gravity": 0.0,
+      "drag": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.15,
+      "duration": 1.5,
+      "mode": "energy",
+      "width": 18.0,
+      "jitter": 3.0,
+      "jitter_hz": 4.0,
+      "segments": 12,
+      "hdr_intensity": 7.0,
+      "offset": [
+        0.0,
+        0.0,
+        240.0
+      ],
+      "end_offset": [
+        0.0,
+        0.0,
+        -120.0
+      ],
+      "color_core": "#FFFFFFFF",
+      "color_glow": "#B4C8FFFF",
+      "bezier_control_points": [
+        [
+          0,
+          240,
+          0
+        ],
+        [
+          0,
+          80,
+          0
+        ],
+        [
+          0,
+          -40,
+          0
+        ]
+      ],
+      "type": "beam",
+      "blend": "additive",
+      "uv_scroll": 0.0,
+      "branches": 0
+    }
+  ],
+  "meta": {
+    "school": "celestial",
+    "hero_ultimate": true
+  }
+}

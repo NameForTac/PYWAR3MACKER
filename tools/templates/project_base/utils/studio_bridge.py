@@ -52,10 +52,264 @@ _POLLING = False
 _render_params: Dict[str, Any] = {}
 _render_param_handler: Any = None
 _profiler_provider: Any = None
+_render_control_state: Dict[str, Any] = {}
 _profiler_enabled = True
 _profiler_interval_ms = 150
 _profiler_last_ms = 0.0
 
+_VFX_TEST_PRESETS = frozenset(
+    {
+        "meteor_burst_v2",
+        "chain_storm_v2",
+        "frost_nova_ring_v2",
+        "blade_distortion_v2",
+        "sacred_polar_circle_v2",
+        "toxic_sorted_mist_v2",
+        "clear_all",
+    }
+)
+_V050_FLOAT_RANGES = {
+    "bloom_radius": (0.25, 3.0),
+    "ssao_strength": (0.0, 2.0),
+    "ssao_radius": (4.0, 160.0),
+    "ssao_bias": (0.0001, 0.05),
+    "cas_sharpness": (0.0, 1.0),
+    "lut_strength": (0.0, 1.0),
+    "height_fog_base_z": (-100000.0, 100000.0),
+    "height_fog_density": (0.0, 1.0),
+}
+_V050_BOOL_FIELDS = frozenset(
+    {
+        "bloom_karis_enable",
+        "ssao_enable",
+        "water_enhance_enable",
+        "terrain_2stage_enable",
+        "height_fog_enable",
+        "distortion_enable",
+    }
+)
+
+
+def _runtime_functions(*names: str) -> List[Any]:
+    """Return known engine callbacks, importing only the project-base clients."""
+    funcs: List[Any] = []
+    module_names = (
+        "mmr_engine",
+        "utils.modern_fx_client",
+        "modern_fx_client",
+        "utils.vfx_system_client",
+        "vfx_system_client",
+        "utils.advanced_lighting_client",
+        "advanced_lighting_client",
+    )
+    modules = []
+    for module_name in module_names:
+        mod = sys.modules.get(module_name)
+        if mod is None:
+            try:
+                mod = importlib.import_module(module_name)
+            except Exception:
+                mod = None
+        if mod is not None and mod not in modules:
+            modules.append(mod)
+    for mod in modules:
+        for name in names:
+            fn = getattr(mod, name, None)
+            if callable(fn) and fn not in funcs:
+                funcs.append(fn)
+        for getter_name in ("get_client", "get_vfx_client"):
+            getter = getattr(mod, getter_name, None)
+            if callable(getter):
+                try:
+                    client = getter()
+                except Exception:
+                    client = None
+                if client is not None:
+                    for name in names:
+                        fn = getattr(client, name, None)
+                        if callable(fn) and fn not in funcs:
+                            funcs.append(fn)
+    return funcs
+
+
+def _call_runtime(names: Tuple[str, ...], payload: Any, *, spread: bool = False) -> bool:
+    """Best-effort main-thread dispatch. Missing engine bindings are harmless."""
+    for fn in _runtime_functions(*names):
+        try:
+            if payload is None:
+                fn()
+            elif spread and isinstance(payload, dict):
+                try:
+                    fn(**payload)
+                except TypeError:
+                    fn(payload)
+            else:
+                fn(payload)
+            return True
+        except Exception as exc:
+            _broadcast({"type": "error", "text": f"runtime 渲染命令失败: {exc}"})
+            return False
+    return False
+
+
+def _finite_bool(value: Any, default: Optional[bool] = None) -> Optional[bool]:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return default
+
+
+def _handle_takeover_mode_set(msg: Dict[str, Any]) -> None:
+    raw_mode = msg.get("mode")
+    if isinstance(raw_mode, bool) or not isinstance(raw_mode, int) or raw_mode not in (0, 1, 2):
+        _broadcast({"type": "error", "text": "takeover_mode_set.mode must be 0, 1 or 2"})
+        return
+    split = _finite_float(msg.get("split_compare_x"), None) if "split_compare_x" in msg else None
+    if split is not None:
+        split = max(0.0, min(1.0, split))
+    intz = _finite_bool(msg.get("intz_depth_capture", msg.get("intz_depth")), None)
+    state: Dict[str, Any] = {"mode": raw_mode}
+    if split is not None:
+        state["split_compare_x"] = split
+    if intz is not None:
+        state["intz_depth_capture"] = intz
+    _render_control_state["takeover"] = state
+    results = [_call_runtime(("set_takeover_mode", "mmr_fx_set_takeover_mode", "set_render_takeover_mode"), raw_mode)]
+    if split is not None:
+        # ModernFxClient reserves 1.0 as the disabled sentinel. Preserve the
+        # wire value in the acknowledgement while applying the nearest valid value.
+        results.append(_call_runtime(("set_split_compare", "mmr_d3d9_set_split_compare"), min(split, 0.999999)))
+    if intz is not None:
+        results.append(_call_runtime(("set_depth_capture_enabled", "mmr_d3d9_hub_set_depth_capture_enabled"), intz))
+    _broadcast({"type": "takeover_mode_ack", **state, "runtime": all(results)})
+
+
+def _handle_v050_render_config_set(msg: Dict[str, Any]) -> None:
+    raw = msg.get("config") if isinstance(msg.get("config"), dict) else msg
+    if not isinstance(raw, dict):
+        _broadcast({"type": "error", "text": "v050_render_config_set.config must be an object"})
+        return
+    raw = dict(raw)
+    for alias, canonical in {
+        "ssao_enabled": "ssao_enable", "water_enabled": "water_enhance_enable",
+        "terrain_enabled": "terrain_2stage_enable", "fog_enabled": "height_fog_enable",
+        "distortion_enabled": "distortion_enable",
+    }.items():
+        if alias in raw and canonical not in raw:
+            raw[canonical] = raw[alias]
+    previous = dict(_render_control_state.get("v050") or {})
+    cfg: Dict[str, Any] = {"struct_size": 68, **previous}
+    valid_update = False
+    for key, (lo, hi) in _V050_FLOAT_RANGES.items():
+        if key in raw:
+            value = _finite_float(raw.get(key), None)
+            if value is not None:
+                cfg[key] = max(lo, min(hi, value))
+                valid_update = True
+    for key in _V050_BOOL_FIELDS:
+        if key in raw:
+            value = _finite_bool(raw.get(key), None)
+            if value is not None:
+                cfg[key] = int(value)
+                valid_update = True
+    if "bloom_levels" in raw and isinstance(raw.get("bloom_levels"), int) and not isinstance(raw.get("bloom_levels"), bool):
+        cfg["bloom_levels"] = max(1, min(4, int(raw["bloom_levels"])))
+        valid_update = True
+    if "lut_preset" in raw and isinstance(raw.get("lut_preset"), int) and not isinstance(raw.get("lut_preset"), bool):
+        cfg["lut_preset"] = max(0, min(5, int(raw["lut_preset"])))
+        valid_update = True
+    if not valid_update:
+        _broadcast({"type": "error", "text": "v050_render_config_set has no valid fields"})
+        return
+    _render_control_state["v050"] = dict(cfg)
+    runtime_ok = False
+    try:
+        mod = sys.modules.get("utils.modern_fx_client") or importlib.import_module("utils.modern_fx_client")
+        builder = getattr(mod, "make_v050_render_config", None)
+        if callable(builder):
+            struct_cfg = builder(**{k: v for k, v in cfg.items() if k != "struct_size"})
+            runtime_ok = _call_runtime(("set_v050_config", "mmr_fx_set_v050_config", "set_v050_render_config"), struct_cfg)
+    except Exception:
+        runtime_ok = False
+    _broadcast({"type": "v050_render_config_ack", "config": dict(cfg), "runtime": bool(runtime_ok)})
+
+
+def _handle_day_night_set(msg: Dict[str, Any]) -> None:
+    enabled = _finite_bool(msg.get("enabled"), None)
+    time_of_day = _finite_float(msg.get("time_of_day"), None)
+    fog_density = _finite_float(msg.get("fog_density"), None)
+    if enabled is None or time_of_day is None or fog_density is None:
+        _broadcast({"type": "error", "text": "day_night_set 需要 enabled、time_of_day、fog_density"})
+        return
+    state = {
+        "enabled": enabled,
+        "time_of_day": max(0.0, min(24.0, time_of_day)),
+        "fog_density": max(0.0, min(1.0, fog_density)),
+    }
+    _render_control_state["day_night"] = state
+    runtime_state = dict(state)
+    if runtime_state["time_of_day"] >= 24.0:
+        runtime_state["time_of_day"] = 23.999
+    runtime_ok = _call_runtime(("set_day_night", "mmr_fx_set_day_night", "apply_day_night"), runtime_state, spread=True)
+    _broadcast({"type": "day_night_ack", **state, "runtime": bool(runtime_ok)})
+
+
+def _handle_vfx_test_trigger(msg: Dict[str, Any]) -> None:
+    preset = msg.get("preset") or msg.get("preset_name") or msg.get("name")
+    if not isinstance(preset, str) or preset not in _VFX_TEST_PRESETS or len(preset) > 64:
+        _broadcast({"type": "error", "text": "不支持的 vfx_test_trigger preset"})
+        return
+    _render_control_state["vfx_last_preset"] = preset
+    if preset == "clear_all":
+        ok = _call_runtime(("clear_all_vfx", "mmr_vfx_clear_all", "vfx_clear_all"), None)
+    else:
+        ok = _call_runtime(("trigger_vfx_test", "vfx_test_trigger", "mmr_vfx_test_trigger"), preset)
+    _broadcast({"type": "vfx_test_ack", "preset": preset, "runtime": bool(ok)})
+
+
+
+def _handle_render_vfx_command(msg: Dict[str, Any]) -> None:
+    """Dispatch Studio's namespaced render/vfx protocol to project-base clients."""
+    mtype = str(msg.get("type", "")).lower()
+    payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else msg
+    if mtype.startswith("render.lut."):
+        cfg = dict(payload)
+        if "preset" in cfg and "lut_preset" not in cfg:
+            cfg["lut_preset"] = cfg["preset"]
+        _handle_v050_render_config_set({"config": cfg})
+        return
+    if mtype.startswith("render.lookdev."):
+        params = payload.get("params") if isinstance(payload, dict) else None
+        if isinstance(params, dict):
+            _handle_render_param_set({"params": params})
+        else:
+            _handle_v050_render_config_set({"config": payload})
+        return
+    if mtype.startswith("render.preset."):
+        params = payload.get("params") if isinstance(payload, dict) else None
+        if isinstance(params, dict):
+            _handle_render_param_set({"params": params})
+        config = payload.get("config") if isinstance(payload, dict) else None
+        if isinstance(config, dict):
+            _handle_v050_render_config_set({"config": config})
+        if not isinstance(params, dict) and not isinstance(config, dict):
+            _broadcast({"type": f"{mtype}.ack", "runtime": False})
+        return
+    if mtype == "vfx.preview" or mtype == "vfx.test":
+        _handle_vfx_test_trigger({"preset": payload.get("preset") or payload.get("name")})
+        return
+    if mtype in ("vfx.clear", "vfx.clear_all", "vfx.composer.clear_all"):
+        ok = _call_runtime(("clear_all", "clear_all_vfx", "mmr_vfx_clear_all", "vfx_clear_all"), None)
+        _broadcast({"type": f"{mtype}.ack", "runtime": bool(ok)})
+        return
+    if mtype.startswith("vfx.composer."):
+        suffix = mtype[len("vfx.composer."):].replace(".", "_")
+        candidates = (f"vfx_composer_{suffix}", f"composer_{suffix}", suffix)
+        ok = _call_runtime(candidates, payload)
+        _broadcast({"type": f"{mtype}.ack", "runtime": bool(ok)})
+        return
+    _broadcast({"type": f"{mtype}.ack", "runtime": False})
 
 def register_render_param_handler(fn: Any) -> None:
     global _render_param_handler
@@ -145,6 +399,11 @@ def emit_profiler_sample(force: bool = False) -> None:
         "evict_managed_count",
         "spatial_units",
         "spatial_projectiles",
+        "replaced_shader_draws",
+        "short_circuited_draws",
+        "bloom_levels",
+        "vfx_active_count",
+        "auto_point_lights",
     }
     opt_num_fields = (
         "fpu_drift_count",
@@ -164,8 +423,15 @@ def emit_profiler_sample(force: bool = False) -> None:
         "spatial_projectiles",
         "spatial_ops_per_sec",
         "stream_bgm_kb",
+        "split_compare_x",
+        "ssao_strength",
+        "bloom_radius",
+        "cas_sharpness",
+        "lut_strength",
+        "vfx_active_count",
+        "auto_point_lights",
     )
-    opt_bool_fields = ("is_laa", "arena_installed")
+    opt_bool_fields = ("is_laa", "arena_installed", "hdr_rt_active", "depth_real", "distortion_active")
     opt_str_fields = ("gpu_vendor", "depth_format", "takeover_mode", "va_guard_level_name", "sync_checksum_hex")
     cleaned: Dict[str, Any] = {"type": "profiler_sample", "ts_ms": int(time.time() * 1000)}
     for k in fields:
@@ -406,7 +672,7 @@ def start(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, repl_globals: Opti
 
 def shutdown() -> None:
     """优雅停服：释放 15679 端口、断开客户端、恢复 stdout/stderr 并清空跨局残留状态。"""
-    global _started, _server_sock, _server_thread, _sender_thread, _orig_stdout, _orig_stderr, _render_param_handler, _profiler_provider, _profiler_enabled, _profiler_interval_ms, _profiler_last_ms
+    global _started, _server_sock, _server_thread, _sender_thread, _orig_stdout, _orig_stderr, _render_param_handler, _profiler_provider, _profiler_enabled, _profiler_interval_ms, _profiler_last_ms, _render_control_state
     _stop_event.set()
     with _send_cond:
         _send_queue.clear()
@@ -444,6 +710,7 @@ def shutdown() -> None:
             break
     _repl_globals.clear()
     _render_params.clear()
+    _render_control_state.clear()
     _render_param_handler = None
     _profiler_provider = None
     _profiler_enabled = True
@@ -801,6 +1068,12 @@ def poll(max_per_tick: int = 8) -> None:
                         pending[coalesce_idx[ckey]] = msg
                         continue
                     coalesce_idx[ckey] = len(pending)
+            elif mtype in ("takeover_mode_set", "v050_render_config_set", "day_night_set"):
+                ckey = (mtype, "__control__")
+                if ckey in coalesce_idx:
+                    pending[coalesce_idx[ckey]] = msg
+                    continue
+                coalesce_idx[ckey] = len(pending)
             pending.append(msg)
 
         t0 = time.perf_counter()
@@ -827,6 +1100,16 @@ def poll(max_per_tick: int = 8) -> None:
                 _handle_ui_live_update(msg)
             elif mtype in ("render_param_set", "render_param_set_batch", "render_params_batch"):
                 _handle_render_param_set(msg)
+            elif mtype == "takeover_mode_set":
+                _handle_takeover_mode_set(msg)
+            elif mtype == "v050_render_config_set":
+                _handle_v050_render_config_set(msg)
+            elif mtype == "day_night_set":
+                _handle_day_night_set(msg)
+            elif mtype == "vfx_test_trigger":
+                _handle_vfx_test_trigger(msg)
+            elif isinstance(mtype, str) and (mtype.startswith("render.") or mtype.startswith("vfx.")):
+                _handle_render_vfx_command(msg)
             elif mtype == "profiler_config":
                 global _profiler_enabled, _profiler_interval_ms
                 _profiler_enabled = bool(msg.get("enabled", True))

@@ -1,0 +1,523 @@
+{
+  "schema_version": 1,
+  "id": "11_sys_f12_log",
+  "name": "F12 Messages and Battle Log",
+  "description": "Generic project_base F12 system menu layout.",
+  "theme": "minimal_dark",
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
+  "preview_data": {},
+  "widgets": [
+    {
+      "id": "ig_msg_log",
+      "type": "panel",
+      "name": "Messages and Battle Log (F12)",
+      "parent": "",
+      "anchor": "top_left",
+      "x": 560.0,
+      "y": 114.0,
+      "w": 800.0,
+      "h": 594.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": true,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f12_header",
+      "type": "header_banner",
+      "name": "Messages and Battle Log (F12)",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 20.0,
+      "w": 752.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "Messages and Battle Log (F12)",
+        "right": "Latest messages",
+        "accent": "#C5A56A",
+        "bg_texture": "src/assets/ui_skin_v2/header_banner.png",
+        "bg_slice": [
+          0.04,
+          0.16,
+          0.04,
+          0.16
+        ],
+        "bg_slice_px": [
+          12,
+          6,
+          12,
+          6
+        ]
+      }
+    },
+    {
+      "id": "f12_tabs",
+      "type": "tabs",
+      "name": "Tabs",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 64.0,
+      "w": 494.0,
+      "h": 30.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "active_index": 0,
+        "items": [
+          {
+            "id": "f12_all",
+            "label": "All",
+            "action": "sys:log_filter:all",
+            "w": 116
+          },
+          {
+            "id": "f12_battle",
+            "label": "Battle",
+            "action": "sys:log_filter:battle",
+            "w": 116
+          },
+          {
+            "id": "f12_system",
+            "label": "System",
+            "action": "sys:log_filter:system",
+            "w": 116
+          },
+          {
+            "id": "f12_chat",
+            "label": "Chat",
+            "action": "sys:log_filter:chat",
+            "w": 116
+          }
+        ],
+        "bg_texture": "src/assets/ui_skin_v2/btn_secondary.png",
+        "active_bg_texture": "src/assets/ui_skin_v2/btn_tab_active.png",
+        "bg_slice": [
+          0.06,
+          0.18,
+          0.06,
+          0.18
+        ],
+        "bg_slice_px": [
+          12,
+          8,
+          12,
+          8
+        ]
+      }
+    },
+    {
+      "id": "f12_sep_top",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 100.0,
+      "w": 752.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f12_scroll",
+      "type": "clip_box",
+      "name": "Log entries",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 114.0,
+      "w": 752.0,
+      "h": 388.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": false,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free",
+        "scroll": true,
+        "clip": true
+      }
+    },
+    {
+      "id": "f12_entry_0",
+      "type": "panel",
+      "name": "Log entry 1",
+      "parent": "f12_scroll",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 10.0,
+      "w": 728.0,
+      "h": 84.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f12_entry_0_head",
+      "type": "stat_row",
+      "name": "Log entry heading",
+      "parent": "f12_entry_0",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 12.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "System",
+        "left_color": "#C9B99B",
+        "right": "00:00",
+        "right_color": "#948570"
+      }
+    },
+    {
+      "id": "f12_entry_0_text",
+      "type": "text",
+      "name": "A new objective is available.",
+      "parent": "f12_entry_0",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "A new objective is available.",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "f12_entry_1",
+      "type": "panel",
+      "name": "Log entry 2",
+      "parent": "f12_scroll",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 102.0,
+      "w": 728.0,
+      "h": 84.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f12_entry_1_head",
+      "type": "stat_row",
+      "name": "Log entry heading",
+      "parent": "f12_entry_1",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 12.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "Battle",
+        "left_color": "#E8C67D",
+        "right": "00:00",
+        "right_color": "#948570"
+      }
+    },
+    {
+      "id": "f12_entry_1_text",
+      "type": "text",
+      "name": "The next encounter is approaching.",
+      "parent": "f12_entry_1",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "The next encounter is approaching.",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "f12_entry_2",
+      "type": "panel",
+      "name": "Log entry 3",
+      "parent": "f12_scroll",
+      "anchor": "top_left",
+      "x": 12.0,
+      "y": 194.0,
+      "w": 728.0,
+      "h": 84.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "title": "",
+        "no_titlebar": true,
+        "no_scrollbar": true,
+        "no_inputs": false,
+        "modal_dim": false,
+        "bg_alpha": 0.92,
+        "bg_color": "#13161C",
+        "border_color": "#2A313E",
+        "border_size": 1.0,
+        "padding": [
+          16,
+          12
+        ],
+        "layout_mode": "free"
+      }
+    },
+    {
+      "id": "f12_entry_2_head",
+      "type": "stat_row",
+      "name": "Log entry heading",
+      "parent": "f12_entry_2",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 12.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "left": "System",
+        "left_color": "#C9B99B",
+        "right": "00:00",
+        "right_color": "#948570"
+      }
+    },
+    {
+      "id": "f12_entry_2_text",
+      "type": "text",
+      "name": "Settings were updated.",
+      "parent": "f12_entry_2",
+      "anchor": "top_left",
+      "x": 16.0,
+      "y": 42.0,
+      "w": 696.0,
+      "h": 22.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "text": "Settings were updated.",
+        "color": "#DDD3C0",
+        "font_size": 16,
+        "wrap": true,
+        "align": "left",
+        "valign": "top"
+      }
+    },
+    {
+      "id": "f12_sep_footer",
+      "type": "separator",
+      "name": "Separator",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 510.0,
+      "w": 752.0,
+      "h": 6.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "none",
+      "action": "",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "color": "#4D3D2CAA"
+      }
+    },
+    {
+      "id": "f12_footer",
+      "type": "button_row",
+      "name": "Footer buttons",
+      "parent": "ig_msg_log",
+      "anchor": "top_left",
+      "x": 24.0,
+      "y": 524.0,
+      "w": 752.0,
+      "h": 36.0,
+      "visible": true,
+      "locked": false,
+      "bind_key": "",
+      "visible_key": "",
+      "action_mode": "callback",
+      "action": "sys:log_clear",
+      "action_payload": "",
+      "tooltip": "",
+      "props": {
+        "buttons": [
+          {
+            "id": "f12_clear",
+            "label": "Clear log",
+            "action": "sys:log_clear"
+          },
+          {
+            "id": "f12_close",
+            "label": "Close",
+            "action": "sys:log_close"
+          }
+        ]
+      }
+    }
+  ]
+}

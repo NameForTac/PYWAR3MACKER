@@ -29,6 +29,12 @@ from game_ui.hud_minimap import HUDMinimapMixin
 from game_ui.hud_models import ItemSlotConfig, SkillSlotConfig, War3UnitProxy
 from game_ui.hud_overhead_bars import UnitOverheadBarManager
 from game_ui.hud_portrait_info import HUDPortraitInfoMixin
+from game_ui.imgui_system_menus import (
+    ImGuiSystemMenusMixin,
+    register_graphics_applier,
+    register_help_rows,
+    register_quest_guide,
+)
 from game_ui.target_indicator import TargetIndicator
 from game_ui.war3_assets import BUILTIN_UNIT_VISUALS, DEFAULT_HOTKEYS, to_disabled_icon
 from game_ui.war3_hud import CustomWar3HUD, hide_war3_native_ui
@@ -50,6 +56,10 @@ __all__ = [
     "HUDPortraitInfoMixin",
     "HUDMinimapMixin",
     "HUDActionBarMixin",
+    "ImGuiSystemMenusMixin",
+    "register_graphics_applier",
+    "register_help_rows",
+    "register_quest_guide",
     "SkillSlotConfig",
     "ItemSlotConfig",
     "War3UnitProxy",

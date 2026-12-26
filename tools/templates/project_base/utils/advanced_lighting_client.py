@@ -12,6 +12,55 @@ import os
 import platform
 from typing import Any, Dict, Optional
 
+try:
+    from .modern_fx_client import (
+        MMR_FX_MAX_DECAL_TEX_BYTES,
+        MMR_FX_MAX_DISTORTION_QUADS,
+        MMR_FX_MAX_LUT_BYTES,
+        MmrFxDecalStyle,
+        MmrFxV050RenderConfig,
+        _finite,
+        _validate_decal_style,
+        _validate_v050_config,
+        make_v050_render_config,
+    )
+except ImportError:
+    try:
+        from modern_fx_client import (  # type: ignore[no-redef]
+            MMR_FX_MAX_DECAL_TEX_BYTES,
+            MMR_FX_MAX_DISTORTION_QUADS,
+            MMR_FX_MAX_LUT_BYTES,
+            MmrFxDecalStyle,
+            MmrFxV050RenderConfig,
+            _finite,
+            _validate_decal_style,
+            _validate_v050_config,
+            make_v050_render_config,
+        )
+    except ImportError:
+        import importlib.util as _ilu
+        from pathlib import Path as _Path
+
+        _mfx_spec = _ilu.spec_from_file_location(
+            "_mmr_sibling_modern_fx_client",
+            _Path(__file__).resolve().with_name("modern_fx_client.py"),
+        )
+        assert _mfx_spec is not None and _mfx_spec.loader is not None
+        _mfx_mod = _ilu.module_from_spec(_mfx_spec)
+        _mfx_spec.loader.exec_module(_mfx_mod)
+        MMR_FX_MAX_DECAL_TEX_BYTES = _mfx_mod.MMR_FX_MAX_DECAL_TEX_BYTES
+        MMR_FX_MAX_DISTORTION_QUADS = _mfx_mod.MMR_FX_MAX_DISTORTION_QUADS
+        MMR_FX_MAX_LUT_BYTES = _mfx_mod.MMR_FX_MAX_LUT_BYTES
+        MmrFxDecalStyle = _mfx_mod.MmrFxDecalStyle
+        MmrFxV050RenderConfig = _mfx_mod.MmrFxV050RenderConfig
+        _finite = _mfx_mod._finite
+        _validate_decal_style = _mfx_mod._validate_decal_style
+        _validate_v050_config = _mfx_mod._validate_v050_config
+        make_v050_render_config = _mfx_mod.make_v050_render_config
+
+assert ctypes.sizeof(MmrFxV050RenderConfig) == 68
+assert ctypes.sizeof(MmrFxDecalStyle) == 32
+
 DEPTH_NONE = 0
 DEPTH_INTZ = 1
 DEPTH_MRT_R16F = 2
@@ -187,6 +236,14 @@ class AdvancedLightingClient:
         self.emitters: Dict[int, HeatEmitter] = {}
         self.point_lights: Dict[int, FxPointLight] = {}
         self.config = AdvConfig(1, 10.0, 5.0, 1.0, 1, 0.35, 0, 512, 0.002, 0.75, 1, 12.0, 0.02)
+        self.v050_config = make_v050_render_config()
+        self.decal_styles: Dict[int, MmrFxDecalStyle] = {}
+        self._luts: Dict[int, tuple[str, int]] = {}
+        self._decal_textures: Dict[int, tuple[str, int]] = {}
+        self._distortion_quads: list[tuple[float, float, float, float, float, float, float, int]] = []
+        self._active_unit_context: tuple[int, int, int] = (0, 0, 0)
+        self._next_v050_id: int = 1
+        self._depth_capture_enabled: bool = False
         self._force_tier = DEPTH_NONE
         self._active_tier = DEPTH_APPROX
         self._pass_count = 0
@@ -227,21 +284,37 @@ class AdvancedLightingClient:
             ("mmr_fx_adv_get_stats_json", ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
         )
         bound: Dict[str, Any] = {}
+        self._opt_funcs = {}
         for name, restype, argtypes in specs:
             try:
                 fn = getattr(self._dll, name)
             except AttributeError:
                 self._dll = None
                 self._funcs = {}
+                self._opt_funcs = {}
                 return
             fn.restype = restype
             fn.argtypes = argtypes
             bound[name] = fn
         self._funcs = bound
-        # Optional Wave 2 / Plan B exports (@237..@238)
+        # Optional Wave 2 / Plan B & v0.5.0 exports
         opt_specs = (
             ("mmr_fx_adv_set_point_light", ctypes.c_int, [ctypes.POINTER(FxPointLight)]),
             ("mmr_fx_adv_remove_point_light", ctypes.c_int, [ctypes.c_uint32]),
+            ("mmr_fx_set_v050_config", ctypes.c_int, [ctypes.POINTER(MmrFxV050RenderConfig)]),
+            ("mmr_fx_get_v050_config", ctypes.c_int, [ctypes.POINTER(MmrFxV050RenderConfig)]),
+            ("mmr_fx_load_lut_strip_memory", ctypes.c_int, [ctypes.c_void_p, ctypes.c_size_t]),
+            ("mmr_fx_set_decal_style", ctypes.c_int, [ctypes.POINTER(MmrFxDecalStyle)]),
+            ("mmr_fx_register_decal_texture_memory", ctypes.c_uint32, [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]),
+            ("mmr_fx_submit_distortion_quad", ctypes.c_int, [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_uint32]),
+            ("mmr_fx_set_active_unit_context", None, [ctypes.c_uint32]),
+            ("mmr_fx_get_v050_stats_json", ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
+            ("mmr_d3d9_hub_set_depth_capture_enabled", ctypes.c_int, [ctypes.c_int]),
+            (
+                "mmr_d3d9_hub_get_depth_capture_stats",
+                ctypes.c_int,
+                [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)],
+            ),
         )
         for name, restype, argtypes in opt_specs:
             try:
@@ -262,6 +335,16 @@ class AdvancedLightingClient:
             self._funcs["mmr_fx_adv_shutdown"]()
         self.emitters.clear()
         self.point_lights.clear()
+        self.decal_styles.clear()
+        self._luts.clear()
+        self._decal_textures.clear()
+        self._distortion_quads.clear()
+        self._active_unit_context = (0, 0, 0)
+        self._depth_capture_enabled = False
+        self._force_tier = DEPTH_NONE
+        self._active_tier = DEPTH_APPROX
+        self.v050_config = make_v050_render_config()
+        self._next_v050_id = 1
         self._pass_count = 0
 
     def reset_match(self) -> None:
@@ -269,6 +352,16 @@ class AdvancedLightingClient:
             self._funcs["mmr_fx_adv_reset_match"]()
         self.emitters.clear()
         self.point_lights.clear()
+        self.decal_styles.clear()
+        self._luts.clear()
+        self._decal_textures.clear()
+        self._distortion_quads.clear()
+        self._active_unit_context = (0, 0, 0)
+        self._depth_capture_enabled = False
+        self._force_tier = DEPTH_NONE
+        self._active_tier = DEPTH_APPROX
+        self.v050_config = make_v050_render_config()
+        self._next_v050_id = 1
         self._pass_count = 0
 
     def set_config(self, cfg: AdvConfig) -> bool:
@@ -291,17 +384,27 @@ class AdvancedLightingClient:
         return AdvConfig.from_buffer_copy(self.config)
 
     def probe_depth_tier(self, device_ptr: int = 0, msaa_active: bool = False) -> int:
+        if isinstance(device_ptr, bool) or not isinstance(device_ptr, int) or device_ptr < 0:
+            return 0
         if self.is_native:
-            return int(self._funcs["mmr_fx_adv_probe_depth_tier"](ctypes.c_void_p(device_ptr), int(bool(msaa_active))))
+            if device_ptr == 0:
+                return 0
+            try:
+                return int(self._funcs["mmr_fx_adv_probe_depth_tier"](ctypes.c_void_p(device_ptr), int(bool(msaa_active))))
+            except (TypeError, OverflowError, ValueError):
+                return 0
         self._active_tier = DEPTH_APPROX
         return self._active_tier
 
     def set_force_depth_tier(self, tier: int) -> None:
+        if isinstance(tier, bool) or not isinstance(tier, int) or not 0 <= tier <= 3:
+            return
         t = int(tier)
         if self.is_native:
             self._funcs["mmr_fx_adv_set_force_depth_tier"](t)
+            self._force_tier = t
             return
-        self._force_tier = t if DEPTH_INTZ <= t <= DEPTH_APPROX else DEPTH_NONE
+        self._force_tier = t
         if self._force_tier == DEPTH_APPROX:
             self._active_tier = DEPTH_APPROX
 
@@ -310,7 +413,10 @@ class AdvancedLightingClient:
             return False
         copied = HeatEmitter.from_buffer_copy(emitter)
         if self.is_native:
-            return bool(self._funcs["mmr_fx_adv_add_heat_emitter"](ctypes.byref(copied)))
+            ok = bool(self._funcs["mmr_fx_adv_add_heat_emitter"](ctypes.byref(copied)))
+            if ok:
+                self.emitters[int(copied.id)] = copied
+            return ok
         eid = int(copied.id)
         if eid not in self.emitters and len(self.emitters) >= MAX_HEAT_EMITTERS:
             return False
@@ -324,7 +430,10 @@ class AdvancedLightingClient:
         if eid <= 0 or eid > 0xFFFFFFFF:
             return False
         if self.is_native:
-            return bool(self._funcs["mmr_fx_adv_remove_heat_emitter"](ctypes.c_uint32(eid)))
+            ok = bool(self._funcs["mmr_fx_adv_remove_heat_emitter"](ctypes.c_uint32(eid)))
+            if ok:
+                self.emitters.pop(eid, None)
+            return ok
         return self.emitters.pop(eid, None) is not None
 
     def set_point_light(self, light: FxPointLight) -> bool:
@@ -409,3 +518,229 @@ class AdvancedLightingClient:
 
     def stats(self) -> Dict[str, int]:
         return self.get_stats()
+
+    def set_v050_config(self, cfg: MmrFxV050RenderConfig) -> bool:
+        """Apply v0.5.0 render configuration (CAS/SSAO/Bloom/LUT/HeightFog/Distortion)."""
+        if not _validate_v050_config(cfg):
+            return False
+        copied = MmrFxV050RenderConfig.from_buffer_copy(cfg)
+        if copied.struct_size == 0:
+            copied.struct_size = ctypes.sizeof(MmrFxV050RenderConfig)
+        fn = self._opt_funcs.get("mmr_fx_set_v050_config")
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.byref(copied)))
+            if ok:
+                self.v050_config = copied
+            return ok
+        self.v050_config = copied
+        return True
+
+    def get_v050_config(self) -> MmrFxV050RenderConfig:
+        """Retrieve current v0.5.0 render configuration."""
+        fn = self._opt_funcs.get("mmr_fx_get_v050_config")
+        if self.is_native and fn is not None:
+            out = make_v050_render_config()
+            if fn(ctypes.byref(out)):
+                return out
+        return MmrFxV050RenderConfig.from_buffer_copy(self.v050_config)
+
+    def load_lut_strip_memory(self, tag: str, data: bytes) -> int:
+        """Load a 1D/3D LUT strip texture from memory for color grading (v0.5.0)."""
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_LUT_BYTES:
+            return 0
+        fn = self._opt_funcs.get("mmr_fx_load_lut_strip_memory")
+        if self.is_native and fn is not None:
+            if len(raw) != 16384:
+                return 0
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            lid = int(fn(buf, len(raw)))
+            if lid > 0:
+                self._luts[lid] = (str(tag or "lut")[:63], len(raw))
+            return lid
+        lid = self._next_v050_id
+        self._next_v050_id += 1
+        self._luts[lid] = (str(tag or "lut")[:63], len(raw))
+        return lid
+
+    def set_decal_style(self, style: MmrFxDecalStyle) -> bool:
+        """Register or update a v0.5.0 decal style descriptor."""
+        if not _validate_decal_style(style):
+            return False
+        copied = MmrFxDecalStyle.from_buffer_copy(style)
+        fn = self._opt_funcs.get("mmr_fx_set_decal_style")
+        if self.is_native and fn is not None:
+            ok = bool(fn(ctypes.byref(copied)))
+            if ok:
+                self.decal_styles[int(copied.id)] = copied
+            return ok
+        self.decal_styles[int(copied.id)] = copied
+        return True
+
+    def register_decal_texture_memory(self, tag: str, data: bytes) -> int:
+        """Register a decal texture from memory for v0.5.0 styled decals."""
+        raw = bytes(data)
+        if not raw or len(raw) > MMR_FX_MAX_DECAL_TEX_BYTES:
+            return 0
+        fn = self._opt_funcs.get("mmr_fx_register_decal_texture_memory")
+        if self.is_native and fn is not None:
+            tag_b = str(tag or "decal_tex").encode("utf-8", errors="ignore")[:63]
+            buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
+            tid = int(fn(tag_b, ctypes.cast(buf, ctypes.c_void_p), len(raw)))
+            if tid > 0:
+                self._decal_textures[tid] = (tag_b.decode("utf-8", errors="ignore"), len(raw))
+            return tid
+        tid = self._next_v050_id
+        self._next_v050_id += 1
+        self._decal_textures[tid] = (str(tag or "decal_tex")[:63], len(raw))
+        return tid
+
+    def submit_distortion_quad(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        radius: float,
+        strength: float,
+        dir_x: float = 0.5,
+        dir_y: float = 0.0,
+        flags: int = 0,
+        *,
+        duration: Optional[float] = None,
+    ) -> bool:
+        """Submit a screen-space distortion quad (v0.5.0)."""
+        if duration is not None:
+            dir_x = duration
+        if isinstance(flags, bool):
+            return False
+        vals = (_finite(x), _finite(y), _finite(z), _finite(radius), _finite(strength), _finite(dir_x), _finite(dir_y))
+        if any(v is None for v in vals):
+            return False
+        fx, fy, fz, fr, fst, fdx, fdy = (float(v) for v in vals)  # type: ignore[arg-type]
+        if fr <= 0.0 or not (0.0 <= fst <= 8.0):
+            return False
+        fn = self._opt_funcs.get("mmr_fx_submit_distortion_quad")
+        if self.is_native and fn is not None:
+            if isinstance(flags, bool) or not isinstance(flags, int) or not 0 <= flags <= 0xFFFFFFFF:
+                return False
+            return bool(fn(fx, fy, fz, fr, fst, fdx, fdy, flags))
+        if len(self._distortion_quads) >= MMR_FX_MAX_DISTORTION_QUADS:
+            return False
+        self._distortion_quads.append((fx, fy, fz, fr, fst, fdx, fdy, int(flags) & 0xFFFFFFFF))
+        return True
+
+    def set_active_unit_context(self, unit_id: int, team_id: int = 0, flags: int = 0) -> bool:
+        """Bind active unit context for unit shader FX (v0.5.0)."""
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (unit_id, team_id, flags)):
+            return False
+        if unit_id < 0 or unit_id > 0xFFFFFFFF or team_id < 0 or team_id > 0xFFFFFFFF or flags < 0 or flags > 0xFFFFFFFF:
+            return False
+        fn = self._opt_funcs.get("mmr_fx_set_active_unit_context")
+        if self.is_native and fn is not None:
+            fn(unit_id)
+            self._active_unit_context = (unit_id, team_id, flags)
+            return True
+        self._active_unit_context = (unit_id, team_id, flags)
+        return True
+
+    def set_depth_capture_enabled(self, enabled: bool) -> bool:
+        """Enable or disable D3D9 depth capture for v0.5.0 lighting/SSAO/soft-particles."""
+        if not isinstance(enabled, bool):
+            return False
+        fn = self._opt_funcs.get("mmr_d3d9_hub_set_depth_capture_enabled")
+        if self.is_native and fn is not None:
+            ok = bool(fn(1 if enabled else 0))
+            if ok:
+                self._depth_capture_enabled = enabled
+            return ok
+        self._depth_capture_enabled = enabled
+        return True
+
+    def get_depth_capture_stats(self) -> Dict[str, Any]:
+        fn = self._opt_funcs.get("mmr_d3d9_hub_get_depth_capture_stats")
+        if self.is_native and fn is not None:
+            active = ctypes.c_uint32(0)
+            d3dfmt = ctypes.c_uint32(0)
+            width = ctypes.c_uint32(0)
+            height = ctypes.c_uint32(0)
+            if int(fn(ctypes.byref(active), ctypes.byref(d3dfmt), ctypes.byref(width), ctypes.byref(height))):
+                return {"active": int(active.value), "d3dfmt": int(d3dfmt.value), "width": int(width.value), "height": int(height.value)}
+        return {
+            "enabled": 1 if self._depth_capture_enabled else 0,
+            "captured_frames": 0,
+            "depth_format": {
+                DEPTH_NONE: "NONE",
+                DEPTH_INTZ: "INTZ",
+                DEPTH_MRT_R16F: "R16F",
+                DEPTH_APPROX: "APPROX",
+            }.get(int(self._active_tier), "APPROX"),
+            "active_depth_tier": int(self._active_tier),
+            "resolve_us": 0.0,
+        }
+
+    def get_v050_stats(self) -> Dict[str, Any]:
+        fn = self._opt_funcs.get("mmr_fx_get_v050_stats_json")
+        if self.is_native and fn is not None:
+            for cap in (2048, 8192):
+                buf = ctypes.create_string_buffer(cap)
+                n = int(fn(buf, cap))
+                if 0 < n < cap:
+                    try:
+                        data = json.loads(buf.value.decode("utf-8"))
+                        if isinstance(data, dict):
+                            return data
+                    except (ValueError, UnicodeDecodeError):
+                        break
+                if n == 0:
+                    break
+        return {
+            "depth_capture_enabled": 1 if self._depth_capture_enabled else 0,
+            "loaded_luts": len(self._luts),
+            "decal_styles": len(self.decal_styles),
+            "decal_textures": len(self._decal_textures),
+            "distortion_quads": len(self._distortion_quads),
+            "active_unit_id": self._active_unit_context[0],
+            "cas_sharpness": float(self.v050_config.cas_sharpness),
+            "ssao_strength": float(self.v050_config.ssao_strength),
+            "bloom_radius": float(self.v050_config.bloom_radius),
+            "lut_preset": int(self.v050_config.lut_preset),
+            "lut_strength": float(self.v050_config.lut_strength),
+            "water_enhance_enable": int(self.v050_config.water_enhance_enable),
+            "terrain_2stage_enable": int(self.v050_config.terrain_2stage_enable),
+            "height_fog_enable": int(self.v050_config.height_fog_enable),
+            "height_fog_density": float(self.v050_config.height_fog_density),
+            "distortion_enable": int(self.v050_config.distortion_enable),
+        }
+
+    def get_v050_stats_json(self) -> Dict[str, Any]:
+        return self.get_v050_stats()
+
+_DEFAULT_CLIENT: Optional[AdvancedLightingClient] = None
+
+
+def get_client(offline: bool = False) -> AdvancedLightingClient:
+    """Return the process-wide advanced-lighting client used by Studio Bridge."""
+    global _DEFAULT_CLIENT
+    if _DEFAULT_CLIENT is None:
+        _DEFAULT_CLIENT = AdvancedLightingClient(offline=offline)
+    return _DEFAULT_CLIENT
+
+
+def set_day_night(enabled: bool, time_of_day: float, fog_density: float, *, offline: bool = False) -> bool:
+    """Apply day/night state through the same config path in both runtimes."""
+    if not isinstance(enabled, bool):
+        return False
+    try:
+        tod = float(time_of_day)
+        fog = float(fog_density)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not math.isfinite(tod) or not math.isfinite(fog):
+        return False
+    client = get_client(offline=offline)
+    cfg = AdvConfig.from_buffer_copy(client.config)
+    cfg.day_night_enabled = 1 if enabled else 0
+    cfg.time_of_day = max(0.0, min(23.999, tod))
+    cfg.fog_density = max(0.0, min(1.0, fog))
+    return bool(client.set_config(cfg))
+

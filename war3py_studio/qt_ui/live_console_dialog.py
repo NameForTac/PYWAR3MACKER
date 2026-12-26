@@ -23,6 +23,8 @@ from .render_profiler_panel import QtRenderProfilerPanel
 
 class QtLiveConsoleDialog(QDialog):
     sig_msg = Signal(dict)
+    lookdev_config_applied = Signal(dict)
+    lookdev_split_compare_changed = Signal(float)
 
     def __init__(
         self,
@@ -104,7 +106,22 @@ class QtLiveConsoleDialog(QDialog):
 
         self.tabs.addTab(console, "终端与热重载")
         self.profiler_panel = QtRenderProfilerPanel(self.bridge)
+        self.profiler_panel.lookdev_config_applied.connect(self._on_lookdev_config_applied)
+        self.profiler_panel.lookdev_split_compare_changed.connect(self._on_lookdev_split_compare_changed)
+        self.profiler_panel.bridge_status.connect(self._on_profiler_bridge_status)
         self.tabs.addTab(self.profiler_panel, "画质调参与 Profiler")
+
+    def _on_lookdev_config_applied(self, config: Dict[str, Any]) -> None:
+        if not self._closing:
+            self.lookdev_config_applied.emit(dict(config))
+
+    def _on_lookdev_split_compare_changed(self, value: float) -> None:
+        if not self._closing:
+            self.lookdev_split_compare_changed.emit(float(value))
+
+    def _on_profiler_bridge_status(self, text: str) -> None:
+        if not self._closing:
+            self._append("stderr", str(text))
 
     def get_cfg(self) -> Any:
         return type("Cfg", (), {"theme_palette": {}})()
@@ -132,7 +149,7 @@ class QtLiveConsoleDialog(QDialog):
     def _on_manual_disconnect(self) -> None:
         self._manual_disconnect = True
         self._reconn_timer.stop()
-        self._disconnect()
+        self.bridge.destroy()
 
     def _connect_async(self, silent: bool = False) -> None:
         if self._closing or self.bridge.connected:
@@ -148,7 +165,24 @@ class QtLiveConsoleDialog(QDialog):
             self._connect_async(True)
 
     def _send_json(self, payload: Dict[str, Any]) -> bool:
-        return self.bridge.send(payload)
+        if self._closing or not isinstance(payload, dict):
+            return False
+        try:
+            if not bool(getattr(self.bridge, "connected", False)):
+                self._append("stderr", "未连接到 War3 实时桥接，命令未下发")
+                return False
+            return bool(self.bridge.send(payload))
+        except Exception as exc:
+            self._append("stderr", f"桥接下发失败: {exc}")
+            return False
+
+    def send_lookdev_command(self, command: str, payload: Optional[Dict[str, Any]] = None) -> bool:
+        """Forward a named LookDev command, degrading to a status message offline."""
+        body = dict(payload or {})
+        body["type"] = str(command)
+        return self._send_json(body)
+
+    _send_lookdev_command = send_lookdev_command
 
     def _on_send_input(self) -> None:
         code = self.ed_cmd.text().strip()
@@ -231,7 +265,7 @@ class QtLiveConsoleDialog(QDialog):
             pass
         self.bridge.remove_listener(self._on_bridge_msg)
         self.bridge.remove_state_listener(self._state_changed)
-        self._disconnect()
+        self.bridge.destroy()
 
     def done(self, result: int) -> None:
         self._cleanup()

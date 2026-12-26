@@ -1,4 +1,4 @@
-﻿import ctypes
+import ctypes
 import importlib.util
 import math
 import sys

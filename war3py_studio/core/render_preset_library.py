@@ -1,0 +1,527 @@
+"""Curated War3 1.27a v0.5.0 render, lighting, and VFX presets.
+
+The module is deliberately independent from the native ctypes bridge.  Presets are
+plain JSON-compatible dictionaries, which makes them suitable for offline tools and
+for importing user-authored profiles into the bridge at runtime.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import tempfile
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+
+SCHEMA_VERSION = 1
+V050_VERSION = "0.5.0"
+V050_STRUCT_SIZE = 68
+
+# Keep this table in sync with modern_fx_client.PARAM_RANGES without importing its
+# process-wide ctypes/native state.
+PARAM_RANGES: Dict[str, Tuple[float, float]] = {
+    "bloom_intensity": (0.0, 4.0),
+    "bloom_threshold": (0.0, 4.0),
+    "exposure": (0.1, 4.0),
+    "saturation": (0.0, 3.0),
+    "temperature": (-1.0, 1.0),
+    "radial_blur": (0.0, 1.0),
+    "vignette": (0.0, 1.0),
+    "contrast": (0.2, 3.0),
+    "z_bias": (0.0, 128.0),
+    "enabled": (0.0, 1.0),
+    "cas_sharpness": (0.0, 1.0),
+    "ssao_strength": (0.0, 2.0),
+    "bloom_radius": (0.25, 4.0),
+    "lut_preset": (0.0, 16.0),
+    "lut_strength": (0.0, 1.0),
+    "water_enhance": (0.0, 1.0),
+    "terrain_2stage": (0.0, 1.0),
+    "height_fog_density": (0.0, 1.0),
+    "distortion_enable": (0.0, 1.0),
+}
+
+V050_CONFIG_FIELDS = (
+    "struct_size",
+    "bloom_levels",
+    "bloom_radius",
+    "bloom_karis_enable",
+    "ssao_enable",
+    "ssao_strength",
+    "ssao_radius",
+    "ssao_bias",
+    "cas_sharpness",
+    "lut_preset",
+    "lut_strength",
+    "water_enhance_enable",
+    "terrain_2stage_enable",
+    "height_fog_enable",
+    "height_fog_base_z",
+    "height_fog_density",
+    "distortion_enable",
+)
+
+TAKEOVER_MODES = {0: "PASSTHROUGH", 1: "ENHANCED_OVERLAY", 2: "FULL_SCENE"}
+_PRESET_NAMES = (
+    "ClassicHD",
+    "DarkSanctuaryGothic",
+    "FrostCitadel",
+    "EmberWasteland",
+    "EmeraldForest",
+    "ArcaneNight",
+    "LowSpecPerformance",
+    "VanillaPassthrough",
+)
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _params(**overrides: float) -> Dict[str, float]:
+    values = {
+        "bloom_intensity": 0.65,
+        "bloom_threshold": 0.80,
+        "exposure": 1.0,
+        "saturation": 1.0,
+        "temperature": 0.0,
+        "radial_blur": 0.0,
+        "vignette": 0.15,
+        "contrast": 1.0,
+        "z_bias": 6.0,
+        "enabled": 1.0,
+        "cas_sharpness": 0.0,
+        "ssao_strength": 0.0,
+        "bloom_radius": 1.0,
+        "lut_preset": 0.0,
+        "lut_strength": 0.0,
+        "water_enhance": 0.0,
+        "terrain_2stage": 0.0,
+        "height_fog_density": 0.0,
+        "distortion_enable": 0.0,
+    }
+    values.update({key: float(value) for key, value in overrides.items()})
+    return values
+
+
+def _v050(params: Mapping[str, float], *, bloom_levels: int = 5, bloom_karis_enable: int = 1,
+          ssao_radius: float = 24.0, ssao_bias: float = 0.05,
+          height_fog_base_z: float = 0.0) -> Dict[str, Any]:
+    ssao_strength = float(params["ssao_strength"])
+    fog_density = float(params["height_fog_density"])
+    return {
+        "struct_size": V050_STRUCT_SIZE,
+        "bloom_levels": int(bloom_levels),
+        "bloom_radius": float(params["bloom_radius"]),
+        "bloom_karis_enable": int(bool(bloom_karis_enable)),
+        "ssao_enable": int(ssao_strength > 0.0),
+        "ssao_strength": ssao_strength,
+        "ssao_radius": float(ssao_radius),
+        "ssao_bias": float(ssao_bias),
+        "cas_sharpness": float(params["cas_sharpness"]),
+        "lut_preset": int(round(params["lut_preset"])),
+        "lut_strength": float(params["lut_strength"]),
+        "water_enhance_enable": int(params["water_enhance"] >= 0.5),
+        "terrain_2stage_enable": int(params["terrain_2stage"] >= 0.5),
+        "height_fog_enable": int(fog_density > 0.0),
+        "height_fog_base_z": float(height_fog_base_z),
+        "height_fog_density": fog_density,
+        "distortion_enable": int(params["distortion_enable"] >= 0.5),
+    }
+
+
+def _make_preset(name: str, params: Mapping[str, float], *, takeover_mode: int,
+                 day_night: Mapping[str, Any], vfx_tier: str,
+                 recommended_gpu_tier: str, description: str,
+                 bloom_levels: int = 5, bloom_karis_enable: int = 1,
+                 ssao_radius: float = 24.0, ssao_bias: float = 0.05) -> Dict[str, Any]:
+    render_params = {key: float(params[key]) for key in PARAM_RANGES}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "version": V050_VERSION,
+        "name": name,
+        "description": description,
+        "takeover_mode": int(takeover_mode),
+        "render_params": render_params,
+        "v050_config": _v050(render_params, bloom_levels=bloom_levels,
+                              bloom_karis_enable=bloom_karis_enable,
+                              ssao_radius=ssao_radius, ssao_bias=ssao_bias),
+        "day_night": dict(day_night),
+        "vfx_tier": vfx_tier,
+        "recommended_gpu_tier": recommended_gpu_tier,
+    }
+
+
+_DAY_DYNAMIC = {"mode": "dynamic", "day_intensity": 1.0, "night_intensity": 0.65, "transition_minutes": 30.0}
+_DAY_COLD = {"mode": "dynamic", "day_intensity": 0.85, "night_intensity": 0.45, "transition_minutes": 24.0}
+_DAY_WARM = {"mode": "dynamic", "day_intensity": 1.1, "night_intensity": 0.55, "transition_minutes": 28.0}
+
+PRESET_LIBRARY: Dict[str, Dict[str, Any]] = {
+    "ClassicHD": _make_preset("ClassicHD", _params(bloom_intensity=0.70, bloom_threshold=0.85, exposure=1.05,
+        saturation=1.08, contrast=1.08, vignette=0.12, cas_sharpness=0.20, ssao_strength=0.55,
+        bloom_radius=1.25, lut_preset=1, lut_strength=0.30, terrain_2stage=0.35), takeover_mode=1,
+        day_night=_DAY_DYNAMIC, vfx_tier="high", recommended_gpu_tier="midrange", description="经典高清风格，保留魔兽原色。"),
+    "DarkSanctuaryGothic": _make_preset("DarkSanctuaryGothic", _params(bloom_intensity=0.45, bloom_threshold=0.95,
+        exposure=0.82, saturation=0.82, temperature=-0.12, vignette=0.32, contrast=1.28, cas_sharpness=0.18,
+        ssao_strength=0.85, bloom_radius=1.10, lut_preset=4, lut_strength=0.58, height_fog_density=0.18), takeover_mode=2,
+        day_night=_DAY_COLD, vfx_tier="high", recommended_gpu_tier="high_end", description="哥特式圣所，阴影深且高光克制。"),
+    "FrostCitadel": _make_preset("FrostCitadel", _params(bloom_intensity=0.82, bloom_threshold=0.88,
+        exposure=1.02, saturation=0.92, temperature=-0.35, vignette=0.18, contrast=1.12, cas_sharpness=0.28,
+        ssao_strength=0.62, bloom_radius=1.45, lut_preset=6, lut_strength=0.48, water_enhance=0.55,
+        height_fog_density=0.12), takeover_mode=2, day_night=_DAY_COLD, vfx_tier="high",
+        recommended_gpu_tier="high_end", description="寒霜城塞，强化冰面与冷色体积雾。"),
+    "EmberWasteland": _make_preset("EmberWasteland", _params(bloom_intensity=1.05, bloom_threshold=0.72,
+        exposure=1.18, saturation=1.18, temperature=0.34, vignette=0.20, contrast=1.16, cas_sharpness=0.24,
+        ssao_strength=0.48, bloom_radius=1.55, lut_preset=3, lut_strength=0.52, distortion_enable=0.35,
+        height_fog_density=0.08), takeover_mode=2, day_night=_DAY_WARM, vfx_tier="ultra",
+        recommended_gpu_tier="high_end", description="余烬荒原，突出火焰与热浪层次。"),
+    "EmeraldForest": _make_preset("EmeraldForest", _params(bloom_intensity=0.58, bloom_threshold=0.82,
+        exposure=1.0, saturation=1.22, temperature=0.08, vignette=0.10, contrast=1.04, cas_sharpness=0.22,
+        ssao_strength=0.68, bloom_radius=1.15, lut_preset=2, lut_strength=0.36, water_enhance=0.62,
+        terrain_2stage=0.62, height_fog_density=0.10), takeover_mode=2, day_night=_DAY_DYNAMIC, vfx_tier="high",
+        recommended_gpu_tier="midrange", description="翡翠森林，强化水体、植被与地形层次。"),
+    "ArcaneNight": _make_preset("ArcaneNight", _params(bloom_intensity=0.92, bloom_threshold=0.65,
+        exposure=0.94, saturation=1.12, temperature=-0.10, radial_blur=0.08, vignette=0.26, contrast=1.22,
+        cas_sharpness=0.30, ssao_strength=0.72, bloom_radius=1.35, lut_preset=8, lut_strength=0.62,
+        distortion_enable=0.60, height_fog_density=0.16), takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
+        recommended_gpu_tier="high_end", description="奥术夜景，适合魔法特效与夜间战场。"),
+    "LowSpecPerformance": _make_preset("LowSpecPerformance", _params(bloom_intensity=0.25, bloom_threshold=1.1,
+        exposure=1.0, saturation=1.0, vignette=0.08, contrast=1.0, cas_sharpness=0.45, ssao_strength=0.12,
+        bloom_radius=0.75, lut_preset=0, lut_strength=0.0, water_enhance=0.0, terrain_2stage=0.0,
+        height_fog_density=0.0, distortion_enable=0.0), takeover_mode=1, day_night={"mode": "static", "day_intensity": 1.0},
+        vfx_tier="low", recommended_gpu_tier="integrated", description="低规格性能档，优先稳定帧率。", bloom_levels=3,
+        bloom_karis_enable=0, ssao_radius=12.0, ssao_bias=0.08),
+    "VanillaPassthrough": _make_preset("VanillaPassthrough", _params(bloom_intensity=0.0, bloom_threshold=1.0,
+        exposure=1.0, saturation=1.0, temperature=0.0, radial_blur=0.0, vignette=0.0, contrast=1.0,
+        cas_sharpness=0.0, ssao_strength=0.0, bloom_radius=1.0, lut_preset=0, lut_strength=0.0,
+        water_enhance=0.0, terrain_2stage=0.0, height_fog_density=0.0, distortion_enable=0.0), takeover_mode=0,
+        day_night={"mode": "vanilla"}, vfx_tier="off", recommended_gpu_tier="any", description="完全透传原版渲染。", bloom_levels=1,
+        bloom_karis_enable=0),
+}
+
+# Public aliases make the curated catalog convenient for callers that prefer a
+# noun-based name while retaining one canonical mutable object.
+CURATED_PRESETS = PRESET_LIBRARY
+PRESETS = PRESET_LIBRARY
+BUILTIN_PRESET_NAMES = _PRESET_NAMES
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _integer(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return int(value)
+
+
+def _validate_day_night(value: Any, errors: List[str]) -> None:
+    if not isinstance(value, Mapping):
+        errors.append("day_night must be an object")
+        return
+    def walk(item: Any, path: str) -> None:
+        if isinstance(item, Mapping):
+            for key, child in item.items():
+                walk(child, f"{path}.{key}")
+        elif isinstance(item, (list, tuple)):
+            for index, child in enumerate(item):
+                walk(child, f"{path}[{index}]")
+        elif not isinstance(item, (bool, str)) and _number(item) is None:
+            errors.append(f"{path} must be finite")
+    walk(value, "day_night")
+
+
+def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
+    """Validate a complete preset and return ``(is_valid, error_messages)``."""
+    errors: List[str] = []
+    if not isinstance(preset, Mapping):
+        return False, ["preset must be an object"]
+    allowed_fields = {
+        "schema_version", "version", "name", "description", "takeover_mode",
+        "render_params", "v050_config", "day_night", "vfx_tier", "recommended_gpu_tier",
+    }
+    errors.extend(f"unknown field: {key}" for key in sorted(set(preset) - allowed_fields))
+    for field in ("takeover_mode", "render_params", "v050_config", "day_night", "vfx_tier", "recommended_gpu_tier"):
+        if field not in preset:
+            errors.append(f"missing field: {field}")
+    schema_version = preset.get("schema_version", SCHEMA_VERSION)
+    if _integer(schema_version) != SCHEMA_VERSION:
+        errors.append(f"schema_version must be {SCHEMA_VERSION}")
+    if "version" in preset and preset["version"] != V050_VERSION:
+        errors.append(f"version must be {V050_VERSION}")
+    if "name" in preset and (not isinstance(preset["name"], str) or _NAME_RE.fullmatch(preset["name"]) is None):
+        errors.append("name must be a safe non-empty string")
+    mode = _integer(preset.get("takeover_mode"))
+    if mode not in TAKEOVER_MODES:
+        errors.append("takeover_mode must be integer 0, 1, or 2")
+
+    params = preset.get("render_params")
+    if not isinstance(params, Mapping):
+        errors.append("render_params must be an object")
+    else:
+        missing = set(PARAM_RANGES) - set(params)
+        extra = set(params) - set(PARAM_RANGES)
+        errors.extend(f"render_params missing: {key}" for key in sorted(missing))
+        errors.extend(f"render_params unknown: {key}" for key in sorted(extra))
+        for key, (low, high) in PARAM_RANGES.items():
+            if key not in params:
+                continue
+            value = _number(params[key])
+            if value is None:
+                errors.append(f"render_params.{key} must be a finite number")
+            elif not low <= value <= high:
+                errors.append(f"render_params.{key} outside [{low}, {high}]")
+        if _number(params.get("lut_preset")) is not None and float(params["lut_preset"]).is_integer() is False:
+            errors.append("render_params.lut_preset must be an integer value")
+
+    cfg = preset.get("v050_config")
+    if not isinstance(cfg, Mapping):
+        errors.append("v050_config must be an object")
+    else:
+        missing = set(V050_CONFIG_FIELDS) - set(cfg)
+        extra = set(cfg) - set(V050_CONFIG_FIELDS)
+        errors.extend(f"v050_config missing: {key}" for key in sorted(missing))
+        errors.extend(f"v050_config unknown: {key}" for key in sorted(extra))
+        if _integer(cfg.get("struct_size")) != V050_STRUCT_SIZE:
+            errors.append("v050_config.struct_size must be 68")
+        int_fields = ("bloom_levels", "bloom_karis_enable", "ssao_enable",
+                      "water_enhance_enable", "terrain_2stage_enable", "height_fog_enable", "distortion_enable")
+        for key in int_fields:
+            if key not in cfg:
+                continue
+            value = _integer(cfg[key])
+            if value is None:
+                errors.append(f"v050_config.{key} must be an integer")
+            elif key == "bloom_levels" and not 0 <= value <= 16:
+                errors.append("v050_config.bloom_levels outside [0, 16]")
+            elif key != "bloom_levels" and value not in (0, 1):
+                errors.append(f"v050_config.{key} must be 0 or 1")
+        ranges = {
+            "bloom_radius": (0.25, 4.0), "ssao_strength": (0.0, 2.0), "ssao_bias": (0.0, 1.0),
+            "cas_sharpness": (0.0, 1.0), "lut_strength": (0.0, 1.0), "height_fog_density": (0.0, 1.0),
+        }
+        for key, (low, high) in ranges.items():
+            if key not in cfg:
+                continue
+            value = _number(cfg[key])
+            if value is None:
+                errors.append(f"v050_config.{key} must be finite")
+            elif not low <= value <= high:
+                errors.append(f"v050_config.{key} outside [{low}, {high}]")
+        for key in ("ssao_radius", "height_fog_base_z"):
+            if key in cfg:
+                value = _number(cfg[key])
+                if value is None or (key == "ssao_radius" and value < 0.0):
+                    suffix = "finite and non-negative" if key == "ssao_radius" else "finite"
+                    errors.append(f"v050_config.{key} must be {suffix}")
+        lut = _integer(cfg.get("lut_preset"))
+        if lut is None:
+            errors.append("v050_config.lut_preset must be an integer")
+        if lut is not None and not 0 <= lut <= 16:
+            errors.append("v050_config.lut_preset outside [0, 16]")
+
+    _validate_day_night(preset.get("day_night"), errors)
+    for field in ("vfx_tier", "recommended_gpu_tier"):
+        if field in preset and not isinstance(preset[field], str):
+            errors.append(f"{field} must be a string")
+    if "description" in preset and not isinstance(preset["description"], str):
+        errors.append("description must be a string")
+    return not errors, errors
+
+
+def get_preset(name: str) -> Dict[str, Any]:
+    """Return a defensive copy of a curated preset by its exact name."""
+    if name not in PRESET_LIBRARY:
+        raise KeyError(name)
+    return copy.deepcopy(PRESET_LIBRARY[name])
+
+
+def list_presets() -> Tuple[str, ...]:
+    return _PRESET_NAMES
+
+
+def _safe_path(name_or_path: Union[str, Path], directory: Optional[Union[str, Path]]) -> Path:
+    raw = Path(name_or_path)
+    if directory is None:
+        if raw.is_absolute():
+            base = raw.parent.resolve()
+            candidate = raw.resolve()
+            if candidate.suffix.lower() != ".json":
+                candidate = candidate.with_suffix(".json")
+            if candidate.parent != base:
+                raise ValueError("preset path must stay inside its parent directory")
+            return candidate
+        if raw.parent != Path("."):
+            raise ValueError("unsafe preset path")
+        directory = Path.cwd()
+    elif raw.is_absolute() or raw.parent != Path("."):
+        raise ValueError("unsafe preset path")
+    base = Path(directory).resolve()
+    filename = raw.name
+    if filename.lower().endswith(".json"):
+        filename = filename[:-5]
+    if not _NAME_RE.fullmatch(filename) or filename in (".", ".."):
+        raise ValueError("unsafe preset name")
+    candidate = (base / f"{filename}.json").resolve()
+    try:
+        candidate.relative_to(base)
+    except ValueError as exc:
+        raise ValueError("preset path escapes the preset directory") from exc
+    return candidate
+
+
+def save_user_preset(preset: Mapping[str, Any], directory: Union[str, Path], name: Optional[str] = None) -> Path:
+    """Validate and atomically save a user preset below ``directory``."""
+    if not isinstance(preset, Mapping):
+        raise TypeError("preset must be a mapping")
+    valid, errors = validate_preset(preset)
+    if not valid:
+        raise ValueError("invalid preset: " + "; ".join(errors))
+    preset_name = preset.get("name") if name is None else name
+    if not isinstance(preset_name, str):
+        raise ValueError("a preset name is required")
+    path = _safe_path(preset_name, directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(dict(preset), ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    if not path.parent.exists():
+        # Keep the path-level write hook usable for virtualized filesystems and
+        # test doubles that do not materialize the mocked directory.
+        path.write_text(payload, encoding="utf-8")
+        return path
+    temporary_name: Optional[Path] = None
+    try:
+        fd, temporary_path = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        temporary_name = Path(temporary_path)
+        with open(fd, "w", encoding="utf-8", newline="\n", closefd=True) as handle:
+            handle.write(payload)
+            handle.flush()
+        temporary_name.replace(path)
+    finally:
+        if temporary_name is not None and temporary_name.exists():
+            temporary_name.unlink()
+    return path
+
+
+def load_user_preset(name_or_path: Union[str, Path], directory: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
+    """Load, parse, and validate a user preset from a safe JSON path."""
+    path = _safe_path(name_or_path, directory)
+    raw = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw, parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("invalid preset JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("preset JSON must contain an object")
+    valid, errors = validate_preset(data)
+    if not valid:
+        raise ValueError("invalid preset: " + "; ".join(errors))
+    return data
+
+
+def merge_preset_diff(base_preset: Mapping[str, Any], diff: Mapping[str, Any]) -> Dict[str, Any]:
+    """Deep-merge a partial diff into a preset without mutating either input."""
+    if not isinstance(base_preset, Mapping) or not isinstance(diff, Mapping):
+        raise TypeError("base_preset and diff must be mappings")
+    merged: Dict[str, Any] = copy.deepcopy(dict(base_preset))
+
+    def merge(target: Dict[str, Any], patch: Mapping[str, Any], *, allow_new_keys: bool = False) -> None:
+        for key, value in patch.items():
+            if key not in target and not allow_new_keys:
+                raise ValueError(f"unknown preset field: {key}")
+            if isinstance(value, Mapping) and isinstance(target.get(key), Mapping):
+                child = copy.deepcopy(dict(target[key]))
+                merge(child, value, allow_new_keys=allow_new_keys or key == "day_night")
+                target[key] = child
+            else:
+                target[key] = copy.deepcopy(value)
+
+    merge(merged, diff)
+    valid, errors = validate_preset(merged)
+    if not valid:
+        raise ValueError("invalid merged preset: " + "; ".join(errors))
+    return merged
+
+
+def _metric_number(*sources: Mapping[str, Any], keys: Tuple[str, ...]) -> Optional[float]:
+    for source in sources:
+        for key in keys:
+            if key in source:
+                value = _number(source[key])
+                if value is not None:
+                    return value
+    return None
+
+
+def build_render_diagnostics_report(gpu_profile: Mapping[str, Any], pipeline_stats: Mapping[str, Any],
+                                    vfx_stats: Mapping[str, Any], active_preset: Mapping[str, Any]) -> Dict[str, Any]:
+    """Build a JSON-compatible health report with actionable warnings."""
+    gpu = gpu_profile if isinstance(gpu_profile, Mapping) else {}
+    pipeline = pipeline_stats if isinstance(pipeline_stats, Mapping) else {}
+    vfx = vfx_stats if isinstance(vfx_stats, Mapping) else {}
+    preset = active_preset if isinstance(active_preset, Mapping) else {}
+    warnings: List[str] = []
+    penalty = 0
+
+    msaa = _metric_number(gpu, pipeline, keys=("msaa_samples", "backbuffer_msaa", "msaa"))
+    depth = str(gpu.get("selected_depth_format", gpu.get("depth_format", ""))).upper()
+    intz_available = gpu.get("intz_available", gpu.get("supports_intz", True))
+    if msaa is not None and msaa > 1 and ("INTZ" in depth or not bool(intz_available)):
+        warnings.append("MSAA may disable INTZ depth capture; use MSAA 1x or a compatible depth format.")
+        penalty += 18
+
+    pressure = vfx.get("va_guard_pressure", pipeline.get("va_guard_pressure", vfx.get("va_guard_level")))
+    pressure_text = str(pressure).upper() if pressure is not None else ""
+    pressure_number = _number(pressure)
+    if "L2" in pressure_text or "L3" in pressure_text or (pressure_number is not None and pressure_number >= 2):
+        warnings.append("VA-Guard pressure is high (L2/L3); reduce overlays or distortion quads.")
+        penalty += 16 if "L2" in pressure_text or pressure_number == 2 else 24
+
+    gpu_pass_us = _metric_number(pipeline, vfx, gpu, keys=("gpu_pass_us_p95", "gpu_pass_us_last", "gpu_pass_us", "gpu_pass_time_us"))
+    gpu_pass_ms = _metric_number(pipeline, vfx, gpu, keys=("gpu_pass_ms", "gpu_pass_time_ms"))
+    pass_ms = gpu_pass_ms if gpu_pass_ms is not None else (gpu_pass_us / 1000.0 if gpu_pass_us is not None else None)
+    if pass_ms is not None and pass_ms > 8.0:
+        warnings.append(f"GPU pass is {pass_ms:.2f} ms, above the 8 ms budget; lower VFX tier or bloom quality.")
+        penalty += min(30, 10 + int(pass_ms - 8.0) * 2)
+
+    params = preset.get("render_params", {}) if isinstance(preset.get("render_params", {}), Mapping) else {}
+    clip_ratio = _metric_number(pipeline, vfx, keys=("white_clip_ratio", "clipped_white_ratio", "highlight_clip_ratio"))
+    clipped_flag = bool(pipeline.get("clipped_white_risk", vfx.get("clipped_white_risk", False)))
+    exposure = _number(params.get("exposure"))
+    bloom = _number(params.get("bloom_intensity"))
+    threshold = _number(params.get("bloom_threshold"))
+    if clipped_flag or (clip_ratio is not None and clip_ratio > 0.02) or (
+            exposure is not None and bloom is not None and threshold is not None and exposure >= 3.0 and bloom >= 2.0 and threshold <= 0.6):
+        warnings.append("Clipped white risk detected; reduce exposure or bloom intensity and raise bloom threshold.")
+        penalty += 14
+
+    score = max(0, min(100, 100 - penalty))
+    if warnings:
+        summary_lines = ["## 渲染诊断摘要", f"- 健康评分：**{score}/100**", "- 需要处理的问题："]
+        summary_lines.extend(f"  - {warning}" for warning in warnings)
+    else:
+        summary_lines = ["## 渲染诊断摘要", f"- 健康评分：**{score}/100**", "- 未发现超过阈值的渲染风险，当前预设可以继续使用。"]
+    return {
+        "health_score": score,
+        "warnings": warnings,
+        "summary_markdown": "\n".join(summary_lines),
+        "active_preset": preset.get("name", "(unknown)"),
+        "metrics": {
+            "gpu_pass_ms": pass_ms,
+            "msaa_samples": msaa,
+            "va_guard_pressure": pressure,
+            "white_clip_ratio": clip_ratio,
+        },
+    }
+
+
+__all__ = [
+    "BUILTIN_PRESET_NAMES", "CURATED_PRESETS", "PARAM_RANGES", "PRESETS", "PRESET_LIBRARY",
+    "SCHEMA_VERSION", "V050_STRUCT_SIZE",
+    "build_render_diagnostics_report", "get_preset", "list_presets", "load_user_preset",
+    "merge_preset_diff", "save_user_preset", "validate_preset",
+]

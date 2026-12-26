@@ -1,0 +1,107 @@
+{
+  "schema_version": 2,
+  "name": "void_vortex_portal_v2",
+  "duration": 3.0,
+  "loop": false,
+  "textures": [
+    {
+      "path": "vfx/void_portal.png"
+    },
+    {
+      "path": "vfx/void_noise.png"
+    }
+  ],
+  "layers": [
+    {
+      "delay": 0.0,
+      "duration": 2.7,
+      "burst": 60,
+      "rate": 22.0,
+      "speed": [
+        8.0,
+        44.0
+      ],
+      "life": [
+        0.8,
+        2.2
+      ],
+      "size": [
+        10.0,
+        34.0
+      ],
+      "vortex": -42.0,
+      "drag": 0.6,
+      "hdr_intensity": 2.8,
+      "colors": [
+        "#D5B8FFFF",
+        "#5D2A9C80",
+        "#07030E00"
+      ],
+      "type": "emitter",
+      "blend": "additive",
+      "render_mode": "billboard",
+      "spread_deg": 180.0,
+      "gravity": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "delay": 0.0,
+      "duration": 2.8,
+      "inner_radius": [
+        18.0,
+        70.0
+      ],
+      "outer_radius": [
+        92.0,
+        168.0
+      ],
+      "segments": 64,
+      "uv_scroll": [
+        -1.4,
+        1.8
+      ],
+      "hdr_intensity": 3.6,
+      "distortion_strength": 1.0,
+      "polar_uv": true,
+      "colors": [
+        "#B48CFFFF",
+        "#10062200"
+      ],
+      "type": "ring",
+      "blend": "additive",
+      "dissolve_edge_width": 0.0,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "distortions": [
+    {
+      "name": "void_ripple",
+      "strength": 0.42,
+      "duration": 2.6,
+      "radius": 150.0
+    }
+  ],
+  "sub_emitters": [
+    {
+      "name": "void_sparks",
+      "children": []
+    }
+  ],
+  "meta": {
+    "school": "void",
+    "hero_ultimate": true
+  }
+}

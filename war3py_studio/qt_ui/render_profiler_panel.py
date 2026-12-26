@@ -1,25 +1,75 @@
 from __future__ import annotations
 
 import math
+import json
+import importlib
+import importlib.util
 from collections import deque
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QTimer, Signal, Qt
 from PySide6.QtWidgets import (
     QComboBox,
+    QCheckBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSlider,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 
+def _load_telemetry_charts_class():
+    try:
+        from .render_telemetry_charts import QtRenderTelemetryCharts
+        return QtRenderTelemetryCharts
+    except ImportError:
+        pass
+    try:
+        from render_telemetry_charts import QtRenderTelemetryCharts
+        return QtRenderTelemetryCharts
+    except ImportError:
+        pass
+    try:
+        path = Path(__file__).with_name("render_telemetry_charts.py")
+        spec = importlib.util.spec_from_file_location("_render_telemetry_charts", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return getattr(module, "QtRenderTelemetryCharts", None)
+    except (ImportError, OSError, AttributeError, TypeError):
+        return None
+
+
+QtRenderTelemetryCharts = _load_telemetry_charts_class()
+
+
+class _LookdevBridgeAdapter:
+    """Normalize optional-widget command dispatch across bridge signatures."""
+
+    def __init__(self, panel: "QtRenderProfilerPanel") -> None:
+        self._panel = panel
+
+    def send_command(self, command: Any, payload: Optional[Dict[str, Any]] = None) -> bool:
+        if isinstance(command, dict) and payload is None:
+            payload = dict(command)
+            command = payload.pop("type", "")
+        return self._panel._send_named_command(str(command), payload or {})
+
+
 class QtRenderProfilerPanel(QWidget):
     telemetry = Signal(dict)
+    lookdev_config_applied = Signal(dict)
+    lookdev_split_compare_changed = Signal(float)
+    bridge_status = Signal(str)
+    _INT32_MIN = -2147483647
+    _INT32_MAX = 2147483647
     DEFAULTS = {
         "bloom_intensity": 0.65,
         "bloom_threshold": 0.80,
@@ -46,14 +96,89 @@ class QtRenderProfilerPanel(QWidget):
         "vignette": (0, 100),
         "radial_blur": (0, 100),
     }
+    V050_DEFAULTS = {
+        "bloom_levels": 4,
+        "bloom_radius": 1.15,
+        "bloom_karis_enable": True,
+        "ssao_enable": True,
+        "ssao_strength": 0.65,
+        "ssao_radius": 36.0,
+        "ssao_bias": 0.002,
+        "cas_sharpness": 0.35,
+        "lut_preset": 0,
+        "lut_strength": 0.55,
+        "water_enhance_enable": True,
+        "terrain_2stage_enable": True,
+        "height_fog_enable": True,
+        "height_fog_base_z": 0.0,
+        "height_fog_density": 0.18,
+        "distortion_enable": True,
+    }
+    HEIGHT_FOG_BASE_Z_RANGE = (-100000.0, 100000.0)
+    LUT_PRESETS = ("关闭", "暗黑史诗", "凛冬冰霜", "烈焰黄昏", "经典高清")
+    VFX_PRESETS = (
+        "meteor_burst_v2",
+        "chain_storm_v2",
+        "frost_nova_ring_v2",
+        "blade_distortion_v2",
+        "sacred_polar_circle_v2",
+        "toxic_sorted_mist_v2",
+    )
+
+    @classmethod
+    def _finite_float(cls, value: Any, default: float = 0.0, *, lo: float = -1e9, hi: float = 1e9) -> float:
+        try:
+            safe_default = float(default)
+        except (TypeError, ValueError, OverflowError):
+            safe_default = 0.0
+        if not math.isfinite(safe_default):
+            safe_default = 0.0
+        try:
+            lo = max(float(lo), float(cls._INT32_MIN))
+        except (TypeError, ValueError, OverflowError):
+            lo = float(cls._INT32_MIN)
+        try:
+            hi = min(float(hi), float(cls._INT32_MAX))
+        except (TypeError, ValueError, OverflowError):
+            hi = float(cls._INT32_MAX)
+        safe_default = max(lo, min(hi, safe_default))
+        if isinstance(value, bool):
+            return safe_default
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return safe_default
+        if not math.isfinite(numeric):
+            return safe_default
+        return max(lo, min(hi, numeric))
+
+    @classmethod
+    def _int32(cls, value: Any, default: int = 0, *, lo: int = _INT32_MIN, hi: int = _INT32_MAX) -> int:
+        numeric = cls._finite_float(value, default, lo=lo, hi=hi)
+        return max(cls._INT32_MIN, min(cls._INT32_MAX, int(numeric)))
+
+    @classmethod
+    def _slider_value(cls, value: Any, lo: int, hi: int) -> int:
+        return max(lo, min(hi, cls._int32(value, lo, lo=lo, hi=hi)))
 
     def __init__(self, bridge: Any = None, parent: QWidget = None) -> None:
         super().__init__(parent)
         self.bridge = bridge
+        self.telemetry_charts = QtRenderTelemetryCharts(self) if QtRenderTelemetryCharts is not None else None
+        self._optional_tab_hosts: Dict[str, QWidget] = {}
+        self._optional_tab_widgets: Dict[str, QWidget] = {}
         self.history = deque(maxlen=60)
         self.sliders: Dict[str, QSlider] = {}
         self.values: Dict[str, float] = dict(self.DEFAULTS)
         self._pending: Dict[str, float] = {}
+        self.advanced_values: Dict[str, Any] = dict(self.V050_DEFAULTS)
+        self.advanced_sliders: Dict[str, QSlider] = {}
+        self.takeover_mode = 0
+        self.split_compare_x = 0.5
+        self.intz_depth_capture = False
+        self.day_night_enabled = True
+        self.day_night_time = 12.0
+        self.day_night_fog_density = 0.18
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(40)
@@ -66,7 +191,7 @@ class QtRenderProfilerPanel(QWidget):
             s = QSlider()
             s.setOrientation(Qt.Orientation.Horizontal)
             s.setRange(lo, hi)
-            s.setValue(int(round(self.DEFAULTS.get(key, 1.0) * 100.0)))
+            s.setValue(self._slider_value(round(self._finite_float(self.DEFAULTS.get(key, 1.0), 1.0, lo=-1e6, hi=1e6) * 100.0), lo, hi))
             s.valueChanged.connect(lambda v, k=key: self._changed(k, v))
             self.sliders[key] = s
             form.addRow(QLabel(key), s)
@@ -82,18 +207,628 @@ class QtRenderProfilerPanel(QWidget):
 
         root.addWidget(group)
         root.addLayout(row)
+        tabs = QTabWidget()
+        self.tabs = tabs
+        overview_tab = QWidget()
+        overview_layout = QVBoxLayout(overview_tab)
+        if self.telemetry_charts is not None:
+            overview_layout.addWidget(self.telemetry_charts)
+        else:
+            overview_layout.addWidget(QLabel("Render telemetry charts unavailable"))
+        tabs.addTab(overview_tab, "Telemetry / Overview")
+        pipeline_tab = QWidget()
+        pipeline_layout = QVBoxLayout(pipeline_tab)
+        takeover_group = QGroupBox("管线与分屏控制")
+        takeover_form = QFormLayout(takeover_group)
+        self.takeover_combo = QComboBox()
+        self.takeover_combo.addItems(("Mode 0 原版", "Mode 1 增强", "Mode 2 Plan B HDR"))
+        self.takeover_combo.currentIndexChanged.connect(self._takeover_changed)
+        takeover_form.addRow(QLabel("接管模式"), self.takeover_combo)
+        self.split_slider = QSlider(Qt.Orientation.Horizontal)
+        self.split_slider.setRange(0, 100)
+        self.split_slider.setValue(50)
+        self.split_slider.valueChanged.connect(self._split_changed)
+        takeover_form.addRow(QLabel("50/50 分屏位置"), self.split_slider)
+        self.intz_check = QCheckBox("启用 INTZ 真深度捕捉")
+        self.intz_check.toggled.connect(self._intz_changed)
+        takeover_form.addRow(self.intz_check)
+        pipeline_layout.addWidget(takeover_group)
+
+        v050_group = QGroupBox("Plan B v0.5.0 次世代光影")
+        v050_form = QFormLayout(v050_group)
+        self._add_advanced_slider(v050_form, "bloom_levels", "Dual-Kawase Bloom 级数", 1, 4, 1.0)
+        self._add_advanced_slider(v050_form, "bloom_radius", "Bloom 半径", 25, 300, 100.0)
+        self._add_advanced_slider(v050_form, "ssao_strength", "SSAO 强度", 0, 200, 100.0)
+        self._add_advanced_slider(v050_form, "cas_sharpness", "FidelityFX CAS 锐化", 0, 100, 100.0)
+        self.lut_combo = QComboBox()
+        self.lut_combo.addItems(self.LUT_PRESETS)
+        self.lut_combo.currentIndexChanged.connect(lambda i: self._advanced_changed("lut_preset", i))
+        v050_form.addRow(QLabel("3D LUT 预设"), self.lut_combo)
+        self._add_advanced_slider(v050_form, "lut_strength", "LUT 强度", 0, 100, 100.0)
+        for key, label in (("bloom_karis_enable", "Karis 抗爆点"), ("ssao_enable", "SSAO 深度遮蔽"), ("water_enhance_enable", "水体增强"), ("terrain_2stage_enable", "多层地形"), ("height_fog_enable", "高度雾"), ("distortion_enable", "热浪扭曲")):
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(bool(self.advanced_values[key]))
+            checkbox.toggled.connect(lambda value, k=key: self._advanced_changed(k, value))
+            setattr(self, f"{key}_check", checkbox)
+            v050_form.addRow(checkbox)
+        pipeline_layout.addWidget(v050_group)
+
+        day_group = QGroupBox("24h 昼夜")
+        day_form = QFormLayout(day_group)
+        self.day_enabled_check = QCheckBox("启用昼夜与雾效")
+        self.day_enabled_check.setChecked(True)
+        self.day_enabled_check.toggled.connect(self._day_night_changed)
+        day_form.addRow(self.day_enabled_check)
+        self.day_time_slider = QSlider(Qt.Orientation.Horizontal)
+        self.day_time_slider.setRange(0, 2400)
+        self.day_time_slider.setValue(1200)
+        self.day_time_slider.valueChanged.connect(self._day_night_changed)
+        day_form.addRow(QLabel("时间 (小时)"), self.day_time_slider)
+        self.day_fog_slider = QSlider(Qt.Orientation.Horizontal)
+        self.day_fog_slider.setRange(0, 100)
+        self.day_fog_slider.setValue(18)
+        self.day_fog_slider.valueChanged.connect(self._day_night_changed)
+        day_form.addRow(QLabel("雾密度"), self.day_fog_slider)
+        pipeline_layout.addWidget(day_group)
+        pipeline_layout.addStretch(1)
+        tabs.addTab(pipeline_tab, "Plan B v0.5.0")
+
+        vfx_tab = QWidget()
+        vfx_layout = QVBoxLayout(vfx_tab)
+        vfx_group = QGroupBox("VFX v2 一键试放")
+        vfx_form = QFormLayout(vfx_group)
+        for preset_name in self.VFX_PRESETS:
+            button = QPushButton(preset_name)
+            button.clicked.connect(lambda _checked=False, p=preset_name: self.trigger_vfx_test(p))
+            vfx_form.addRow(button)
+        clear_button = QPushButton("一键清空 VFX")
+        clear_button.clicked.connect(lambda: self.trigger_vfx_test("clear_all"))
+        vfx_form.addRow(clear_button)
+        vfx_layout.addWidget(vfx_group)
+        vfx_layout.addStretch(1)
+        tabs.addTab(vfx_tab, "VFX v2")
+        self._add_optional_tabs(tabs)
+        tabs.currentChanged.connect(self._ensure_optional_tab)
+        root.addWidget(tabs)
         self.metrics = QLabel("Profiler 等待数据…")
         self.metrics.setTextFormat(Qt.PlainText)
         self.metrics.setMinimumHeight(116)
         self._last_va_severity: int | None = None
         root.addWidget(self.metrics)
 
+    def _add_advanced_slider(self, form: QFormLayout, key: str, label: str, lo: int, hi: int, scale: float) -> None:
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(lo, hi)
+        safe_scale = self._finite_float(scale, 1.0, lo=1e-6, hi=1e6)
+        value = self._finite_float(self.advanced_values.get(key, lo / safe_scale), lo / safe_scale, lo=-1e9, hi=1e9)
+        slider.setValue(self._slider_value(round(value * safe_scale), lo, hi))
+        slider.valueChanged.connect(lambda raw, k=key, s=safe_scale: self._advanced_changed(k, self._finite_float(raw, 0.0) / s))
+        self.advanced_sliders[key] = slider
+        form.addRow(QLabel(label), slider)
+
+    def _add_optional_tabs(self, tabs: QTabWidget) -> None:
+        for key, title in (("lut_editor", "3D LUT 工坊"), ("vfx_composer", "VFX 编排器")):
+            host = QWidget()
+            layout = QVBoxLayout(host)
+            layout.addWidget(QLabel("Select this tab to load the optional editor."))
+            self._optional_tab_hosts[key] = host
+            tabs.addTab(host, title)
+        modern_host = QWidget()
+        modern_layout = QVBoxLayout(modern_host)
+        modern_layout.addWidget(QLabel("Select this tab to load the next-generation LookDev tools."))
+        self._optional_tab_hosts["modern_lookdev"] = modern_host
+        tabs.addTab(modern_host, "Next-gen LookDev")
+
+    def _construct_optional_widget(self, widget_type: Any, host: QWidget, bridge: Any = None) -> Optional[QWidget]:
+        active_bridge = self.bridge if bridge is None else bridge
+        attempts = (
+            ((active_bridge, host), {}),
+            ((), {"bridge": active_bridge, "parent": host}),
+            ((active_bridge,), {}),
+            ((host,), {}),
+            ((), {"parent": host}),
+            ((), {}),
+        )
+        for args, kwargs in attempts:
+            try:
+                widget = widget_type(*args, **kwargs)
+            except TypeError:
+                continue
+            except Exception:
+                return None
+            if isinstance(widget, QWidget):
+                return widget
+        return None
+
+    def _ensure_optional_tab(self, index: int) -> None:
+        if not hasattr(self, "tabs"):
+            return
+        for key, module_name, class_name in (
+            ("lut_editor", "lut_editor_widget", "QtLutEditorWidget"),
+            ("vfx_composer", "vfx_composer_widget", "QtVfxComposerWidget"),
+            ("modern_lookdev", "modern_lookdev_panel", "QtModernLookdevPanel"),
+        ):
+            host = self._optional_tab_hosts.get(key)
+            if host is None or self.tabs.indexOf(host) != index or key in self._optional_tab_widgets:
+                continue
+            module = None
+            try:
+                if __package__:
+                    module = importlib.import_module(f".{module_name}", __package__)
+                else:
+                    module = importlib.import_module(module_name)
+            except ImportError:
+                try:
+                    module = importlib.import_module(module_name)
+                except ImportError:
+                    module = None
+            if module is None:
+                return
+            widget_type = getattr(module, class_name, None)
+            active_bridge = _LookdevBridgeAdapter(self)
+            widget = self._construct_optional_widget(widget_type, host, bridge=active_bridge) if widget_type is not None else None
+            if widget is None:
+                return
+            layout = host.layout()
+            if layout is not None:
+                while layout.count():
+                    item = layout.takeAt(0)
+                    old = item.widget()
+                    if old is not None:
+                        old.deleteLater()
+                layout.addWidget(widget)
+                if key == "modern_lookdev":
+                    layout.addWidget(self._build_lookdev_tools())
+            self._optional_tab_widgets[key] = widget
+            if key == "modern_lookdev":
+                widget.config_applied.connect(self._on_lookdev_config_applied)
+                widget.split_compare_changed.connect(self._on_lookdev_split_compare_changed)
+
+    def _build_lookdev_tools(self) -> QWidget:
+        tools = QGroupBox("PBR 烘焙与影院级大招 VFX")
+        layout = QVBoxLayout(tools)
+        self.pbr_bake_button = QPushButton("一键烘焙 PBR 贴图")
+        self.pbr_bake_button.clicked.connect(self.bake_pbr_texture)
+        layout.addWidget(self.pbr_bake_button)
+        row = QHBoxLayout()
+        self.ultimate_vfx_combo = QComboBox()
+        names = self._ultimate_vfx_names()
+        self.ultimate_vfx_combo.addItems(names)
+        self.vfx_preview_button = QPushButton("预览大招")
+        self.vfx_preview_button.clicked.connect(lambda: self.preview_vfx_pack(self.ultimate_vfx_combo.currentText()))
+        self.vfx_export_button = QPushButton("导出大招 JSON")
+        self.vfx_export_button.clicked.connect(lambda: self.export_vfx_pack(self.ultimate_vfx_combo.currentText()))
+        row.addWidget(self.ultimate_vfx_combo, 1)
+        row.addWidget(self.vfx_preview_button)
+        row.addWidget(self.vfx_export_button)
+        layout.addLayout(row)
+        self.lookdev_status = QLabel("LookDev 工具就绪")
+        self.lookdev_status.setWordWrap(True)
+        layout.addWidget(self.lookdev_status)
+        return tools
+
+    @staticmethod
+    def _ultimate_vfx_names() -> list[str]:
+        try:
+            from ..core.vfx_ultimate_pack import list_vfx_blueprints
+        except ImportError:
+            try:
+                from war3py_studio.core.vfx_ultimate_pack import list_vfx_blueprints
+            except ImportError:
+                return []
+        try:
+            return [str(name) for name in list_vfx_blueprints()]
+        except Exception:
+            return []
+
+    def _send_named_command(self, command: str, payload: Dict[str, Any]) -> bool:
+        """Send a named command while supporting one- and two-argument bridges."""
+        if not self.bridge or not isinstance(payload, dict):
+            return False
+        if hasattr(self.bridge, "connected") and not bool(getattr(self.bridge, "connected")):
+            self.bridge_status.emit("未连接到 War3 实时桥接，命令未下发")
+            return False
+        for name in ("send_command", "send_json", "send"):
+            fn = getattr(self.bridge, name, None)
+            if not callable(fn):
+                continue
+            try:
+                if name == "send_command":
+                    try:
+                        fn(command, dict(payload))
+                    except TypeError:
+                        fn({"type": command, **dict(payload)})
+                else:
+                    fn({"type": command, **dict(payload)})
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _on_lookdev_config_applied(self, config: Dict[str, Any]) -> None:
+        self.lookdev_config_applied.emit(dict(config))
+
+    def _on_lookdev_split_compare_changed(self, value: float) -> None:
+        self.split_compare_x = self._finite_float(value, self.split_compare_x, lo=0.0, hi=1.0)
+        self.lookdev_split_compare_changed.emit(self.split_compare_x)
+
+    def bake_pbr_texture(
+        self,
+        rgba: Optional[bytes] = None,
+        width: int = 1,
+        height: int = 1,
+        config: Any = None,
+    ) -> Any:
+        """Bake a diffuse RGBA buffer and announce the result to the live bridge."""
+        try:
+            from ..core.pbr_texture_baker import PbrBakeConfig, bake_pbr_from_rgba
+        except ImportError:
+            from war3py_studio.core.pbr_texture_baker import PbrBakeConfig, bake_pbr_from_rgba
+        if rgba is None:
+            rgba = bytes((128, 128, 128, 255)) * (int(width) * int(height))
+        bake_config = config if config is not None else PbrBakeConfig()
+        result = bake_pbr_from_rgba(rgba, int(width), int(height), bake_config)
+        self.last_pbr_bake_result = result
+        self._send_named_command("render.pbr_bake_completed", {
+            "width": result.width,
+            "height": result.height,
+            "mean_roughness": result.mean_roughness,
+            "mean_ao": result.mean_ao,
+        })
+        if hasattr(self, "lookdev_status"):
+            self.lookdev_status.setText(f"PBR 烘焙完成 {result.width}x{result.height}")
+        return result
+
+    bake_pbr = bake_pbr_texture
+
+    def preview_vfx_pack(self, name: str) -> Dict[str, Any]:
+        try:
+            from ..core.vfx_ultimate_pack import get_vfx_blueprint
+        except ImportError:
+            from war3py_studio.core.vfx_ultimate_pack import get_vfx_blueprint
+        blueprint = get_vfx_blueprint(str(name))
+        self.last_vfx_preview = blueprint
+        self._send_named_command("vfx.ultimate_preview", {"name": str(name), "blueprint": blueprint})
+        if hasattr(self, "lookdev_status"):
+            self.lookdev_status.setText(f"已预览 {name}")
+        return blueprint
+
+    def export_vfx_pack(self, name: str, destination: Optional[str] = None) -> str:
+        try:
+            from ..core.vfx_ultimate_pack import export_vfx_blueprint_json, get_vfx_blueprint
+        except ImportError:
+            from war3py_studio.core.vfx_ultimate_pack import export_vfx_blueprint_json, get_vfx_blueprint
+        blueprint = get_vfx_blueprint(str(name))
+        payload = export_vfx_blueprint_json(blueprint)
+        if destination:
+            Path(destination).write_text(payload, encoding="utf-8", newline="\n")
+        self.last_vfx_export = payload
+        self._send_named_command("vfx.ultimate_export", {"name": str(name), "json": payload})
+        if hasattr(self, "lookdev_status"):
+            self.lookdev_status.setText(f"已导出 {name}")
+        return payload
+
+    export_vfx_ultimate = export_vfx_pack
+
+    def _send_command(self, payload: Dict[str, Any]) -> bool:
+        if not self.bridge or not isinstance(payload, dict):
+            return False
+        for name in ("send_command", "send_json", "send"):
+            fn = getattr(self.bridge, name, None)
+            if not callable(fn):
+                continue
+            try:
+                fn(payload)
+                return True
+            except TypeError:
+                try:
+                    fn(payload.get("type", ""), payload)
+                    return True
+                except Exception:
+                    continue
+            except Exception:
+                continue
+        return False
+
+    def _takeover_changed(self, mode: int) -> None:
+        self.takeover_mode = self._slider_value(mode, 0, 2)
+        self._send_command({
+            "type": "takeover_mode_set",
+            "mode": self.takeover_mode,
+            "split_compare_x": self.split_compare_x,
+            "intz_depth_capture": bool(self.intz_depth_capture),
+        })
+
+    def _split_changed(self, raw: int) -> None:
+        self.split_compare_x = self._finite_float(self._int32(raw), 0.0, lo=0.0, hi=100.0) / 100.0
+        self._takeover_changed(self.takeover_mode)
+
+    def _intz_changed(self, enabled: bool) -> None:
+        self.intz_depth_capture = bool(enabled)
+        self._takeover_changed(self.takeover_mode)
+
+    def _advanced_changed(self, key: str, value: Any) -> None:
+        if key in {"bloom_levels", "lut_preset"}:
+            value = self._int32(value)
+        elif key.endswith("_enable"):
+            value = bool(value)
+        else:
+            value = self._finite_float(value, 0.0)
+        self.advanced_values[key] = value
+        self._send_command({"type": "v050_render_config_set", "config": self._v050_payload()})
+
+    def _v050_payload(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {}
+        for key, default in self.V050_DEFAULTS.items():
+            raw = self.advanced_values.get(key, default)
+            if isinstance(default, bool):
+                payload[key] = bool(raw)
+            elif key in {"bloom_levels", "lut_preset"}:
+                payload[key] = self._int32(raw, int(default), lo=1 if key == "bloom_levels" else 0, hi=4 if key == "bloom_levels" else len(self.LUT_PRESETS) - 1)
+            else:
+                ranges = {
+                    "bloom_radius": (0.25, 3.0), "ssao_strength": (0.0, 2.0), "ssao_radius": (4.0, 160.0),
+                    "ssao_bias": (0.0001, 0.05), "cas_sharpness": (0.0, 1.0), "lut_strength": (0.0, 1.0),
+                    "height_fog_base_z": QtRenderProfilerPanel.HEIGHT_FOG_BASE_Z_RANGE, "height_fog_density": (0.0, 1.0),
+                }
+                lo, hi = ranges.get(key, (-1e9, 1e9))
+                payload[key] = self._finite_float(raw, float(default), lo=lo, hi=hi)
+        payload["struct_size"] = self._int32(68, lo=0, hi=self._INT32_MAX)
+        return payload
+
+    def _day_night_changed(self, *_args: Any) -> None:
+        if hasattr(self, "day_enabled_check"):
+            self.day_night_enabled = bool(self.day_enabled_check.isChecked())
+        if hasattr(self, "day_time_slider"):
+            self.day_night_time = self._finite_float(self._int32(self.day_time_slider.value()), 0.0, lo=0.0, hi=2400.0) / 100.0
+        if hasattr(self, "day_fog_slider"):
+            self.day_night_fog_density = self._finite_float(self._int32(self.day_fog_slider.value()), 0.0, lo=0.0, hi=100.0) / 100.0
+        self._send_command({
+            "type": "day_night_set",
+            "enabled": self.day_night_enabled,
+            "time_of_day": self.day_night_time,
+            "fog_density": self.day_night_fog_density,
+        })
+
+    def trigger_vfx_test(self, preset: str) -> bool:
+        if preset != "clear_all" and preset not in self.VFX_PRESETS:
+            return False
+        return self._send_command({"type": "vfx_test_trigger", "preset": str(preset)})
+
+    def export_render_preset_dict(self) -> Dict[str, Any]:
+        result = {
+            "version": "1.7.0",
+            "base": dict(self.values),
+            "v050": dict(self._v050_payload()),
+            "takeover": {
+                "mode": int(self.takeover_mode),
+                "split_compare_x": float(self.split_compare_x),
+                "intz_depth_capture": bool(self.intz_depth_capture),
+            },
+            "day_night": {
+                "enabled": bool(self.day_night_enabled),
+                "time_of_day": float(self.day_night_time),
+                "fog_density": float(self.day_night_fog_density),
+            },
+        }
+        modern = self._optional_tab_widgets.get("modern_lookdev")
+        if modern is not None and hasattr(modern, "export_config"):
+            result["modern_lookdev"] = modern.export_config()
+        return result
+
+    def save_render_preset_json(self, path: str) -> bool:
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(self.export_render_preset_dict(), handle, ensure_ascii=False, allow_nan=False, indent=2)
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _sanitize_loaded_preset(data: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(data, dict):
+            return None
+        base = data.get("base")
+        v050 = data.get("v050")
+        takeover = data.get("takeover")
+        day = data.get("day_night")
+        if not all(isinstance(item, dict) for item in (base, v050, takeover, day)):
+            return None
+        modern = data.get("modern_lookdev")
+        if modern is not None and not isinstance(modern, dict):
+            return None
+        clean_base: Dict[str, float] = {}
+        for key, (lo, hi) in QtRenderProfilerPanel._RANGES.items():
+            raw = base.get(key, QtRenderProfilerPanel.DEFAULTS[key])
+            if isinstance(raw, bool):
+                return None
+            try:
+                numeric = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not math.isfinite(numeric):
+                return None
+            value = QtRenderProfilerPanel._finite_float(numeric, float(QtRenderProfilerPanel.DEFAULTS[key]), lo=lo / 100.0, hi=hi / 100.0)
+            clean_base[key] = value
+        clean_v050 = dict(QtRenderProfilerPanel.V050_DEFAULTS)
+        for key, default in clean_v050.items():
+            if key not in v050:
+                continue
+            raw = v050[key]
+            if isinstance(default, bool):
+                if not isinstance(raw, bool):
+                    return None
+                clean_v050[key] = raw
+            elif key in {"bloom_levels", "lut_preset"}:
+                if isinstance(raw, bool) or not isinstance(raw, int):
+                    return None
+                clean_v050[key] = QtRenderProfilerPanel._int32(raw, int(default), lo=1 if key == "bloom_levels" else 0, hi=4 if key == "bloom_levels" else len(QtRenderProfilerPanel.LUT_PRESETS) - 1)
+            else:
+                try:
+                    numeric = float(raw)
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                if not math.isfinite(numeric):
+                    return None
+                ranges = {
+                    "bloom_radius": (0.25, 3.0), "ssao_strength": (0.0, 2.0), "ssao_radius": (4.0, 160.0),
+                    "ssao_bias": (0.0001, 0.05), "cas_sharpness": (0.0, 1.0), "lut_strength": (0.0, 1.0),
+                    "height_fog_base_z": QtRenderProfilerPanel.HEIGHT_FOG_BASE_Z_RANGE, "height_fog_density": (0.0, 1.0),
+                }
+                lo, hi = ranges.get(key, (-1e9, 1e9))
+                clean_v050[key] = QtRenderProfilerPanel._finite_float(numeric, float(default), lo=lo, hi=hi)
+        mode = takeover.get("mode")
+        if isinstance(mode, bool) or not isinstance(mode, int) or mode not in (0, 1, 2):
+            return None
+        split = takeover.get("split_compare_x", 0.5)
+        if isinstance(split, bool):
+            return None
+        try:
+            split = float(split)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(split):
+            return None
+        split = QtRenderProfilerPanel._finite_float(split, 0.5, lo=0.0, hi=1.0)
+        intz = takeover.get("intz_depth_capture", False)
+        if not isinstance(intz, bool):
+            return None
+        enabled = day.get("enabled", True)
+        if not isinstance(enabled, bool):
+            return None
+        try:
+            tod = float(day.get("time_of_day", 12.0))
+            fog = float(day.get("fog_density", 0.18))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(tod) or not math.isfinite(fog):
+            return None
+        tod = QtRenderProfilerPanel._finite_float(tod, 12.0, lo=0.0, hi=24.0)
+        fog = QtRenderProfilerPanel._finite_float(fog, 0.18, lo=0.0, hi=1.0)
+        result = {
+            "base": clean_base, "v050": clean_v050,
+            "takeover": {"mode": mode, "split_compare_x": max(0.0, min(1.0, split)), "intz_depth_capture": intz},
+            "day_night": {"enabled": enabled, "time_of_day": max(0.0, min(24.0, tod)), "fog_density": max(0.0, min(1.0, fog))},
+        }
+        if modern is not None:
+            result["modern_lookdev"] = modern
+        return result
+
+    def load_render_preset_json(self, path: str) -> bool:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return False
+        clean = self._sanitize_loaded_preset(data)
+        if clean is None:
+            return False
+        modern = self._optional_tab_widgets.get("modern_lookdev")
+        if modern is not None and "modern_lookdev" in clean and hasattr(modern, "load_config"):
+            try:
+                modern.load_config(clean["modern_lookdev"])
+            except (TypeError, ValueError, KeyError):
+                return False
+        self.values = dict(clean["base"])
+        self.advanced_values = dict(clean["v050"])
+        self.takeover_mode = clean["takeover"]["mode"]
+        self.split_compare_x = clean["takeover"]["split_compare_x"]
+        self.intz_depth_capture = clean["takeover"]["intz_depth_capture"]
+        self.day_night_enabled = clean["day_night"]["enabled"]
+        self.day_night_time = clean["day_night"]["time_of_day"]
+        self.day_night_fog_density = clean["day_night"]["fog_density"]
+        sliders = getattr(self, "sliders", None)
+        if not isinstance(sliders, dict):
+            sliders = {}
+        for key, value in self.values.items():
+            slider = sliders.get(key)
+            if slider is not None:
+                slider.blockSignals(True)
+                lo, hi = self._RANGES.get(key, (self._INT32_MIN, self._INT32_MAX))
+                slider.setValue(self._slider_value(round(self._finite_float(value, 0.0) * 100.0), lo, hi))
+                slider.blockSignals(False)
+        advanced_sliders = getattr(self, "advanced_sliders", None)
+        if not isinstance(advanced_sliders, dict):
+            advanced_sliders = {}
+        for key, slider in advanced_sliders.items():
+            scale = 1.0 if key == "bloom_levels" else 100.0
+            slider.blockSignals(True)
+            lo = slider.minimum() if hasattr(slider, "minimum") else self._INT32_MIN
+            hi = slider.maximum() if hasattr(slider, "maximum") else self._INT32_MAX
+            slider.setValue(self._slider_value(round(self._finite_float(self.advanced_values[key], 0.0) * scale), lo, hi))
+            slider.blockSignals(False)
+        lut_combo = getattr(self, "lut_combo", None)
+        if not hasattr(lut_combo, "blockSignals"):
+            lut_combo = None
+        if lut_combo is not None:
+            lut_combo.blockSignals(True)
+            lut_combo.setCurrentIndex(int(self.advanced_values.get("lut_preset", 0)))
+            lut_combo.blockSignals(False)
+        for key in ("bloom_karis_enable", "ssao_enable", "water_enhance_enable", "terrain_2stage_enable", "height_fog_enable", "distortion_enable"):
+            checkbox = getattr(self, f"{key}_check", None)
+            if not hasattr(checkbox, "blockSignals"):
+                checkbox = None
+            if checkbox is not None:
+                checkbox.blockSignals(True)
+                checkbox.setChecked(bool(self.advanced_values.get(key)))
+                checkbox.blockSignals(False)
+        takeover_combo = getattr(self, "takeover_combo", None)
+        if not hasattr(takeover_combo, "blockSignals"):
+            takeover_combo = None
+        if takeover_combo is not None:
+            takeover_combo.blockSignals(True)
+            takeover_combo.setCurrentIndex(int(self.takeover_mode))
+            takeover_combo.blockSignals(False)
+        split_slider = getattr(self, "split_slider", None)
+        if not hasattr(split_slider, "blockSignals"):
+            split_slider = None
+        if split_slider is not None:
+            split_slider.blockSignals(True)
+            split_slider.setValue(self._slider_value(round(self._finite_float(self.split_compare_x, 0.5, lo=0.0, hi=1.0) * 100.0), 0, 100))
+            split_slider.blockSignals(False)
+        intz_check = getattr(self, "intz_check", None)
+        if not hasattr(intz_check, "blockSignals"):
+            intz_check = None
+        if intz_check is not None:
+            intz_check.blockSignals(True)
+            intz_check.setChecked(bool(self.intz_depth_capture))
+            intz_check.blockSignals(False)
+        day_enabled_check = getattr(self, "day_enabled_check", None)
+        if not hasattr(day_enabled_check, "blockSignals"):
+            day_enabled_check = None
+        if day_enabled_check is not None:
+            day_enabled_check.blockSignals(True)
+            day_enabled_check.setChecked(bool(self.day_night_enabled))
+            day_enabled_check.blockSignals(False)
+        day_time_slider = getattr(self, "day_time_slider", None)
+        if not hasattr(day_time_slider, "blockSignals"):
+            day_time_slider = None
+        if day_time_slider is not None:
+            day_time_slider.blockSignals(True)
+            day_time_slider.setValue(self._slider_value(round(self._finite_float(self.day_night_time, 12.0, lo=0.0, hi=24.0) * 100.0), 0, 2400))
+            day_time_slider.blockSignals(False)
+        day_fog_slider = getattr(self, "day_fog_slider", None)
+        if not hasattr(day_fog_slider, "blockSignals"):
+            day_fog_slider = None
+        if day_fog_slider is not None:
+            day_fog_slider.blockSignals(True)
+            day_fog_slider.setValue(self._slider_value(round(self._finite_float(self.day_night_fog_density, 0.18, lo=0.0, hi=1.0) * 100.0), 0, 100))
+            day_fog_slider.blockSignals(False)
+        self._timer.stop()
+        self._pending.update(self.values)
+        self._flush_params()
+        self._send_command({"type": "takeover_mode_set", **clean["takeover"]})
+        self._send_command({"type": "v050_render_config_set", "config": self._v050_payload()})
+        self._send_command({"type": "day_night_set", **clean["day_night"]})
+        return True
+
     def stop_timers(self) -> None:
         self._timer.stop()
         self._pending.clear()
 
     def _changed(self, key: str, raw: int) -> None:
-        value = round(float(raw) / 100.0, 4)
+        lo, hi = self._RANGES.get(key, (self._INT32_MIN, self._INT32_MAX))
+        value = round(self._finite_float(self._slider_value(raw, lo, hi), 0.0, lo=float(lo), hi=float(hi)) / 100.0, 4)
         self.values[key] = value
         self._pending[key] = value
         # True 40ms throttle (25Hz continuous live streaming while dragging)
@@ -118,7 +853,8 @@ class QtRenderProfilerPanel(QWidget):
             self.preset.blockSignals(False)
         for key, value in preset.items():
             if key in self.sliders:
-                target = int(round(float(value) * 100.0))
+                lo, hi = self._RANGES.get(key, (self._INT32_MIN, self._INT32_MAX))
+                target = self._slider_value(round(self._finite_float(value, 0.0) * 100.0), lo, hi)
                 if self.sliders[key].value() != target:
                     self.sliders[key].setValue(target)
                 elif force_send:
@@ -126,20 +862,13 @@ class QtRenderProfilerPanel(QWidget):
 
     @staticmethod
     def _num(sample: Dict[str, Any], key: str, default: float = 0.0, *, lo: float = 0.0, hi: float = 1e9) -> float:
-        raw = sample.get(key, default)
-        if isinstance(raw, bool):
-            return default
-        try:
-            v = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            return default
-        if not math.isfinite(v):
-            return default
-        return max(lo, min(hi, v))
+        return QtRenderProfilerPanel._finite_float(sample.get(key, default), default, lo=lo, hi=hi)
 
     def update_profiler(self, sample: Dict[str, Any]) -> None:
         if not isinstance(sample, dict):
             return
+        if self.telemetry_charts is not None:
+            self.telemetry_charts.push_sample(sample)
         va = self._num(sample, "va_mb", hi=65536.0)
         vram = self._num(sample, "vram_mb", hi=65536.0)
         frame_ms = self._num(sample, "frame_ms", hi=10000.0)
@@ -165,6 +894,11 @@ class QtRenderProfilerPanel(QWidget):
         replaced_draws = int(self._num(sample, "replaced_shader_draws", hi=10000000.0))
         short_circuited = int(self._num(sample, "short_circuited_draws", hi=10000000.0))
         split_compare_x = self._num(sample, "split_compare_x", hi=1.0)
+        ssao_strength = self._num(sample, "ssao_strength", hi=2.0)
+        bloom_levels = int(self._num(sample, "bloom_levels", hi=4.0))
+        vfx_active_count = int(self._num(sample, "vfx_active_count", hi=1000000.0))
+        auto_point_lights = int(self._num(sample, "auto_point_lights", hi=64.0))
+        inferred_depth_real = str(sample.get("depth_format", "")).upper() == "INTZ"
         cleaned: Dict[str, Any] = {
             "va_mb": va,
             "vram_mb": vram,
@@ -193,13 +927,19 @@ class QtRenderProfilerPanel(QWidget):
             "replaced_shader_draws": replaced_draws,
             "short_circuited_draws": short_circuited,
             "split_compare_x": split_compare_x,
+            "ssao_strength": ssao_strength,
+            "bloom_levels": bloom_levels,
+            "vfx_active_count": vfx_active_count,
+            "auto_point_lights": auto_point_lights,
         }
         for k, val in opt_vals.items():
             if k in sample:
                 cleaned[k] = val
-        for bkey in ("is_laa", "arena_installed", "hdr_rt_active"):
+        for bkey in ("is_laa", "arena_installed", "hdr_rt_active", "depth_real", "distortion_active"):
             if bkey in sample:
                 cleaned[bkey] = bool(sample[bkey])
+        if "depth_real" not in cleaned and inferred_depth_real:
+            cleaned["depth_real"] = True
         # 64-bit sync checksum MUST stay lossless hex string (never coerced via IEEE-754 float)
         raw_chk = sample.get("sync_checksum_hex")
         if raw_chk is None and "sync_checksum" in sample:
@@ -247,6 +987,12 @@ class QtRenderProfilerPanel(QWidget):
             gpu_parts.append(f"FPU漂移 {fpu_drifts} | 渲染越界 {render_mut}")
         if "sync_checksum_hex" in cleaned:
             gpu_parts.append(f"Sync {cleaned['sync_checksum_hex']}")
+        if "depth_real" in cleaned or "ssao_strength" in cleaned:
+            depth_tag = "REAL" if cleaned.get("depth_real") else "APPROX"
+            gpu_parts.append(f"v0.5 Depth {depth_tag} | SSAO {ssao_strength:.2f} | Bloom4 {bloom_levels}")
+        if "distortion_active" in cleaned or "vfx_active_count" in cleaned or "auto_point_lights" in cleaned:
+            distortion_tag = "ON" if cleaned.get("distortion_active") else "OFF"
+            gpu_parts.append(f"Distortion {distortion_tag} | VFX {vfx_active_count} | AutoLight {auto_point_lights}")
 
         mem_parts = []
         if "va_guard_level" in cleaned or "va_guard_level_name" in cleaned:

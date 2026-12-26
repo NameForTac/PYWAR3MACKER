@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "name": "toxic_sorted_mist_v2",
+  "duration": 3.0,
+  "loop": true,
+  "textures": [{"path": "vfx/toxic_mist_noise.png"}, {"path": "vfx/toxic_edge.png"}],
+  "layers": [
+    {"type": "emitter", "render_mode": "billboard", "blend": "alpha", "delay": 0.0, "duration": 2.8, "burst": 48, "rate": 20.0, "spread_deg": 180.0, "speed": [4.0, 18.0], "life": [1.4, 2.8], "size": [92.0, 220.0], "gravity": 3.0, "drag": 0.3, "vortex": 14.0, "hdr_intensity": 0.45, "soft_range": 96.0, "soft_depth": true, "dissolve_edge_width": 0.32, "offset": [0.0, 0.0, 28.0], "dir": [0.0, 0.0, 1.0], "colors": ["#A3D64B72", "#63952E58", "#263C1A28", "#08120700"]},
+    {"type": "emitter", "render_mode": "billboard", "blend": "alpha", "delay": 0.08, "duration": 2.5, "burst": 32, "rate": 14.0, "spread_deg": 130.0, "speed": [2.0, 12.0], "life": [1.0, 2.2], "size": [60.0, 168.0], "gravity": -4.0, "drag": 0.25, "vortex": -22.0, "hdr_intensity": 0.35, "soft_range": 110.0, "soft_depth": true, "dissolve_edge_width": 0.28, "offset": [0.0, 0.0, 48.0], "dir": [0.0, 0.0, 1.0], "colors": ["#C0F06B55", "#4D8E2542", "#182A1320", "#050A0600"]},
+    {"type": "ring", "blend": "alpha", "delay": 0.0, "duration": 2.8, "inner_radius": [18.0, 26.0], "outer_radius": [180.0, 220.0], "segments": 40, "uv_scroll": [0.25, 0.6], "hdr_intensity": 0.3, "distortion_strength": 0.12, "dissolve_edge_width": 0.3, "polar_uv": true, "offset": [0.0, 0.0, 2.0], "colors": ["#8ECA4D30", "#07100600"]}
+  ]
+}
