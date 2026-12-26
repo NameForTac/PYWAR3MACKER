@@ -102,6 +102,7 @@ from ..ai_terrain import (
     synthesize_road_network,
 )
 from ..config import StudioConfig
+from .terrain_dialogs import BiomeRenderSettingsDialog, V060BiomeRenderControls
 
 _CANVAS_SIZE = 600.0
 
@@ -625,6 +626,7 @@ class QtAITerrainDesignerPage(QWidget):
         self._designs_dir: Optional[Path] = None
         self._current_file: Optional[Path] = None
         self._doc: Dict[str, Any] = create_terrain_template("defense_citadel", "arena_ai_v1", "防守圣殿竞技场")
+        self._v060_render_config: Dict[str, Any] = {}
         self._dirty: bool = False
         self._rebuilding: bool = False
         self._suppress_watcher: bool = False
@@ -861,6 +863,15 @@ class QtAITerrainDesignerPage(QWidget):
         self.sp_forest.valueChanged.connect(self._on_global_changed)
         gform.addRow("林地密度", self.sp_forest)
         ll.addLayout(gform)
+
+        self.v060_biome_controls = V060BiomeRenderControls(self._v060_render_config, left)
+        self.biome_render_controls = self.v060_biome_controls
+        self.v060_biome_controls.configChanged.connect(self._on_v060_render_changed)
+        ll.addWidget(self.v060_biome_controls)
+        self.btn_v060_render_dialog = QPushButton("打开 v0.6.0 渲染设置")
+        self.btn_v060_render_dialog.setToolTip("在独立窗口中调整 GPU 草密度、太阳方向、水体吸收和焦散预设")
+        self.btn_v060_render_dialog.clicked.connect(self._open_v060_render_dialog)
+        ll.addWidget(self.btn_v060_render_dialog)
 
         chk_row1 = QHBoxLayout()
         self.chk_border = QCheckBox("环山边界")
@@ -1914,6 +1925,32 @@ class QtAITerrainDesignerPage(QWidget):
 
     # ── 左栏大纲 & 右栏属性/质检/JSON 同步 ───────────────────────────────────
 
+    def export_v060_biome_render_config(self) -> Dict[str, float]:
+        """导出 v0.6.0 生物群系渲染元数据，所有数值由控件限制在有效范围。"""
+        return self.v060_biome_controls.export_v060_biome_render_config()
+
+    def export_v060_terrain_render_config(self) -> Dict[str, Any]:
+        """导出包含生物群系、太阳方向和水体参数的完整 v0.6.0 设置。"""
+        return self.v060_biome_controls.export_v060_terrain_render_config()
+
+    def _on_v060_render_changed(self, config: Dict[str, Any]) -> None:
+        if self._rebuilding:
+            return
+        self._push_undo()
+        self._v060_render_config = dict(config)
+        self._doc["render_v060_biome"] = copy.deepcopy(self._v060_render_config)
+        self._set_dirty(True)
+
+    def _open_v060_render_dialog(self) -> None:
+        dialog = BiomeRenderSettingsDialog(self.export_v060_terrain_render_config(), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            config = dialog.export_v060_terrain_render_config()
+            self._push_undo()
+            self._v060_render_config = dict(config)
+            self._doc["render_v060_biome"] = copy.deepcopy(config)
+            self.v060_biome_controls.set_config(config)
+            self._set_dirty(True)
+
     def _sync_all_ui(self) -> None:
         self._rebuilding = True
         try:
@@ -1940,6 +1977,10 @@ class QtAITerrainDesignerPage(QWidget):
             idx_w = self.cmb_weather.findData(str(self._doc.get("atmosphere", {}).get("weather_id") or ""))
             if idx_w >= 0:
                 self.cmb_weather.setCurrentIndex(idx_w)
+            render_config = self._doc.get("render_v060_biome", self._v060_render_config)
+            if isinstance(render_config, dict):
+                self._v060_render_config = copy.deepcopy(render_config)
+                self.v060_biome_controls.set_config(self._v060_render_config)
             self._rebuild_outline()
             self._rebuild_inspector()
         finally:

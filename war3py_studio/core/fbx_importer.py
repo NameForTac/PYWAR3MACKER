@@ -21,6 +21,8 @@ import zlib
 
 from . import gltf_importer
 
+extract_pbr_material_descriptors = gltf_importer.extract_pbr_material_descriptors
+
 FBX_BINARY_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
 FBX_TICK_PER_SEC = 46_186_158_000.0
 
@@ -1075,14 +1077,44 @@ def convert_fbx_bytes_to_glb(
             tex_to_gltf_tex[tid] = gt_idx
 
     mat_to_gltf_mat: Dict[int, int] = {}
+
+    def _first_material_float(props: Dict[str, List[Any]], names: Sequence[str], default: float) -> float:
+        for prop_name in names:
+            if prop_name in props:
+                value = _prop_float(props, prop_name, default)
+                if _is_finite_f32(value):
+                    return value
+        return default
+
+    def _first_material_vec3(
+        props: Dict[str, List[Any]], names: Sequence[str], default: Tuple[float, float, float]
+    ) -> Tuple[float, float, float]:
+        for prop_name in names:
+            if prop_name in props:
+                value = _prop_vec3(props, prop_name, default)
+                if all(_is_finite_f32(component) for component in value):
+                    return value
+        return default
+
+    def _find_material_texture(mat_id: int, names: Sequence[str]) -> Optional[int]:
+        for src, dst, prop_nm in op_links:
+            if dst == mat_id and src in tex_to_gltf_tex:
+                prop_lower = prop_nm.lower()
+                if any(token in prop_lower for token in names):
+                    return tex_to_gltf_tex[src]
+        return None
+
     for mat_id in sorted(materials_fbx.keys()):
         mnode = materials_fbx[mat_id]
         mname, _ = _obj_name_sub(mnode, f"Material_{mat_id}")
         mp = _extract_properties70(mnode)
-        dc = _prop_vec3(mp, "DiffuseColor", (0.8, 0.8, 0.8))
+        dc = _first_material_vec3(mp, ("DiffuseColor", "BaseColor", "Albedo"), (0.8, 0.8, 0.8))
         alpha = max(0.0, min(1.0, 1.0 - _prop_float(mp, "TransparencyFactor", 0.0)))
         if "Opacity" in mp:
             alpha = max(0.0, min(1.0, _prop_float(mp, "Opacity", alpha)))
+        metallic = max(0.0, min(1.0, _first_material_float(mp, ("Metallic", "Metalness", "MetallicFactor"), 0.0)))
+        roughness = max(0.0, min(1.0, _first_material_float(mp, ("Roughness", "RoughnessFactor"), 0.8)))
+        emissive = _first_material_vec3(mp, ("EmissiveColor", "EmissionColor", "Emissive"), (0.0, 0.0, 0.0))
         pbr: Dict[str, Any] = {
             "baseColorFactor": [
                 max(0.0, min(1.0, dc[0])),
@@ -1090,15 +1122,11 @@ def convert_fbx_bytes_to_glb(
                 max(0.0, min(1.0, dc[2])),
                 alpha,
             ],
-            "metallicFactor": 0.0,
-            "roughnessFactor": 0.8,
+            "metallicFactor": metallic,
+            "roughnessFactor": roughness,
         }
-        # Find diffuse texture connected via OP "DiffuseColor" or OO
-        tex_idx: Optional[int] = None
-        for src, dst, prop_nm in op_links:
-            if dst == mat_id and src in tex_to_gltf_tex and "diffuse" in prop_nm.lower():
-                tex_idx = tex_to_gltf_tex[src]
-                break
+        # Bind each optional texture through its FBX OP property. Missing slots stay absent.
+        tex_idx = _find_material_texture(mat_id, ("diffuse", "basecolor", "albedo"))
         if tex_idx is None:
             for ch_id in oo_children.get(mat_id, []):
                 if ch_id in tex_to_gltf_tex:
@@ -1107,6 +1135,24 @@ def convert_fbx_bytes_to_glb(
         if tex_idx is not None:
             pbr["baseColorTexture"] = {"index": tex_idx}
         mat_def: Dict[str, Any] = {"name": mname, "pbrMetallicRoughness": pbr}
+        normal_idx = _find_material_texture(mat_id, ("normal", "bump"))
+        if normal_idx is not None:
+            mat_def["normalTexture"] = {"index": normal_idx, "scale": 1.0}
+        metallic_roughness_idx = _find_material_texture(
+            mat_id, ("metallicroughness", "metallic_roughness", "metallic", "metalness", "roughness")
+        )
+        if metallic_roughness_idx is not None:
+            pbr["metallicRoughnessTexture"] = {"index": metallic_roughness_idx}
+        emissive_has_color = any(
+            prop_name in mp for prop_name in ("EmissiveColor", "EmissionColor", "Emissive")
+        )
+        if emissive_has_color or any(abs(component) > 1e-12 for component in emissive):
+            mat_def["emissiveFactor"] = [max(0.0, min(1.0, component)) for component in emissive]
+        emissive_idx = _find_material_texture(mat_id, ("emissive", "emission"))
+        if emissive_idx is not None:
+            mat_def["emissiveTexture"] = {"index": emissive_idx}
+            if not emissive_has_color:
+                mat_def["emissiveFactor"] = [1.0, 1.0, 1.0]
         if alpha < 0.999:
             mat_def["alphaMode"] = "BLEND"
         mat_to_gltf_mat[mat_id] = len(gltf_materials)
@@ -1768,6 +1814,73 @@ def convert_fbx_bytes_to_glb(
     return glb_bytes, report
 
 
+def build_vat_export_manifest(
+    glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
+    *,
+    source_name: str = "model",
+    instance_count: int = 1,
+) -> Dict[str, Any]:
+    """Build bounded PBR and high-poly instancing metadata for a converted GLB."""
+    if isinstance(glb_bytes_or_path, (bytes, bytearray)):
+        glb_bytes = bytes(glb_bytes_or_path)
+    else:
+        glb_bytes = gltf_importer._read_bounded_file(glb_bytes_or_path)
+    summary = gltf_importer.inspect_glb_bytes(glb_bytes)
+    doc, _blob = gltf_importer._chunks(glb_bytes)
+
+    try:
+        requested_instances = int(instance_count)
+    except (TypeError, ValueError, OverflowError):
+        requested_instances = 1
+    requested_instances = max(1, min(1_000_000, requested_instances))
+    try:
+        safe_source = gltf_importer._safe_stem(source_name)
+    except (TypeError, ValueError, OSError):
+        safe_source = "model"
+
+    primitive_count = 0
+    mesh_count = 0
+    for mesh in doc.get("meshes", []):
+        if not isinstance(mesh, dict):
+            continue
+        mesh_count += 1
+        primitives = mesh.get("primitives", [])
+        if isinstance(primitives, list):
+            primitive_count += min(len(primitives), MAX_FBX_NODES - primitive_count)
+
+    # 16-bit index pressure is a useful deterministic high-poly signal for VAT.
+    high_poly = summary.vertices > 65535 or summary.triangles > 21845
+    pbr_materials = gltf_importer.extract_pbr_material_descriptors(glb_bytes)
+    bounds_min = [float(value) if math.isfinite(float(value)) else 0.0 for value in summary.bounds_min]
+    bounds_max = [float(value) if math.isfinite(float(value)) else 0.0 for value in summary.bounds_max]
+    return {
+        "version": 1,
+        "source": safe_source,
+        "geometry": {
+            "mesh_count": min(mesh_count, MAX_FBX_NODES),
+            "primitive_count": min(primitive_count, MAX_FBX_NODES),
+            "vertex_count": min(summary.vertices, MAX_VERTICES),
+            "triangle_count": min(summary.triangles, MAX_INDICES // 3),
+            "bounds_min": bounds_min,
+            "bounds_max": bounds_max,
+        },
+        "pbr_materials": pbr_materials,
+        "vat": {
+            "supported": True,
+            "high_poly": high_poly,
+            "strategy": "vat" if high_poly else "skinned",
+            "instance_count": requested_instances,
+            "vertex_count": min(summary.vertices, MAX_VERTICES),
+            "triangle_count": min(summary.triangles, MAX_INDICES // 3),
+        },
+        "instancing": {
+            "enabled": high_poly,
+            "mode": "vat" if high_poly else "standard",
+            "instance_count": requested_instances,
+        },
+    }
+
+
 # ---------------------------------------------------------------------------
 # Optional 32-bit mmr_engine.dll VAT & Skeletal Preflight Validator
 # ---------------------------------------------------------------------------
@@ -1950,6 +2063,7 @@ def convert_fbx_file_to_glb(
         "glb_bytes": len(glb_bytes),
         "summary": asdict(glb_summary),
         "fbx_report": asdict(report),
+        "vat_manifest": build_vat_export_manifest(glb_bytes, source_name=stem),
     }
     if bake_vat_check:
         result["vat_check"] = run_vat_bake_preflight(glb_bytes, tools_dir=tools_dir)
@@ -1995,10 +2109,11 @@ def import_fbx_to_project(
         "glb_bytes": len(glb_bytes),
         "summary": asdict(glb_summary),
         "fbx_report": asdict(report),
+        "vat_manifest": build_vat_export_manifest(glb_bytes, source_name=stem),
     }
     if bake_vat_check:
         manifest["vat_check"] = run_vat_bake_preflight(glb_bytes, tools_dir=tools_dir)
-    meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return manifest
 
 
@@ -2011,6 +2126,8 @@ __all__ = [
     "MAX_FBX_BYTES",
     "convert_fbx_bytes_to_glb",
     "convert_fbx_file_to_glb",
+    "build_vat_export_manifest",
+    "extract_pbr_material_descriptors",
     "import_fbx_to_project",
     "parse_fbx_bytes",
     "run_vat_bake_preflight",

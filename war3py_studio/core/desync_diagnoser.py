@@ -1,16 +1,17 @@
 """M3-03: Multiplayer Desync Diff Diagnoser core engine."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 _MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
 _MAX_FRAMES_PER_SNAPSHOT = 4096
 _MAX_EVENTS_PER_FRAME_SCHEMA = 256
 _MAX_DIAG_EVENTS_SCHEMA = 1024
 _MXCSR_CTRL_MASK = 0xFFC0
+_RENDER_ONLY_COMPONENTS = ("vfx", "modernfx", "csm", "grass")
 
 
 def _is_strict_int(val: Any) -> bool:
@@ -28,6 +29,8 @@ class DesyncDiffReport:
     pre_divergence_context: List[Dict[str, Any]]
     peer_a_frame: Optional[Dict[str, Any]] = None
     peer_b_frame: Optional[Dict[str, Any]] = None
+    render_only_isolation: Dict[str, Any] = field(default_factory=dict)
+    timeline_diff: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -43,6 +46,21 @@ class DesyncDiffReport:
         ]
         if self.first_diverged_event_index is not None:
             lines.append(f"- **首个分叉事件序号**：`{self.first_diverged_event_index}`")
+        if self.render_only_isolation:
+            lines.extend([
+                "",
+                "## v0.6.0 渲染侧隔离验证",
+                f"- **结果**：`{self.render_only_isolation.get('badge', 'RENDER_ONLY_UNVERIFIED')}`",
+                f"- **说明**：{self.render_only_isolation.get('summary_zh') or self.render_only_isolation.get('peer_a', {}).get('summary_zh', '')}",
+            ])
+            for hint in self.render_only_isolation.get("remediation_hints_zh", []):
+                lines.append(f"- **处理建议**：{hint}")
+        if self.timeline_diff:
+            category_counts: Dict[str, int] = {}
+            for entry in self.timeline_diff:
+                category = str(entry.get("category", "unknown"))
+                category_counts[category] = category_counts.get(category, 0) + 1
+            lines.extend(["", "## 时间线分类", "", "```json", json.dumps(category_counts, ensure_ascii=False, indent=2), "```"])
         if self.event_diff:
             lines.extend([
                 "",
@@ -179,6 +197,252 @@ def _fpu_state_differs(fa: Optional[Dict[str, Any]], fb: Optional[Dict[str, Any]
     return False
 
 
+def _first_int(payload: Dict[str, Any], keys: Tuple[str, ...]) -> Optional[int]:
+    for key in keys:
+        value = payload.get(key)
+        if _is_strict_int(value):
+            return int(value)
+    return None
+
+
+def _component_payload(payload: Dict[str, Any], component: str) -> Dict[str, Any]:
+    """Find component telemetry while accepting v0.6 flat and nested schemas."""
+    aliases = {
+        "vfx": ("vfx",),
+        "modernfx": ("modernfx", "modern_fx"),
+        "csm": ("csm",),
+        "grass": ("grass",),
+    }[component]
+    result: Dict[str, Any] = {}
+    stack: List[Tuple[Dict[str, Any], int]] = [(payload, 0)]
+    while stack:
+        current, depth = stack.pop()
+        for key, value in current.items():
+            normalized = str(key).lower().replace("-", "_")
+            if normalized in aliases:
+                if isinstance(value, dict):
+                    result.update(value)
+                elif isinstance(value, bool):
+                    result["render_only_isolated"] = value
+                elif _is_strict_int(value):
+                    result["logic_state_writes"] = value
+            for alias in aliases:
+                if normalized in {
+                    f"{alias}_logic_state_writes",
+                    f"{alias}_state_writes",
+                    f"{alias}_render_only_isolated",
+                    f"{alias}_pure_render_side",
+                    f"{alias}_render_side_only",
+                }:
+                    result[normalized[len(alias) + 1 :]] = value
+                elif depth < 3 and normalized.startswith(alias + "_") and isinstance(value, dict):
+                    result.update(value)
+            if depth < 3 and isinstance(value, dict) and normalized not in aliases:
+                stack.append((value, depth + 1))
+    if not result:
+        # A single aggregate isolation record is valid for older v0.6 snapshots.
+        for key in (
+            "logic_state_writes",
+            "render_only_isolated",
+            "pure_render_side",
+            "render_side_only",
+        ):
+            if key in payload:
+                result[key] = payload[key]
+    return result
+
+
+def _audit_render_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    writes = _first_int(payload, ("logic_state_writes", "state_writes", "sync_state_writes"))
+    write_keys = ("logic_state_writes", "state_writes", "sync_state_writes")
+    invalid_write_type = any(key in payload and not _is_strict_int(payload[key]) for key in write_keys)
+    isolated = next(
+        (payload[key] for key in ("render_only_isolated", "pure_render_side", "render_side_only")
+         if isinstance(payload.get(key), bool)),
+        None,
+    )
+    isolation_keys = ("render_only_isolated", "pure_render_side", "render_side_only")
+    invalid_isolation_type = any(key in payload and not isinstance(payload[key], bool) for key in isolation_keys)
+    observed = writes is not None or isolated is not None or invalid_write_type or invalid_isolation_type
+    violations: List[str] = []
+    if invalid_write_type:
+        violations.append("logic_state_writes must be an integer")
+    if invalid_isolation_type:
+        violations.append("render_only_isolated must be a boolean")
+    if writes is not None and writes != 0:
+        violations.append(f"logic_state_writes={writes}")
+    if isolated is False:
+        violations.append("render_only_isolated=false")
+    return {
+        "observed": observed,
+        "ok": observed and not violations and (writes is None or writes == 0) and isolated is not False,
+        "logic_state_writes": writes,
+        "render_only_isolated": isolated,
+        "violations": violations,
+    }
+
+
+def verify_render_only_isolation(
+    snapshot_or_frame: Dict[str, Any],
+    peer_b: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Audit v0.6.0 render-only telemetry without mutating the supplied snapshot.
+
+    The result is deliberately JSON-shaped so it can be displayed by the Qt panel and
+    consumed by the CLI. Missing telemetry is reported as ``observed=False`` rather
+    than silently advertised as isolated.
+    """
+    if peer_b is not None:
+        left = verify_render_only_isolation(snapshot_or_frame)
+        right = verify_render_only_isolation(peer_b)
+        return {
+            "version": "0.6.0",
+            "observed": bool(left["observed"] and right["observed"]),
+            "ok": bool(left["ok"] and right["ok"]),
+            "badge": "RENDER_ONLY_OK" if left["ok"] and right["ok"] else "RENDER_ONLY_REVIEW",
+            "summary_zh": "双端渲染侧隔离验证通过。" if left["ok"] and right["ok"] else "至少一端未通过渲染侧隔离验证。",
+            "logic_state_writes": {
+                "peer_a": left["logic_state_writes"],
+                "peer_b": right["logic_state_writes"],
+            },
+            "components": {
+                name: {
+                    "ok": bool(left["components"][name]["ok"] and right["components"][name]["ok"]),
+                    "peer_a": left["components"][name],
+                    "peer_b": right["components"][name],
+                }
+                for name in _RENDER_ONLY_COMPONENTS
+            },
+            "peer_a": left,
+            "peer_b": right,
+            "remediation_hints_zh": sorted(set(
+                left["remediation_hints_zh"] + right["remediation_hints_zh"]
+            )),
+        }
+    if not isinstance(snapshot_or_frame, dict):
+        raise ValueError("render-only isolation input must be a JSON object")
+    root = _audit_render_payload(snapshot_or_frame)
+    components: Dict[str, Dict[str, Any]] = {}
+    for component in _RENDER_ONLY_COMPONENTS:
+        components[component] = _audit_render_payload(_component_payload(snapshot_or_frame, component))
+
+    frames = snapshot_or_frame.get("frames")
+    frame_results: List[Dict[str, Any]] = []
+    if isinstance(frames, list):
+        for frame in frames[:_MAX_FRAMES_PER_SNAPSHOT]:
+            if isinstance(frame, dict):
+                frame_results.append(_audit_render_payload(frame))
+    violations = list(root["violations"])
+    for component, result in components.items():
+        for violation in result["violations"]:
+            violations.append(f"{component}:{violation}")
+    for index, result in enumerate(frame_results):
+        for violation in result["violations"]:
+            violations.append(f"frame[{index}]:{violation}")
+    observed = bool(root["observed"] or any(r["observed"] for r in components.values())
+                    or any(r["observed"] for r in frame_results))
+    components_complete = all(result["observed"] for result in components.values())
+    ok = observed and components_complete and not violations and all(
+        result["ok"] for result in components.values()
+    ) and all(result["ok"] for result in frame_results if result["observed"])
+    if ok:
+        summary = "渲染侧隔离验证通过：logic_state_writes 为 0，VFX、ModernFX、CSM、Grass 均未写入同步逻辑状态。"
+        hints: List[str] = []
+    elif violations:
+        summary = "渲染侧隔离验证失败：检测到渲染路径写入同步逻辑状态。"
+        hints = [
+            "将 VFX/ModernFX/CSM/Grass 的更新限制在渲染线程和只读快照，确保 logic_state_writes == 0。",
+            "移除渲染回调中的单位、句柄、玩家或同步事件写入，并把变更排队到确定性 Tick 入口。",
+        ]
+    else:
+        summary = "未提供完整的 v0.6.0 渲染隔离遥测，无法确认纯渲染侧安全。"
+        hints = [
+            "重新采集包含 logic_state_writes、render_only_isolated 以及 VFX/ModernFX/CSM/Grass 分项遥测的快照。",
+        ]
+    return {
+        "version": "0.6.0",
+        "observed": observed,
+        "ok": ok,
+        "badge": "RENDER_ONLY_OK" if ok else ("RENDER_ONLY_VIOLATION" if violations else "RENDER_ONLY_UNVERIFIED"),
+        "logic_state_writes": root["logic_state_writes"],
+        "render_only_isolated": root["render_only_isolated"],
+        "components": components,
+        "violations": violations,
+        "remediation_hints_zh": hints,
+        "summary_zh": summary,
+    }
+
+
+def _handle_signature(frame: Optional[Dict[str, Any]]) -> Any:
+    if not frame:
+        return None
+    values: List[Any] = []
+    keys = {"handle_id", "handle_ids", "unit_handle", "unit_handles", "target_handle", "owner_handle", "handles"}
+    stack: List[Tuple[Any, int]] = [(frame, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > 3:
+            continue
+        if isinstance(current, dict):
+            for key, value in current.items():
+                normalized = str(key).lower().replace("-", "_")
+                if normalized in keys or ("handle" in normalized and normalized.endswith(("id", "ids", "list"))):
+                    values.append((normalized, value))
+                elif depth < 3 and isinstance(value, (dict, list, tuple)):
+                    stack.append((value, depth + 1))
+        elif isinstance(current, (list, tuple)) and depth < 3:
+            stack.extend((value, depth + 1) for value in current[:64])
+    return values or None
+
+
+def _has_local_player_side_effect(frame: Optional[Dict[str, Any]]) -> bool:
+    if not frame:
+        return False
+    for key in ("local_player_side_effects", "local_player_writes", "local_state_writes", "getlocalplayer_writes"):
+        value = frame.get(key)
+        if (_is_strict_int(value) and value > 0) or value is True:
+            return True
+    for event in frame.get("events") or ():
+        marker = f"{event.get('tag', '')} {event.get('cause', '')}".lower()
+        if "local_player" in marker or "getlocalplayer" in marker:
+            return True
+    return False
+
+
+def _timeline_category(fa: Optional[Dict[str, Any]], fb: Optional[Dict[str, Any]], render_only_ok: bool) -> str:
+    if fa is None or fb is None:
+        return "frame_missing"
+    rng_diff = (
+        fa.get("rng_seed") != fb.get("rng_seed")
+        or fa.get("rng_calls") != fb.get("rng_calls")
+        or ("rng_hash64" in fa and "rng_hash64" in fb and fa.get("rng_hash64") != fb.get("rng_hash64"))
+    )
+    if rng_diff:
+        return "rng_drift"
+    handle_a = _handle_signature(fa)
+    handle_b = _handle_signature(fb)
+    if handle_a != handle_b and (handle_a or handle_b):
+        return "handle_mismatch"
+    if _has_local_player_side_effect(fa) or _has_local_player_side_effect(fb):
+        return "local_player_side_effect"
+    if _frames_match(fa, fb) and render_only_ok:
+        return "render_only_ok"
+    return "state_hash_mismatch" if not _frames_match(fa, fb) else "sync_ok"
+
+
+def _timeline_frame_summary(frame: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if frame is None:
+        return None
+    return {
+        key: frame[key]
+        for key in (
+            "tick", "combined_hash64", "rng_seed", "rng_calls", "rng_hash64",
+            "spatial_checksum64", "game_checksum32",
+        )
+        if key in frame
+    }
+
+
 def diagnose_desync_snapshots(
     peer_a_json_or_dict: Union[str, bytes, bytearray, Dict[str, Any]],
     peer_b_json_or_dict: Union[str, bytes, bytearray, Dict[str, Any]],
@@ -186,6 +450,35 @@ def diagnose_desync_snapshots(
     """Compare Host (peer_a) and Client (peer_b) sync snapshots and pinpoint the exact first diverged tick/event."""
     a = normalize_snapshot(peer_a_json_or_dict)
     b = normalize_snapshot(peer_b_json_or_dict)
+    isolation_a = verify_render_only_isolation(a)
+    isolation_b = verify_render_only_isolation(b)
+    render_only_isolation = {
+        "version": "0.6.0",
+        "ok": bool(isolation_a["ok"] and isolation_b["ok"]),
+        "badge": "RENDER_ONLY_OK" if isolation_a["ok"] and isolation_b["ok"] else "RENDER_ONLY_REVIEW",
+        "summary_zh": "双端渲染侧隔离验证通过。" if isolation_a["ok"] and isolation_b["ok"] else "至少一端未通过渲染侧隔离验证。",
+        "logic_state_writes": {
+            "peer_a": isolation_a["logic_state_writes"],
+            "peer_b": isolation_b["logic_state_writes"],
+        },
+        "components": {
+            name: {
+                "ok": bool(isolation_a["components"][name]["ok"] and isolation_b["components"][name]["ok"]),
+                "peer_a": isolation_a["components"][name],
+                "peer_b": isolation_b["components"][name],
+            }
+            for name in _RENDER_ONLY_COMPONENTS
+        },
+        "peer_a": isolation_a,
+        "peer_b": isolation_b,
+        "remediation_hints_zh": sorted(set(
+            isolation_a["remediation_hints_zh"] + isolation_b["remediation_hints_zh"]
+        )),
+    }
+    snapshot_level_isolation_violation = any(
+        any(not str(violation).startswith("frame[") for violation in isolation["violations"])
+        for isolation in (isolation_a, isolation_b)
+    )
     am: Dict[int, Dict[str, Any]] = {int(f["tick"]): f for f in a["frames"]}
     bm: Dict[int, Dict[str, Any]] = {int(f["tick"]): f for f in b["frames"]}
     all_ticks = sorted(set(am.keys()) | set(bm.keys()))
@@ -212,6 +505,7 @@ def diagnose_desync_snapshots(
     div_fa: Optional[Dict[str, Any]] = None
     div_fb: Optional[Dict[str, Any]] = None
     matching_history: List[Dict[str, Any]] = []
+    isolation_violation_tick: Optional[int] = None
 
     for tick in scan_order:
         fa = am.get(tick)
@@ -230,7 +524,32 @@ def diagnose_desync_snapshots(
             or bool(_diag_events_for_tick(a, tick, "RENDER_THREAD_MUTATION"))
             or bool(_diag_events_for_tick(b, tick, "RENDER_THREAD_MUTATION"))
         )
-        if fa is not None and fb is not None and _frames_match(fa, fb) and not render_mut_tick and not _fpu_state_differs(fa, fb):
+        frame_iso_a = verify_render_only_isolation(fa) if fa is not None else {"violations": []}
+        frame_iso_b = verify_render_only_isolation(fb) if fb is not None else {"violations": []}
+        render_only_violation = bool(
+            frame_iso_a["violations"] or frame_iso_b["violations"] or snapshot_level_isolation_violation
+        )
+        semantic_rng_diff = bool(
+            fa is not None and fb is not None and (
+                fa.get("rng_seed") != fb.get("rng_seed")
+                or fa.get("rng_calls") != fb.get("rng_calls")
+                or ("rng_hash64" in fa and "rng_hash64" in fb and fa.get("rng_hash64") != fb.get("rng_hash64"))
+            )
+        )
+        handle_diff = bool(
+            fa is not None and fb is not None
+            and _handle_signature(fa) != _handle_signature(fb)
+            and (_handle_signature(fa) or _handle_signature(fb))
+        )
+        local_side_effect = _has_local_player_side_effect(fa) or _has_local_player_side_effect(fb)
+        if render_only_violation and isolation_violation_tick is None:
+            isolation_violation_tick = tick
+        if (
+            fa is not None and fb is not None and _frames_match(fa, fb)
+            and not render_mut_tick and not render_only_violation
+            and not _fpu_state_differs(fa, fb)
+            and not semantic_rng_diff and not handle_diff and not local_side_effect
+        ):
             matching_history.append({
                 "tick": tick,
                 "combined_hash64": fa.get("combined_hash64"),
@@ -265,11 +584,7 @@ def diagnose_desync_snapshots(
             or bool(_diag_events_for_tick(a, tick, "FPU_CW_DRIFT"))
             or bool(_diag_events_for_tick(b, tick, "FPU_CW_DRIFT"))
         )
-        rng_diff = (
-            fa.get("rng_seed") != fb.get("rng_seed")
-            or fa.get("rng_calls") != fb.get("rng_calls")
-            or ("rng_hash64" in fa and "rng_hash64" in fb and fa.get("rng_hash64") != fb.get("rng_hash64"))
-        )
+        rng_diff = semantic_rng_diff
         if render_mut_tick:
             category = "RENDER_THREAD_MUTATION"
             event_diff = {
@@ -278,6 +593,13 @@ def diagnose_desync_snapshots(
                 "peer_b_violations": fb.get("render_mutation_violations", b.get("render_mutation_violations", 0)),
                 "peer_a_diag_events": _diag_events_for_tick(a, tick, "RENDER_THREAD_MUTATION"),
                 "peer_b_diag_events": _diag_events_for_tick(b, tick, "RENDER_THREAD_MUTATION"),
+            }
+        elif render_only_violation:
+            category = "render_only_isolation_violation"
+            event_diff = {
+                **event_diff,
+                "peer_a_isolation": frame_iso_a,
+                "peer_b_isolation": frame_iso_b,
             }
         elif fpu_active_diff:
             category = "FPU_CW_DRIFT"
@@ -294,6 +616,10 @@ def diagnose_desync_snapshots(
             }
         elif rng_diff:
             category = "rng_stream_desync"
+        elif handle_diff:
+            category = "handle_mismatch"
+        elif local_side_effect:
+            category = "local_player_side_effect"
         elif first_ev_idx is not None:
             category = "local_event_divergence"
         elif fa.get("spatial_checksum64") != fb.get("spatial_checksum64"):
@@ -319,11 +645,20 @@ def diagnose_desync_snapshots(
 
     # Top-level watchdog check when no individual frame diverged
     if first_tick is None:
+        if isolation_a["violations"] or isolation_b["violations"]:
+            first_tick = isolation_violation_tick if isolation_violation_tick is not None else (all_ticks[0] if all_ticks else 0)
+            category = "render_only_isolation_violation"
+            div_fa = am.get(first_tick)
+            div_fb = bm.get(first_tick)
+            event_diff = {
+                "peer_a_isolation": isolation_a,
+                "peer_b_isolation": isolation_b,
+            }
         a_rm = int(a.get("render_mutation_violations", 0)) if _is_strict_int(a.get("render_mutation_violations")) else 0
         b_rm = int(b.get("render_mutation_violations", 0)) if _is_strict_int(b.get("render_mutation_violations")) else 0
         a_rm_evs = _diag_events_for_tick(a, None, "RENDER_THREAD_MUTATION")
         b_rm_evs = _diag_events_for_tick(b, None, "RENDER_THREAD_MUTATION")
-        if (
+        if first_tick is None and (
             a_rm > 0
             or b_rm > 0
             or str(a.get("root_cause", "")).upper() == "RENDER_THREAD_MUTATION"
@@ -342,13 +677,13 @@ def diagnose_desync_snapshots(
                 "peer_a_diag_events": a_rm_evs,
                 "peer_b_diag_events": b_rm_evs,
             }
-        elif _fpu_state_differs(a, b) or (
+        elif first_tick is None and (_fpu_state_differs(a, b) or (
             str(a.get("root_cause", "")).upper() == "FPU_CW_DRIFT"
             and str(b.get("root_cause", "")).upper() != "FPU_CW_DRIFT"
         ) or (
             str(b.get("root_cause", "")).upper() == "FPU_CW_DRIFT"
             and str(a.get("root_cause", "")).upper() != "FPU_CW_DRIFT"
-        ):
+        )):
             a_fpu_evs = _diag_events_for_tick(a, None, "FPU_CW_DRIFT")
             b_fpu_evs = _diag_events_for_tick(b, None, "FPU_CW_DRIFT")
             ev_ticks = [int(e["tick"]) for e in (a_fpu_evs + b_fpu_evs) if _is_strict_int(e.get("tick"))]
@@ -367,8 +702,32 @@ def diagnose_desync_snapshots(
                 "peer_b_diag_events": b_fpu_evs,
             }
 
+    timeline_diff: List[Dict[str, Any]] = []
+    timeline_render_ok = bool(isolation_a["ok"] and isolation_b["ok"])
+    for tick in all_ticks[: _MAX_FRAMES_PER_SNAPSHOT * 2]:
+        fa = am.get(tick)
+        fb = bm.get(tick)
+        timeline_diff.append({
+            "tick": tick,
+            "category": _timeline_category(fa, fb, timeline_render_ok),
+            "peer_a": _timeline_frame_summary(fa),
+            "peer_b": _timeline_frame_summary(fb),
+        })
+
     summaries = {
         "none": "双端同步快照完全一致，未检测到联机异步。",
+        "render_only_isolation_violation": (
+            f"第 {first_tick} 帧未通过 v0.6.0 渲染侧隔离检查：logic_state_writes 必须为 0。"
+            "请把 VFX、ModernFX、CSM、Grass 的写操作移到确定性 Tick，并让渲染回调只读快照。"
+        ),
+        "handle_mismatch": (
+            f"第 {first_tick} 帧的单位或对象句柄不一致。请检查句柄生命周期、销毁/复用顺序，"
+            "并在同步 Tick 内传递稳定的 handle_id，渲染侧只读取句柄。"
+        ),
+        "local_player_side_effect": (
+            f"第 {first_tick} 帧检测到本地玩家副作用。请把 GetLocalPlayer/UI/输入结果限制在本地渲染层，"
+            "不要写入同步状态或触发同步事件。"
+        ),
         "RENDER_THREAD_MUTATION": (
             f"第 {first_tick} 帧检测到渲染线程违规修改逻辑状态（RENDER_THREAD_MUTATION），"
             "渲染接管/ImGui/后处理回调必须严格只读双缓冲快照，严禁在渲染阶段反向写入模拟状态或调用同步写接口！"
@@ -411,4 +770,6 @@ def diagnose_desync_snapshots(
         pre_divergence_context=matching_history[-5:],
         peer_a_frame=div_fa,
         peer_b_frame=div_fb,
+        render_only_isolation=render_only_isolation,
+        timeline_diff=timeline_diff,
     )

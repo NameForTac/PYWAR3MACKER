@@ -286,16 +286,82 @@ def apply_lut_rgba_to_rgb(rgba: bytes, r: float, g: float, b: float) -> Tuple[fl
     return tuple(out)  # type: ignore[return-value]
 
 
+def _smoothstep(edge0: float, edge1: float, value: float) -> float:
+    if edge0 == edge1:
+        return 1.0 if value >= edge1 else 0.0
+    t = _clamp01((value - edge0) / (edge1 - edge0))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _agx_tonemap(value: float) -> float:
+    """Finite-safe AgX-style toe and shoulder fit for a normalized channel."""
+    value = max(0.0, float(value))
+    compressed = value / (value + 0.25) if value else 0.0
+    return _clamp01(compressed * compressed * (3.0 - 2.0 * compressed))
+
+
+def _apply_agx_filmic(
+    channels: Sequence[float],
+    *,
+    shadow_tint: Tuple[float, float, float],
+    midtone_tint: Tuple[float, float, float],
+    highlight_tint: Tuple[float, float, float],
+    shadow_saturation: float,
+    midtone_saturation: float,
+    highlight_saturation: float,
+    shadow_contrast: float,
+    midtone_contrast: float,
+    highlight_contrast: float,
+) -> List[float]:
+    luma = max(0.0, channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722)
+    shadow_weight = 1.0 - _smoothstep(0.0, 0.45, luma)
+    highlight_weight = _smoothstep(0.55, 1.0, luma)
+    midtone_weight = max(0.0, 1.0 - shadow_weight - highlight_weight)
+    result = [float(channel) for channel in channels]
+    zones = (
+        (shadow_weight, shadow_tint, shadow_saturation, shadow_contrast),
+        (midtone_weight, midtone_tint, midtone_saturation, midtone_contrast),
+        (highlight_weight, highlight_tint, highlight_saturation, highlight_contrast),
+    )
+    for weight, tint_value, zone_saturation, zone_contrast in zones:
+        if weight <= 0.0:
+            continue
+        zone_luma = result[0] * 0.2126 + result[1] * 0.7152 + result[2] * 0.0722
+        zone = [zone_luma + (channel - zone_luma) * zone_saturation for channel in result]
+        zone = [(channel - 0.5) * zone_contrast + 0.5 for channel in zone]
+        for index in range(3):
+            result[index] += (zone[index] - result[index]) * weight + tint_value[index] * weight
+    return [_agx_tonemap(channel) for channel in result]
+
+
 def generate_parametric_lut_rgba(
     *, exposure: float = 1.0, contrast: float = 1.0, saturation: float = 1.0,
     temperature: float = 0.0, tint: float = 0.0,
     lift: Tuple[float, float, float] = (0.0, 0.0, 0.0),
     gamma: Tuple[float, float, float] = (1.0, 1.0, 1.0),
     gain: Tuple[float, float, float] = (1.0, 1.0, 1.0), fow_guard: bool = True,
+    agx: bool = False,
+    shadow_tint: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    midtone_tint: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    highlight_tint: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    shadow_saturation: float = 1.0, midtone_saturation: float = 1.0,
+    highlight_saturation: float = 1.0,
+    shadow_contrast: float = 1.0, midtone_contrast: float = 1.0,
+    highlight_contrast: float = 1.0,
 ) -> bytes:
-    if any(len(channel_values) != 3 for channel_values in (lift, gamma, gain)):
-        raise ValueError("lift, gamma, and gain must each contain three values")
-    values = (exposure, contrast, saturation, temperature, tint, *lift, *gamma, *gain)
+    triplets = (lift, gamma, gain, shadow_tint, midtone_tint, highlight_tint)
+    try:
+        invalid_triplet = any(len(channel_values) != 3 for channel_values in triplets)
+    except TypeError as exc:
+        raise ValueError("grading triplets must each contain three values") from exc
+    if invalid_triplet:
+        raise ValueError("grading triplets must each contain three values")
+    values = (
+        exposure, contrast, saturation, temperature, tint,
+        *lift, *gamma, *gain, *shadow_tint, *midtone_tint, *highlight_tint,
+        shadow_saturation, midtone_saturation, highlight_saturation,
+        shadow_contrast, midtone_contrast, highlight_contrast,
+    )
     if any(not math.isfinite(float(value)) for value in values):
         raise ValueError("grading parameters must be finite")
     if any(float(value) <= 0.0 for value in gamma):
@@ -318,25 +384,48 @@ def generate_parametric_lut_rgba(
                 luma = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
                 channels = [luma + (channel - luma) * saturation for channel in channels]
                 channels = [channels[i] + float(lift[i]) for i in range(3)]
+                if agx:
+                    channels = _apply_agx_filmic(
+                        channels,
+                        shadow_tint=tuple(float(value) for value in shadow_tint),  # type: ignore[arg-type]
+                        midtone_tint=tuple(float(value) for value in midtone_tint),  # type: ignore[arg-type]
+                        highlight_tint=tuple(float(value) for value in highlight_tint),  # type: ignore[arg-type]
+                        shadow_saturation=float(shadow_saturation),
+                        midtone_saturation=float(midtone_saturation),
+                        highlight_saturation=float(highlight_saturation),
+                        shadow_contrast=float(shadow_contrast),
+                        midtone_contrast=float(midtone_contrast),
+                        highlight_contrast=float(highlight_contrast),
+                    )
                 channels = [max(channel, 0.0) ** (1.0 / float(gamma[i])) * float(gain[i]) for i, channel in enumerate(channels)]
                 grid.append(tuple(_clamp01(channel) for channel in channels))  # type: ignore[arg-type]
     return pack_lut_256x16_rgba(grid)
 
 
-BUILTIN_LUT_NAMES = ("DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity")
+BUILTIN_LUT_NAMES = (
+    "DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity",
+    "NeutralFilmic", "DarkSanctuary", "FrostCitadel", "EmeraldMeadow", "AbyssalVoid",
+)
+
+
+_BUILTIN_RECIPES = {
+    "DarkEpic": dict(exposure=0.88, contrast=1.18, saturation=0.92, temperature=-0.04, tint=0.02, lift=(0.0, 0.0, 0.0), gamma=(1.0, 1.0, 1.0), gain=(1.0, 1.0, 1.0)),
+    "FrostWinter": dict(exposure=1.02, contrast=1.04, saturation=0.86, temperature=-0.18, tint=0.03, lift=(0.0, 0.005, 0.015), gamma=(0.98, 1.0, 1.03), gain=(0.96, 1.0, 1.08)),
+    "EmberDusk": dict(exposure=0.92, contrast=1.14, saturation=1.02, temperature=0.18, tint=-0.02, lift=(0.0, 0.0, -0.004), gamma=(1.0, 1.0, 1.0), gain=(1.04, 0.99, 0.92)),
+    "ClassicHD": dict(exposure=1.0, contrast=1.06, saturation=1.04, temperature=0.0, tint=0.0, lift=(0.0, 0.0, 0.0), gamma=(1.0, 1.0, 1.0), gain=(1.0, 1.0, 1.0)),
+    "NeutralFilmic": dict(exposure=0.98, contrast=1.04, saturation=0.98, temperature=0.0, tint=0.0, lift=(0.0, 0.0, 0.0), gamma=(1.0, 1.0, 1.0), gain=(1.02, 1.02, 1.02)),
+    "DarkSanctuary": dict(exposure=0.76, contrast=1.18, saturation=0.82, temperature=-0.03, tint=0.01, lift=(-0.012, -0.010, -0.006), gamma=(1.0, 1.0, 1.0), gain=(1.02, 1.0, 0.98)),
+    "FrostCitadel": dict(exposure=0.99, contrast=1.08, saturation=0.88, temperature=-0.20, tint=0.03, lift=(0.0, 0.0, 0.006), gamma=(1.0, 1.0, 1.0), gain=(0.96, 1.0, 1.08)),
+    "EmeraldMeadow": dict(exposure=1.0, contrast=1.06, saturation=0.78, temperature=-0.04, tint=0.015, lift=(0.0, 0.0, 0.0), gamma=(1.0, 1.0, 1.0), gain=(0.99, 1.0, 0.98)),
+    "AbyssalVoid": dict(exposure=0.70, contrast=1.24, saturation=0.88, temperature=-0.10, tint=-0.01, lift=(-0.014, -0.012, -0.006), gamma=(1.0, 1.0, 1.0), gain=(0.96, 0.98, 1.08)),
+}
 
 
 def get_builtin_lut_rgba(name: str) -> bytes:
     if name == "Identity":
         return generate_parametric_lut_rgba()
-    presets = {
-        "DarkEpic": dict(exposure=0.88, contrast=1.18, saturation=0.92, temperature=-0.04, tint=0.02, lift=(0.0, 0.0, 0.0), gamma=(1.05, 1.05, 1.05), gain=(1.0, 1.0, 1.0)),
-        "FrostWinter": dict(exposure=1.02, contrast=1.04, saturation=0.86, temperature=-0.18, tint=0.03, lift=(0.0, 0.005, 0.015), gamma=(0.98, 1.0, 1.03), gain=(0.96, 1.0, 1.08)),
-        "EmberDusk": dict(exposure=0.96, contrast=1.12, saturation=1.12, temperature=0.16, tint=-0.02, lift=(0.01, 0.0, 0.0), gamma=(1.02, 1.0, 0.96), gain=(1.08, 0.98, 0.9)),
-        "ClassicHD": dict(exposure=1.0, contrast=1.06, saturation=1.04, temperature=0.0, tint=0.0, lift=(0.0, 0.0, 0.0), gamma=(1.0, 1.0, 1.0), gain=(1.0, 1.0, 1.0)),
-    }
     try:
-        return generate_parametric_lut_rgba(**presets[name])
+        return generate_parametric_lut_rgba(**_BUILTIN_RECIPES[name])
     except KeyError as exc:
         raise ValueError(f"unknown built-in LUT {name!r}") from exc
 

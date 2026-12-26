@@ -6,6 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from war3py_studio.core import render_preset_library
 from war3py_studio.qt_ui.live_console_dialog import QtLiveConsoleDialog
 from war3py_studio.qt_ui.render_profiler_panel import QtRenderProfilerPanel
 
@@ -53,6 +54,29 @@ class StudioLookdevIntegrationTests(unittest.TestCase):
         self.assertEqual(received[-1]["mood_id"], "frost_citadel")
         self.assertAlmostEqual(self.panel.split_compare_x, 0.73)
         self.assertEqual(self.bridge.calls[-1][0], "render.set_split_compare")
+
+    def test_diablo4_lookdev_signal_carries_v060_and_hardware_contract(self):
+        modern = self._load_modern()
+        received = []
+        self.panel.lookdev_config_applied.connect(received.append)
+        config = modern.apply_mood("Diablo4_FracturedPeaks")
+        self.assertTrue(received)
+        self.assertEqual(received[-1], config)
+        self.assertEqual(config["mood_id"], "Diablo4_FracturedPeaks")
+        self.assertEqual(config["force_hw_tier"], 3)
+        self.assertTrue(config["agx_tonemap"])
+        for field in (
+            "csm_shadow_strength", "pbr_strength", "aa_mode", "grass_density",
+            "volumetric_light", "water_reflection",
+        ):
+            self.assertIn(field, config)
+            self.assertTrue(isinstance(config[field], (int, float)))
+        self.assertGreaterEqual(
+            render_preset_library.get_preset("Diablo4_FracturedPeaks")["render_params"]["bloom_threshold"],
+            1.25,
+        )
+        json.dumps(config, ensure_ascii=False, allow_nan=False)
+        self.assertEqual(self.bridge.calls[-1][0], "render.apply_nextgen_lookdev")
 
     def test_pbr_bake_round_trip_dispatch(self):
         self._load_modern()

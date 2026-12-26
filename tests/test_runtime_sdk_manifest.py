@@ -8,10 +8,24 @@ from pathlib import Path
 
 GEN = Path(__file__).parents[2] / "scripts" / "generate_sdk_stubs.py"
 try:
-    from war3py_studio.core.runtime_sdk_manifest import has_capability, validate_runtime_sdk_manifest
+    from war3py_studio.core.runtime_sdk_manifest import (
+        ABI_V1_EXPORT_COUNT,
+        V060_FX_PARAM_KEYS,
+        V060_SDK_VERSION,
+        V060_TELEMETRY_KEYS,
+        has_capability,
+        validate_runtime_sdk_manifest,
+    )
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).parents[1]))
-    from war3py_studio.core.runtime_sdk_manifest import has_capability, validate_runtime_sdk_manifest
+    from war3py_studio.core.runtime_sdk_manifest import (
+        ABI_V1_EXPORT_COUNT,
+        V060_FX_PARAM_KEYS,
+        V060_SDK_VERSION,
+        V060_TELEMETRY_KEYS,
+        has_capability,
+        validate_runtime_sdk_manifest,
+    )
 
 
 class RuntimeSdkManifestTests(unittest.TestCase):
@@ -47,6 +61,31 @@ class RuntimeSdkManifestTests(unittest.TestCase):
             self.assertFalse(validate_runtime_sdk_manifest(self.manifest(root, artifacts=[{"path": "../evil.dll"}])).ok)
             self.assertFalse(validate_runtime_sdk_manifest(self.manifest(root, artifacts=[{"path": "bin/leak.pdb"}])).ok)
             self.assertFalse(validate_runtime_sdk_manifest(self.manifest(root, artifacts=[{"path": "bin/src.cpp"}])).ok)
+
+    def test_v060_abi_v1_manifest_has_352_exports_and_linear_hdr_contract(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            exports = [
+                {"name": f"mmr_export_{index:03d}", "return_type": "int32", "parameters": []}
+                for index in range(ABI_V1_EXPORT_COUNT)
+            ]
+            p = self.manifest(
+                root,
+                sdk_version=V060_SDK_VERSION,
+                abi_version=1,
+                min_studio_abi=1,
+                capabilities=["linear_hdr", "abi_v1"],
+                exports=exports,
+            )
+            report = validate_runtime_sdk_manifest(p, require_binaries=False)
+            self.assertTrue(report.ok, report.errors)
+            self.assertEqual(report.manifest.sdk_version, "0.6.0")
+            self.assertEqual(report.manifest.abi_version, 1)
+            self.assertEqual(len(report.manifest.exports), 352)
+            self.assertEqual(ABI_V1_EXPORT_COUNT, 352)
+            self.assertIn("agx_tonemap", V060_FX_PARAM_KEYS)
+            self.assertIn("aa_mode", V060_FX_PARAM_KEYS)
+            self.assertEqual(len(V060_TELEMETRY_KEYS), 5)
 
     def test_stub_generation_and_check(self):
         if not GEN.is_file():

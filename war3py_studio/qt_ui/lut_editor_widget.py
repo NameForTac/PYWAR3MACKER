@@ -8,7 +8,6 @@ and import/export behaviour deterministic in a headless Qt test process.
 from __future__ import annotations
 
 import base64
-import io
 import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -34,7 +33,54 @@ except Exception:  # pragma: no cover - exercised when the optional module is ab
 
 
 _LUT_SIZE = 16 * 16 * 16 * 4
-_PRESETS = ("DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity")
+_PRESETS = (
+    "DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity",
+    "NeutralFilmic", "DarkSanctuary", "FrostCitadel", "EmeraldMeadow", "AbyssalVoid",
+)
+_PRESET_LABELS_ZH = {
+    "Identity": "原色 Identity",
+    "DarkEpic": "暗夜史诗 DarkEpic",
+    "FrostWinter": "霜冬 FrostWinter",
+    "EmberDusk": "余烬黄昏 EmberDusk",
+    "ClassicHD": "经典高清 ClassicHD",
+    "NeutralFilmic": "中性胶片 NeutralFilmic",
+    "DarkSanctuary": "暗影圣所 DarkSanctuary",
+    "FrostCitadel": "冰霜城塞 FrostCitadel",
+    "EmeraldMeadow": "翡翠草甸 EmeraldMeadow",
+    "AbyssalVoid": "深渊虚空 AbyssalVoid",
+}
+_AGX_SPLIT_CONTROLS = {
+    "EmberDusk": {
+        "agx": True, "shadow_tint": (0.030, 0.008, -0.004), "midtone_tint": (0.020, 0.006, 0.0),
+        "highlight_tint": (0.036, 0.016, 0.004), "shadow_saturation": 0.96, "midtone_saturation": 1.08,
+        "highlight_saturation": 1.04, "shadow_contrast": 1.04, "midtone_contrast": 1.10, "highlight_contrast": 1.06,
+    },
+    "NeutralFilmic": {
+        "agx": True, "shadow_tint": (0.008, 0.010, 0.012), "midtone_tint": (0.0, 0.0, 0.0),
+        "highlight_tint": (0.012, 0.010, 0.008), "shadow_saturation": 0.96, "midtone_saturation": 0.99,
+        "highlight_saturation": 0.98, "shadow_contrast": 0.98, "midtone_contrast": 1.03, "highlight_contrast": 1.01,
+    },
+    "DarkSanctuary": {
+        "agx": True, "shadow_tint": (0.018, 0.010, 0.030), "midtone_tint": (0.004, 0.002, 0.008),
+        "highlight_tint": (0.010, 0.008, 0.006), "shadow_saturation": 0.82, "midtone_saturation": 0.94,
+        "highlight_saturation": 0.90, "shadow_contrast": 1.08, "midtone_contrast": 1.10, "highlight_contrast": 1.04,
+    },
+    "FrostCitadel": {
+        "agx": True, "shadow_tint": (-0.004, 0.010, 0.030), "midtone_tint": (0.0, 0.006, 0.018),
+        "highlight_tint": (0.010, 0.020, 0.032), "shadow_saturation": 0.84, "midtone_saturation": 0.90,
+        "highlight_saturation": 0.92, "shadow_contrast": 1.02, "midtone_contrast": 1.06, "highlight_contrast": 1.02,
+    },
+    "EmeraldMeadow": {
+        "agx": True, "shadow_tint": (0.004, 0.020, 0.010), "midtone_tint": (0.002, 0.024, 0.006),
+        "highlight_tint": (0.012, 0.024, 0.010), "shadow_saturation": 0.92, "midtone_saturation": 1.08,
+        "highlight_saturation": 1.02, "shadow_contrast": 0.98, "midtone_contrast": 1.02, "highlight_contrast": 1.00,
+    },
+    "AbyssalVoid": {
+        "agx": True, "shadow_tint": (-0.012, 0.004, 0.026), "midtone_tint": (-0.004, 0.0, 0.016),
+        "highlight_tint": (0.008, 0.010, 0.024), "shadow_saturation": 0.78, "midtone_saturation": 0.92,
+        "highlight_saturation": 0.96, "shadow_contrast": 1.16, "midtone_contrast": 1.14, "highlight_contrast": 1.08,
+    },
+}
 
 
 def _finite(value: Any, default: float, lo: float, hi: float) -> float:
@@ -88,7 +134,9 @@ def _call_baker(name: str, *args: Any, **kwargs: Any) -> Any:
 
 
 def _apply_sample(raw: bytes, rgb: Tuple[float, float, float]) -> Tuple[int, int, int]:
-    result = _call_baker("apply_lut_rgba_to_rgb", raw, rgb)
+    result = _call_baker("apply_lut_rgba_to_rgb", raw, *rgb)
+    if result is None:
+        result = _call_baker("apply_lut_rgba_to_rgb", raw, rgb)
     if result is None:
         result = _call_baker("apply_lut_rgba_to_rgb", rgb, raw)
     if isinstance(result, Sequence) and len(result) >= 3:
@@ -239,6 +287,40 @@ class _SwatchPreview(QWidget):
         painter.drawLine(split, 0, split, height)
 
 
+class _CurvePreview(QWidget):
+    """Small live transfer-curve view for the current LUT."""
+
+    def __init__(self, owner: "QtLutEditorWidget") -> None:
+        super().__init__(owner)
+        self.owner = owner
+        self.setMinimumHeight(90)
+
+    def paintEvent(self, event: Any) -> None:
+        del event
+        painter = QPainter(self)
+        width, height = max(2, self.width()), max(2, self.height())
+        painter.fillRect(0, 0, width, height, QColor("#20242a"))
+        painter.setPen(QPen(QColor("#4b5563"), 1))
+        for fraction in (0.25, 0.5, 0.75):
+            x = int(fraction * (width - 1))
+            y = int(fraction * (height - 1))
+            painter.drawLine(x, 0, x, height - 1)
+            painter.drawLine(0, height - 1 - y, width - 1, height - 1 - y)
+        painter.setPen(QPen(QColor("#d8dee9"), 2))
+        data = self.owner.current_lut_bytes()
+        previous = None
+        for x in range(width):
+            value = x / float(width - 1)
+            red, green, blue = _apply_sample(data, (value, value, value))
+            output = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+            point = (x, height - 1 - int(_finite(output, 0.0, 0.0, 1.0) * (height - 1)))
+            if previous is not None:
+                painter.drawLine(previous[0], previous[1], point[0], point[1])
+            previous = point
+        painter.setPen(QPen(QColor("#ffffff"), 1))
+        painter.drawRect(0, 0, width - 1, height - 1)
+
+
 class QtLutEditorWidget(QWidget):
     """Interactive 16³ LUT editor with a live, synthetic terrain preview."""
 
@@ -255,6 +337,7 @@ class QtLutEditorWidget(QWidget):
             "temperature": 0.0, "tint": 0.0, "lift": 0.0,
             "gamma": 1.0, "gain": 1.0,
         }
+        self._split_controls: Dict[str, Any] = {}
         self._ranges = {
             "exposure": (-4.0, 4.0), "contrast": (0.0, 3.0), "saturation": (0.0, 3.0),
             "temperature": (-1.0, 1.0), "tint": (-1.0, 1.0), "lift": (-1.0, 1.0),
@@ -267,14 +350,16 @@ class QtLutEditorWidget(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         top = QHBoxLayout()
-        top.addWidget(QLabel("Preset"))
+        top.addWidget(QLabel("Preset / 预设"))
         self.preset_combo = QComboBox(self)
         self.preset_combo.addItems(_PRESETS)
+        for index, preset in enumerate(_PRESETS):
+            self.preset_combo.setItemData(index, _PRESET_LABELS_ZH[preset], Qt.ItemDataRole.ToolTipRole)
         self.preset_combo.currentTextChanged.connect(self.apply_preset)
         top.addWidget(self.preset_combo)
-        self.import_button = QPushButton("Import .cube", self)
-        self.export_button = QPushButton("Export .cube", self)
-        self.reset_button = QPushButton("Reset", self)
+        self.import_button = QPushButton("Import .cube / 导入", self)
+        self.export_button = QPushButton("Export .cube / 导出", self)
+        self.reset_button = QPushButton("Reset / 重置", self)
         self.push_button = QPushButton("一键推送至实机 (Push Custom LUT)", self)
         self.import_button.clicked.connect(self._import_cube)
         self.export_button.clicked.connect(self._export_cube)
@@ -283,15 +368,17 @@ class QtLutEditorWidget(QWidget):
         for button in (self.import_button, self.export_button, self.reset_button, self.push_button):
             top.addWidget(button)
         root.addLayout(top)
+        self.curve_preview = _CurvePreview(self)
+        root.addWidget(self.curve_preview)
         self.strip_preview = _LutStripPreview(self)
         self.swatch_preview = _SwatchPreview(self)
         root.addWidget(self.strip_preview)
         root.addWidget(self.swatch_preview)
         form = QFormLayout()
         labels = {
-            "exposure": "Exposure", "contrast": "Contrast", "saturation": "Saturation",
-            "temperature": "Temperature", "tint": "Tint", "lift": "Lift",
-            "gamma": "Gamma", "gain": "Gain",
+            "exposure": "曝光 Exposure", "contrast": "对比度 Contrast", "saturation": "饱和度 Saturation",
+            "temperature": "色温 Temperature", "tint": "色调 Tint", "lift": "黑位 Lift",
+            "gamma": "伽马 Gamma", "gain": "增益 Gain",
         }
         for key, label in labels.items():
             slider = QSlider(Qt.Orientation.Horizontal, self)
@@ -301,7 +388,7 @@ class QtLutEditorWidget(QWidget):
             self.sliders[key] = slider
             setattr(self, f"{key}_slider", slider)
             form.addRow(label, slider)
-        self.fow_guard_check = QCheckBox("FoW Black-Floor Guard", self)
+        self.fow_guard_check = QCheckBox("FoW 黑位保护 Black-Floor Guard", self)
         self.fow_guard_check.setChecked(True)
         self.fow_guard_check.toggled.connect(self._guard_changed)
         form.addRow(self.fow_guard_check)
@@ -319,6 +406,7 @@ class QtLutEditorWidget(QWidget):
         self._controls_changed()
 
     def _controls_changed(self, *_args: Any) -> None:
+        self.curve_preview.update()
         self.strip_preview.update()
         self.swatch_preview.update()
         self.lut_changed.emit(self.current_lut_bytes())
@@ -332,11 +420,20 @@ class QtLutEditorWidget(QWidget):
             return self._custom_lut
         values = dict(self._values)
         values["fow_guard"] = 1.0 if self.fow_guard_check.isChecked() else 0.0
-        result = _call_baker("generate_parametric_lut_rgba", values)
+        baker_values = dict(values)
+        baker_values["exposure"] = 2.0 ** _finite(values.get("exposure"), 0.0, -4.0, 4.0)
+        baker_values["lift"] = (values.get("lift", 0.0),) * 3
+        baker_values["gamma"] = (values.get("gamma", 1.0),) * 3
+        baker_values["gain"] = (values.get("gain", 1.0),) * 3
+        baker_values.update(self._split_controls)
+        result = _call_baker("generate_parametric_lut_rgba", **baker_values)
         normal = _coerce_baker_lut(result)
         if normal is None:
-            baker_values = {key: value for key, value in values.items() if key != "fow_guard"}
-            result = _call_baker("generate_parametric_lut_rgba", **baker_values)
+            result = _call_baker("generate_parametric_lut_rgba", values)
+            normal = _coerce_baker_lut(result)
+        if normal is None:
+            legacy_values = {key: value for key, value in baker_values.items() if key != "fow_guard"}
+            result = _call_baker("generate_parametric_lut_rgba", **legacy_values)
             normal = _coerce_baker_lut(result)
         return normal or _fallback_parametric(values, self._preset_name)
 
@@ -354,8 +451,14 @@ class QtLutEditorWidget(QWidget):
             "FrostWinter": {"exposure": 0.08, "contrast": 1.04, "saturation": 0.86, "temperature": -0.18, "tint": -0.03, "lift": 0.0, "gamma": 1.02, "gain": 1.02},
             "EmberDusk": {"exposure": -0.08, "contrast": 1.12, "saturation": 1.15, "temperature": 0.22, "tint": 0.03, "lift": -0.01, "gamma": 0.96, "gain": 1.04},
             "ClassicHD": {"exposure": 0.03, "contrast": 1.08, "saturation": 1.05, "temperature": 0.02, "tint": 0.0, "lift": 0.0, "gamma": 0.98, "gain": 1.01},
+            "NeutralFilmic": {"exposure": -0.02, "contrast": 1.04, "saturation": 0.98, "temperature": 0.0, "tint": 0.0, "lift": 0.0, "gamma": 1.0, "gain": 1.02},
+            "DarkSanctuary": {"exposure": -0.26, "contrast": 1.18, "saturation": 0.90, "temperature": -0.03, "tint": 0.02, "lift": -0.01, "gamma": 1.08, "gain": 1.02},
+            "FrostCitadel": {"exposure": -0.01, "contrast": 1.08, "saturation": 0.88, "temperature": -0.20, "tint": 0.04, "lift": 0.0, "gamma": 0.98, "gain": 1.03},
+            "EmeraldMeadow": {"exposure": 0.04, "contrast": 1.03, "saturation": 1.08, "temperature": -0.02, "tint": 0.08, "lift": 0.0, "gamma": 1.02, "gain": 1.04},
+            "AbyssalVoid": {"exposure": -0.36, "contrast": 1.24, "saturation": 0.96, "temperature": -0.10, "tint": -0.02, "lift": -0.01, "gamma": 1.10, "gain": 1.02},
         }[name]
         self._values.update(preset)
+        self._split_controls = dict(_AGX_SPLIT_CONTROLS.get(name, {}))
         for key, value in preset.items():
             slider = self.sliders[key]
             slider.blockSignals(True)
@@ -376,27 +479,25 @@ class QtLutEditorWidget(QWidget):
     def load_cube_text(self, text: str) -> bool:
         if not isinstance(text, str):
             return False
-        parsed = _call_baker("parse_cube_file", text)
+        parsed = _call_baker("parse_cube_text", text)
         raw = _coerce_baker_lut(parsed)
-        if raw is None and parsed is not None:
-            raw = _coerce_baker_lut(parsed)
         if raw is None:
-            parsed = _call_baker("parse_cube_file", io.StringIO(text))
+            parsed = _call_baker("parse_cube_file", text)
             raw = _coerce_baker_lut(parsed)
-            if raw is None and parsed is not None:
-                raw = _coerce_baker_lut(parsed)
         if raw is None:
             raw = _parse_cube_fallback(text)
         if raw is None or len(raw) != _LUT_SIZE:
             return False
         self._custom_lut = raw
         self._preset_name = "Custom"
+        self._split_controls = {}
         self._controls_changed()
         return True
 
     def export_current_cube_text(self) -> str:
         raw = self.current_lut_bytes()
-        exported = _call_baker("export_cube_text", raw)
+        grid = _call_baker("unpack_lut_256x16_rgba", raw)
+        exported = _call_baker("export_cube_text", grid or raw)
         if isinstance(exported, str) and exported:
             return exported
         lines = ["# War3PyStudio LUT", "LUT_3D_SIZE 16"]

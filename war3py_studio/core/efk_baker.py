@@ -30,6 +30,8 @@ MAX_LAYER_COUNT = 12
 MAX_ARRAY_ELEMENTS = 64
 MAX_EFKE_CHUNKS = 64
 SCHEMA_VERSION = 2
+VFX_V2_VERSION = "0.6.0"
+VFX_V2_HDR_MAX = 4.5
 
 _MAX_EMBED_BASE64_CHARS = ((MAX_EMBED_TEXTURE_BYTES + 2) // 3) * 4
 
@@ -48,6 +50,20 @@ def _finite(value: Any, default: float = 0.0) -> float:
 
 def _clamp(value: Any, low: float, high: float, default: float = 0.0) -> float:
     return max(low, min(high, _finite(value, default)))
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite values so baked JSON is deterministic."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        number = _finite(value, 0.0)
+        return int(number) if isinstance(value, int) and not isinstance(value, bool) else number
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    return str(value)
 
 
 def _as_vec(value: Any, length: int = 3, default: float = 0.0) -> list[float]:
@@ -382,7 +398,7 @@ def _layer_type(layer: Mapping[str, Any]) -> str:
     return "emitter"
 
 
-def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
+def _convert_layer(source: Mapping[str, Any], *, hdr_max: float = 12.0) -> dict[str, Any]:
     kind = _layer_type(source)
     common = {
         "type": kind,
@@ -398,13 +414,13 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
             "width": max(0.0, _finite(source.get("width", 8.0), 8.0)),
             "width_tail": max(0.0, _finite(source.get("width_tail", source.get("width", 4.0)), 4.0)),
             "uv_scroll": _finite(source.get("uv_scroll", source.get("uv_scroll_speed", 0.0))),
-            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, 12.0, 1.0),
+            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, hdr_max, 1.0),
             "subdiv": int(_clamp(source.get("subdiv", source.get("subdiv_steps", 3)), 1, 4, 3)),
             "offset": _as_vec(source.get("offset")),
             "color_head": source.get("color_head", "#FFFFFFFF"),
             "color_tail": source.get("color_tail", "#FFFFFF00"),
         }
-        _copy_optional_fields(result, source, ("texture", "dissolve_texture", "uv_scroll_u", "uv_scroll_v"))
+        _copy_optional_fields(result, source, ("texture", "dissolve_texture", "dissolve_edge_color", "dissolve_edge_glow", "uv_scroll_u", "uv_scroll_v", "soft_depth", "soft_depth_fade_range", "ground_bounce", "bounce_enable", "bounce_restitution", "curl_strength", "curl_freq"))
         return result
     if kind == "ring":
         uv_value = source.get("uv_scroll", [0.0, 0.0])
@@ -415,14 +431,14 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
             "outer_radius": _as_vec(source.get("outer_radius", source.get("size", [8.0, 32.0])), 2),
             "segments": int(_clamp(source.get("segments", 32), 12, 64, 32)),
             "uv_scroll": uv_scroll,
-            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, 12.0, 1.0),
+            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, hdr_max, 1.0),
             "distortion_strength": max(0.0, _finite(source.get("distortion_strength", 0.0))),
             "dissolve_edge_width": _clamp(source.get("dissolve_edge_width", 0.0), 0.0, 0.35),
             "polar_uv": bool(source.get("polar_uv", source.get("polar_enable", False))),
             "offset": _as_vec(source.get("offset")),
             "colors": source.get("colors", ["#FFFFFFFF", "#FFFFFF00"]),
         }
-        _copy_optional_fields(result, source, ("texture", "dissolve_texture", "normal", "camera_facing", "flags", "wrap_repeat", "wrap_mode"))
+        _copy_optional_fields(result, source, ("texture", "dissolve_texture", "dissolve_edge_color", "dissolve_edge_glow", "normal", "camera_facing", "flags", "wrap_repeat", "wrap_mode", "soft_depth", "soft_depth_fade_range", "ground_bounce", "bounce_enable", "bounce_restitution", "curl_strength", "curl_freq"))
         return result
     if kind == "beam":
         result = {
@@ -432,7 +448,7 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
             "jitter": max(0.0, _finite(source.get("jitter", source.get("jitter_amp", 0.0)))),
             "jitter_hz": max(0.0, _finite(source.get("jitter_hz", 0.0))),
             "uv_scroll": _finite(source.get("uv_scroll", 0.0)),
-            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, 12.0, 1.0),
+            "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, hdr_max, 1.0),
             "segments": int(_clamp(source.get("segments", 8), 4, 32, 8)),
             "branches": int(_clamp(source.get("branches", source.get("branch_count", 0)), 0, 4)),
             "offset": _as_vec(source.get("offset")),
@@ -440,7 +456,7 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
             "color_core": source.get("color_core", "#FFFFFFFF"),
             "color_glow": source.get("color_glow", "#68C4FFAA"),
         }
-        _copy_optional_fields(result, source, ("points", "curve_bend", "taper_end", "ghost_fade_sec", "impact_spark_count", "light"))
+        _copy_optional_fields(result, source, ("points", "curve_bend", "taper_end", "ghost_fade_sec", "impact_spark_count", "light", "texture", "dissolve_texture", "dissolve_edge_color", "dissolve_edge_glow", "soft_depth", "soft_depth_fade_range", "ground_bounce", "bounce_enable", "bounce_restitution", "curl_strength", "curl_freq"))
         return result
     result = {
         **common,
@@ -454,8 +470,8 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
         "gravity": _finite(source.get("gravity", 0.0)),
         "drag": max(0.0, _finite(source.get("drag", 0.0))),
         "vortex": _finite(source.get("vortex", 0.0)),
-        "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, 12.0, 1.0),
-        "soft_range": max(0.0, _finite(source.get("soft_range", 40.0), 40.0)),
+        "hdr_intensity": _clamp(source.get("hdr_intensity", 1.0), 0.1, hdr_max, 1.0),
+        "soft_range": max(0.0, _finite(source.get("soft_range", source.get("soft_depth_fade_range", 40.0)), 40.0)),
         "soft_depth": bool(source.get("soft_depth", True)),
         "dissolve_edge_width": _clamp(source.get("dissolve_edge_width", 0.0), 0.0, 0.35),
         "distortion_strength": max(0.0, _finite(source.get("distortion_strength", 0.0))),
@@ -464,8 +480,14 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
         "dir": _as_vec(source.get("dir", [0.0, 0.0, 1.0])),
         "colors": source.get("colors", ["#FFFFFFFF", "#FFFFFF00"]),
     }
-    if "curl_strength" in source:
-        result["curl_strength"] = _clamp(source.get("curl_strength"), 0.0, 4096.0, 0.0)
+    result["soft_depth_fade_range"] = result["soft_range"]
+    result["dissolve_edge_glow"] = _clamp(source.get("dissolve_edge_glow", source.get("edge_glow", 0.0)), 0.0, hdr_max)
+    result["edge_glow"] = result["dissolve_edge_glow"]
+    result["ground_bounce"] = bool(source.get("ground_bounce", source.get("bounce_enable", False)))
+    result["ground_bounce_height"] = _clamp(source.get("ground_bounce_height", 0.0), 0.0, 1_000_000.0)
+    if "curl_strength" in source or "curl_turbulence" in source:
+        result["curl_strength"] = _clamp(source.get("curl_strength", source.get("curl_turbulence")), 0.0, 4096.0, 0.0)
+        result["curl_turbulence"] = result["curl_strength"]
     if "curl_freq" in source:
         result["curl_freq"] = _clamp(source.get("curl_freq"), 0.0001, 10.0, 0.02)
     if "bounce_enable" in source or "bounce_restitution" in source:
@@ -476,10 +498,10 @@ def _convert_layer(source: Mapping[str, Any]) -> dict[str, Any]:
         "texture", "dissolve_texture", "sub_emitter_tag", "sub_trigger", "sub_trigger_flags",
         "emit_shape", "shape_radius", "shape_inner_radius", "stretch_scale", "attractor_pos",
         "attractor_strength", "rot_speed", "flipbook", "dissolve_edge_color", "polar_uv",
-        "polar_enable", "wrap_repeat", "wrap_mode", "uv_scroll_u", "uv_scroll_v",
+        "polar_enable", "wrap_repeat", "wrap_mode", "uv_scroll_u", "uv_scroll_v", "ground_bounce_height",
     ):
         if field in source:
-            result[field] = source[field]
+            result[field] = _sanitize_json_value(source[field])
     return result
 
 
@@ -496,12 +518,14 @@ def _normalize_recipe(recipe: Mapping[str, Any], *, embed_textures: Mapping[str,
     layers_source = recipe.get("layers", recipe.get("nodes", []))
     if not isinstance(layers_source, list):
         raise EFKError("recipe layers must be an array")
+    vfx_v2 = str(recipe.get("vfx_version", recipe.get("version", ""))).startswith(VFX_V2_VERSION)
+    hdr_max = VFX_V2_HDR_MAX if vfx_v2 else 12.0
     baked_layers: list[dict[str, Any]] = []
     for source in layers_source:
         if not isinstance(source, Mapping):
             continue
-        baked = _convert_layer(source)
-        baked["source"] = dict(source)
+        baked = _convert_layer(source, hdr_max=hdr_max)
+        baked["source"] = _sanitize_json_value(source)
         curves = source.get("f_curves", source.get("fcurve"))
         if isinstance(curves, Mapping):
             baked["fcurve_samples"] = {str(key): sample_fcurve(value) for key, value in curves.items()}
@@ -515,6 +539,8 @@ def _normalize_recipe(recipe: Mapping[str, Any], *, embed_textures: Mapping[str,
         "loop": bool(recipe.get("loop", False)),
         "layers": baked_layers,
     }
+    if vfx_v2:
+        result["vfx_version"] = VFX_V2_VERSION
     result["textures"] = [{"path": path} for path in extract_texture_references(recipe)]
     embedded = recipe.get("embedded_textures")
     embedded_entries: list[tuple[Any, Any]] = []
@@ -596,8 +622,23 @@ def bake_efk_file(path: str | os.PathLike[str], output_path: str | os.PathLike[s
     blob = _read_regular_file(path, allowed_root=allowed_root)
     result = bake_efk_bytes_to_mmrfx(blob, embed_textures=embed_textures)
     if output_path is not None:
-        Path(output_path).write_text(json.dumps(result, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+        Path(output_path).write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return result
+
+
+def _collect_nonfinite(value: Any, path: str, errors: list[str]) -> None:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return
+    if isinstance(value, (int, float)):
+        if not math.isfinite(float(value)):
+            errors.append(f"{path} must be finite")
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            _collect_nonfinite(item, f"{path}.{key}", errors)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _collect_nonfinite(item, f"{path}[{index}]", errors)
 
 
 def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str]) -> list[str]:
@@ -636,6 +677,7 @@ def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str])
     if not isinstance(value, Mapping):
         return ["invalid JSON: top-level value must be an object"]
     errors: list[str] = []
+    _collect_nonfinite(value, "$", errors)
     if value.get("schema_version") != SCHEMA_VERSION:
         errors.append("schema_version must be 2")
     if not isinstance(value.get("name"), str) or not value["name"]:
@@ -647,6 +689,10 @@ def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str])
     if not isinstance(layers, list) or not layers:
         errors.append("layers must be a non-empty array")
         layers = []
+    elif len(layers) > MAX_LAYER_COUNT:
+        errors.append("layer count exceeds 12")
+    vfx_v2 = str(value.get("vfx_version", "")).startswith(VFX_V2_VERSION)
+    hdr_max = VFX_V2_HDR_MAX if vfx_v2 else 12.0
     for index, layer in enumerate(layers):
         if not isinstance(layer, Mapping):
             errors.append(f"layers[{index}] must be an object")
@@ -658,8 +704,22 @@ def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str])
             if _finite(layer.get(field), -1.0) < 0:
                 errors.append(f"layers[{index}].{field} out of range")
         hdr = _finite(layer.get("hdr_intensity", 1.0), -1.0)
-        if hdr < 0.1 or hdr > 12.0:
+        if hdr < 0.1 or hdr > hdr_max:
             errors.append(f"layers[{index}].hdr_intensity out of range")
+        soft_range = _finite(layer.get("soft_range", layer.get("soft_depth_fade_range", 0.0)), -1.0)
+        if soft_range < 0.0:
+            errors.append(f"layers[{index}].soft_range out of range")
+        edge_glow = _finite(layer.get("dissolve_edge_glow", layer.get("edge_glow", 0.0)), -1.0)
+        if edge_glow < 0.0 or edge_glow > hdr_max:
+            errors.append(f"layers[{index}].dissolve_edge_glow out of range")
+        if "curl_strength" in layer and (_finite(layer.get("curl_strength"), -1.0) < 0.0 or _finite(layer.get("curl_strength"), 0.0) > 4096.0):
+            errors.append(f"layers[{index}].curl_strength out of range")
+        if "curl_freq" in layer and (_finite(layer.get("curl_freq"), -1.0) < 0.0001 or _finite(layer.get("curl_freq"), 0.0) > 10.0):
+            errors.append(f"layers[{index}].curl_freq out of range")
+        if "bounce_restitution" in layer:
+            restitution = _finite(layer.get("bounce_restitution"), -1.0)
+            if restitution < 0.0 or restitution > 0.95:
+                errors.append(f"layers[{index}].bounce_restitution out of range")
         if kind == "ring":
             segments = int(_finite(layer.get("segments"), 0))
             if segments < 12 or segments > 64:
@@ -688,6 +748,28 @@ def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str])
             except (TypeError, ValueError, binascii.Error):
                 errors.append(f"textures[{index}]: invalid Base64 texture data")
     return errors
+
+
+def _composer_builder(name: str, **kwargs: Any) -> dict[str, Any]:
+    try:
+        from . import mmrfx_composer
+    except ImportError:
+        import mmrfx_composer  # type: ignore
+    builder = getattr(mmrfx_composer, name)
+    return builder(**kwargs)
+
+
+def build_ultimate_4stage_template(name: str = "ultimate_4stage_v2", **kwargs: Any) -> dict[str, Any]:
+    """Proxy the v0.6.0 composer preset for baker-side integrations."""
+    return _composer_builder("build_ultimate_4stage_template", name=name, **kwargs)
+
+
+def build_boss_aura_template(name: str = "boss_aura_v2", **kwargs: Any) -> dict[str, Any]:
+    return _composer_builder("build_boss_aura_template", name=name, **kwargs)
+
+
+def build_frost_nova_template(name: str = "frost_nova_v2", **kwargs: Any) -> dict[str, Any]:
+    return _composer_builder("build_frost_nova_template", name=name, **kwargs)
 
 
 def build_test_efk_bytes(recipe: Mapping[str, Any] | None = None) -> bytes:
@@ -722,7 +804,7 @@ def _main(argv: Sequence[str] | None = None) -> int:
         errors = validate_mmrfx_v2(result)
         if errors:
             raise EFKError("; ".join(errors))
-        text = json.dumps(result, indent=2) + "\n"
+        text = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         if args.output:
             Path(args.output).write_text(text, encoding="utf-8")
         else:

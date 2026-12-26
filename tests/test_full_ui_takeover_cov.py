@@ -11,6 +11,10 @@ TEMPLATE_ROOT = ROOT / "tools" / "templates" / "project_base"
 sys.path.insert(0, str(TEMPLATE_ROOT))
 
 import game_ui.imgui_system_menus as menus  # noqa: E402
+from war3py_studio.core.render_preset_library import (  # noqa: E402
+    HARDWARE_TIERS,
+    VRAM_BUDGETS_MIB,
+)
 
 
 class FakeOverlay:
@@ -185,6 +189,41 @@ class FullUITakeoverTests(unittest.TestCase):
             self.assertEqual(getattr(self.h, field), expected, event)
         cfg = self.h._graphics_config()
         self.assertTrue(all(math.isfinite(float(v)) for v in cfg.values() if isinstance(v, (int, float))))
+
+    def test_five_hardware_tiers_have_monotone_vram_controls(self):
+        expected_ceilings = {0: 0, 1: 8, 2: 24, 3: 48, 4: 80}
+        profiles = {
+            int(profile["value"]): profile
+            for profile in HARDWARE_TIERS.values()
+            if "vram_budget_mib" in profile
+        }
+        self.assertEqual(set(profiles), set(expected_ceilings))
+        previous = -1
+        for tier in range(5):
+            profile = profiles[tier]
+            budget = int(profile["vram_budget_mib"])
+            self.assertEqual(
+                VRAM_BUDGETS_MIB[
+                    next(name for name, item in HARDWARE_TIERS.items()
+                         if int(item["value"]) == tier)
+                ],
+                budget,
+            )
+            self.assertGreaterEqual(budget, previous)
+            self.assertLessEqual(budget, expected_ceilings[tier])
+            previous = budget
+
+    def test_tier0_safe_passthrough_keeps_ui_takeover_usable(self):
+        from utils.modern_fx_client import ModernFxClient
+
+        client = ModernFxClient(offline=True)
+        self.assertEqual(client.get_takeover_mode(), 0)
+        self.assertEqual(client.get_stats()["fallback_mode"], 0)
+        self.h.toggle_quest_log()
+        self.assertTrue(self.h._quest_log_open)
+        self.h.toggle_system_menu()
+        self.assertTrue(self.h._sys_menu_open)
+        self.assertFalse(self.h._quest_log_open)
 
     def test_steady_state_dirty_snapshots_skip_window_submission(self):
         self.h.set_system_menu_open(True)

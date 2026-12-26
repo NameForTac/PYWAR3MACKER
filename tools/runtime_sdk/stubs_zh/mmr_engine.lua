@@ -1,5 +1,22 @@
 ---@meta
--- MMR Engine SDK v0.5.0 (ABI v1) LuaLS 中文类型提示包
+---@alias MmrFxParamKey
+---| "csm_shadow_strength"
+---| "pbr_strength"
+---| "aa_mode"
+---| "aa_strength"
+---| "shadow_quality"
+---| "grass_density"
+---| "volumetric_light"
+---| "water_reflection"
+---| "agx_tonemap"
+---@class MmrV060Telemetry
+---@field csm_active boolean CSM active flag
+---@field csm_casters integer CSM caster count >= 0
+---@field pbr_stage1_ready boolean PBR Stage 1 ready flag
+---@field aa_mode integer AA mode 0..3
+---@field grass_instances integer Grass instance count >= 0
+
+-- MMR Engine SDK v0.6.0 (ABI v1) LuaLS 中文类型提示包
 ---@class mmr_engine
 ---@field SDK_VERSION string
 ---@field ABI_VERSION integer
@@ -1561,7 +1578,7 @@ function mmr_engine.mmr_engine_get_owner_info(out_owner_kind, out_abi_version, o
 ---@return string
 function mmr_engine.mmr_engine_get_sdk_version() end
 
---- [Core | 核心引擎与生命周期] Query unified Wait-Free mmr.telemetry.v2 snapshot JSON (VA/GPU/PlanB/BGM/Sync).（调用约定：cdecl）
+--- [Core | 核心引擎与生命周期] Query unified Wait-Free mmr.telemetry.v2 snapshot JSON (VA/GPU/PlanB/BGM/Sync).（调用约定：cdecl） v0.6.0 telemetry payload MmrV060Telemetry keys: csm_active (bool, CSM active flag); csm_casters (int, CSM caster count >= 0); pbr_stage1_ready (bool, PBR Stage 1 ready flag); aa_mode (int, AA mode 0..3); grass_instances (int, Grass instance count >= 0).
 ---@param buf integer
 ---@param cap integer
 ---@return integer
@@ -1606,13 +1623,13 @@ function mmr_engine.mmr_fx_apply_unit_shader_d3d9(device, unit, time_sec) end
 ---@return integer
 function mmr_engine.mmr_fx_bind_shader(state) end
 
---- [ModernFX | 现代地表预警、合批飘字与后处理栈] Read a live world post-process tuning parameter.（调用约定：cdecl）
----@param key string
+--- [ModernFX | 现代地表预警、合批飘字与后处理栈] Read a live world post-process tuning parameter.（调用约定：cdecl） v0.6.0 typed render parameter keys: csm_shadow_strength [0.0..1.0], default 0.78; pbr_strength [0.0..1.0], default 0.75; aa_mode [0..3], default 3; aa_strength [0.0..1.0], default 0.75; shadow_quality [0..3], default 2; grass_density [0.0..1.0], default 0.85; volumetric_light [0.0..1.0], default 0.35; water_reflection [0.0..1.0], default 0.45; agx_tonemap [0.0..1.0], default 1.0.
+---@param key MmrFxParamKey|string
 ---@param out_value integer
 ---@return integer
 function mmr_engine.mmr_fx_get_param(key, out_value) end
 
---- [ModernFX | 现代地表预警、合批飘字与后处理栈] Query modern FX telemetry counters as JSON.（调用约定：cdecl）
+--- [ModernFX | 现代地表预警、合批飘字与后处理栈] Query modern FX telemetry counters as JSON.（调用约定：cdecl） v0.6.0 telemetry payload MmrV060Telemetry keys: csm_active (bool, CSM active flag); csm_casters (int, CSM caster count >= 0); pbr_stage1_ready (bool, PBR Stage 1 ready flag); aa_mode (int, AA mode 0..3); grass_instances (int, Grass instance count >= 0).
 ---@param buf integer
 ---@param cap integer
 ---@return integer
@@ -1693,8 +1710,8 @@ function mmr_engine.mmr_fx_set_bar(desc) end
 ---@return integer
 function mmr_engine.mmr_fx_set_decal_style(style) end
 
---- [ModernFX | 现代地表预警、合批飘字与后处理栈] Set a live world post-process tuning parameter.（调用约定：cdecl）
----@param key string
+--- [ModernFX | 现代地表预警、合批飘字与后处理栈] Set a live world post-process tuning parameter.（调用约定：cdecl） v0.6.0 typed render parameter keys: csm_shadow_strength [0.0..1.0], default 0.78; pbr_strength [0.0..1.0], default 0.75; aa_mode [0..3], default 3; aa_strength [0.0..1.0], default 0.75; shadow_quality [0..3], default 2; grass_density [0.0..1.0], default 0.85; volumetric_light [0.0..1.0], default 0.35; water_reflection [0.0..1.0], default 0.45; agx_tonemap [0.0..1.0], default 1.0.
+---@param key MmrFxParamKey|string
 ---@param value number
 ---@return integer
 function mmr_engine.mmr_fx_set_param(key, value) end

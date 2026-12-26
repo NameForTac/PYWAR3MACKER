@@ -19,11 +19,12 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 import struct
 import zlib
 import importlib
 from pathlib import Path
-from typing import Iterable, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 HEADER = struct.Struct("<4sIIIII")
 TOC = struct.Struct("<HBBIIII")
@@ -40,6 +41,48 @@ MAX_ZSTD_WINDOW_LOG = 24  # 16 MiB cap: matches C MMR_ZSTD_MAX_WIN_LOG, blocks 1
 
 _IGNORED_DIRS = {"__pycache__", ".git", ".tmp", ".pytest_cache", ".mypy_cache"}
 _IGNORED_FILES = {".DS_Store", ".tmp", ".tables_manifest.json"}
+ASSET_BUNDLE_BUDGET_BYTES = 16 * 1024 * 1024
+_ASSET_SUFFIXES = (".pbr.png", ".lut", ".mmrfx", ".blp", ".mdx")
+
+
+@dataclass(frozen=True)
+class AssetBundleIntegritySummary:
+    """Deterministic integrity and size information for a render asset bundle."""
+
+    entries: tuple[str, ...]
+    counts: dict[str, int]
+    total_raw_bytes: int
+    total_compressed_bytes: int
+    compression_ratio: float
+    archive_size_bytes: int
+    budget_bytes: int = ASSET_BUNDLE_BUDGET_BYTES
+    budget_warning: bool = False
+
+    @property
+    def entry_count(self) -> int:
+        return len(self.entries)
+
+    @property
+    def total_stored_bytes(self) -> int:
+        return self.total_compressed_bytes
+
+    @property
+    def over_budget(self) -> bool:
+        return self.budget_warning
+
+    def to_dict(self) -> dict[str, Any]:
+        result = asdict(self)
+        result["entries"] = list(self.entries)
+        result["entry_count"] = self.entry_count
+        result["total_stored_bytes"] = self.total_stored_bytes
+        result["over_budget"] = self.over_budget
+        return result
+
+    def __getitem__(self, key: str) -> Any:
+        return self.to_dict()[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.to_dict().get(key, default)
 
 
 def validate_mpak_path(path: str) -> str:
@@ -58,6 +101,118 @@ def validate_mpak_path(path: str) -> str:
         if not part or part in (".", ".."):
             raise ValueError(f"unsafe path segment: {path!r}")
     return path
+
+
+def _asset_counts(entries: Iterable[str]) -> dict[str, int]:
+    counts = {suffix: 0 for suffix in _ASSET_SUFFIXES}
+    for name in entries:
+        low = name.lower()
+        for suffix in _ASSET_SUFFIXES:
+            if low.endswith(suffix):
+                counts[suffix] += 1
+                break
+    return counts
+
+
+def _mpak_stored_sizes(blob: bytes) -> tuple[dict[str, int], int]:
+    """Read stored sizes from a validated MPAK without changing parse_mpak's API."""
+    if len(blob) < HEADER.size:
+        raise ValueError("truncated MPAK header")
+    magic, version, flags, count, toc_offset, toc_size = HEADER.unpack_from(blob)
+    if magic != MAGIC or version != VERSION or flags != 0:
+        raise ValueError("invalid MPAK header")
+    if toc_offset < HEADER.size or toc_offset > len(blob) or toc_size > len(blob) - toc_offset:
+        raise ValueError("invalid TOC bounds")
+    end = toc_offset + toc_size
+    if end != len(blob):
+        raise ValueError("trailing bytes after MPAK TOC")
+    pos = toc_offset
+    sizes: dict[str, int] = {}
+    for _ in range(count):
+        if end - pos < TOC.size:
+            raise ValueError("truncated TOC entry")
+        plen, _method, _kind_value, _offset, csz, _rsz, _crc = TOC.unpack_from(blob, pos)
+        pos += TOC.size
+        if plen == 0 or plen > MAX_PATH_LEN or end - pos < plen:
+            raise ValueError("truncated or invalid path length")
+        name = validate_mpak_path(blob[pos : pos + plen].decode("utf-8"))
+        pos += plen
+        if name in sizes:
+            raise ValueError(f"duplicate MPAK path: {name!r}")
+        sizes[name] = csz
+    if pos != end:
+        raise ValueError("TOC size mismatch")
+    return sizes, len(blob)
+
+
+def summarize_asset_bundle(
+    bundle: Mapping[str, bytes] | bytes | bytearray | memoryview | str | os.PathLike[str],
+    *,
+    archive: bytes | bytearray | memoryview | None = None,
+    budget_bytes: int = ASSET_BUNDLE_BUDGET_BYTES,
+) -> AssetBundleIntegritySummary:
+    """Return deterministic counts and compression information for render assets.
+
+    ``bundle`` may be a path-to-bytes mapping, an MPAK buffer, or a path to an
+    MPAK file.  When a mapping is supplied, ``archive`` can provide the finished
+    MPAK buffer so the stored-size ratio is reported instead of ``1.0``.
+    """
+    if isinstance(bundle, Mapping):
+        raw_by_name: dict[str, bytes] = {}
+        for name, raw in bundle.items():
+            normalized = validate_mpak_path(name)
+            if normalized in raw_by_name:
+                raise ValueError(f"duplicate MPAK path: {normalized!r}")
+            raw_by_name[normalized] = bytes(raw)
+        entries = tuple(sorted(raw_by_name, key=lambda item: item.encode("utf-8")))
+        total_raw = sum(len(raw_by_name[name]) for name in entries)
+        if archive is None:
+            total_compressed = total_raw
+            archive_size = total_raw
+        else:
+            blob = bytes(archive)
+            parsed = parse_mpak(blob)
+            if set(parsed) != set(raw_by_name):
+                raise ValueError("archive entries do not match asset bundle mapping")
+            stored_sizes, archive_size = _mpak_stored_sizes(blob)
+            total_compressed = sum(stored_sizes[name] for name in entries)
+    else:
+        if isinstance(bundle, (str, os.PathLike)):
+            blob = Path(bundle).read_bytes()
+        else:
+            blob = bytes(bundle)
+        parsed = parse_mpak(blob)
+        entries = tuple(sorted(parsed, key=lambda item: item.encode("utf-8")))
+        stored_sizes, archive_size = _mpak_stored_sizes(blob)
+        total_raw = sum(len(parsed[name]) for name in entries)
+        total_compressed = sum(stored_sizes[name] for name in entries)
+
+    if budget_bytes < 0:
+        raise ValueError("budget_bytes must be non-negative")
+    ratio = total_compressed / total_raw if total_raw else 1.0
+    return AssetBundleIntegritySummary(
+        entries=entries,
+        counts=_asset_counts(entries),
+        total_raw_bytes=total_raw,
+        total_compressed_bytes=total_compressed,
+        compression_ratio=ratio,
+        archive_size_bytes=archive_size,
+        budget_bytes=budget_bytes,
+        budget_warning=archive_size > budget_bytes,
+    )
+
+
+def asset_bundle_integrity_summary(
+    bundle: Mapping[str, bytes] | bytes | bytearray | memoryview | str | os.PathLike[str],
+    *,
+    archive: bytes | bytearray | memoryview | None = None,
+    budget_bytes: int = ASSET_BUNDLE_BUDGET_BYTES,
+) -> AssetBundleIntegritySummary:
+    """Compatibility alias for :func:`summarize_asset_bundle`."""
+    return summarize_asset_bundle(bundle, archive=archive, budget_bytes=budget_bytes)
+
+
+summarize_mpak = summarize_asset_bundle
 
 
 _BATCH_COMPILER = """
@@ -410,12 +565,17 @@ __all__ = [
     "pack",
     "parse_mpak",
     "read_mpak",
+    "summarize_asset_bundle",
+    "asset_bundle_integrity_summary",
+    "summarize_mpak",
+    "AssetBundleIntegritySummary",
     "validate_mpak_path",
     "MAGIC",
     "VERSION",
     "METHOD_RAW",
     "METHOD_ZLIB",
     "METHOD_ZSTD",
+    "ASSET_BUNDLE_BUDGET_BYTES",
     "_zstd_compress",
     "_zstd_decompress_bounded",
 ]

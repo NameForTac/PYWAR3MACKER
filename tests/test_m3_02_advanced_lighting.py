@@ -70,6 +70,24 @@ class TestM302AdvancedLighting(unittest.TestCase):
         self.assertEqual(c.get_stats()["heat_emitters"], 0)
         c.shutdown()
 
+    def test_opengl_tier_zero_fallback_is_resilient(self) -> None:
+        c = AdvancedLightingClient(offline=True)
+        self.assertTrue(c.init())
+        self.assertEqual(c.probe_depth_tier(0, msaa_active=True), DEPTH_APPROX)
+        stats = c.get_stats()
+        self.assertEqual(stats["active_depth_tier"], DEPTH_APPROX)
+        self.assertGreaterEqual(stats["heat_emitters"], 0)
+        c.shutdown()
+
+    def test_wave18_hardware_controls_round_trip_when_available(self) -> None:
+        c = AdvancedLightingClient(offline=True)
+        set_tier = getattr(c, "set_force_hw_tier", None)
+        get_tier = getattr(c, "get_force_hw_tier", None)
+        if not callable(set_tier) or not callable(get_tier):
+            self.skipTest("Wave 18 force_hw_tier controls are not present in this lighting client build")
+        set_tier(3)
+        self.assertEqual(get_tier(), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

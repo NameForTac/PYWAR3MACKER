@@ -7,6 +7,7 @@ BMP reading remain available through the standard library.
 
 from __future__ import annotations
 
+import json
 import math
 import struct
 import zlib
@@ -16,12 +17,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 _PROFILES = {
-    "generic": {"roughness": 1.0, "metallic": 1.0, "ao": 1.0},
-    "terrain_grass": {"roughness": 1.08, "metallic": 0.05, "ao": 1.08},
-    "stone_brick": {"roughness": 1.12, "metallic": 0.08, "ao": 1.18},
-    "metal_armor": {"roughness": 0.78, "metallic": 1.0, "ao": 0.82},
-    "wood_bark": {"roughness": 1.05, "metallic": 0.02, "ao": 1.02},
-    "water_ice": {"roughness": 0.52, "metallic": 0.12, "ao": 0.72},
+    "generic": {"roughness": 1.0, "roughness_gamma": 1.0, "metallic": 0.0, "ao": 1.0},
+    "terrain_grass": {"roughness": 1.08, "roughness_gamma": 0.94, "metallic": 0.05, "ao": 1.08},
+    "stone_brick": {"roughness": 1.12, "roughness_gamma": 0.92, "metallic": 0.02, "ao": 1.18},
+    "metal_armor": {"roughness": 0.78, "roughness_gamma": 1.08, "metallic": 1.0, "ao": 0.82},
+    "wood_bark": {"roughness": 1.05, "roughness_gamma": 0.96, "metallic": 0.02, "ao": 1.02},
+    "water_ice": {"roughness": 0.52, "roughness_gamma": 1.05, "metallic": 0.0, "ao": 0.72},
+    "metal": {"roughness": 0.74, "roughness_gamma": 1.08, "metallic": 1.0, "ao": 0.80},
+    "stone": {"roughness": 1.12, "roughness_gamma": 0.92, "metallic": 0.02, "ao": 1.18},
+    "foliage": {"roughness": 1.04, "roughness_gamma": 0.96, "metallic": 0.02, "ao": 1.06},
 }
 _MAX_NORMAL_STRENGTH = 10_000.0
 
@@ -36,6 +40,12 @@ class PbrBakeConfig:
     ao_strength: float = 0.65
     invert_green_y: bool = False
     material_profile: str = "generic"
+    normal_contrast: float = 1.0
+    micro_detail_strength: float = 0.35
+    micro_detail_contrast: float = 1.0
+    # War3 diffuse assets are sRGB encoded.  Derivatives and cavity statistics
+    # must be formed in linear space for the Linear HDR render path.
+    linearize_input: bool = True
 
 
 @dataclass
@@ -47,6 +57,8 @@ class PbrBakeResult:
     height_u8: bytes
     mean_roughness: float
     mean_ao: float
+    # kStage1SingleOpaquePbrPs20 layout: R=Nx, G=Ny, B=roughness, A=cavity AO.
+    pbr_rgba: bytes = b""
 
 
 def _finite(value: Any, name: str) -> float:
@@ -64,13 +76,26 @@ def _validate_config(config: PbrBakeConfig) -> None:
     normal_strength = _finite(config.normal_strength, "normal_strength")
     if not 0.0 <= normal_strength <= _MAX_NORMAL_STRENGTH:
         raise ValueError(f"normal_strength must be between 0 and {_MAX_NORMAL_STRENGTH:g}")
-    for name in ("detail_weight", "roughness_base", "roughness_contrast", "metallic_hint", "ao_strength"):
+    for name in (
+        "detail_weight",
+        "roughness_base",
+        "roughness_contrast",
+        "metallic_hint",
+        "ao_strength",
+        "micro_detail_strength",
+    ):
         value = _finite(getattr(config, name), name)
         if not 0.0 <= value <= 1.0:
             raise ValueError(f"{name} must be between 0 and 1")
+    for name in ("normal_contrast", "micro_detail_contrast"):
+        value = _finite(getattr(config, name), name)
+        if not 0.05 <= value <= 4.0:
+            raise ValueError(f"{name} must be between 0.05 and 4")
     if not isinstance(config.invert_green_y, bool):
         raise ValueError("invert_green_y must be bool")
-    if config.material_profile not in _PROFILES:
+    if not isinstance(config.linearize_input, bool):
+        raise ValueError("linearize_input must be bool")
+    if not isinstance(config.material_profile, str) or config.material_profile not in _PROFILES:
         raise ValueError("unsupported material_profile")
 
 
@@ -94,30 +119,40 @@ def _gray_at(gray: List[float], width: int, height: int, x: int, y: int) -> floa
     return gray[_wrap(y, height) * width + _wrap(x, width)]
 
 
-def _luminance(rgba: bytes) -> List[float]:
+def _luminance(rgba: bytes, linearize: bool = True) -> List[float]:
     result: List[float] = []
     for offset in range(0, len(rgba), 4):
-        # Rec. 709 luminance gives stable height behavior for colored terrain.
-        result.append((0.2126 * rgba[offset] + 0.7152 * rgba[offset + 1] + 0.0722 * rgba[offset + 2]) / 255.0)
+        # Decode sRGB before Rec. 709 weighting so height and roughness remain
+        # physically meaningful when consumed by the Linear HDR shader path.
+        channels = [rgba[offset + index] / 255.0 for index in range(3)]
+        if linearize:
+            channels = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+        result.append(0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2])
     return result
 
 
 def _scale_gradient(gray: List[float], width: int, height: int, x: int, y: int, radius: int) -> Tuple[float, float]:
-    """Return wrapped Scharr-like derivatives at a given scale."""
+    """Return a wrapped Sobel derivative at a given octave scale."""
     r = radius
-    # The four-neighbor Scharr approximation is stable for tiny wrapped images.
-    left = _gray_at(gray, width, height, x - r, y)
-    right = _gray_at(gray, width, height, x + r, y)
-    up = _gray_at(gray, width, height, x, y - r)
-    down = _gray_at(gray, width, height, x, y + r)
-    # Add diagonals to approximate a Scharr response without border branches.
     nw = _gray_at(gray, width, height, x - r, y - r)
+    n = _gray_at(gray, width, height, x, y - r)
     ne = _gray_at(gray, width, height, x + r, y - r)
+    w = _gray_at(gray, width, height, x - r, y)
+    e = _gray_at(gray, width, height, x + r, y)
     sw = _gray_at(gray, width, height, x - r, y + r)
+    s = _gray_at(gray, width, height, x, y + r)
     se = _gray_at(gray, width, height, x + r, y + r)
-    gx = (3.0 * (right - left) + (ne - nw) + (se - sw)) / (8.0 * r)
-    gy = (3.0 * (down - up) + (sw - nw) + (se - ne)) / (8.0 * r)
+    gx = (ne + 2.0 * e + se - nw - 2.0 * w - sw) / (8.0 * r)
+    gy = (sw + 2.0 * s + se - nw - 2.0 * n - ne) / (8.0 * r)
     return gx, gy
+
+
+def _contrast(value: float, contrast: float) -> float:
+    """Apply a bounded signed contrast curve to a normalized derivative."""
+    if not math.isfinite(value):
+        return 0.0
+    magnitude = min(1.0, abs(value))
+    return math.copysign(magnitude ** contrast, value) if magnitude else 0.0
 
 
 def _local_stats(gray: List[float], width: int, height: int, x: int, y: int) -> Tuple[float, float]:
@@ -141,9 +176,10 @@ def bake_pbr_from_rgba(
     cfg = config if config is not None else PbrBakeConfig()
     _validate_config(cfg)
     source = bytes(rgba)
-    gray = _luminance(source)
+    gray = _luminance(source, cfg.linearize_input)
     profile = _PROFILES[cfg.material_profile]
     normal_out = bytearray()
+    pbr_out = bytearray()
     orm_out = bytearray()
     height_out = bytearray()
     roughness_sum = 0.0
@@ -159,6 +195,15 @@ def bake_pbr_from_rgba(
             fine_gx, fine_gy = gradients[0]
             gx = (1.0 - cfg.detail_weight) * gx + cfg.detail_weight * fine_gx
             gy = (1.0 - cfg.detail_weight) * gy + cfg.detail_weight * fine_gy
+            # The difference between the first two octaves isolates micro detail.
+            micro_gx = gradients[0][0] - gradients[1][0]
+            micro_gy = gradients[0][1] - gradients[1][1]
+            gx += cfg.micro_detail_strength * micro_gx
+            gy += cfg.micro_detail_strength * micro_gy
+            gx = _contrast(gx, cfg.normal_contrast)
+            gy = _contrast(gy, cfg.normal_contrast)
+            gx *= cfg.micro_detail_contrast
+            gy *= cfg.micro_detail_contrast
             nx = -gx * cfg.normal_strength
             ny = -gy * cfg.normal_strength
             if cfg.invert_green_y:
@@ -178,14 +223,31 @@ def bake_pbr_from_rgba(
             local_mean, variance = _local_stats(gray, width, height, x, y)
             variance_norm = min(1.0, math.sqrt(max(0.0, variance)) * 4.0)
             roughness = cfg.roughness_base + cfg.roughness_contrast * variance_norm
+            roughness = roughness ** profile["roughness_gamma"]
             roughness *= profile["roughness"]
             roughness = max(0.0, min(1.0, roughness))
-            # Lower-than-neighborhood pixels are treated as crevices.
-            crevice = max(0.0, local_mean - center)
+            # Average larger wrapped neighborhoods to estimate cavity occlusion.
+            octave_means = []
+            for radius in (1, 2, 4):
+                total = 0.0
+                for oy in (-radius, 0, radius):
+                    for ox in (-radius, 0, radius):
+                        total += _gray_at(gray, width, height, x + ox, y + oy)
+                octave_means.append(total / 9.0)
+            crevice = max(0.0, sum(octave_means) / len(octave_means) - center)
             ao = 1.0 - min(1.0, crevice * (2.5 + 2.0 * cfg.detail_weight) * cfg.ao_strength * profile["ao"])
             ao = max(0.0, min(1.0, ao))
-            metallic = max(0.0, min(1.0, cfg.metallic_hint * profile["metallic"]))
+            # A metal profile is physically metallic by default.  A positive
+            # hint remains an explicit caller override.
+            metallic_hint = cfg.metallic_hint if cfg.metallic_hint > 0.0 else profile["metallic"]
+            metallic = max(0.0, min(1.0, metallic_hint))
             orm_out.extend((int(round(ao * 255.0)), int(round(roughness * 255.0)), int(round(metallic * 255.0)), 255))
+            pbr_out.extend((
+                max(0, min(255, int(round(nx * 127.5 + 127.5)))),
+                max(0, min(255, int(round(ny * 127.5 + 127.5)))),
+                int(round(roughness * 255.0)),
+                int(round(ao * 255.0)),
+            ))
             height_out.append(max(0, min(255, int(round(center * 255.0)))))
             roughness_sum += roughness
             ao_sum += ao
@@ -199,6 +261,7 @@ def bake_pbr_from_rgba(
         height_u8=bytes(height_out),
         mean_roughness=roughness_sum / count,
         mean_ao=ao_sum / count,
+        pbr_rgba=bytes(pbr_out),
     )
 
 
@@ -207,6 +270,10 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
 
 
 def _write_png(path: Path, width: int, height: int, pixels: bytes, channels: int) -> None:
+    if width <= 0 or height <= 0 or channels not in (1, 4):
+        raise ValueError("PNG dimensions and channels must be valid")
+    if not isinstance(pixels, (bytes, bytearray, memoryview)) or len(pixels) != width * height * channels:
+        raise ValueError("PNG pixel data does not match dimensions")
     color_type = 6 if channels == 4 else 0
     stride = width * channels
     raw = b"".join(b"\x00" + pixels[row * stride:(row + 1) * stride] for row in range(height))
@@ -409,6 +476,12 @@ def _save_gray_png(path: Path, width: int, height: int, pixels: bytes) -> None:
         _write_png(path, width, height, pixels, 1)
 
 
+def _save_pbr_png(path: Path, width: int, height: int, pixels: bytes) -> None:
+    """Write the shader-facing R=Nx, G=Ny, B=roughness, A=cavity AO pack."""
+    _validate_rgba(pixels, width, height)
+    _save_rgba_png(path, width, height, pixels)
+
+
 def bake_pbr_from_image_file(
     src_path: Union[str, Path],
     out_dir: Union[str, Path],
@@ -445,10 +518,58 @@ def batch_bake_directory(
     return results
 
 
+def bake_pbr_pack_directory(
+    src_dir: Union[str, Path],
+    out_dir: Union[str, Path],
+    config: Optional[PbrBakeConfig] = None,
+) -> Dict[str, Path]:
+    """Bake diffuse images recursively and emit a relative-path PBR manifest.
+
+    Each source image receives a sibling ``*_pbr.png`` path under ``out_dir``.
+    The returned mapping uses the same POSIX relative keys written to
+    ``pbr_manifest.json`` and contains absolute-free ``Path`` values for callers
+    that want to register the generated files immediately.
+    """
+    source_dir = Path(src_dir)
+    output_dir = Path(out_dir)
+    if not source_dir.is_dir():
+        raise ValueError("src_dir must be a directory")
+    cfg = config if config is not None else PbrBakeConfig()
+    _validate_config(cfg)
+    extensions = {".png", ".tga", ".bmp"}
+    source_paths = [
+        path for path in source_dir.rglob("*")
+        if path.is_file() and path.suffix.lower() in extensions and not path.name.endswith("_pbr.png")
+    ]
+    source_paths.sort(key=lambda item: item.relative_to(source_dir).as_posix().lower())
+    manifest: Dict[str, str] = {}
+    outputs: Dict[str, Path] = {}
+    for source_path in source_paths:
+        relative_source = source_path.relative_to(source_dir)
+        relative_output = relative_source.with_name(f"{relative_source.stem}_pbr.png")
+        destination = output_dir / relative_output
+        rgba, width, height = _load_image(source_path)
+        result = bake_pbr_from_rgba(rgba, width, height, cfg)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _save_pbr_png(destination, width, height, result.pbr_rgba)
+        key = relative_source.as_posix()
+        value = relative_output.as_posix()
+        manifest[key] = value
+        outputs[key] = destination
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / "pbr_manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return outputs
+
+
 __all__ = [
     "PbrBakeConfig",
     "PbrBakeResult",
     "bake_pbr_from_rgba",
     "bake_pbr_from_image_file",
     "batch_bake_directory",
+    "bake_pbr_pack_directory",
 ]

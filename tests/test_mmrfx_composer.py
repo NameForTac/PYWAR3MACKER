@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +16,40 @@ from war3py_studio.core.mmrfx_composer import (
     validate_mmrfx_v2_doc,
     write_builtin_ultimate_assets,
 )
+from war3py_studio.core.mmrfx_presets import HDR_EMISSIVE_MAX, PRESET_LIBRARY
 
 
 class MMRFXComposerTests(unittest.TestCase):
+    @staticmethod
+    def _assert_finite_tree(value) -> None:
+        if isinstance(value, bool) or value is None or isinstance(value, str):
+            return
+        if isinstance(value, (int, float)):
+            if not math.isfinite(float(value)):
+                raise AssertionError(f"non-finite value: {value!r}")
+            return
+        if isinstance(value, dict):
+            for item in value.values():
+                MMRFXComposerTests._assert_finite_tree(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                MMRFXComposerTests._assert_finite_tree(item)
+
+    def test_updated_preset_hdr_bounds_and_finite_serialization(self) -> None:
+        self.assertTrue(PRESET_LIBRARY)
+        for name, document in PRESET_LIBRARY.items():
+            self._assert_finite_tree(document)
+            self.assertEqual(document["schema_version"], 2, name)
+            self.assertLessEqual(document["hdr_emissive_gain"], HDR_EMISSIVE_MAX, name)
+            for layer in document["layers"]:
+                self.assertGreaterEqual(layer["hdr_intensity"], 0.0, name)
+                self.assertLessEqual(layer["hdr_intensity"], HDR_EMISSIVE_MAX, name)
+            for light in document.get("lights", []):
+                self.assertLessEqual(light["intensity"], HDR_EMISSIVE_MAX, name)
+            payload = serialize_mmrfx_v2(document)
+            self.assertNotRegex(payload.decode("utf-8"), r"(?:NaN|Infinity|-Infinity)")
+            self.assertIsInstance(json.loads(payload), dict)
+
     def test_build_and_serialize_canonical_document(self) -> None:
         doc = build_mmrfx_v2_doc(
             "test_effect",
@@ -46,6 +78,10 @@ class MMRFXComposerTests(unittest.TestCase):
         self.assertTrue(any("finite" in error for error in result.errors))
         self.assertTrue(any("blend mode" in error for error in result.errors))
         self.assertTrue(any("render mode" in error for error in result.errors))
+        for non_finite in (float("nan"), float("inf"), float("-inf")):
+            invalid = build_mmrfx_v2_doc("non_finite", emitters=({"size": [non_finite, 1.0]},))
+            with self.assertRaises(ValueError):
+                serialize_mmrfx_v2(invalid)
 
     def test_validator_rejects_negative_size_bezier_overflow_and_sub_cycles(self) -> None:
         doc = build_mmrfx_v2_doc(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QKeySequenceEdit,
     QLabel,
@@ -28,7 +29,67 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import DEFAULT_SHORTCUTS, SHORTCUT_DEFS, StudioConfig, save_config
+from ..core import render_preset_library
 from .theme import QT_THEMES, get_app_qicon
+
+
+_RENDER_PRESET_KEY = "render_preset_default"
+_VISUAL_QA_CAPTURE_KEY = "visual_qa_auto_capture"
+_VISUAL_QA_RESOLUTION_KEY = "visual_qa_resolution"
+_VISUAL_QA_RESOLUTIONS = ("1600x900", "1920x1080")
+_V060_PRESET_LABELS = {
+    "v060_dark_sanctuary_nextgen": "暗黑圣域（DarkSanctuary）",
+    "v060_golden_hour_nextgen": "黄金时刻（GoldenHour）",
+    "v060_frost_citadel_nextgen": "冰霜城塞（FrostCitadel）",
+}
+
+
+def _render_preset_entries() -> List[Tuple[str, str]]:
+    """从内置目录同步 v0.6.0 预设，目录变化时 UI 自动跟随。"""
+    entries: List[Tuple[str, str]] = [("Neutral", "中性（Neutral）")]
+    available = list(dict.fromkeys(render_preset_library.list_all_presets()))
+    preferred = (
+        "v060_dark_sanctuary_nextgen",
+        "v060_golden_hour_nextgen",
+        "v060_frost_citadel_nextgen",
+    )
+    names = [name for name in preferred if name in available]
+    names.extend(name for name in available if name.startswith("v060_") and name not in names)
+    for name in names:
+        suffix = name.removeprefix("v060_").removesuffix("_nextgen")
+        label = _V060_PRESET_LABELS.get(name, f"{suffix.replace('_', ' ').title()}（{suffix.replace('_', '')}）")
+        entries.append((name, label))
+    return entries
+
+
+def _extra_value(extra: dict[str, Any], key: str, *aliases: str) -> Any:
+    for candidate in (key, *aliases):
+        if candidate in extra:
+            return extra[candidate]
+    return None
+
+
+def _store_extra_value(extra: dict[str, Any], key: str, value: Any, *aliases: str) -> None:
+    extra[key] = value
+    for alias in aliases:
+        if alias in extra:
+            extra[alias] = value
+
+
+def _normalise_render_settings(extra: dict[str, Any]) -> Tuple[str, bool, str]:
+    available = {key for key, _label in _render_preset_entries()}
+    preset = str(_extra_value(extra, _RENDER_PRESET_KEY, "default_render_preset", "render_preset") or "Neutral")
+    if preset not in available:
+        preset = "Neutral"
+    raw_capture = _extra_value(extra, _VISUAL_QA_CAPTURE_KEY, "live_visual_qa_auto_capture", "visual_qa_enabled")
+    if isinstance(raw_capture, str):
+        capture = raw_capture.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        capture = bool(raw_capture) if raw_capture is not None else False
+    resolution = str(_extra_value(extra, _VISUAL_QA_RESOLUTION_KEY, "live_visual_qa_resolution") or "1600x900")
+    if resolution not in _VISUAL_QA_RESOLUTIONS:
+        resolution = "1600x900"
+    return preset, capture, resolution
 
 
 class QtSettingsDialog(QDialog):
@@ -55,6 +116,7 @@ class QtSettingsDialog(QDialog):
         root_lay.addWidget(self.tabs, 1)
 
         self._build_appearance_tab()
+        self._build_render_qa_tab()
         self._build_shortcuts_tab()
         self._build_paths_tab()
 
@@ -112,6 +174,44 @@ class QtSettingsDialog(QDialog):
         lay.addLayout(form)
         lay.addStretch(1)
         self.tabs.addTab(tab, "🎨 外观与壁纸")
+
+    def _build_render_qa_tab(self) -> None:
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        group = QGroupBox("v0.6.0 次世代渲染与实时视觉质检")
+        form = QFormLayout(group)
+        form.setSpacing(10)
+        extra = dict(self.cfg.extra_settings or {})
+        preset, capture, resolution = _normalise_render_settings(extra)
+
+        self.cmb_render_preset = QComboBox()
+        for key, label in _render_preset_entries():
+            self.cmb_render_preset.addItem(label, key)
+        preset_idx = self.cmb_render_preset.findData(preset)
+        self.cmb_render_preset.setCurrentIndex(max(0, preset_idx))
+
+        self.chk_visual_qa_capture = QCheckBox("启用实时视觉质检自动截图")
+        self.chk_visual_qa_capture.setChecked(capture)
+        self.cmb_visual_qa_resolution = QComboBox()
+        self.cmb_visual_qa_resolution.addItem("1600 × 900", "1600x900")
+        self.cmb_visual_qa_resolution.addItem("1920 × 1080", "1920x1080")
+        resolution_idx = self.cmb_visual_qa_resolution.findData(resolution)
+        self.cmb_visual_qa_resolution.setCurrentIndex(max(0, resolution_idx))
+
+        form.addRow("默认渲染预设:", self.cmb_render_preset)
+        form.addRow("自动截图:", self.chk_visual_qa_capture)
+        form.addRow("质检分辨率:", self.cmb_visual_qa_resolution)
+        lay.addWidget(group)
+
+        note = QLabel("预设列表会自动同步内置预设库。启用自动截图后，实时视觉质检使用这里保存的分辨率。")
+        note.setWordWrap(True)
+        note.setProperty("role", "muted")
+        lay.addWidget(note)
+        lay.addStretch(1)
+        self.tabs.addTab(tab, "🖼 渲染与视觉质检")
 
     def _make_bg_picker(self, form: QFormLayout, label: str, init_val: str) -> QLineEdit:
         row = QHBoxLayout()
@@ -255,6 +355,28 @@ class QtSettingsDialog(QDialog):
         self.cfg.python32_dir = self.ed_py32.text().strip()
         self.cfg.debug_bridge_port = int(self.spn_port.value())
         self.cfg.update_repo_url = self.ed_repo.text().strip()
+        extra = dict(self.cfg.extra_settings or {})
+        _store_extra_value(
+            extra,
+            _RENDER_PRESET_KEY,
+            str(self.cmb_render_preset.currentData() or "Neutral"),
+            "default_render_preset",
+            "render_preset",
+        )
+        _store_extra_value(
+            extra,
+            _VISUAL_QA_CAPTURE_KEY,
+            bool(self.chk_visual_qa_capture.isChecked()),
+            "live_visual_qa_auto_capture",
+            "visual_qa_enabled",
+        )
+        _store_extra_value(
+            extra,
+            _VISUAL_QA_RESOLUTION_KEY,
+            str(self.cmb_visual_qa_resolution.currentData() or "1600x900"),
+            "live_visual_qa_resolution",
+        )
+        self.cfg.extra_settings = extra
 
         save_config(self.cfg)
         self.on_applied()

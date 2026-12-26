@@ -28,6 +28,15 @@ PARAM_RANGES: Dict[str, tuple[float, float]] = {
     "terrain_2stage": (0.0, 1.0),
     "height_fog_density": (0.0, 1.0),
     "distortion_enable": (0.0, 1.0),
+    "csm_shadow_strength": (0.0, 1.0),
+    "pbr_strength": (0.0, 1.0),
+    "aa_mode": (0.0, 3.0),
+    "aa_strength": (0.0, 1.0),
+    "shadow_quality": (0.0, 3.0),
+    "grass_density": (0.0, 1.0),
+    "volumetric_light": (0.0, 1.0),
+    "water_reflection": (0.0, 1.0),
+    "agx_tonemap": (0.0, 1.0),
 }
 
 PARAM_DEFAULTS: Dict[str, float] = {
@@ -50,6 +59,15 @@ PARAM_DEFAULTS: Dict[str, float] = {
     "terrain_2stage": 0.0,
     "height_fog_density": 0.0,
     "distortion_enable": 0.0,
+    "csm_shadow_strength": 0.78,
+    "pbr_strength": 0.75,
+    "aa_mode": 3.0,
+    "aa_strength": 0.75,
+    "shadow_quality": 2.0,
+    "grass_density": 0.85,
+    "volumetric_light": 0.35,
+    "water_reflection": 0.45,
+    "agx_tonemap": 1.0,
 }
 
 MMR_FX_MAX_LUT_BYTES = 4 * 1024 * 1024
@@ -1060,6 +1078,10 @@ class ModernFxClient(MockModernFxClient):
         return bool(fn(value))
 
     def set_render_param(self, key: str, value: float) -> float:
+        if key == "split_compare_x":
+            if not self.set_split_compare(value):
+                raise ValueError(f"invalid parameter: {key!r}")
+            return float(self._split_compare_x)
         prev = self.params.get(key)
         prev_cfg = MmrFxV050RenderConfig.from_buffer_copy(self._v050_config)
         clamped = super().set_render_param(key, value)
@@ -1073,6 +1095,8 @@ class ModernFxClient(MockModernFxClient):
         return clamped
 
     def get_render_param(self, key: str) -> float:
+        if key == "split_compare_x":
+            return float(getattr(self, "_split_compare_x", 0.0))
         fn = getattr(self, "_mmr_fx_get_param", None)
         if fn is not None and key in PARAM_RANGES:
             out = ctypes.c_float(0.0)

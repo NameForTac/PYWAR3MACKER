@@ -1,7 +1,7 @@
 """M2-05: 1,000-unit + 500-projectile + decals + floating-text benchmark map generator & ABBA harness."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import gc
 import hashlib
 import importlib.util
@@ -12,7 +12,7 @@ import random
 import sys
 import time
 import tracemalloc
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Tuple
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,181 @@ class Benchmark1000Spec:
             raise ValueError("invalid Benchmark1000Spec parameters")
 
 
+@dataclass(frozen=True)
+class RenderBenchmarkSample:
+    """One v0.6.0 render-pipeline observation supplied to benchmark hooks."""
+
+    frame_index: int
+    frame_time_ms: float
+    gpu_pass_ms: float
+    cpu_submit_ms: float = 0.0
+    pbr_ms: float = 0.0
+    lut_ms: float = 0.0
+    mmrfx_ms: float = 0.0
+    csm_shadow_ms: float = 0.0
+    water_reflection_ms: float = 0.0
+    draw_calls: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.frame_index, int) or isinstance(self.frame_index, bool) or self.frame_index < 0:
+            raise ValueError("frame_index must be a non-negative integer")
+        if not isinstance(self.draw_calls, int) or isinstance(self.draw_calls, bool) or self.draw_calls < 0:
+            raise ValueError("draw_calls must be a non-negative integer")
+        for name in (
+            "frame_time_ms", "gpu_pass_ms", "cpu_submit_ms", "pbr_ms", "lut_ms",
+            "mmrfx_ms", "csm_shadow_ms", "water_reflection_ms",
+        ):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class RenderBenchmarkSummary:
+    """Aggregated v0.6.0 render-pipeline metrics for a benchmark run."""
+
+    preset_name: str
+    preset_version: str
+    sample_count: int
+    frame_time_ms_avg: float
+    frame_time_ms_p95: float
+    frame_time_ms_p99: float
+    gpu_pass_ms_avg: float
+    gpu_pass_ms_p95: float
+    pbr_ms_avg: float
+    lut_ms_avg: float
+    mmrfx_ms_avg: float
+    draw_calls_avg: float
+    within_budget: bool
+    budget_ms: float
+    warnings: Tuple[str, ...] = ()
+
+    @property
+    def avg_fps(self) -> float:
+        return 1000.0 / self.frame_time_ms_avg if self.frame_time_ms_avg > 0.0 else 0.0
+
+    @property
+    def budget_warning(self) -> bool:
+        return not self.within_budget
+
+    def to_dict(self) -> Dict[str, object]:
+        result = asdict(self)
+        result["avg_fps"] = self.avg_fps
+        result["budget_warning"] = self.budget_warning
+        return result
+
+    def __getitem__(self, key: str) -> object:
+        return self.to_dict()[key]
+
+    def get(self, key: str, default: object = None) -> object:
+        return self.to_dict().get(key, default)
+
+
+class RenderBenchmarkHook(Protocol):
+    def on_sample(self, sample: RenderBenchmarkSample) -> None:
+        ...
+
+    def on_summary(self, summary: RenderBenchmarkSummary) -> None:
+        ...
+
+
+def _percentile(values: List[float], fraction: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(fraction * len(ordered)))]
+
+
+class RenderBenchmarkRecorder:
+    """Collect render samples and notify optional v0.6.0 metrics hooks."""
+
+    def __init__(self, *, hooks: Iterable[RenderBenchmarkHook] = (), budget_ms: float = 8.0) -> None:
+        if not math.isfinite(budget_ms) or budget_ms <= 0.0:
+            raise ValueError("budget_ms must be finite and positive")
+        self.budget_ms = float(budget_ms)
+        self._hooks: List[RenderBenchmarkHook] = list(hooks)
+        self._samples: List[RenderBenchmarkSample] = []
+
+    def register_hook(self, hook: RenderBenchmarkHook) -> None:
+        self._hooks.append(hook)
+
+    def record(self, sample: RenderBenchmarkSample | Mapping[str, Any]) -> RenderBenchmarkSample:
+        if isinstance(sample, Mapping):
+            aliases = {
+                "frame_ms": "frame_time_ms",
+                "gpu_ms": "gpu_pass_ms",
+                "cpu_ms": "cpu_submit_ms",
+                "pbr_pass_ms": "pbr_ms",
+                "lut_pass_ms": "lut_ms",
+                "mmrfx_pass_ms": "mmrfx_ms",
+            }
+            values = {aliases.get(key, key): value for key, value in sample.items()}
+            allowed = set(RenderBenchmarkSample.__dataclass_fields__)
+            sample = RenderBenchmarkSample(**{key: value for key, value in values.items() if key in allowed})
+        if not isinstance(sample, RenderBenchmarkSample):
+            raise TypeError("sample must be RenderBenchmarkSample or a mapping")
+        self._samples.append(sample)
+        for hook in self._hooks:
+            callback = getattr(hook, "on_sample", hook if callable(hook) else None)
+            if callback is not None:
+                callback(sample)
+        return sample
+
+    def summarize(self, active_preset: Optional[Mapping[str, Any]] = None) -> RenderBenchmarkSummary:
+        samples = list(self._samples)
+        preset = active_preset or {}
+        name = str(preset.get("name", "benchmark_1000_crowd"))
+        version = str(preset.get("version", "0.6.0"))
+        frame_times = [sample.frame_time_ms for sample in samples]
+        gpu_times = [sample.gpu_pass_ms for sample in samples]
+        count = len(samples)
+        avg = lambda values: sum(values) / count if count else 0.0
+        gpu_p95 = _percentile(gpu_times, 0.95)
+        warnings: List[str] = []
+        if not samples:
+            warnings.append("no render samples recorded")
+        if gpu_p95 > self.budget_ms:
+            warnings.append(f"gpu pass p95 exceeds {self.budget_ms:.3f} ms budget")
+        summary = RenderBenchmarkSummary(
+            preset_name=name,
+            preset_version=version,
+            sample_count=count,
+            frame_time_ms_avg=avg(frame_times),
+            frame_time_ms_p95=_percentile(frame_times, 0.95),
+            frame_time_ms_p99=_percentile(frame_times, 0.99),
+            gpu_pass_ms_avg=avg(gpu_times),
+            gpu_pass_ms_p95=gpu_p95,
+            pbr_ms_avg=avg([sample.pbr_ms for sample in samples]),
+            lut_ms_avg=avg([sample.lut_ms for sample in samples]),
+            mmrfx_ms_avg=avg([sample.mmrfx_ms for sample in samples]),
+            draw_calls_avg=avg([float(sample.draw_calls) for sample in samples]),
+            within_budget=bool(samples) and gpu_p95 <= self.budget_ms,
+            budget_ms=self.budget_ms,
+            warnings=tuple(warnings),
+        )
+        for hook in self._hooks:
+            callback = getattr(hook, "on_summary", None)
+            if callback is not None:
+                callback(summary)
+        return summary
+
+    def reset(self) -> None:
+        self._samples.clear()
+
+
+def summarize_render_benchmark(
+    samples: Iterable[RenderBenchmarkSample | Mapping[str, Any]],
+    active_preset: Optional[Mapping[str, Any]] = None,
+    *,
+    budget_ms: float = 8.0,
+    hooks: Iterable[RenderBenchmarkHook] = (),
+) -> RenderBenchmarkSummary:
+    recorder = RenderBenchmarkRecorder(hooks=hooks, budget_ms=budget_ms)
+    for sample in samples:
+        recorder.record(sample)
+    return recorder.summarize(active_preset)
+
+
 @dataclass
 class AbbaPhaseMetrics:
     phase: str
@@ -76,6 +251,7 @@ class AbbaBenchmarkReport:
     long_run_leak_free: bool
     long_run_mem_growth_kb: float
     passed: bool
+    render_pipeline_metrics: Dict[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, object]:
         d = asdict(self)
@@ -102,6 +278,8 @@ class AbbaBenchmarkReport:
             f"**Dual-Peer Zero Desync**: `{self.dual_peer_zero_desync}` · "
             f"**Long-Run Leak Free**: `{self.long_run_leak_free}` "
             f"(heap delta `{self.long_run_mem_growth_kb:.1f} KB`)\n"
+            f"- **v0.6.0 Render Pipeline**: `{self.render_pipeline_metrics.get('sample_count', 0)} samples`, "
+            f"GPU p95 `{self.render_pipeline_metrics.get('gpu_pass_ms_p95', 0.0):.3f} ms`\n"
             f"- **Overall Passed**: **{self.passed}**\n"
         )
 
@@ -348,6 +526,8 @@ def run_abba_benchmark(
     spec: Optional[Benchmark1000Spec] = None,
     *,
     long_run_ticks: int = 300,
+    metrics_hooks: Iterable[RenderBenchmarkHook] = (),
+    render_metrics_hooks: Optional[Iterable[RenderBenchmarkHook]] = None,
 ) -> AbbaBenchmarkReport:
     """Execute strict A1 -> B1 -> B2 -> A2 ABBA benchmark + dual-peer desync & real client leak checks."""
     s = spec or Benchmark1000Spec()
@@ -358,9 +538,27 @@ def run_abba_benchmark(
 
     phases: List[AbbaPhaseMetrics] = []
     results: Dict[str, Tuple[float, float, float, int, str, int]] = {}
+    hook_list = list(metrics_hooks)
+    if render_metrics_hooks is not None:
+        hook_list.extend(render_metrics_hooks)
+    render_recorder = RenderBenchmarkRecorder(hooks=hook_list, budget_ms=8.0)
     for name, opt in (("A1", False), ("B1", True), ("B2", True), ("A2", False)):
         m = _simulate_phase(s, opt)
         results[name] = m
+        render_recorder.record(
+            RenderBenchmarkSample(
+                frame_index=len(phases),
+                frame_time_ms=m[0],
+                gpu_pass_ms=m[1],
+                cpu_submit_ms=m[0] * 0.25,
+                pbr_ms=m[1] * 0.35,
+                lut_ms=m[1] * 0.10,
+                mmrfx_ms=m[1] * 0.20,
+                csm_shadow_ms=m[1] * 0.15,
+                water_reflection_ms=m[1] * 0.10,
+                draw_calls=optimized_dc if opt else baseline_dc,
+            )
+        )
         phases.append(
             AbbaPhaseMetrics(
                 phase=name,
@@ -385,6 +583,9 @@ def run_abba_benchmark(
         and results["A1"][4] == results["B1"][4] == results["B2"][4] == results["A2"][4]
     )
     dual_peer_zero_desync = (peer[3] == results["B1"][3] and peer[4] == results["B1"][4])
+    render_pipeline_metrics = render_recorder.summarize(
+        {"name": "benchmark_1000_crowd", "version": "0.6.0"}
+    ).to_dict()
     passed = bool(
         checksum_match
         and dual_peer_zero_desync
@@ -408,6 +609,7 @@ def run_abba_benchmark(
         long_run_leak_free=long_run_leak_free,
         long_run_mem_growth_kb=growth_kb,
         passed=passed,
+        render_pipeline_metrics=render_pipeline_metrics,
     )
 
 
@@ -437,6 +639,10 @@ def generate_benchmark_1000_project(
         f"floating_text_count = {s.floating_text_count}\n"
         f"archetype_count = {s.archetype_count}\n"
         f"seed = {s.seed}\n"
+        "\n[render_pipeline]\n"
+        'version = "0.6.0"\n'
+        'assets = ["PBR", "LUT", "MMRFX"]\n'
+        "gpu_budget_ms = 8.0\n"
     )
     war3map_text = f'''"""Auto-generated 1,000-unit + 500-projectile War3Py benchmark map entry."""
 from __future__ import annotations
@@ -454,6 +660,38 @@ WORLD_SIZE = {s.world_size}
 
 _NEXT_TEXT_ID = 1000
 _PROJ_STATE = []
+_RENDER_PIPELINE_METRICS = {{
+    "version": "0.6.0",
+    "frames": 0,
+    "pbr_ms_total": 0.0,
+    "lut_ms_total": 0.0,
+    "mmrfx_ms_total": 0.0,
+    "gpu_pass_ms_total": 0.0,
+    "draw_calls_total": 0,
+}}
+
+
+def record_render_pipeline_metrics(
+    *,
+    pbr_ms: float = 0.0,
+    lut_ms: float = 0.0,
+    mmrfx_ms: float = 0.0,
+    gpu_pass_ms: float = 0.0,
+    draw_calls: int = 0,
+):
+    """Record one v0.6.0 PBR/LUT/MMRFX render sample for external hooks."""
+    _RENDER_PIPELINE_METRICS["frames"] += 1
+    _RENDER_PIPELINE_METRICS["pbr_ms_total"] += float(pbr_ms)
+    _RENDER_PIPELINE_METRICS["lut_ms_total"] += float(lut_ms)
+    _RENDER_PIPELINE_METRICS["mmrfx_ms_total"] += float(mmrfx_ms)
+    _RENDER_PIPELINE_METRICS["gpu_pass_ms_total"] += float(gpu_pass_ms)
+    _RENDER_PIPELINE_METRICS["draw_calls_total"] += int(draw_calls)
+    return dict(_RENDER_PIPELINE_METRICS)
+
+
+def get_render_pipeline_metrics():
+    """Return a copy of the accumulated v0.6.0 render metrics."""
+    return dict(_RENDER_PIPELINE_METRICS)
 
 
 def run_benchmark_tick(spatial, crowd, fx, dt: float = {s.dt}):
@@ -472,7 +710,9 @@ def run_benchmark_tick(spatial, crowd, fx, dt: float = {s.dt}):
             value=125.0, style=1 if (idx % 5 == 0) else 0, lifetime=0.8,
         )
         _NEXT_TEXT_ID += 1
-    return len(hits), spatial.get_sync_checksum(), crowd.get_stats()
+    cstats = crowd.get_stats()
+    record_render_pipeline_metrics(draw_calls=cstats.get("draw_calls", 0))
+    return len(hits), spatial.get_sync_checksum(), cstats
 
 
 def bootstrap_benchmark(spatial, crowd, fx):
@@ -480,6 +720,8 @@ def bootstrap_benchmark(spatial, crowd, fx):
     global _NEXT_TEXT_ID
     _NEXT_TEXT_ID = 1000
     _PROJ_STATE.clear()
+    for key in ("frames", "pbr_ms_total", "lut_ms_total", "mmrfx_ms_total", "gpu_pass_ms_total", "draw_calls_total"):
+        _RENDER_PIPELINE_METRICS[key] = 0
     rng = random.Random(SEED)
     for aid in range(1, ARCHETYPE_COUNT + 1):
         crowd.register_crowd_archetype(aid, bone_count=24, frame_count=8)
@@ -523,13 +765,19 @@ def bootstrap_benchmark(spatial, crowd, fx):
         for p in (toml_path, entry_path)
     }
     manifest_path = out / "benchmark_manifest.json"
+    render_pipeline = {
+        "version": "0.6.0",
+        "assets": ["PBR", "LUT", "MMRFX"],
+        "gpu_budget_ms": 8.0,
+    }
     manifest_path.write_text(
-        json.dumps({"spec": asdict(s), "files": files}, sort_keys=True, indent=2),
+        json.dumps({"spec": asdict(s), "files": files, "render_pipeline": render_pipeline}, sort_keys=True, indent=2),
         encoding="utf-8",
     )
     return {
         "spec": asdict(s),
         "files": files,
+        "render_pipeline": render_pipeline,
         "project_toml": str(toml_path),
         "war3map_py": str(entry_path),
         "benchmark_manifest": str(manifest_path),

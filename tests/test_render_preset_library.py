@@ -5,14 +5,35 @@ from unittest.mock import patch
 from pathlib import Path
 
 from war3py_studio.core.render_preset_library import (
+    ALL_PRESETS,
+    BLOOM_THRESHOLD_MIN,
+    DIABLO4_PRESETS,
+    HARDWARE_TIERS,
+    NEXTGEN_PRESETS,
     PARAM_RANGES,
     PRESET_LIBRARY,
+    V060_CONFIG_FIELDS,
+    V060_PIPELINE_LIMITS,
+    VRAM_BUDGETS_MIB,
     build_render_diagnostics_report,
     load_user_preset,
     merge_preset_diff,
     save_user_preset,
     validate_preset,
 )
+
+
+def _assert_finite_tree(testcase: unittest.TestCase, value: object, path: str = "preset") -> None:
+    if isinstance(value, bool) or isinstance(value, str) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        testcase.assertTrue(math.isfinite(float(value)), path)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            _assert_finite_tree(testcase, child, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, child in enumerate(value):
+            _assert_finite_tree(testcase, child, f"{path}[{index}]")
 
 
 class RenderPresetLibraryTests(unittest.TestCase):
@@ -29,6 +50,64 @@ class RenderPresetLibraryTests(unittest.TestCase):
                 self.assertTrue(math.isfinite(value))
                 self.assertGreaterEqual(value, low)
                 self.assertLessEqual(value, high)
+
+    def test_v060_presets_are_complete_finite_and_use_linear_hdr_bloom_threshold(self) -> None:
+        self.assertEqual(set(NEXTGEN_PRESETS), set((
+            "v060_golden_hour_nextgen",
+            "v060_dark_sanctuary_nextgen",
+            "v060_frost_citadel_nextgen",
+        )))
+        self.assertEqual(set(DIABLO4_PRESETS), set((
+            "Diablo4_SanctuaryCrypt",
+            "Diablo4_ScosglenMoor",
+            "Diablo4_FracturedPeaks",
+            "Diablo4_HelltideBloodMoon",
+        )))
+        self.assertEqual(set(ALL_PRESETS), set(PRESET_LIBRARY) | set(NEXTGEN_PRESETS) | set(DIABLO4_PRESETS))
+        for name, preset in ALL_PRESETS.items():
+            valid, errors = validate_preset(preset)
+            self.assertTrue(valid, f"{name}: {errors}")
+            _assert_finite_tree(self, preset, name)
+            self.assertTrue(all(math.isfinite(float(value)) for value in preset["render_params"].values()))
+            self.assertGreaterEqual(preset["render_params"]["bloom_threshold"], BLOOM_THRESHOLD_MIN)
+            if name in NEXTGEN_PRESETS or name in DIABLO4_PRESETS:
+                self.assertEqual(preset["version"], "0.6.0")
+                self.assertEqual(preset["takeover_mode"], 2)
+                self.assertEqual(set(preset["v060_config"]), set(V060_CONFIG_FIELDS))
+                self.assertTrue(preset["v060_config"]["agx_tonemap"])
+
+    def test_v060_pipeline_and_hardware_budgets_match_contract(self) -> None:
+        self.assertEqual(V060_PIPELINE_LIMITS, {
+            "csm_resolution": 1024,
+            "csm_max_casters": 96,
+            "grass_max_tufts": 2000,
+        })
+        self.assertEqual(VRAM_BUDGETS_MIB, {
+            "tier4_ultra": 80,
+            "tier3_high": 48,
+            "tier2_low_igpu": 24,
+            "tier1_sm2": 8,
+            "tier0_nogpu_safe": 0,
+        })
+        self.assertEqual(set(VRAM_BUDGETS_MIB), {
+            name for name, profile in HARDWARE_TIERS.items() if "vram_budget_mib" in profile
+        })
+
+    def test_v060_validation_rejects_invalid_config_values(self) -> None:
+        source = NEXTGEN_PRESETS["v060_golden_hour_nextgen"]
+        for key, bad in (("csm_shadow_strength", 100.1), ("pbr_strength", float("inf")),
+                         ("grass_density", -0.1), ("aa_mode", 4), ("agx_tonemap", 1)):
+            preset = json.loads(json.dumps(source))
+            preset["v060_config"][key] = bad
+            valid, errors = validate_preset(preset)
+            self.assertFalse(valid)
+            self.assertTrue(any(key in error for error in errors))
+
+        preset = json.loads(json.dumps(source))
+        del preset["v060_config"]["aa_mode"]
+        valid, errors = validate_preset(preset)
+        self.assertFalse(valid)
+        self.assertTrue(any("v060_config missing: aa_mode" in error for error in errors))
 
     def test_validation_rejects_nan_inf_and_out_of_range_values(self) -> None:
         for field, bad in (("exposure", float("nan")), ("bloom_intensity", float("inf")), ("contrast", -1.0)):

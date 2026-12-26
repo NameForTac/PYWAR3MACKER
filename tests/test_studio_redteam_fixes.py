@@ -166,6 +166,44 @@ class StudioRedTeamFixTests(unittest.TestCase):
         dialog.bridge.destroy.assert_called_once_with()
         dialog.deleteLater()
 
+    def test_five_hardware_tiers_and_diablo_iv_defaults(self):
+        profiles = render_preset_library.HARDWARE_TIERS
+        numbered = {name: profile for name, profile in profiles.items() if name != "auto"}
+        self.assertEqual([numbered[name]["value"] for name in (
+            "tier0_nogpu_safe", "tier1_sm2", "tier2_low_igpu", "tier3_high", "tier4_ultra",
+        )], [0, 1, 2, 3, 4])
+        self.assertEqual(numbered["tier0_nogpu_safe"]["vram_budget_mib"], 0)
+        self.assertEqual(numbered["tier4_ultra"]["vram_budget_mib"], 80)
+
+        panel = modern_lookdev_panel.QtModernLookdevPanel()
+        try:
+            tier_values = [panel.force_hw_tier_combo.itemData(index) for index in range(panel.force_hw_tier_combo.count())]
+            self.assertEqual(set(tier_values), {-1, 0, 1, 2, 3, 4})
+            self.assertEqual(sum(value in {0, 1, 2, 3, 4} for value in tier_values), 5)
+            self.assertTrue(all(panel.force_hw_tier_combo.itemText(index).strip() for index in range(panel.force_hw_tier_combo.count())))
+        finally:
+            panel.deleteLater()
+
+        for mood_name in render_preset_library.DIABLO4_PRESET_NAMES:
+            mood = modern_lookdev_panel.DIABLO4_MOODS[mood_name]
+            with self.subTest(mood=mood_name):
+                self.assertEqual(mood["tone_mapper"], "AgX")
+                self.assertTrue(mood["agx_tonemap"])
+                self.assertEqual(mood["lut"], mood_name)
+                self.assertIn(mood["force_hw_tier"], {-1, 0, 1, 2, 3, 4})
+
+    def test_opengl_fallback_banner_is_noninteractive(self):
+        with patch.object(render_profiler_panel, "QtRenderTelemetryCharts", None):
+            panel = render_profiler_panel.QtRenderProfilerPanel()
+            labels = panel.findChildren(render_profiler_panel.QLabel)
+            fallback = [label for label in labels if label.text() == "Render telemetry charts unavailable"]
+            self.assertEqual(len(fallback), 1)
+            self.assertIsNone(panel.telemetry_charts)
+            self.assertFalse(fallback[0].text().startswith("!"))
+            self.assertFalse(any(button.isEnabled() for button in panel.findChildren(render_profiler_panel.QPushButton)
+                                 if button.text() == "Render telemetry charts unavailable"))
+            panel.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

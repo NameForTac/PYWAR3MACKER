@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
@@ -32,7 +32,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config import StudioConfig
+from ..config import StudioConfig, save_config
+from ..core import render_preset_library
 from ..map_resize import (
     MAX_MAP_SIZE,
     MIN_MAP_SIZE,
@@ -60,6 +61,65 @@ from ..project_meta import (
     load_project_meta,
     save_project_meta,
 )
+
+
+_RENDER_PRESET_KEY = "render_preset_default"
+_VISUAL_QA_CAPTURE_KEY = "visual_qa_auto_capture"
+_VISUAL_QA_RESOLUTION_KEY = "visual_qa_resolution"
+_VISUAL_QA_RESOLUTIONS = ("1600x900", "1920x1080")
+_V060_PRESET_LABELS = {
+    "v060_dark_sanctuary_nextgen": "暗黑圣域（DarkSanctuary）",
+    "v060_golden_hour_nextgen": "黄金时刻（GoldenHour）",
+    "v060_frost_citadel_nextgen": "冰霜城塞（FrostCitadel）",
+}
+
+
+def _render_preset_entries() -> List[Tuple[str, str]]:
+    """从内置目录同步 v0.6.0 预设，目录变化时 UI 自动跟随。"""
+    entries: List[Tuple[str, str]] = [("Neutral", "中性（Neutral）")]
+    available = list(dict.fromkeys(render_preset_library.list_all_presets()))
+    preferred = (
+        "v060_dark_sanctuary_nextgen",
+        "v060_golden_hour_nextgen",
+        "v060_frost_citadel_nextgen",
+    )
+    names = [name for name in preferred if name in available]
+    names.extend(name for name in available if name.startswith("v060_") and name not in names)
+    for name in names:
+        suffix = name.removeprefix("v060_").removesuffix("_nextgen")
+        label = _V060_PRESET_LABELS.get(name, f"{suffix.replace('_', ' ').title()}（{suffix.replace('_', '')}）")
+        entries.append((name, label))
+    return entries
+
+
+def _extra_value(extra: dict[str, Any], key: str, *aliases: str) -> Any:
+    for candidate in (key, *aliases):
+        if candidate in extra:
+            return extra[candidate]
+    return None
+
+
+def _store_extra_value(extra: dict[str, Any], key: str, value: Any, *aliases: str) -> None:
+    extra[key] = value
+    for alias in aliases:
+        if alias in extra:
+            extra[alias] = value
+
+
+def _normalise_render_settings(extra: dict[str, Any]) -> Tuple[str, bool, str]:
+    available = {key for key, _label in _render_preset_entries()}
+    preset = str(_extra_value(extra, _RENDER_PRESET_KEY, "default_render_preset", "render_preset") or "Neutral")
+    if preset not in available:
+        preset = "Neutral"
+    raw_capture = _extra_value(extra, _VISUAL_QA_CAPTURE_KEY, "live_visual_qa_auto_capture", "visual_qa_enabled")
+    if isinstance(raw_capture, str):
+        capture = raw_capture.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        capture = bool(raw_capture) if raw_capture is not None else False
+    resolution = str(_extra_value(extra, _VISUAL_QA_RESOLUTION_KEY, "live_visual_qa_resolution") or "1600x900")
+    if resolution not in _VISUAL_QA_RESOLUTIONS:
+        resolution = "1600x900"
+    return preset, capture, resolution
 
 
 def _rgba_spin_row(rgba: Tuple[int, int, int, int]) -> Tuple[QWidget, Tuple[QSpinBox, QSpinBox, QSpinBox, QSpinBox]]:
@@ -816,6 +876,29 @@ class MapPropertiesDialog(QDialog):
         ef.addRow(self.chk_light, self.cmb_light)
         ef.addRow(self.chk_water, water_color_w)
         lay.addWidget(gb_env)
+
+        # v0.6.0 次世代渲染与实时视觉质检
+        gb_render = QGroupBox("v0.6.0 次世代渲染与实时视觉质检")
+        rf = QFormLayout(gb_render)
+        extra = dict(self.cfg.extra_settings or {})
+        preset, capture, resolution = _normalise_render_settings(extra)
+        self.cmb_render_preset = QComboBox()
+        for key, label in _render_preset_entries():
+            self.cmb_render_preset.addItem(label, key)
+        preset_idx = self.cmb_render_preset.findData(preset)
+        self.cmb_render_preset.setCurrentIndex(max(0, preset_idx))
+
+        self.chk_visual_qa_capture = QCheckBox("启用实时视觉质检自动截图")
+        self.chk_visual_qa_capture.setChecked(capture)
+        self.cmb_visual_qa_resolution = QComboBox()
+        self.cmb_visual_qa_resolution.addItem("1600 × 900", "1600x900")
+        self.cmb_visual_qa_resolution.addItem("1920 × 1080", "1920x1080")
+        resolution_idx = self.cmb_visual_qa_resolution.findData(resolution)
+        self.cmb_visual_qa_resolution.setCurrentIndex(max(0, resolution_idx))
+        rf.addRow("默认渲染预设:", self.cmb_render_preset)
+        rf.addRow("自动截图:", self.chk_visual_qa_capture)
+        rf.addRow("质检分辨率:", self.cmb_visual_qa_resolution)
+        lay.addWidget(gb_render)
         lay.addStretch(1)
         scroll.setWidget(inner)
         return scroll
@@ -1040,6 +1123,29 @@ class MapPropertiesDialog(QDialog):
 
         meta = self._collect_meta()
         save_project_meta(self.cfg.project_path, meta)
+        extra = dict(self.cfg.extra_settings or {})
+        _store_extra_value(
+            extra,
+            _RENDER_PRESET_KEY,
+            str(self.cmb_render_preset.currentData() or "Neutral"),
+            "default_render_preset",
+            "render_preset",
+        )
+        _store_extra_value(
+            extra,
+            _VISUAL_QA_CAPTURE_KEY,
+            bool(self.chk_visual_qa_capture.isChecked()),
+            "live_visual_qa_auto_capture",
+            "visual_qa_enabled",
+        )
+        _store_extra_value(
+            extra,
+            _VISUAL_QA_RESOLUTION_KEY,
+            str(self.cmb_visual_qa_resolution.currentData() or "1600x900"),
+            "live_visual_qa_resolution",
+        )
+        self.cfg.extra_settings = extra
+        save_config(self.cfg)
         msg = apply_meta_to_lni(meta, self.cfg.map_lni_dir, include_version=False)
         self.on_log("OK", f"已保存 project.toml；{msg}")
 

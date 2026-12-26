@@ -17,6 +17,36 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 SCHEMA_VERSION = 1
 V050_VERSION = "0.5.0"
 V050_STRUCT_SIZE = 68
+V060_VERSION = "0.6.0"
+BLOOM_THRESHOLD_MIN = 1.25
+V060_PIPELINE_LIMITS = {
+    "csm_resolution": 1024,
+    "csm_max_casters": 96,
+    "grass_max_tufts": 2000,
+}
+CSM_RESOLUTION = V060_PIPELINE_LIMITS["csm_resolution"]
+CSM_MAX_CASTERS = V060_PIPELINE_LIMITS["csm_max_casters"]
+GRASS_MAX_TUFTS = V060_PIPELINE_LIMITS["grass_max_tufts"]
+V060_CONFIG_FIELDS = (
+    "csm_shadow_strength",
+    "pbr_strength",
+    "aa_mode",
+    "grass_density",
+    "volumetric_light",
+    "water_reflection",
+    "agx_tonemap",
+)
+NEXTGEN_PRESET_NAMES = (
+    "v060_golden_hour_nextgen",
+    "v060_dark_sanctuary_nextgen",
+    "v060_frost_citadel_nextgen",
+)
+DIABLO4_PRESET_NAMES = (
+    "Diablo4_SanctuaryCrypt",
+    "Diablo4_ScosglenMoor",
+    "Diablo4_FracturedPeaks",
+    "Diablo4_HelltideBloodMoon",
+)
 
 # Keep this table in sync with modern_fx_client.PARAM_RANGES without importing its
 # process-wide ctypes/native state.
@@ -63,6 +93,57 @@ V050_CONFIG_FIELDS = (
 )
 
 TAKEOVER_MODES = {0: "PASSTHROUGH", 1: "ENHANCED_OVERLAY", 2: "FULL_SCENE"}
+HARDWARE_TIERS: Dict[str, Dict[str, Any]] = {
+    "auto": {
+        "value": -1,
+        "label": "Auto",
+        "description": "Detect the best compatible renderer tier at runtime.",
+    },
+    "tier4_ultra": {
+        "value": 4,
+        "label": "Tier 4 Ultra",
+        "description": "Discrete GPU with the full next-generation feature set.",
+        "vram_budget_mib": 80,
+    },
+    "tier3_high": {
+        "value": 3,
+        "label": "Tier 3 High",
+        "description": "Mainstream discrete GPU with high-quality shadows and materials.",
+        "vram_budget_mib": 48,
+    },
+    "tier2_low_igpu": {
+        "value": 2,
+        "label": "Tier 2 Low iGPU",
+        "description": "Integrated GPU profile with reduced effects and grass density.",
+        "vram_budget_mib": 24,
+    },
+    "tier1_sm2": {
+        "value": 1,
+        "label": "Tier 1 SM2",
+        "description": "Shader Model 2 compatibility profile with conservative effects.",
+        "vram_budget_mib": 8,
+    },
+    "tier0_nogpu_safe": {
+        "value": 0,
+        "label": "Tier 0 No-GPU Safe",
+        "description": "Safe fallback for unavailable or unsupported GPU acceleration.",
+        "vram_budget_mib": 0,
+    },
+}
+HARDWARE_TIER_BUDGETS = {
+    tier_name: {"vram_budget_mib": profile["vram_budget_mib"]}
+    for tier_name, profile in HARDWARE_TIERS.items()
+    if "vram_budget_mib" in profile
+}
+VRAM_BUDGETS_MIB = {
+    tier_name: profile["vram_budget_mib"]
+    for tier_name, profile in HARDWARE_TIERS.items()
+    if "vram_budget_mib" in profile
+}
+HARDWARE_COMPATIBILITY_TIERS = HARDWARE_TIERS
+HARDWARE_TIER_PROFILES = HARDWARE_TIERS
+HARDWARE_COMPATIBILITY_PROFILES = HARDWARE_TIERS
+HARDWARE_TIER_VALUES = {name: profile["value"] for name, profile in HARDWARE_TIERS.items()}
 _PRESET_NAMES = (
     "ClassicHD",
     "DarkSanctuaryGothic",
@@ -79,7 +160,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 def _params(**overrides: float) -> Dict[str, float]:
     values = {
         "bloom_intensity": 0.65,
-        "bloom_threshold": 0.80,
+        "bloom_threshold": BLOOM_THRESHOLD_MIN,
         "exposure": 1.0,
         "saturation": 1.0,
         "temperature": 0.0,
@@ -150,51 +231,191 @@ def _make_preset(name: str, params: Mapping[str, float], *, takeover_mode: int,
     }
 
 
+def _v060(*, csm_shadow_strength: int, pbr_strength: int, aa_mode: int,
+          grass_density: int, volumetric_light: int, water_reflection: int,
+          agx_tonemap: bool) -> Dict[str, Any]:
+    """Build the additive v0.6.0 next-generation control block."""
+    return {
+        "csm_shadow_strength": int(csm_shadow_strength),
+        "pbr_strength": int(pbr_strength),
+        "aa_mode": int(aa_mode),
+        "grass_density": int(grass_density),
+        "volumetric_light": int(volumetric_light),
+        "water_reflection": int(water_reflection),
+        "agx_tonemap": bool(agx_tonemap),
+    }
+
+
+def _make_v060_preset(name: str, params: Mapping[str, float], *, takeover_mode: int,
+                      day_night: Mapping[str, Any], vfx_tier: str,
+                      recommended_gpu_tier: str, description: str,
+                      v060_config: Mapping[str, Any], bloom_levels: int = 5,
+                      bloom_karis_enable: int = 1, ssao_radius: float = 24.0,
+                      ssao_bias: float = 0.05) -> Dict[str, Any]:
+    preset = _make_preset(
+        name, params, takeover_mode=takeover_mode, day_night=day_night,
+        vfx_tier=vfx_tier, recommended_gpu_tier=recommended_gpu_tier,
+        description=description, bloom_levels=bloom_levels,
+        bloom_karis_enable=bloom_karis_enable, ssao_radius=ssao_radius,
+        ssao_bias=ssao_bias,
+    )
+    preset["version"] = V060_VERSION
+    preset["v060_config"] = dict(v060_config)
+    return preset
+
+
 _DAY_DYNAMIC = {"mode": "dynamic", "day_intensity": 1.0, "night_intensity": 0.65, "transition_minutes": 30.0}
 _DAY_COLD = {"mode": "dynamic", "day_intensity": 0.85, "night_intensity": 0.45, "transition_minutes": 24.0}
 _DAY_WARM = {"mode": "dynamic", "day_intensity": 1.1, "night_intensity": 0.55, "transition_minutes": 28.0}
 
 PRESET_LIBRARY: Dict[str, Dict[str, Any]] = {
-    "ClassicHD": _make_preset("ClassicHD", _params(bloom_intensity=0.70, bloom_threshold=0.85, exposure=1.05,
+    "ClassicHD": _make_preset("ClassicHD", _params(bloom_intensity=0.70, bloom_threshold=1.25, exposure=1.05,
         saturation=1.08, contrast=1.08, vignette=0.12, cas_sharpness=0.20, ssao_strength=0.55,
         bloom_radius=1.25, lut_preset=1, lut_strength=0.30, terrain_2stage=0.35), takeover_mode=1,
         day_night=_DAY_DYNAMIC, vfx_tier="high", recommended_gpu_tier="midrange", description="经典高清风格，保留魔兽原色。"),
-    "DarkSanctuaryGothic": _make_preset("DarkSanctuaryGothic", _params(bloom_intensity=0.45, bloom_threshold=0.95,
+    "DarkSanctuaryGothic": _make_preset("DarkSanctuaryGothic", _params(bloom_intensity=0.45, bloom_threshold=1.25,
         exposure=0.82, saturation=0.82, temperature=-0.12, vignette=0.32, contrast=1.28, cas_sharpness=0.18,
         ssao_strength=0.85, bloom_radius=1.10, lut_preset=4, lut_strength=0.58, height_fog_density=0.18), takeover_mode=2,
         day_night=_DAY_COLD, vfx_tier="high", recommended_gpu_tier="high_end", description="哥特式圣所，阴影深且高光克制。"),
-    "FrostCitadel": _make_preset("FrostCitadel", _params(bloom_intensity=0.82, bloom_threshold=0.88,
+    "FrostCitadel": _make_preset("FrostCitadel", _params(bloom_intensity=0.82, bloom_threshold=1.25,
         exposure=1.02, saturation=0.92, temperature=-0.35, vignette=0.18, contrast=1.12, cas_sharpness=0.28,
         ssao_strength=0.62, bloom_radius=1.45, lut_preset=6, lut_strength=0.48, water_enhance=0.55,
         height_fog_density=0.12), takeover_mode=2, day_night=_DAY_COLD, vfx_tier="high",
         recommended_gpu_tier="high_end", description="寒霜城塞，强化冰面与冷色体积雾。"),
-    "EmberWasteland": _make_preset("EmberWasteland", _params(bloom_intensity=1.05, bloom_threshold=0.72,
+    "EmberWasteland": _make_preset("EmberWasteland", _params(bloom_intensity=1.05, bloom_threshold=1.25,
         exposure=1.18, saturation=1.18, temperature=0.34, vignette=0.20, contrast=1.16, cas_sharpness=0.24,
         ssao_strength=0.48, bloom_radius=1.55, lut_preset=3, lut_strength=0.52, distortion_enable=0.35,
         height_fog_density=0.08), takeover_mode=2, day_night=_DAY_WARM, vfx_tier="ultra",
         recommended_gpu_tier="high_end", description="余烬荒原，突出火焰与热浪层次。"),
-    "EmeraldForest": _make_preset("EmeraldForest", _params(bloom_intensity=0.58, bloom_threshold=0.82,
+    "EmeraldForest": _make_preset("EmeraldForest", _params(bloom_intensity=0.58, bloom_threshold=1.25,
         exposure=1.0, saturation=1.22, temperature=0.08, vignette=0.10, contrast=1.04, cas_sharpness=0.22,
         ssao_strength=0.68, bloom_radius=1.15, lut_preset=2, lut_strength=0.36, water_enhance=0.62,
         terrain_2stage=0.62, height_fog_density=0.10), takeover_mode=2, day_night=_DAY_DYNAMIC, vfx_tier="high",
         recommended_gpu_tier="midrange", description="翡翠森林，强化水体、植被与地形层次。"),
-    "ArcaneNight": _make_preset("ArcaneNight", _params(bloom_intensity=0.92, bloom_threshold=0.65,
+    "ArcaneNight": _make_preset("ArcaneNight", _params(bloom_intensity=0.92, bloom_threshold=1.25,
         exposure=0.94, saturation=1.12, temperature=-0.10, radial_blur=0.08, vignette=0.26, contrast=1.22,
         cas_sharpness=0.30, ssao_strength=0.72, bloom_radius=1.35, lut_preset=8, lut_strength=0.62,
         distortion_enable=0.60, height_fog_density=0.16), takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
         recommended_gpu_tier="high_end", description="奥术夜景，适合魔法特效与夜间战场。"),
-    "LowSpecPerformance": _make_preset("LowSpecPerformance", _params(bloom_intensity=0.25, bloom_threshold=1.1,
+    "LowSpecPerformance": _make_preset("LowSpecPerformance", _params(bloom_intensity=0.25, bloom_threshold=1.25,
         exposure=1.0, saturation=1.0, vignette=0.08, contrast=1.0, cas_sharpness=0.45, ssao_strength=0.12,
         bloom_radius=0.75, lut_preset=0, lut_strength=0.0, water_enhance=0.0, terrain_2stage=0.0,
         height_fog_density=0.0, distortion_enable=0.0), takeover_mode=1, day_night={"mode": "static", "day_intensity": 1.0},
         vfx_tier="low", recommended_gpu_tier="integrated", description="低规格性能档，优先稳定帧率。", bloom_levels=3,
         bloom_karis_enable=0, ssao_radius=12.0, ssao_bias=0.08),
-    "VanillaPassthrough": _make_preset("VanillaPassthrough", _params(bloom_intensity=0.0, bloom_threshold=1.0,
+    "VanillaPassthrough": _make_preset("VanillaPassthrough", _params(bloom_intensity=0.0, bloom_threshold=1.25,
         exposure=1.0, saturation=1.0, temperature=0.0, radial_blur=0.0, vignette=0.0, contrast=1.0,
         cas_sharpness=0.0, ssao_strength=0.0, bloom_radius=1.0, lut_preset=0, lut_strength=0.0,
         water_enhance=0.0, terrain_2stage=0.0, height_fog_density=0.0, distortion_enable=0.0), takeover_mode=0,
         day_night={"mode": "vanilla"}, vfx_tier="off", recommended_gpu_tier="any", description="完全透传原版渲染。", bloom_levels=1,
         bloom_karis_enable=0),
+}
+
+NEXTGEN_PRESETS: Dict[str, Dict[str, Any]] = {
+    "v060_golden_hour_nextgen": _make_v060_preset(
+        "v060_golden_hour_nextgen",
+        _params(bloom_intensity=1.00, bloom_threshold=1.25, exposure=1.16,
+                saturation=1.16, temperature=0.30, vignette=0.18, contrast=1.14,
+                cas_sharpness=0.26, ssao_strength=0.52, bloom_radius=1.50,
+                lut_preset=3, lut_strength=0.56, water_enhance=0.62,
+                terrain_2stage=0.48, height_fog_density=0.10, distortion_enable=0.30),
+        takeover_mode=2, day_night=_DAY_WARM, vfx_tier="ultra",
+        recommended_gpu_tier="high_end", description="v0.6.0 黄金时刻次世代预设，强调暖色主光、柔和阴影与电影感体积光。",
+        v060_config=_v060(csm_shadow_strength=84, pbr_strength=78, aa_mode=3,
+                          grass_density=58, volumetric_light=88,
+                          water_reflection=52, agx_tonemap=True),
+    ),
+    "v060_dark_sanctuary_nextgen": _make_v060_preset(
+        "v060_dark_sanctuary_nextgen",
+        _params(bloom_intensity=0.46, bloom_threshold=1.25, exposure=0.80,
+                saturation=0.82, temperature=-0.12, vignette=0.34, contrast=1.30,
+                cas_sharpness=0.20, ssao_strength=0.90, bloom_radius=1.10,
+                lut_preset=4, lut_strength=0.62, water_enhance=0.48,
+                terrain_2stage=0.25, height_fog_density=0.20, distortion_enable=0.20),
+        takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
+        recommended_gpu_tier="high_end", description="v0.6.0 暗黑圣域次世代预设，强化深色层次、接触阴影与神秘体积光。",
+        v060_config=_v060(csm_shadow_strength=90, pbr_strength=84, aa_mode=3,
+                          grass_density=18, volumetric_light=74,
+                          water_reflection=46, agx_tonemap=True),
+    ),
+    "v060_frost_citadel_nextgen": _make_v060_preset(
+        "v060_frost_citadel_nextgen",
+        _params(bloom_intensity=0.86, bloom_threshold=1.25, exposure=1.02,
+                saturation=0.90, temperature=-0.38, vignette=0.18, contrast=1.14,
+                cas_sharpness=0.30, ssao_strength=0.66, bloom_radius=1.48,
+                lut_preset=6, lut_strength=0.52, water_enhance=0.72,
+                terrain_2stage=0.40, height_fog_density=0.14, distortion_enable=0.12),
+        takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
+        recommended_gpu_tier="high_end", description="v0.6.0 冰霜王座次世代预设，突出冰面反射、冷色轮廓与细腻材质。",
+        v060_config=_v060(csm_shadow_strength=78, pbr_strength=80, aa_mode=2,
+                          grass_density=32, volumetric_light=52,
+                          water_reflection=90, agx_tonemap=True),
+    ),
+}
+
+DIABLO4_PRESETS: Dict[str, Dict[str, Any]] = {
+    "Diablo4_SanctuaryCrypt": _make_v060_preset(
+        "Diablo4_SanctuaryCrypt",
+        _params(bloom_intensity=0.42, bloom_threshold=1.25, exposure=0.82,
+                saturation=0.80, temperature=-0.16, vignette=0.34, contrast=1.30,
+                cas_sharpness=0.22, ssao_strength=0.92, bloom_radius=1.08,
+                lut_preset=4, lut_strength=0.62, water_enhance=0.42,
+                terrain_2stage=0.22, height_fog_density=0.22, distortion_enable=0.16),
+        takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
+        recommended_gpu_tier="tier4_ultra",
+        description="Diablo 4 Sanctuary crypt reference with dense contact shadows and cool AgX grading.",
+        v060_config=_v060(csm_shadow_strength=92, pbr_strength=86, aa_mode=3,
+                          grass_density=12, volumetric_light=76,
+                          water_reflection=38, agx_tonemap=True),
+    ),
+    "Diablo4_ScosglenMoor": _make_v060_preset(
+        "Diablo4_ScosglenMoor",
+        _params(bloom_intensity=0.64, bloom_threshold=1.25, exposure=1.02,
+                saturation=1.10, temperature=0.04, vignette=0.16, contrast=1.12,
+                cas_sharpness=0.24, ssao_strength=0.70, bloom_radius=1.24,
+                lut_preset=2, lut_strength=0.44, water_enhance=0.78,
+                terrain_2stage=0.78, height_fog_density=0.14, distortion_enable=0.08),
+        takeover_mode=2, day_night=_DAY_DYNAMIC, vfx_tier="ultra",
+        recommended_gpu_tier="tier4_ultra",
+        description="Diablo 4 Scosglen moor reference focused on lush grass, wet ground, and volumetrics.",
+        v060_config=_v060(csm_shadow_strength=80, pbr_strength=82, aa_mode=3,
+                          grass_density=88, volumetric_light=68,
+                          water_reflection=84, agx_tonemap=True),
+    ),
+    "Diablo4_FracturedPeaks": _make_v060_preset(
+        "Diablo4_FracturedPeaks",
+        _params(bloom_intensity=0.76, bloom_threshold=1.25, exposure=0.98,
+                saturation=0.88, temperature=-0.34, vignette=0.20, contrast=1.18,
+                cas_sharpness=0.30, ssao_strength=0.72, bloom_radius=1.42,
+                lut_preset=6, lut_strength=0.54, water_enhance=0.72,
+                terrain_2stage=0.46, height_fog_density=0.16, distortion_enable=0.10),
+        takeover_mode=2, day_night=_DAY_COLD, vfx_tier="ultra",
+        recommended_gpu_tier="tier3_high",
+        description="Diablo 4 Fractured Peaks reference with cold highlights, snow contrast, and reflective ice.",
+        v060_config=_v060(csm_shadow_strength=84, pbr_strength=84, aa_mode=2,
+                          grass_density=28, volumetric_light=58,
+                          water_reflection=92, agx_tonemap=True),
+    ),
+    "Diablo4_HelltideBloodMoon": _make_v060_preset(
+        "Diablo4_HelltideBloodMoon",
+        _params(bloom_intensity=1.18, bloom_threshold=1.25, exposure=1.08,
+                saturation=1.24, temperature=0.38, vignette=0.26, contrast=1.22,
+                cas_sharpness=0.26, ssao_strength=0.64, bloom_radius=1.62,
+                lut_preset=3, lut_strength=0.66, water_enhance=0.34,
+                terrain_2stage=0.38, height_fog_density=0.12, distortion_enable=0.34),
+        takeover_mode=2, day_night=_DAY_WARM, vfx_tier="ultra",
+        recommended_gpu_tier="tier3_high",
+        description="Diablo 4 Helltide Blood Moon reference with red firelight, haze, and sharp silhouettes.",
+        v060_config=_v060(csm_shadow_strength=88, pbr_strength=80, aa_mode=3,
+                          grass_density=36, volumetric_light=94,
+                          water_reflection=48, agx_tonemap=True),
+    ),
+}
+
+# This aggregate view is additive. The legacy catalog aliases below retain their
+# original contracts for callers that rely on the v0.5.0 and v0.6.0 names.
+ALL_PRESETS: Dict[str, Dict[str, Any]] = {
+    **PRESET_LIBRARY, **NEXTGEN_PRESETS, **DIABLO4_PRESETS,
 }
 
 # Public aliases make the curated catalog convenient for callers that prefer a
@@ -243,7 +464,7 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
         return False, ["preset must be an object"]
     allowed_fields = {
         "schema_version", "version", "name", "description", "takeover_mode",
-        "render_params", "v050_config", "day_night", "vfx_tier", "recommended_gpu_tier",
+        "render_params", "v050_config", "v060_config", "day_night", "vfx_tier", "recommended_gpu_tier",
     }
     errors.extend(f"unknown field: {key}" for key in sorted(set(preset) - allowed_fields))
     for field in ("takeover_mode", "render_params", "v050_config", "day_night", "vfx_tier", "recommended_gpu_tier"):
@@ -252,8 +473,9 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
     schema_version = preset.get("schema_version", SCHEMA_VERSION)
     if _integer(schema_version) != SCHEMA_VERSION:
         errors.append(f"schema_version must be {SCHEMA_VERSION}")
-    if "version" in preset and preset["version"] != V050_VERSION:
-        errors.append(f"version must be {V050_VERSION}")
+    version = preset.get("version", V050_VERSION)
+    if version not in (V050_VERSION, V060_VERSION):
+        errors.append(f"version must be {V050_VERSION} or {V060_VERSION}")
     if "name" in preset and (not isinstance(preset["name"], str) or _NAME_RE.fullmatch(preset["name"]) is None):
         errors.append("name must be a safe non-empty string")
     mode = _integer(preset.get("takeover_mode"))
@@ -325,6 +547,34 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
         if lut is not None and not 0 <= lut <= 16:
             errors.append("v050_config.lut_preset outside [0, 16]")
 
+    v060 = preset.get("v060_config")
+    if version == V060_VERSION and not isinstance(v060, Mapping):
+        errors.append("v060_config must be an object for version 0.6.0")
+    if v060 is not None:
+        if not isinstance(v060, Mapping):
+            errors.append("v060_config must be an object")
+        else:
+            missing = set(V060_CONFIG_FIELDS) - set(v060)
+            extra = set(v060) - set(V060_CONFIG_FIELDS)
+            errors.extend(f"v060_config missing: {key}" for key in sorted(missing))
+            errors.extend(f"v060_config unknown: {key}" for key in sorted(extra))
+            for key in ("csm_shadow_strength", "pbr_strength", "grass_density",
+                        "volumetric_light", "water_reflection"):
+                if key not in v060:
+                    continue
+                value = _number(v060[key])
+                if value is None:
+                    errors.append(f"v060_config.{key} must be a finite number")
+                elif not 0.0 <= value <= 100.0:
+                    errors.append(f"v060_config.{key} outside [0, 100]")
+            aa_mode = _integer(v060.get("aa_mode"))
+            if aa_mode is None:
+                errors.append("v060_config.aa_mode must be an integer")
+            elif not 0 <= aa_mode <= 3:
+                errors.append("v060_config.aa_mode outside [0, 3]")
+            if "agx_tonemap" in v060 and not isinstance(v060["agx_tonemap"], bool):
+                errors.append("v060_config.agx_tonemap must be a boolean")
+
     _validate_day_night(preset.get("day_night"), errors)
     for field in ("vfx_tier", "recommended_gpu_tier"):
         if field in preset and not isinstance(preset[field], str):
@@ -336,13 +586,28 @@ def validate_preset(preset: Mapping[str, Any]) -> Tuple[bool, List[str]]:
 
 def get_preset(name: str) -> Dict[str, Any]:
     """Return a defensive copy of a curated preset by its exact name."""
-    if name not in PRESET_LIBRARY:
+    if name not in ALL_PRESETS:
         raise KeyError(name)
-    return copy.deepcopy(PRESET_LIBRARY[name])
+    return copy.deepcopy(ALL_PRESETS[name])
 
 
 def list_presets() -> Tuple[str, ...]:
     return _PRESET_NAMES
+
+
+def list_nextgen_presets() -> Tuple[str, ...]:
+    """Return the additive v0.6.0 preset names."""
+    return NEXTGEN_PRESET_NAMES
+
+
+def list_diablo4_presets() -> Tuple[str, ...]:
+    """Return the built-in Diablo 4 reference preset names."""
+    return DIABLO4_PRESET_NAMES
+
+
+def list_all_presets() -> Tuple[str, ...]:
+    """Return v0.5.0 and v0.6.0 preset names in catalog order."""
+    return _PRESET_NAMES + NEXTGEN_PRESET_NAMES
 
 
 def _safe_path(name_or_path: Union[str, Path], directory: Optional[Union[str, Path]]) -> Path:
@@ -520,8 +785,16 @@ def build_render_diagnostics_report(gpu_profile: Mapping[str, Any], pipeline_sta
 
 
 __all__ = [
-    "BUILTIN_PRESET_NAMES", "CURATED_PRESETS", "PARAM_RANGES", "PRESETS", "PRESET_LIBRARY",
-    "SCHEMA_VERSION", "V050_STRUCT_SIZE",
-    "build_render_diagnostics_report", "get_preset", "list_presets", "load_user_preset",
+    "ALL_PRESETS", "BUILTIN_PRESET_NAMES", "CURATED_PRESETS", "NEXTGEN_PRESETS",
+    "DIABLO4_PRESETS", "DIABLO4_PRESET_NAMES", "HARDWARE_COMPATIBILITY_PROFILES",
+    "HARDWARE_COMPATIBILITY_TIERS", "HARDWARE_TIER_PROFILES", "HARDWARE_TIERS",
+    "HARDWARE_TIER_VALUES", "NEXTGEN_PRESET_NAMES", "PARAM_RANGES",
+    "PRESETS", "PRESET_LIBRARY",
+    "BLOOM_THRESHOLD_MIN", "CSM_MAX_CASTERS", "CSM_RESOLUTION", "GRASS_MAX_TUFTS",
+    "HARDWARE_TIER_BUDGETS", "SCHEMA_VERSION", "V050_STRUCT_SIZE",
+    "V060_CONFIG_FIELDS", "V060_PIPELINE_LIMITS", "V060_VERSION", "VRAM_BUDGETS_MIB",
+    "build_render_diagnostics_report", "get_preset", "list_all_presets", "list_diablo4_presets",
+    "list_nextgen_presets",
+    "list_presets", "load_user_preset",
     "merge_preset_diff", "save_user_preset", "validate_preset",
 ]

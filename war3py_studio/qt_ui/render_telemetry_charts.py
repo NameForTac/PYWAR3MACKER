@@ -13,6 +13,9 @@ class QtRenderTelemetryCharts(QWidget):
     """Compact, allocation-bounded render telemetry canvas."""
 
     MAX_SAMPLES = 120
+    V060_AA_MODES = ("Off", "FXAA", "SMAA 1x", "SMAA+TAA")
+    V060_BUDGET_TARGET_MS = 3.5
+    V060_BUDGET_RESOLUTION = "1600×900"
     _CYAN = QColor("#22D3EE")
     _AMBER = QColor("#F59E0B")
     _MUTED = QColor("#94A3B8")
@@ -27,8 +30,8 @@ class QtRenderTelemetryCharts(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.history: deque[Dict[str, Any]] = deque(maxlen=self.MAX_SAMPLES)
-        self.setMinimumHeight(300)
-        self.setMinimumWidth(520)
+        self.setMinimumHeight(340)
+        self.setMinimumWidth(640)
 
     @staticmethod
     def _number(value: Any, default: float = 0.0) -> float:
@@ -70,6 +73,21 @@ class QtRenderTelemetryCharts(QWidget):
             level = 0
         return max(0, min(3, level))
 
+    @classmethod
+    def _aa_mode(cls, value: Any) -> str:
+        mode = str(value).strip() if value is not None else "Off"
+        return mode if mode in cls.V060_AA_MODES else "Off"
+
+    @classmethod
+    def _resolution(cls, value: Any) -> str:
+        raw = str(value).strip() if value is not None else cls.V060_BUDGET_RESOLUTION
+        parts = raw.lower().replace("×", "x").split("x")
+        if len(parts) == 2 and all(part.isdigit() for part in parts):
+            width, height = (int(part) for part in parts)
+            if 1 <= width <= 16384 and 1 <= height <= 16384:
+                return f"{width}×{height}"
+        return cls.V060_BUDGET_RESOLUTION
+
     def push_sample(self, sample: Dict[str, Any]) -> None:
         if not isinstance(sample, dict):
             return
@@ -91,7 +109,14 @@ class QtRenderTelemetryCharts(QWidget):
         has_percent_field = any(key in sample for key in reduction_keys[:4])
         if not has_percent_field and ("stateguard_reduction" in sample or "state_guard_reduction" in sample):
             reduction = reduction * 100.0 if reduction <= 1.0 else reduction
+        frame_ms = self._number(sample.get("frame_ms"))
+        fps = self._number(sample.get("fps"))
+        budget_target_ms = self._number(sample.get("budget_target_ms"), self.V060_BUDGET_TARGET_MS)
+        if budget_target_ms <= 0.0:
+            budget_target_ms = self.V060_BUDGET_TARGET_MS
         normalized = {
+            "frame_ms": frame_ms,
+            "fps": fps,
             "gpu_pass_us_p50": self._number(sample.get("gpu_pass_us_p50")),
             "gpu_pass_us_p95": self._number(sample.get("gpu_pass_us_p95")),
             "active_particles": self._first_number(sample, ("active_particles", "vfx_active_particles", "vfx_active_count")),
@@ -104,6 +129,21 @@ class QtRenderTelemetryCharts(QWidget):
             "depth_capture_active": self._boolean(sample, "depth_capture_active", "depth_real") or depth_format == "INTZ",
             "stateguard_reduction_pct": min(100.0, reduction),
             "va_guard_level": level,
+            "csm_casters_drawn": int(self._first_number(sample, ("csm_casters_drawn",))),
+            "csm_shadow_res": int(self._first_number(sample, ("csm_shadow_res",))),
+            "pbr_cache_hits": int(self._first_number(sample, ("pbr_cache_hits",))),
+            "pbr_synthesized_total": int(self._first_number(sample, ("pbr_synthesized_total",))),
+            "pbr_gpu_kb": self._first_number(sample, ("pbr_gpu_kb",)),
+            "aa_mode": self._aa_mode(sample.get("aa_mode", "Off")),
+            "taa_history_valid": self._boolean(sample, "taa_history_valid"),
+            "grass_instances": int(self._first_number(sample, ("grass_instances",))),
+            "grass_draw_calls": int(self._first_number(sample, ("grass_draw_calls",))),
+            "budget_target_ms": budget_target_ms,
+            "budget_resolution": self._resolution(sample.get("budget_resolution", self.V060_BUDGET_RESOLUTION)),
+            "budget_within_target": frame_ms > 0.0 and frame_ms <= budget_target_ms,
+            "budget_headroom_fps": max(0.0, fps - 144.0),
+            "budget_headroom_fps_60": max(0.0, fps - 60.0),
+            "budget_headroom_fps_144": max(0.0, fps - 144.0),
         }
         self.history.append(normalized)
         self.update()
@@ -134,6 +174,23 @@ class QtRenderTelemetryCharts(QWidget):
                 "depth_capture_active": False,
                 "stateguard_reduction_pct": 0.0,
                 "va_guard_level": 0,
+                "frame_ms": 0.0,
+                "fps": 0.0,
+                "csm_casters_drawn": 0,
+                "csm_shadow_res": 0,
+                "pbr_cache_hits": 0,
+                "pbr_synthesized_total": 0,
+                "pbr_gpu_kb": 0.0,
+                "aa_mode": "Off",
+                "taa_history_valid": False,
+                "grass_instances": 0,
+                "grass_draw_calls": 0,
+                "budget_target_ms": self.V060_BUDGET_TARGET_MS,
+                "budget_resolution": self.V060_BUDGET_RESOLUTION,
+                "budget_within_target": False,
+                "budget_headroom_fps": 0.0,
+                "budget_headroom_fps_60": 0.0,
+                "budget_headroom_fps_144": 0.0,
             }
         summary = dict(self.history[-1])
         summary["sample_count"] = len(self.history)
@@ -225,16 +282,20 @@ class QtRenderTelemetryCharts(QWidget):
         latest = self.latest_summary()
         load = QRectF(margin, latency.bottom() + 34.0, width * 0.58, max(96.0, float(self.height()) - latency.bottom() - 48.0))
         self._draw_load_and_memory(painter, load, latest)
-        x = load.right() + 16.0
-        y = load.top() + 18.0
-        x += self._draw_badge(painter, x, y, "HDR FP16", latest["hdr_fp16"], self._CYAN)
-        x = load.right() + 16.0
-        y += 31.0
-        x += self._draw_badge(painter, x, y, "INTZ Scene Depth", latest["depth_capture_active"], self._GREEN)
-        x = load.right() + 16.0
-        y += 31.0
-        self._draw_badge(painter, x, y, f"StateGuard -{latest['stateguard_reduction_pct']:.0f}%", latest["stateguard_reduction_pct"] > 0.0, self._AMBER)
+        badge_x = load.right() + 16.0
+        badge_y = load.top() + 18.0
+        step = 24.0
+        self._draw_badge(painter, badge_x, badge_y, "HDR FP16", latest["hdr_fp16"], self._CYAN)
+        self._draw_badge(painter, badge_x, badge_y + step, "INTZ Scene Depth", latest["depth_capture_active"], self._GREEN)
+        self._draw_badge(painter, badge_x, badge_y + step * 2.0, f"StateGuard -{latest['stateguard_reduction_pct']:.0f}%", latest["stateguard_reduction_pct"] > 0.0, self._AMBER)
         level = latest["va_guard_level"]
         colors = (self._GREEN, self._YELLOW, self._ORANGE, self._RED)
-        self._draw_badge(painter, load.right() + 16.0, y + 31.0, f"VA-Guard Pressure L{level}", True, colors[level])
+        self._draw_badge(painter, badge_x, badge_y + step * 3.0, f"VA-Guard Pressure L{level}", True, colors[level])
+        pillar_x = badge_x + 118.0
+        self._draw_badge(painter, pillar_x, badge_y, f"CSM 阴影 {latest['csm_casters_drawn']}/{latest['csm_shadow_res']}", latest["csm_casters_drawn"] > 0, self._CYAN)
+        self._draw_badge(painter, pillar_x, badge_y + step, f"PBR 缓存 {latest['pbr_cache_hits']}/{latest['pbr_synthesized_total']}", latest["pbr_cache_hits"] > 0, self._AMBER)
+        self._draw_badge(painter, pillar_x, badge_y + step * 2.0, f"抗锯齿 {latest['aa_mode']}", latest["aa_mode"] != "Off", self._GREEN)
+        self._draw_badge(painter, pillar_x, badge_y + step * 3.0, f"草地实例 {latest['grass_instances']}/{latest['grass_draw_calls']}", latest["grass_instances"] > 0, QColor("#A78BFA"))
+        budget_color = self._GREEN if latest["budget_within_target"] else self._RED
+        self._draw_badge(painter, pillar_x, badge_y + step * 4.0, f"预算≤{latest['budget_target_ms']:.1f}ms {latest['budget_resolution']}", latest["budget_within_target"], budget_color)
         painter.end()

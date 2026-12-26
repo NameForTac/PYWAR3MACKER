@@ -73,7 +73,7 @@
       "hdr_intensity": 0.65,
       "soft_range": 80.0,
       "colors": [
-        "#47232FC0",
+        "#24151BC8",
         "#09060D00"
       ],
       "type": "emitter",
@@ -90,7 +90,10 @@
         0.0,
         0.0,
         1.0
-      ]
+      ],
+      "soft_depth": true,
+      "dissolve_edge_width": 0.28,
+      "vortex": -10.0
     },
     {
       "delay": 0.72,
@@ -104,33 +107,118 @@
         160.0
       ],
       "segments": 48,
-      "distortion_strength": 0.7,
+      "distortion_strength": 0.82,
       "hdr_intensity": 4.4,
       "polar_uv": true,
       "colors": [
-        "#FFB347FF",
-        "#2B071000"
+        "#FFF1B0FF",
+        "#FF5B20B8",
+        "#16020800"
       ],
       "type": "ring",
       "blend": "additive",
       "uv_scroll": [
-        0.0,
-        0.0
+        1.4,
+        -1.2
       ],
-      "dissolve_edge_width": 0.0,
+      "dissolve_edge_width": 0.16,
       "offset": [
         0.0,
         0.0,
         0.0
       ]
-    }
-  ],
-  "lights": [
+    },
     {
-      "name": "abyss_impact",
-      "radius": 220.0,
-      "intensity": 5.5,
-      "color": "#FF6A32FF"
+      "type": "emitter",
+      "render_mode": "stretched",
+      "blend": "additive",
+      "delay": 0.7,
+      "duration": 0.42,
+      "burst": 46,
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "speed": [
+        120.0,
+        360.0
+      ],
+      "life": [
+        0.22,
+        0.62
+      ],
+      "size": [
+        24.0,
+        5.0
+      ],
+      "gravity": -180.0,
+      "drag": 0.8,
+      "hdr_intensity": 5.8,
+      "offset": [
+        0.0,
+        0.0,
+        12.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#FFFFFFFF",
+        "#FF9A3DFF",
+        "#D82B1680",
+        "#16020800"
+      ],
+      "light": {
+        "enable": true,
+        "radius": 220.0,
+        "intensity": 5.5,
+        "color": "#FF6A32FF"
+      }
+    },
+    {
+      "type": "emitter",
+      "render_mode": "billboard",
+      "blend": "additive",
+      "delay": 0.68,
+      "duration": 0.22,
+      "burst": 1,
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "speed": [
+        0.0,
+        0.0
+      ],
+      "life": [
+        0.22,
+        0.22
+      ],
+      "size": [
+        52.0,
+        150.0
+      ],
+      "gravity": 0.0,
+      "drag": 0.0,
+      "hdr_intensity": 6.6,
+      "offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#FFFFFFFF",
+        "#FF7A2C00"
+      ],
+      "light": {
+        "enable": true,
+        "radius": 180.0,
+        "intensity": 4.8,
+        "color": "#FFD27AFF"
+      }
     }
   ],
   "meta": {

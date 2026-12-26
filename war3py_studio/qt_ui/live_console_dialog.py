@@ -5,8 +5,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
+    QSlider,
 )
 
 from ..core.bridge_client import StudioBridgeClient
@@ -96,6 +99,63 @@ class QtLiveConsoleDialog(QDialog):
         rr.addWidget(btn_diff)
         lay.addLayout(rr)
 
+        quick = QGroupBox("v0.6.0 \u5feb\u901f\u9065\u6d4b\u4e0e\u6e32\u67d3\u53c2\u6570")
+        quick_lay = QVBoxLayout(quick)
+        knob_row = QHBoxLayout()
+        self._v060_knob_sliders: Dict[str, QSlider] = {}
+        self._v060_knob_values: Dict[str, QLabel] = {}
+        knob_specs = (
+            ("CSM \u9634\u5f71", "csm_shadow_strength"),
+            ("PBR \u6750\u8d28", "pbr_strength"),
+            ("\u8349\u5730", "grass_density"),
+            ("\u4f53\u79ef\u5149", "volumetric_light"),
+            ("\u6c34\u9762", "water_reflection"),
+        )
+        for label_text, key in knob_specs:
+            holder = QVBoxLayout()
+            holder.addWidget(QLabel(label_text))
+            slider = QSlider(Qt.Orientation.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(50)
+            slider.setToolTip(f"{label_text} (0-100)")
+            value_label = QLabel("50")
+            value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            slider.valueChanged.connect(lambda value, k=key: self._on_v060_knob_changed(k, value))
+            self._v060_knob_sliders[key] = slider
+            self._v060_knob_values[key] = value_label
+            holder.addWidget(slider)
+            holder.addWidget(value_label)
+            knob_row.addLayout(holder)
+
+        aa_holder = QVBoxLayout()
+        aa_holder.addWidget(QLabel("AA \u6a21\u5f0f"))
+        self._v060_aa_combo = QComboBox()
+        self._v060_aa_combo.addItems(["\u5173\u95ed", "FXAA", "SMAA 1x", "SMAA+TAA"])
+        self._v060_aa_combo.currentIndexChanged.connect(
+            lambda value: self._on_v060_knob_changed("aa_mode", value)
+        )
+        aa_holder.addWidget(self._v060_aa_combo)
+        aa_holder.addStretch(1)
+        knob_row.addLayout(aa_holder)
+
+        self._v060_agx_toggle = QCheckBox("AgX")
+        self._v060_agx_toggle.setToolTip("AgX \u7535\u5f71\u8272\u8c03\u6620\u5c04")
+        self._v060_agx_toggle.toggled.connect(
+            lambda value: self._on_v060_knob_changed("agx_tonemap", bool(value))
+        )
+        knob_row.addWidget(self._v060_agx_toggle)
+        quick_lay.addLayout(knob_row)
+
+        telemetry_row = QHBoxLayout()
+        self._v060_telemetry_label = QLabel("\u9065\u6d4b\uff1a\u79bb\u7ebf\uff0c\u7b49\u5f85 War3 \u8fde\u63a5")
+        self._v060_telemetry_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._v060_telemetry_refresh = QPushButton("\u5237\u65b0\u9065\u6d4b")
+        self._v060_telemetry_refresh.clicked.connect(self._request_v060_telemetry)
+        telemetry_row.addWidget(self._v060_telemetry_label, 1)
+        telemetry_row.addWidget(self._v060_telemetry_refresh)
+        quick_lay.addLayout(telemetry_row)
+        lay.addWidget(quick)
+
         self.txt_out = QPlainTextEdit()
         self.txt_out.setReadOnly(True)
         self.txt_out.setMaximumBlockCount(4000)
@@ -110,6 +170,77 @@ class QtLiveConsoleDialog(QDialog):
         self.profiler_panel.lookdev_split_compare_changed.connect(self._on_lookdev_split_compare_changed)
         self.profiler_panel.bridge_status.connect(self._on_profiler_bridge_status)
         self.tabs.addTab(self.profiler_panel, "画质调参与 Profiler")
+
+    def _v060_knob_snapshot(self) -> Dict[str, Any]:
+        values = {key: slider.value() for key, slider in self._v060_knob_sliders.items()}
+        values["aa_mode"] = self._v060_aa_combo.currentIndex()
+        values["agx_tonemap"] = self._v060_agx_toggle.isChecked()
+        return values
+
+    def _on_v060_knob_changed(self, key: str, value: Any) -> None:
+        if key in self._v060_knob_values:
+            self._v060_knob_values[key].setText(str(int(value)))
+        if self._closing:
+            return
+        if not self._connected or not bool(getattr(self.bridge, "connected", False)):
+            self._v060_telemetry_label.setText("\u9065\u6d4b\uff1a\u79bb\u7ebf\uff0c\u53c2\u6570\u5c06\u5728\u8fde\u63a5\u540e\u63a8\u9001")
+            return
+        try:
+            ok = bool(self.bridge.push_v060_render_knobs(self._v060_knob_snapshot()))
+        except Exception as exc:
+            ok = False
+            self._append("stderr", f"v0.6 \u53c2\u6570\u4e0b\u53d1\u5931\u8d25: {exc}")
+        if ok:
+            self._v060_telemetry_label.setText("\u9065\u6d4b\uff1av0.6 \u53c2\u6570\u5df2\u63a8\u9001\uff0c\u7b49\u5f85\u56de\u62a5")
+
+    @staticmethod
+    def _v060_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on", "active", "ready", "enabled"}
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            try:
+                return bool(value) and value == value and abs(float(value)) != float("inf")
+            except (TypeError, ValueError, OverflowError):
+                return False
+        return False
+
+    @staticmethod
+    def _v060_count(value: Any) -> int:
+        try:
+            numeric = float(value)
+            if numeric != numeric or abs(numeric) == float("inf") or numeric <= 0:
+                return 0
+            return min(100_000_000, int(numeric))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    def _update_v060_telemetry(self, sample: Any) -> None:
+        if not isinstance(sample, dict):
+            return
+        nested = sample.get("v060_telemetry")
+        data = nested if isinstance(nested, dict) else sample
+        aa_mode = max(0, min(3, self._v060_count(data.get("aa_mode", 0))))
+        aa_names = ("\u5173\u95ed", "FXAA", "SMAA 1x", "SMAA+TAA")
+        self._v060_telemetry_label.setText(
+            f"CSM {'ON' if self._v060_bool(data.get('csm_active')) else 'OFF'} "
+            f"({self._v060_count(data.get('csm_casters'))}) | "
+            f"PBR {'Ready' if self._v060_bool(data.get('pbr_stage1_ready')) else '\u7b49\u5f85'} | "
+            f"AA {aa_names[aa_mode]} | \u8349\u5730 {self._v060_count(data.get('grass_instances'))}"
+        )
+
+    def _request_v060_telemetry(self) -> None:
+        if self._closing:
+            return
+        if not self._connected or not bool(getattr(self.bridge, "connected", False)):
+            self._v060_telemetry_label.setText("\u9065\u6d4b\uff1a\u79bb\u7ebf\uff0c\u5f53\u524d\u65e0\u6cd5\u8bfb\u53d6")
+            return
+        try:
+            self._update_v060_telemetry(self.bridge.fetch_v060_telemetry())
+        except Exception as exc:
+            self._v060_telemetry_label.setText("\u9065\u6d4b\uff1a\u8bfb\u53d6\u5931\u8d25")
+            self._append("stderr", f"v0.6 \u9065\u6d4b\u8bfb\u53d6\u5931\u8d25: {exc}")
 
     def _on_lookdev_config_applied(self, config: Dict[str, Any]) -> None:
         if not self._closing:
@@ -219,6 +350,8 @@ class QtLiveConsoleDialog(QDialog):
 
     def _set_connected(self, state: bool) -> None:
         self._connected = state
+        if not state and hasattr(self, "_v060_telemetry_label"):
+            self._v060_telemetry_label.setText("\u9065\u6d4b\uff1a\u79bb\u7ebf\uff0c\u7b49\u5f85 War3 \u8fde\u63a5")
         self.lbl_state.setText("已连接" if state else "未连接")
 
     def _append(self, kind: str, text: str) -> None:
@@ -231,6 +364,7 @@ class QtLiveConsoleDialog(QDialog):
         if typ == "_connected":
             self._set_connected(True)
             self._send_json({"type": "list_modules"})
+            self._request_v060_telemetry()
         elif typ in ("_connect_fail", "_disconnected"):
             self._set_connected(False)
             self._append("stderr", str(msg.get("text", "连接已断开")))
@@ -241,6 +375,9 @@ class QtLiveConsoleDialog(QDialog):
                 self.cmb_mod.addItems([str(x) for x in items])
         elif typ == "profiler_sample":
             self.profiler_panel.update_profiler(msg)
+            self._update_v060_telemetry(msg)
+        elif typ in ("v060_telemetry", "telemetry", "telemetry_sample"):
+            self._update_v060_telemetry(msg)
         elif typ == "render_param_ack":
             return
         elif typ == "log":

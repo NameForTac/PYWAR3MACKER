@@ -110,7 +110,7 @@ def _make_1x1_png() -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
 
 
-def _build_rigged_sample_fbx(*, version: int = 7400, compress: bool = True, up_axis: int = 2) -> bytes:
+def _build_rigged_sample_fbx(*, version: int = 7400, compress: bool = True, up_axis: int = 2, all_pbr_channels: bool = False) -> bytes:
     """Build a complete rigged + animated + textured + multi-material quad/tri Binary FBX sample."""
     # 6 vertices forming 1 quad (2 tris, mat 0) + 1 tri (mat 1) = 3 triangles total
     verts = [
@@ -219,6 +219,9 @@ def _build_rigged_sample_fbx(*, version: int = 7400, compress: bool = True, up_a
             ("Material", [_enc_prop("L", 400), _enc_prop("S", "ArmorMat\x00\x01Material"), _enc_prop("S", "")], [
                 ("Properties70", [], [
                     ("P", [_enc_prop("S", "DiffuseColor"), _enc_prop("S", "Color"), _enc_prop("S", ""), _enc_prop("S", "A"), _enc_prop("D", 0.9), _enc_prop("D", 0.7), _enc_prop("D", 0.2)], []),
+                    *([("P", [_enc_prop("S", "Metallic"), _enc_prop("S", "Number"), _enc_prop("S", ""), _enc_prop("S", "A"), _enc_prop("D", 0.6)], []),
+                       ("P", [_enc_prop("S", "Roughness"), _enc_prop("S", "Number"), _enc_prop("S", ""), _enc_prop("S", "A"), _enc_prop("D", 0.35)], []),
+                       ("P", [_enc_prop("S", "EmissiveColor"), _enc_prop("S", "Color"), _enc_prop("S", ""), _enc_prop("S", "A"), _enc_prop("D", 0.1), _enc_prop("D", 0.2), _enc_prop("D", 0.3)], [])] if all_pbr_channels else []),
                 ]),
             ]),
             ("Material", [_enc_prop("L", 401), _enc_prop("S", "CapeMat\x00\x01Material"), _enc_prop("S", "")], [
@@ -230,6 +233,8 @@ def _build_rigged_sample_fbx(*, version: int = 7400, compress: bool = True, up_a
             ("Video", [_enc_prop("L", 420), _enc_prop("S", "DiffusePng\x00\x01Video"), _enc_prop("S", "Clip")], [
                 ("Content", [_enc_prop("R", png_bytes)], []),
             ]),
+            *([("Texture", [_enc_prop("L", tid), _enc_prop("S", name + "\x00\x01Texture"), _enc_prop("S", "")], []) for tid, name in ((411, "NormalTex"), (412, "MetallicRoughnessTex"), (413, "EmissiveTex"))] if all_pbr_channels else []),
+            *([("Video", [_enc_prop("L", vid), _enc_prop("S", name + "\x00\x01Video"), _enc_prop("S", "Clip")], [("Content", [_enc_prop("R", png_bytes)], [])]) for vid, name in ((421, "NormalPng"), (422, "MetallicRoughnessPng"), (423, "EmissivePng"))] if all_pbr_channels else []),
             # AnimationStack 500 -> Layer 501 -> CurveNodes 502(R) & 503(T) -> Curves 510..512
             ("AnimationStack", [_enc_prop("L", 500), _enc_prop("S", "Attack_Slash\x00\x01AnimStack"), _enc_prop("S", "")], []),
             ("AnimationLayer", [_enc_prop("L", 501), _enc_prop("S", "BaseLayer\x00\x01AnimLayer"), _enc_prop("S", "")], []),
@@ -258,6 +263,8 @@ def _build_rigged_sample_fbx(*, version: int = 7400, compress: bool = True, up_a
             ("C", [_enc_prop("S", "OO"), _enc_prop("L", 401), _enc_prop("L", 200)], []),
             ("C", [_enc_prop("S", "OO"), _enc_prop("L", 420), _enc_prop("L", 410)], []),
             ("C", [_enc_prop("S", "OP"), _enc_prop("L", 410), _enc_prop("L", 400), _enc_prop("S", "DiffuseColor")], []),
+            *([("C", [_enc_prop("S", "OO"), _enc_prop("L", vid), _enc_prop("L", tid)], []) for tid, vid in ((411, 421), (412, 422), (413, 423))] if all_pbr_channels else []),
+            *([("C", [_enc_prop("S", "OP"), _enc_prop("L", tid), _enc_prop("L", 400), _enc_prop("S", prop)], []) for tid, prop in ((411, "NormalMap"), (412, "MetallicRoughness"), (413, "EmissiveColor"))] if all_pbr_channels else []),
             ("C", [_enc_prop("S", "OO"), _enc_prop("L", 501), _enc_prop("L", 500)], []),
             ("C", [_enc_prop("S", "OO"), _enc_prop("L", 502), _enc_prop("L", 501)], []),
             ("C", [_enc_prop("S", "OO"), _enc_prop("L", 503), _enc_prop("L", 501)], []),
@@ -322,6 +329,18 @@ def _build_ascii_sample_fbx() -> bytes:
 # ---------------------------------------------------------------------------
 
 class TestFbxBinaryAndAsciiConversion(unittest.TestCase):
+    def test_fbx_material_op_links_extract_all_pbr_texture_channels(self):
+        glb, _report = fbx_importer.convert_fbx_bytes_to_glb(
+            _build_rigged_sample_fbx(all_pbr_channels=True), scale="1.0"
+        )
+        descriptors = gltf_importer.extract_pbr_material_descriptors(glb)
+        armor = next(item for item in descriptors if item["name"] == "ArmorMat")
+        self.assertIsNotNone(armor["albedo"]["texture_index"])
+        self.assertIsNotNone(armor["normal"]["texture_index"])
+        self.assertIsNotNone(armor["metallic_roughness"]["texture_index"])
+        self.assertIsNotNone(armor["emissive"]["texture_index"])
+        self.assertEqual(armor["emissive"]["factor"], [0.1, 0.2, 0.3])
+
     def test_binary_v7400_and_v7500_rigged_animated_textured_and_real_dll_vat(self) -> None:
         for ver in (7400, 7500):
             with self.subTest(fbx_version=ver):

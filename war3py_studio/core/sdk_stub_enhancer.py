@@ -257,6 +257,61 @@ def _escape_py_doc(text: str) -> str:
     return single.replace("\\", "\\\\").replace('"', '\\"')
 
 
+_V060_FX_PARAM_SPECS: Tuple[Tuple[str, str, str], ...] = (
+    ("csm_shadow_strength", "0.0..1.0", "0.78"),
+    ("pbr_strength", "0.0..1.0", "0.75"),
+    ("aa_mode", "0..3", "3"),
+    ("aa_strength", "0.0..1.0", "0.75"),
+    ("shadow_quality", "0..3", "2"),
+    ("grass_density", "0.0..1.0", "0.85"),
+    ("volumetric_light", "0.0..1.0", "0.35"),
+    ("water_reflection", "0.0..1.0", "0.45"),
+    ("agx_tonemap", "0.0..1.0", "1.0"),
+)
+_V060_TELEMETRY_SPECS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("csm_active", "bool", "boolean", "CSM active flag"),
+    ("csm_casters", "int", "integer", "CSM caster count >= 0"),
+    ("pbr_stage1_ready", "bool", "boolean", "PBR Stage 1 ready flag"),
+    ("aa_mode", "int", "integer", "AA mode 0..3"),
+    ("grass_instances", "int", "integer", "Grass instance count >= 0"),
+)
+V060_FX_PARAM_KEYS: Tuple[str, ...] = tuple(
+    name for name, _bounds, _default in _V060_FX_PARAM_SPECS
+)
+V060_TELEMETRY_KEYS: Tuple[str, ...] = tuple(
+    name for name, _py_type_name, _lua_type_name, _description in _V060_TELEMETRY_SPECS
+)
+
+
+def _version_at_least(raw: Any, minimum: Tuple[int, int, int]) -> bool:
+    parts = str(raw or "").strip().split(".")
+    values: List[int] = []
+    for part in parts[:3]:
+        match = re.match(r"\d+", part)
+        if match is None:
+            return False
+        values.append(int(match.group(0)))
+    while len(values) < 3:
+        values.append(0)
+    return tuple(values) >= minimum
+
+
+def _v060_param_doc() -> str:
+    details = "; ".join(
+        f"{name} [{bounds}], default {default}"
+        for name, bounds, default in _V060_FX_PARAM_SPECS
+    )
+    return f"v0.6.0 typed render parameter keys: {details}."
+
+
+def _v060_telemetry_doc() -> str:
+    details = "; ".join(
+        f"{name} ({py_type}, {description})"
+        for name, py_type, _lua_type_name, description in _V060_TELEMETRY_SPECS
+    )
+    return f"v0.6.0 telemetry payload MmrV060Telemetry keys: {details}."
+
+
 def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
     group_order = [g for _, g in PREFIX_GROUPS]
     group_rank: Dict[str, int] = {}
@@ -277,16 +332,30 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
     abi_ver = int(manifest.get("abi_version", 1))
     caps = [_sanitize_single_line(c) for c in (manifest.get("capabilities") or []) if _sanitize_single_line(c)]
     caps_str = ", ".join(caps)
+    v060_enabled = _version_at_least(sdk_ver, (0, 6, 0))
 
     py_lines = [
         '"""MMR Engine SDK Python 类型存根（自动生成，含中文子系统分组注释）。"""',
-        "from typing import Any",
+        "from typing import Any, Literal, TypedDict" if v060_enabled else "from typing import Any",
         "",
         f"SDK_VERSION: str  # 当前版本: {sdk_ver}",
         f"ABI_VERSION: int  # 当前 ABI: {abi_ver}",
         f"CAPABILITIES: tuple[str, ...]  # 能力集: {caps_str}",
         "",
     ]
+    if v060_enabled:
+        py_lines[2:2] = [
+            "MmrFxParamKey = Literal[",
+            *[f'    "{name}",' for name, _bounds, _default in _V060_FX_PARAM_SPECS],
+            "]",
+            "",
+            "class MmrV060Telemetry(TypedDict, total=False):",
+            *[
+                f"    {name}: {py_type}"
+                for name, py_type, _lua_type_name, _description in _V060_TELEMETRY_SPECS
+            ],
+            "",
+        ]
     lua_lines = [
         "---@meta",
         f"-- MMR Engine SDK v{sdk_ver} (ABI v{abi_ver}) LuaLS 中文类型提示包",
@@ -297,11 +366,28 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
         "local mmr_engine = {}",
         "",
     ]
+    if v060_enabled:
+        lua_lines[1:1] = [
+            "---@alias MmrFxParamKey",
+            *[f'---| "{name}"' for name, _bounds, _default in _V060_FX_PARAM_SPECS],
+            "---@class MmrV060Telemetry",
+            *[
+                f"---@field {name} {lua_type_name} {description}"
+                for name, _py_type_name, lua_type_name, description in _V060_TELEMETRY_SPECS
+            ],
+            "",
+        ]
     jass_lines = [
         f"// MMR Engine SDK v{sdk_ver} (ABI v{abi_ver}) JASS 原生函数声明（中文分组版）",
         f"// CAPABILITIES: {caps_str}",
         "",
     ]
+    if v060_enabled:
+        jass_lines.extend([
+            "// v0.6.0 typed render parameter keys: " + ", ".join(name for name, _bounds, _default in _V060_FX_PARAM_SPECS),
+            "// v0.6.0 telemetry keys: " + ", ".join(name for name, _py_type_name, _lua_type_name, _description in _V060_TELEMETRY_SPECS),
+            "",
+        ])
 
     py_reserved = set(keyword.kwlist) | set(getattr(keyword, "softkwlist", []))
     all_reserved = py_reserved | _LUA_RESERVED | _JASS_RESERVED
@@ -316,6 +402,11 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
         cc = _sanitize_single_line(entry.get("calling_convention", "cdecl"))
         raw_doc = _sanitize_single_line(entry.get("doc") or "MMR Engine 导出接口。")
         doc_zh = f"[{grp} | {grp_zh}] {raw_doc}（调用约定：{cc}）"
+
+        if v060_enabled and name in {"mmr_fx_set_param", "mmr_fx_get_param"}:
+            doc_zh = f"{doc_zh} {_v060_param_doc()}"
+        if v060_enabled and name in {"mmr_fx_get_stats_json", "mmr_engine_get_telemetry_json"}:
+            doc_zh = f"{doc_zh} {_v060_telemetry_doc()}"
 
         if grp != current_group:
             py_lines.append(f"# ==================== {grp}：{grp_zh} ====================")
@@ -338,11 +429,17 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
             raw_ptype = str(p.get("type", "Any"))
 
             py_name = _safe_ascii_param(raw_pname, i, py_reserved, used_py)
-            py_parts.append(f"{py_name}: {_py_type(raw_ptype)}")
+            py_annotation = _py_type(raw_ptype)
+            if v060_enabled and name in {"mmr_fx_set_param", "mmr_fx_get_param"} and raw_pname == "key":
+                py_annotation = "MmrFxParamKey | str"
+            py_parts.append(f"{py_name}: {py_annotation}")
 
             lua_name = _safe_ascii_param(raw_pname, i, _LUA_RESERVED, used_lua)
             lua_param_names.append(lua_name)
-            lua_param_docs.append(f"---@param {lua_name} {_lua_type(raw_ptype)}")
+            lua_annotation = _lua_type(raw_ptype)
+            if v060_enabled and name in {"mmr_fx_set_param", "mmr_fx_get_param"} and raw_pname == "key":
+                lua_annotation = "MmrFxParamKey|string"
+            lua_param_docs.append(f"---@param {lua_name} {lua_annotation}")
 
             jass_name = _safe_ascii_param(raw_pname, i, _JASS_RESERVED, used_jass)
             jass_parts.append(f"{_jass_param_type(p)} {jass_name}")

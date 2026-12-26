@@ -3,10 +3,194 @@
   "name": "sacred_polar_circle_v2",
   "duration": 2.4,
   "loop": true,
-  "textures": [{"path": "vfx/sacred_rune_atlas.png"}, {"path": "vfx/curl_spark.png"}],
+  "textures": [
+    {
+      "path": "vfx/sacred_rune_atlas.png"
+    },
+    {
+      "path": "vfx/curl_spark.png"
+    }
+  ],
   "layers": [
-    {"type": "ring", "blend": "additive", "delay": 0.0, "duration": 2.3, "inner_radius": [92.0, 112.0], "outer_radius": [124.0, 148.0], "segments": 64, "uv_scroll": [0.8, -1.4], "hdr_intensity": 3.9, "distortion_strength": 0.18, "dissolve_edge_width": 0.04, "polar_uv": true, "offset": [0.0, 0.0, 2.0], "colors": ["#FFF5C8FF", "#15082A00"]},
-    {"type": "beam", "mode": "energy", "blend": "additive", "delay": 0.0, "duration": 2.2, "width": 7.0, "jitter": 4.0, "jitter_hz": 3.0, "uv_scroll": 1.8, "hdr_intensity": 3.5, "segments": 8, "branches": 0, "offset": [0.0, 0.0, 4.0], "end_offset": [0.0, 0.0, 220.0], "color_core": "#FFF9D8FF", "color_glow": "#A87CFFFF"},
-    {"type": "emitter", "render_mode": "billboard", "blend": "additive", "delay": 0.0, "duration": 2.2, "burst": 46, "rate": 22.0, "spread_deg": 180.0, "speed": [6.0, 28.0], "life": [0.7, 1.8], "size": [10.0, 3.0], "gravity": 10.0, "drag": 0.4, "vortex": 16.0, "hdr_intensity": 3.2, "offset": [0.0, 0.0, 12.0], "dir": [0.0, 0.0, 1.0], "colors": ["#FFF2C8FF", "#160A2A00"]}
+    {
+      "type": "ring",
+      "blend": "additive",
+      "delay": 0.0,
+      "duration": 2.4,
+      "inner_radius": [
+        92.0,
+        112.0
+      ],
+      "outer_radius": [
+        124.0,
+        148.0
+      ],
+      "segments": 64,
+      "uv_scroll": [
+        0.8,
+        -1.4
+      ],
+      "hdr_intensity": 4.4,
+      "distortion_strength": 0.26,
+      "dissolve_edge_width": 0.08,
+      "polar_uv": true,
+      "offset": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "colors": [
+        "#FFF0B0FF",
+        "#6C3B1200"
+      ]
+    },
+    {
+      "type": "emitter",
+      "render_mode": "billboard",
+      "blend": "alpha",
+      "delay": 0.0,
+      "duration": 2.4,
+      "burst": 20,
+      "rate": 8.0,
+      "spread_deg": 180.0,
+      "speed": [
+        4.0,
+        18.0
+      ],
+      "life": [
+        0.8,
+        1.5
+      ],
+      "size": [
+        82.0,
+        166.0
+      ],
+      "gravity": 0.0,
+      "drag": 0.5,
+      "vortex": -8.0,
+      "hdr_intensity": 0.42,
+      "soft_range": 84.0,
+      "soft_depth": true,
+      "dissolve_edge_width": 0.28,
+      "offset": [
+        0.0,
+        0.0,
+        5.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#2A1A0FC0",
+        "#130B0670",
+        "#05030200"
+      ]
+    },
+    {
+      "type": "beam",
+      "mode": "energy",
+      "blend": "additive",
+      "delay": 0.0,
+      "duration": 2.4,
+      "width": 7.0,
+      "jitter": 4.0,
+      "jitter_hz": 3.0,
+      "uv_scroll": 3.2,
+      "hdr_intensity": 4.3,
+      "segments": 8,
+      "branches": 0,
+      "offset": [
+        0.0,
+        0.0,
+        4.0
+      ],
+      "end_offset": [
+        0.0,
+        0.0,
+        220.0
+      ],
+      "color_core": "#FFF9D8FF",
+      "color_glow": "#D79B42FF"
+    },
+    {
+      "type": "emitter",
+      "render_mode": "billboard",
+      "blend": "additive",
+      "delay": 0.0,
+      "duration": 2.4,
+      "burst": 46,
+      "rate": 22.0,
+      "spread_deg": 180.0,
+      "speed": [
+        6.0,
+        28.0
+      ],
+      "life": [
+        0.7,
+        1.8
+      ],
+      "size": [
+        10.0,
+        3.0
+      ],
+      "gravity": 10.0,
+      "drag": 0.4,
+      "vortex": 16.0,
+      "hdr_intensity": 3.8,
+      "offset": [
+        0.0,
+        0.0,
+        12.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#FFF4C8FF",
+        "#8A5A1E00"
+      ],
+      "light": {
+        "enable": true,
+        "radius": 190.0,
+        "intensity": 3.8,
+        "color": "#FFD77AFF"
+      }
+    },
+    {
+      "type": "ring",
+      "blend": "additive",
+      "delay": 0.02,
+      "duration": 2.4,
+      "inner_radius": [
+        38.0,
+        54.0
+      ],
+      "outer_radius": [
+        62.0,
+        78.0
+      ],
+      "segments": 48,
+      "uv_scroll": [
+        -0.6,
+        1.2
+      ],
+      "hdr_intensity": 2.2,
+      "distortion_strength": 0.12,
+      "dissolve_edge_width": 0.06,
+      "polar_uv": true,
+      "offset": [
+        0.0,
+        0.0,
+        3.0
+      ],
+      "colors": [
+        "#C98A3CFF",
+        "#2A130500"
+      ]
+    }
   ]
 }

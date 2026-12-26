@@ -26,6 +26,7 @@ QUALITY_TIERS = ("low", "medium", "high", "ultra")
 TIER_SCALE_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.25}
 _TIER_LIGHT_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.00}
 _PHASE_CUES = ("telegraph", "charge", "impact", "aftermath")
+_HDR_CORE_MAX = 4.5
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,7 @@ def _track_layers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
         {
             "delay": 2.0, "duration": 0.45, "phase": "impact", "burst": 96,
             "rate": 42.0, "life": [0.25, 0.80], "size": [14.0, 46.0],
-            "speed": [90.0, 320.0], "spread_deg": 360.0, "hdr_intensity": 6.2,
+            "speed": [90.0, 320.0], "spread_deg": 360.0, "hdr_intensity": 4.5,
             "particle_count": 240, "vertex_count": 960, "overdraw_factor": 2.45,
             "colors": [primary, glow, accent],
         },
@@ -160,13 +161,13 @@ def _track_layers(spec: Mapping[str, Any]) -> list[dict[str, Any]]:
         {
             "delay": 2.0, "duration": 0.45, "phase": "impact", "mode": "energy",
             "width": 18.0, "segments": 14, "branches": 3, "jitter": 4.0,
-            "jitter_hz": 5.0, "hdr_intensity": 7.0, "vertex_count": 1190,
+            "jitter_hz": 5.0, "hdr_intensity": 4.5, "vertex_count": 1190,
             "overdraw_factor": 2.1, "color_core": primary, "color_glow": glow,
             "end_offset": [0.0, 0.0, 320.0], "type_hint": "beam",
         },
         {
             "delay": 2.0, "duration": 0.9, "phase": "impact", "inner_radius": [12.0, 150.0],
-            "outer_radius": [26.0, 190.0], "segments": 64, "hdr_intensity": 5.4,
+            "outer_radius": [26.0, 190.0], "segments": 64, "hdr_intensity": 4.25,
             "distortion_strength": 0.55, "dissolve_edge_width": 0.08, "polar_uv": True,
             "vertex_count": 128, "overdraw_factor": 1.9, "colors": [primary, accent],
             "type_hint": "ring",
@@ -191,9 +192,9 @@ def _build_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
     duration = 4.45
     phase_data = _phase_timeline()
     lights = [
-        {"name": f"{name}_telegraph", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 0.0, "duration": 0.75, "radius": 180.0, "intensity": 2.4, "color": spec["colors"][0]},
-        {"name": f"{name}_impact", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 2.0, "duration": 0.65, "radius": 300.0, "intensity": 8.0, "color": spec["colors"][1]},
-        {"name": f"{name}_aftermath", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 2.45, "duration": 1.9, "radius": 240.0, "intensity": 3.0, "color": spec["colors"][2]},
+        {"name": f"{name}_telegraph", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 0.0, "duration": 0.75, "radius": 180.0, "intensity": 2.4, "color": spec["colors"][0], "fullscreen": False},
+        {"name": f"{name}_impact", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 2.0, "duration": 0.65, "radius": 220.0, "intensity": 4.5, "color": spec["colors"][1], "fullscreen": False},
+        {"name": f"{name}_aftermath", "type": "point", "position": [0.0, 0.0, 0.0], "delay": 2.45, "duration": 1.9, "radius": 240.0, "intensity": 3.0, "color": spec["colors"][2], "fullscreen": False},
     ]
     doc = build_mmrfx_v2_doc(
         name,
@@ -247,9 +248,9 @@ def _build_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
 
 _SPECS = {
     "apocalypse_meteor_cataclysm": {"school": "fire_abyss", "colors": ("#FFF2C2FF", "#FF5428FF", "#2A0810FF")},
-    "thunder_god_judgment": {"school": "storm", "colors": ("#FFFFFFFF", "#5AA8FFFF", "#24185CFF")},
+    "thunder_god_judgment": {"school": "storm", "colors": ("#D7EEFFFF", "#5AA8FFFF", "#24185CFF")},
     "glacial_epoch_shatter": {"school": "frost", "colors": ("#E8FFFFFF", "#72D9FFFF", "#193A78FF")},
-    "solar_archangel_ascension": {"school": "solar_holy", "colors": ("#FFFFFFFF", "#FFD36AFF", "#B54AFFFF")},
+    "solar_archangel_ascension": {"school": "solar_holy", "colors": ("#FFF0B8FF", "#FFD36AFF", "#B54AFFFF")},
     "void_singularity_collapse": {"school": "void", "colors": ("#E5C8FFFF", "#8E4DFFFF", "#080311FF")},
     "crimson_blade_tempest": {"school": "blood_wind", "colors": ("#FFE5C7FF", "#E42E52FF", "#3D0614FF")},
     "emerald_world_tree_bloom": {"school": "nature", "colors": ("#E9FFD8FF", "#48E48AFF", "#125C3AFF")},
@@ -296,6 +297,18 @@ def validate_vfx_blueprint(blueprint: Mapping[str, Any]) -> ValidationResult:
         for index, item in enumerate(timeline):
             if not isinstance(item, Mapping) or not all(_finite_number(item.get(key)) for key in ("start", "duration")):
                 errors.append(f"timeline[{index}] needs finite start and duration")
+    for index, layer in enumerate(blueprint.get("layers", [])):
+        if isinstance(layer, Mapping) and _finite_number(layer.get("hdr_intensity")) and float(layer["hdr_intensity"]) > _HDR_CORE_MAX:
+            errors.append(f"layers[{index}].hdr_intensity exceeds {_HDR_CORE_MAX}")
+    for index, light in enumerate(blueprint.get("lights", [])):
+        if isinstance(light, Mapping) and _finite_number(light.get("intensity")) and float(light["intensity"]) > _HDR_CORE_MAX:
+            errors.append(f"lights[{index}].intensity exceeds {_HDR_CORE_MAX}")
+    for index, envelope in enumerate(blueprint.get("light_envelopes", [])):
+        if isinstance(envelope, Mapping):
+            values = envelope.get("intensity")
+            candidates = values if isinstance(values, (list, tuple)) else (values,)
+            if any(_finite_number(value) and float(value) > _HDR_CORE_MAX for value in candidates):
+                errors.append(f"light_envelopes[{index}].intensity exceeds {_HDR_CORE_MAX}")
     for key in ("force_fields", "procedural_meshes", "ground_runes", "light_envelopes"):
         if not isinstance(blueprint.get(key), list) or not blueprint[key]:
             errors.append(f"{key} must be a non-empty array")
@@ -402,7 +415,17 @@ def scale_blueprint_for_tier(blueprint: str | Mapping[str, Any], tier: str | int
                 layer[key] = max(1, int(round(original * factor))) if original > 0 else 0
         for key in ("hdr_intensity", "overdraw_factor"):
             if key in layer and _finite_number(layer[key]):
-                layer[key] = round(float(layer[key]) * (0.85 + 0.15 * factor), 4)
+                scaled = float(layer[key]) * (0.85 + 0.15 * factor)
+                layer[key] = round(min(_HDR_CORE_MAX, scaled), 4) if key == "hdr_intensity" else round(scaled, 4)
+    for collection_name in ("lights", "light_envelopes", "dynamic_lights"):
+        for item in doc.get(collection_name, []):
+            if not isinstance(item, dict) or "intensity" not in item:
+                continue
+            values = item["intensity"]
+            if isinstance(values, list):
+                item["intensity"] = [round(min(_HDR_CORE_MAX, float(value)), 4) if _finite_number(value) else value for value in values]
+            elif _finite_number(values):
+                item["intensity"] = round(min(_HDR_CORE_MAX, float(values)), 4)
     envelopes = doc.get("light_envelopes", [])
     keep = max(1, min(len(envelopes), int(round(len(envelopes) * _TIER_LIGHT_FACTORS[tier_name])))) if envelopes else 0
     if envelopes:

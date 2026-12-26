@@ -483,6 +483,25 @@ class TestModernFxAndAdvClientsV050(unittest.TestCase):
         mock = mfx.MockModernFxClient()
         self.assertEqual(mock.get_v050_stats_json(), mock.get_v050_stats())
 
+    def test_v060_linear_hdr_params_have_expected_ranges_and_defaults(self) -> None:
+        expected = {
+            "csm_shadow_strength": ((0.0, 1.0), 0.78),
+            "pbr_strength": ((0.0, 1.0), 0.75),
+            "aa_mode": ((0.0, 3.0), 3.0),
+            "aa_strength": ((0.0, 1.0), 0.75),
+            "shadow_quality": ((0.0, 3.0), 2.0),
+            "grass_density": ((0.0, 1.0), 0.85),
+            "volumetric_light": ((0.0, 1.0), 0.35),
+            "water_reflection": ((0.0, 1.0), 0.45),
+            "agx_tonemap": ((0.0, 1.0), 1.0),
+        }
+        for client in (mfx.MockModernFxClient(), mfx.ModernFxClient(offline=True)):
+            for key, (bounds, default) in expected.items():
+                self.assertEqual(mfx.PARAM_RANGES[key], bounds)
+                self.assertAlmostEqual(client.get_render_param(key), default, places=5)
+                self.assertAlmostEqual(client.set_render_param(key, -99.0), bounds[0], places=5)
+                self.assertAlmostEqual(client.set_render_param(key, 99.0), bounds[1], places=5)
+
     def test_modern_fx_render_param_v050_config_roundtrip(self) -> None:
         for client in (mfx.MockModernFxClient(), mfx.ModernFxClient(offline=True)):
             client.set_render_param("cas_sharpness", 0.45)

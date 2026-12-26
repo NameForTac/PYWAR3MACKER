@@ -33,8 +33,8 @@
       "drag": 0.6,
       "hdr_intensity": 2.8,
       "colors": [
-        "#D5B8FFFF",
-        "#5D2A9C80",
+        "#E5D8FFFF",
+        "#6B2AA4A0",
         "#07030E00"
       ],
       "type": "emitter",
@@ -51,7 +51,13 @@
         0.0,
         0.0,
         1.0
-      ]
+      ],
+      "light": {
+        "enable": true,
+        "radius": 170.0,
+        "intensity": 3.2,
+        "color": "#8A4CFFFF"
+      }
     },
     {
       "delay": 0.0,
@@ -70,34 +76,106 @@
         1.8
       ],
       "hdr_intensity": 3.6,
-      "distortion_strength": 1.0,
+      "distortion_strength": 1.08,
       "polar_uv": true,
       "colors": [
-        "#B48CFFFF",
-        "#10062200"
+        "#C09AFFFF",
+        "#240B3500"
       ],
       "type": "ring",
       "blend": "additive",
-      "dissolve_edge_width": 0.0,
+      "dissolve_edge_width": 0.18,
       "offset": [
         0.0,
         0.0,
         0.0
       ]
-    }
-  ],
-  "distortions": [
+    },
     {
-      "name": "void_ripple",
-      "strength": 0.42,
-      "duration": 2.6,
-      "radius": 150.0
-    }
-  ],
-  "sub_emitters": [
+      "type": "emitter",
+      "render_mode": "billboard",
+      "blend": "alpha",
+      "delay": 0.0,
+      "duration": 2.5,
+      "burst": 36,
+      "rate": 12.0,
+      "spread_deg": 180.0,
+      "speed": [
+        4.0,
+        20.0
+      ],
+      "life": [
+        1.0,
+        2.4
+      ],
+      "size": [
+        74.0,
+        170.0
+      ],
+      "gravity": 0.0,
+      "drag": 0.7,
+      "hdr_intensity": 0.38,
+      "offset": [
+        0.0,
+        0.0,
+        -2.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#030208E0",
+        "#010106A0",
+        "#00000000"
+      ],
+      "vortex": -36.0,
+      "soft_range": 72.0,
+      "soft_depth": true,
+      "dissolve_edge_width": 0.3
+    },
     {
-      "name": "void_sparks",
-      "children": []
+      "type": "emitter",
+      "render_mode": "stretched",
+      "blend": "additive",
+      "delay": 0.12,
+      "duration": 0.6,
+      "burst": 34,
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "speed": [
+        100.0,
+        280.0
+      ],
+      "life": [
+        0.22,
+        0.58
+      ],
+      "size": [
+        16.0,
+        3.5
+      ],
+      "gravity": -60.0,
+      "drag": 0.8,
+      "hdr_intensity": 4.2,
+      "offset": [
+        0.0,
+        0.0,
+        8.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#F3E8FFFF",
+        "#B06BFFFF",
+        "#4B1C8A80",
+        "#05010A00"
+      ],
+      "vortex": -18.0
     }
   ],
   "meta": {

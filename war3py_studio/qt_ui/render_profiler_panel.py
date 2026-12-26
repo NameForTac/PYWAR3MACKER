@@ -124,6 +124,22 @@ class QtRenderProfilerPanel(QWidget):
         "sacred_polar_circle_v2",
         "toxic_sorted_mist_v2",
     )
+    V060_AA_MODES = ("Off", "FXAA", "SMAA 1x", "SMAA+TAA")
+    V060_BUDGET_TARGET_MS = 3.5
+    V060_BUDGET_RESOLUTION = "1600×900"
+    V060_TELEMETRY_KEYS = (
+        "csm_casters_drawn",
+        "csm_shadow_res",
+        "pbr_cache_hits",
+        "pbr_synthesized_total",
+        "pbr_gpu_kb",
+        "aa_mode",
+        "taa_history_valid",
+        "grass_instances",
+        "grass_draw_calls",
+        "budget_target_ms",
+        "budget_resolution",
+    )
 
     @classmethod
     def _finite_float(cls, value: Any, default: float = 0.0, *, lo: float = -1e9, hi: float = 1e9) -> float:
@@ -160,6 +176,32 @@ class QtRenderProfilerPanel(QWidget):
     @classmethod
     def _slider_value(cls, value: Any, lo: int, hi: int) -> int:
         return max(lo, min(hi, cls._int32(value, lo, lo=lo, hi=hi)))
+
+    @classmethod
+    def _v060_aa_mode(cls, value: Any) -> str:
+        mode = str(value).strip() if value is not None else "Off"
+        return mode if mode in cls.V060_AA_MODES else "Off"
+
+    @classmethod
+    def _v060_resolution(cls, value: Any) -> str:
+        raw = str(value).strip() if value is not None else cls.V060_BUDGET_RESOLUTION
+        parts = raw.lower().replace("×", "x").split("x")
+        if len(parts) == 2 and all(part.isdigit() for part in parts):
+            width, height = (int(part) for part in parts)
+            if 1 <= width <= 16384 and 1 <= height <= 16384:
+                return f"{width}×{height}"
+        return cls.V060_BUDGET_RESOLUTION
+
+    @staticmethod
+    def _telemetry_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on", "active", "enabled"}
+        if isinstance(value, (int, float)):
+            try:
+                return math.isfinite(float(value)) and value != 0
+            except (TypeError, ValueError, OverflowError):
+                return False
+        return bool(value)
 
     def __init__(self, bridge: Any = None, parent: QWidget = None) -> None:
         super().__init__(parent)
@@ -292,7 +334,7 @@ class QtRenderProfilerPanel(QWidget):
         root.addWidget(tabs)
         self.metrics = QLabel("Profiler 等待数据…")
         self.metrics.setTextFormat(Qt.PlainText)
-        self.metrics.setMinimumHeight(116)
+        self.metrics.setMinimumHeight(152)
         self._last_va_severity: int | None = None
         root.addWidget(self.metrics)
 
@@ -898,6 +940,23 @@ class QtRenderProfilerPanel(QWidget):
         bloom_levels = int(self._num(sample, "bloom_levels", hi=4.0))
         vfx_active_count = int(self._num(sample, "vfx_active_count", hi=1000000.0))
         auto_point_lights = int(self._num(sample, "auto_point_lights", hi=64.0))
+        v060_present = any(key in sample for key in self.V060_TELEMETRY_KEYS + ("taa_history_valid", "budget_within_target"))
+        csm_casters_drawn = int(self._num(sample, "csm_casters_drawn", hi=10000000.0))
+        csm_shadow_res = int(self._num(sample, "csm_shadow_res", hi=65536.0))
+        pbr_cache_hits = int(self._num(sample, "pbr_cache_hits", hi=100000000.0))
+        pbr_synthesized_total = int(self._num(sample, "pbr_synthesized_total", hi=100000000.0))
+        pbr_gpu_kb = self._num(sample, "pbr_gpu_kb", hi=1048576.0)
+        aa_mode = self._v060_aa_mode(sample.get("aa_mode", "Off"))
+        taa_history_valid = self._telemetry_bool(sample.get("taa_history_valid", False))
+        grass_instances = int(self._num(sample, "grass_instances", hi=100000000.0))
+        grass_draw_calls = int(self._num(sample, "grass_draw_calls", hi=10000000.0))
+        budget_target_ms = self._num(sample, "budget_target_ms", self.V060_BUDGET_TARGET_MS, hi=1000.0)
+        if budget_target_ms <= 0.0:
+            budget_target_ms = self.V060_BUDGET_TARGET_MS
+        budget_resolution = self._v060_resolution(sample.get("budget_resolution", self.V060_BUDGET_RESOLUTION))
+        budget_within_target = frame_ms > 0.0 and frame_ms <= budget_target_ms
+        budget_headroom_fps_60 = max(0.0, fps - 60.0)
+        budget_headroom_fps_144 = max(0.0, fps - 144.0)
         inferred_depth_real = str(sample.get("depth_format", "")).upper() == "INTZ"
         cleaned: Dict[str, Any] = {
             "va_mb": va,
@@ -935,6 +994,24 @@ class QtRenderProfilerPanel(QWidget):
         for k, val in opt_vals.items():
             if k in sample:
                 cleaned[k] = val
+        if v060_present:
+            cleaned.update({
+                "csm_casters_drawn": csm_casters_drawn,
+                "csm_shadow_res": csm_shadow_res,
+                "pbr_cache_hits": pbr_cache_hits,
+                "pbr_synthesized_total": pbr_synthesized_total,
+                "pbr_gpu_kb": pbr_gpu_kb,
+                "aa_mode": aa_mode,
+                "taa_history_valid": taa_history_valid,
+                "grass_instances": grass_instances,
+                "grass_draw_calls": grass_draw_calls,
+                "budget_target_ms": budget_target_ms,
+                "budget_resolution": budget_resolution,
+                "budget_within_target": budget_within_target,
+                "budget_headroom_fps": budget_headroom_fps_144,
+                "budget_headroom_fps_60": budget_headroom_fps_60,
+                "budget_headroom_fps_144": budget_headroom_fps_144,
+            })
         for bkey in ("is_laa", "arena_installed", "hdr_rt_active", "depth_real", "distortion_active"):
             if bkey in sample:
                 cleaned[bkey] = bool(sample[bkey])
@@ -993,6 +1070,17 @@ class QtRenderProfilerPanel(QWidget):
         if "distortion_active" in cleaned or "vfx_active_count" in cleaned or "auto_point_lights" in cleaned:
             distortion_tag = "ON" if cleaned.get("distortion_active") else "OFF"
             gpu_parts.append(f"Distortion {distortion_tag} | VFX {vfx_active_count} | AutoLight {auto_point_lights}")
+        if v060_present:
+            budget_tag = "达标" if budget_within_target else "超预算"
+            gpu_parts.append(
+                f"v0.6.0 CSM阴影 {csm_casters_drawn}/{csm_shadow_res} | "
+                f"PBR缓存 {pbr_cache_hits}/{pbr_synthesized_total} | "
+                f"抗锯齿 {aa_mode} | 草地实例 {grass_instances}/{grass_draw_calls}"
+            )
+            gpu_parts.append(
+                f"预算 {budget_target_ms:.1f} ms @ {budget_resolution}：{budget_tag}，"
+                f"60–144 FPS余量 {budget_headroom_fps_60:.1f}/{budget_headroom_fps_144:.1f}"
+            )
 
         mem_parts = []
         if "va_guard_level" in cleaned or "va_guard_level_name" in cleaned:

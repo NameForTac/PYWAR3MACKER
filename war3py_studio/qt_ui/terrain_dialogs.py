@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -160,6 +164,254 @@ FULL_TILESET_THEMES: Dict[str, Tuple[str, List[str], List[str]]] = {
         [r"ReplaceableTextures\Cliff\B_Cliff0.blp", r"ReplaceableTextures\Cliff\B_Cliff1.blp"],
     ),
 }
+
+
+V060_BIOME_RENDER_DEFAULTS: Dict[str, object] = {
+    "biome": "lordaeron_meadow",
+    "grass_density": 55.0,
+    "grass_density_by_biome": {},
+    "csm_shadow_strength": 72.0,
+    "water_reflection": 68.0,
+    "volumetric_light": 45.0,
+    "pbr_strength": 62.0,
+    "sun_elevation": 42.0,
+    "sun_azimuth": 135.0,
+    "water_depth_absorption": 0.35,
+    "caustics_preset": "standard",
+}
+
+V060_CAUSTICS_PRESETS: Tuple[Tuple[str, str], ...] = (
+    ("off", "关闭"),
+    ("soft", "柔和"),
+    ("standard", "标准"),
+    ("strong", "强烈"),
+)
+
+
+def _clamp_v060(value: object, low: float, high: float, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = default
+    if number != number or number in (float("inf"), float("-inf")):
+        number = default
+    return round(max(low, min(high, number)), 3)
+
+
+class V060BiomeRenderControls(QWidget):
+    """v0.6.0 次世代生物群系渲染参数控件，可嵌入页面或设置对话框。"""
+
+    configChanged = Signal(dict)
+
+    def __init__(self, config: Optional[Dict[str, object]] = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("V060BiomeRenderControls")
+        self._updating = False
+        self._grass_density_by_biome: Dict[str, float] = {}
+        self._active_biome = "lordaeron_meadow"
+
+        box = QGroupBox("v0.6.0 次世代生物群系渲染")
+        form = QFormLayout(box)
+        form.setContentsMargins(10, 8, 10, 8)
+        form.setSpacing(6)
+
+        self.cmb_biome = QComboBox()
+        for key, label in (
+            ("lordaeron_meadow", "洛丹伦草甸"),
+            ("northrend_glacier", "诺森德冰原"),
+            ("sunken_ruins", "沉没遗迹"),
+            ("felwood_corruption", "费伍德腐地"),
+            ("barrens_dust", "贫瘠之地"),
+            ("ashenvale_forest", "灰谷密林"),
+            ("outland_void", "外域虚空"),
+            ("dungeon_lava", "地底熔岩"),
+        ):
+            self.cmb_biome.addItem(label, key)
+        self.cmb_biome.currentIndexChanged.connect(self._on_biome_changed)
+        form.addRow("生物群系", self.cmb_biome)
+
+        self.sp_grass_density = self._percent_spin(55.0)
+        self.sp_grass_density.valueChanged.connect(self._on_grass_changed)
+        form.addRow("GPU 实例化草密度", self.sp_grass_density)
+        self.grass_density_spin = self.sp_grass_density
+
+        self.sp_csm_shadow_strength = self._percent_spin(72.0)
+        self.sp_csm_shadow_strength.valueChanged.connect(self._emit_changed)
+        form.addRow("CSM 太阳阴影强度", self.sp_csm_shadow_strength)
+        self.csm_shadow_strength_spin = self.sp_csm_shadow_strength
+
+        self.sp_sun_elevation = QDoubleSpinBox()
+        self.sp_sun_elevation.setRange(-90.0, 90.0)
+        self.sp_sun_elevation.setDecimals(1)
+        self.sp_sun_elevation.setSingleStep(1.0)
+        self.sp_sun_elevation.setSuffix("°")
+        self.sp_sun_elevation.valueChanged.connect(self._emit_changed)
+        form.addRow("定向太阳高度角", self.sp_sun_elevation)
+        self.sun_elevation_spin = self.sp_sun_elevation
+
+        self.sp_sun_azimuth = QDoubleSpinBox()
+        self.sp_sun_azimuth.setRange(0.0, 360.0)
+        self.sp_sun_azimuth.setDecimals(1)
+        self.sp_sun_azimuth.setSingleStep(1.0)
+        self.sp_sun_azimuth.setSuffix("°")
+        self.sp_sun_azimuth.valueChanged.connect(self._emit_changed)
+        form.addRow("定向太阳方位角", self.sp_sun_azimuth)
+        self.sun_azimuth_spin = self.sp_sun_azimuth
+
+        self.sp_water_depth_absorption = QDoubleSpinBox()
+        self.sp_water_depth_absorption.setRange(0.0, 1.0)
+        self.sp_water_depth_absorption.setDecimals(3)
+        self.sp_water_depth_absorption.setSingleStep(0.05)
+        self.sp_water_depth_absorption.valueChanged.connect(self._emit_changed)
+        form.addRow("水体深度吸收", self.sp_water_depth_absorption)
+        self.water_depth_absorption_spin = self.sp_water_depth_absorption
+
+        self.cmb_caustics_preset = QComboBox()
+        for key, label in V060_CAUSTICS_PRESETS:
+            self.cmb_caustics_preset.addItem(label, key)
+        self.cmb_caustics_preset.currentIndexChanged.connect(self._emit_changed)
+        form.addRow("水下焦散预设", self.cmb_caustics_preset)
+        self.caustics_preset_combo = self.cmb_caustics_preset
+
+        self.sp_water_reflection = self._percent_spin(68.0)
+        self.sp_water_reflection.valueChanged.connect(self._emit_changed)
+        form.addRow("水面反射", self.sp_water_reflection)
+        self.water_reflection_spin = self.sp_water_reflection
+
+        self.sp_volumetric_light = self._percent_spin(45.0)
+        self.sp_volumetric_light.valueChanged.connect(self._emit_changed)
+        form.addRow("体积光", self.sp_volumetric_light)
+        self.volumetric_light_spin = self.sp_volumetric_light
+
+        self.sp_pbr_strength = self._percent_spin(62.0)
+        self.sp_pbr_strength.valueChanged.connect(self._emit_changed)
+        form.addRow("PBR 材质强度", self.sp_pbr_strength)
+        self.pbr_strength_spin = self.sp_pbr_strength
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(box)
+
+        self.set_config(config or {})
+
+    @staticmethod
+    def _percent_spin(value: float) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 100.0)
+        spin.setDecimals(1)
+        spin.setSingleStep(5.0)
+        spin.setSuffix(" %")
+        spin.setValue(value)
+        return spin
+
+    def _on_biome_changed(self, _index: int) -> None:
+        if self._updating:
+            return
+        previous = self._active_biome
+        self._grass_density_by_biome[previous] = _clamp_v060(self.sp_grass_density.value(), 0.0, 100.0, 55.0)
+        key = str(self.cmb_biome.currentData() or "lordaeron_meadow")
+        self._active_biome = key
+        self._updating = True
+        try:
+            self.sp_grass_density.setValue(self._grass_density_by_biome.get(key, 55.0))
+        finally:
+            self._updating = False
+        self._emit_changed()
+
+    def _on_grass_changed(self, value: float) -> None:
+        if not self._updating:
+            key = str(self.cmb_biome.currentData() or "lordaeron_meadow")
+            self._grass_density_by_biome[key] = _clamp_v060(value, 0.0, 100.0, 55.0)
+            self._emit_changed()
+
+    def set_config(self, config: Dict[str, object]) -> None:
+        data = dict(V060_BIOME_RENDER_DEFAULTS)
+        data.update(config or {})
+        mapping = data.get("grass_density_by_biome")
+        if isinstance(mapping, dict):
+            self._grass_density_by_biome = {
+                str(key): _clamp_v060(value, 0.0, 100.0, 55.0) for key, value in mapping.items()
+            }
+        else:
+            self._grass_density_by_biome = {}
+        biome = str(data.get("biome") or "lordaeron_meadow")
+        self._active_biome = biome if self.cmb_biome.findData(biome) >= 0 else "lordaeron_meadow"
+        self._updating = True
+        try:
+            idx = self.cmb_biome.findData(biome)
+            self.cmb_biome.setCurrentIndex(idx if idx >= 0 else 0)
+            self.sp_grass_density.setValue(_clamp_v060(
+                self._grass_density_by_biome.get(biome, data.get("grass_density", 55.0)), 0.0, 100.0, 55.0
+            ))
+            self.sp_csm_shadow_strength.setValue(_clamp_v060(data.get("csm_shadow_strength"), 0.0, 100.0, 72.0))
+            self.sp_water_reflection.setValue(_clamp_v060(data.get("water_reflection"), 0.0, 100.0, 68.0))
+            self.sp_volumetric_light.setValue(_clamp_v060(data.get("volumetric_light"), 0.0, 100.0, 45.0))
+            self.sp_pbr_strength.setValue(_clamp_v060(data.get("pbr_strength"), 0.0, 100.0, 62.0))
+            self.sp_sun_elevation.setValue(_clamp_v060(data.get("sun_elevation"), -90.0, 90.0, 42.0))
+            self.sp_sun_azimuth.setValue(_clamp_v060(data.get("sun_azimuth"), 0.0, 360.0, 135.0))
+            self.sp_water_depth_absorption.setValue(_clamp_v060(data.get("water_depth_absorption"), 0.0, 1.0, 0.35))
+            caustics = str(data.get("caustics_preset") or "standard")
+            idx_caustics = self.cmb_caustics_preset.findData(caustics)
+            self.cmb_caustics_preset.setCurrentIndex(idx_caustics if idx_caustics >= 0 else 2)
+        finally:
+            self._updating = False
+
+    def export_v060_biome_render_config(self) -> Dict[str, float]:
+        """导出稳定的五项 v0.6.0 元数据，并将所有数值限制在有效范围内。"""
+        return {
+            "grass_density": _clamp_v060(self.sp_grass_density.value(), 0.0, 100.0, 55.0),
+            "csm_shadow_strength": _clamp_v060(self.sp_csm_shadow_strength.value(), 0.0, 100.0, 72.0),
+            "water_reflection": _clamp_v060(self.sp_water_reflection.value(), 0.0, 100.0, 68.0),
+            "volumetric_light": _clamp_v060(self.sp_volumetric_light.value(), 0.0, 100.0, 45.0),
+            "pbr_strength": _clamp_v060(self.sp_pbr_strength.value(), 0.0, 100.0, 62.0),
+        }
+
+    def export_v060_terrain_render_config(self) -> Dict[str, object]:
+        config = self.export_v060_biome_render_config()
+        biome = str(self.cmb_biome.currentData() or "lordaeron_meadow")
+        densities = dict(self._grass_density_by_biome)
+        densities[biome] = config["grass_density"]
+        config.update({
+            "biome": biome,
+            "grass_density_by_biome": densities,
+            "sun_elevation": _clamp_v060(self.sp_sun_elevation.value(), -90.0, 90.0, 42.0),
+            "sun_azimuth": _clamp_v060(self.sp_sun_azimuth.value(), 0.0, 360.0, 135.0),
+            "water_depth_absorption": _clamp_v060(self.sp_water_depth_absorption.value(), 0.0, 1.0, 0.35),
+            "caustics_preset": str(self.cmb_caustics_preset.currentData() or "standard"),
+        })
+        return config
+
+    def _emit_changed(self, *_args) -> None:
+        if not self._updating:
+            self.configChanged.emit(self.export_v060_terrain_render_config())
+
+
+class BiomeRenderSettingsDialog(QDialog):
+    """v0.6.0 生物群系渲染设置对话框。"""
+
+    def __init__(self, config: Optional[Dict[str, object]] = None, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("v0.6.0 次世代地形渲染设置")
+        self.resize(440, 520)
+        self.controls = V060BiomeRenderControls(config, self)
+        self.biome_controls = self.controls
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.addWidget(self.controls)
+        hint = QLabel("参数仅影响 GPU 3D 预览和渲染元数据，不会改变原有地形布局。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #64748B;")
+        layout.addWidget(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def export_v060_biome_render_config(self) -> Dict[str, float]:
+        return self.controls.export_v060_biome_render_config()
+
+    def export_v060_terrain_render_config(self) -> Dict[str, object]:
+        return self.controls.export_v060_terrain_render_config()
 
 
 class TexturePresetDialog(QDialog):

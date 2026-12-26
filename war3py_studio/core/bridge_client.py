@@ -10,6 +10,22 @@ from typing import Any, Callable, Dict, List, Optional
 
 _MAX_LINE_BYTES = 1024 * 1024  # 1 MiB safety cap per NDJSON line
 _MAX_RENDER_PARAMS = 256
+_V060_RENDER_RANGES = {
+    "csm_shadow_strength": (0.0, 100.0),
+    "pbr_strength": (0.0, 100.0),
+    "aa_mode": (0.0, 3.0),
+    "grass_density": (0.0, 100.0),
+    "volumetric_light": (0.0, 100.0),
+    "water_reflection": (0.0, 100.0),
+}
+_V060_RENDER_KEYS = frozenset((*_V060_RENDER_RANGES, "agx_tonemap"))
+_V060_TELEMETRY_KEYS = (
+    "csm_active",
+    "csm_casters",
+    "pbr_stage1_ready",
+    "aa_mode",
+    "grass_instances",
+)
 
 
 class StudioBridgeClient:
@@ -28,6 +44,8 @@ class StudioBridgeClient:
         self._lock = threading.Lock()
         self._param_lock = threading.Lock()
         self._params: Dict[str, float] = {}
+        self._telemetry_lock = threading.Lock()
+        self._v060_telemetry: Dict[str, Any] = {}
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
         self._gen = 0
@@ -233,6 +251,101 @@ class StudioBridgeClient:
                     self._params.pop(key, None)
         return False
 
+    def push_v060_render_knobs(self, knobs: dict) -> bool:
+        """Validate and push the v0.6.0 live render knob block.
+
+        The payload is additive to the existing NDJSON protocol. Values are
+        kept in the same percentage units as the v0.6 preset/config schema.
+        """
+        if not isinstance(knobs, dict) or not knobs or len(knobs) > len(_V060_RENDER_KEYS):
+            return False
+        clean: Dict[str, Any] = {}
+        for key, value in knobs.items():
+            if key not in _V060_RENDER_KEYS:
+                return False
+            if key == "agx_tonemap":
+                if not isinstance(value, bool):
+                    return False
+                clean[key] = value
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            try:
+                numeric = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            lo, hi = _V060_RENDER_RANGES[key]
+            if not math.isfinite(numeric) or not lo <= numeric <= hi:
+                return False
+            if key == "aa_mode" and not numeric.is_integer():
+                return False
+            clean[key] = int(numeric) if key == "aa_mode" else numeric
+
+        # Keep the generic cache in sync for callers that inspect current knobs.
+        numeric_clean = {key: float(value) for key, value in clean.items()
+                         if key != "agx_tonemap"}
+        with self._param_lock:
+            if len(set(self._params) | set(numeric_clean)) > _MAX_RENDER_PARAMS:
+                return False
+            previous = {key: self._params[key] for key in numeric_clean if key in self._params}
+            self._params.update(numeric_clean)
+        payload = {"type": "render_param_set_batch", "version": "0.6.0", "params": clean}
+        if self.send(payload):
+            return True
+        with self._param_lock:
+            for key in numeric_clean:
+                if key in previous:
+                    self._params[key] = previous[key]
+                else:
+                    self._params.pop(key, None)
+        return False
+
+    @staticmethod
+    def _safe_v060_bool(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true", "yes", "on", "active", "ready", "enabled"}
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            try:
+                return math.isfinite(float(value)) and float(value) != 0.0
+            except (TypeError, ValueError, OverflowError):
+                return False
+        return False
+
+    @staticmethod
+    def _safe_v060_uint(value: Any, maximum: int = 100_000_000) -> int:
+        if isinstance(value, bool):
+            return int(value)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        if not math.isfinite(numeric) or numeric <= 0.0:
+            return 0
+        return min(maximum, int(numeric))
+
+    def _parse_v060_telemetry(self, value: Any) -> Dict[str, Any]:
+        source = value if isinstance(value, dict) else {}
+        return {
+            "csm_active": self._safe_v060_bool(source.get("csm_active", False)),
+            "csm_casters": self._safe_v060_uint(source.get("csm_casters", 0)),
+            "pbr_stage1_ready": self._safe_v060_bool(source.get("pbr_stage1_ready", False)),
+            "aa_mode": max(0, min(3, self._safe_v060_uint(source.get("aa_mode", 0), 3))),
+            "grass_instances": self._safe_v060_uint(source.get("grass_instances", 0)),
+        }
+
+    def fetch_v060_telemetry(self) -> Dict[str, Any]:
+        """Request a v0.6.0 snapshot and return the latest safe snapshot.
+
+        The request is asynchronous. An empty or offline client still returns
+        a stable zero-valued shape so UI callers can degrade gracefully.
+        """
+        self.send({"type": "telemetry_request", "version": "0.6.0"})
+        with self._telemetry_lock:
+            current = dict(self._v060_telemetry)
+        return self._parse_v060_telemetry(current)
+
     def destroy(self) -> None:
         self.close()
         for ws in (self._wake_r, self._wake_w):
@@ -264,6 +377,28 @@ class StudioBridgeClient:
                 pass
 
     def _dispatch_msg(self, msg: Dict[str, Any]) -> None:
+        telemetry: Any = None
+        for field in ("v060_telemetry", "telemetry", "data"):
+            candidate = msg.get(field)
+            if isinstance(candidate, dict):
+                telemetry = candidate
+                break
+            if isinstance(candidate, str) and candidate.strip():
+                try:
+                    decoded = json.loads(candidate)
+                except (TypeError, ValueError):
+                    decoded = None
+                if isinstance(decoded, dict):
+                    telemetry = decoded
+                    break
+        if not isinstance(telemetry, dict) and any(key in msg for key in _V060_TELEMETRY_KEYS):
+            telemetry = msg
+        if isinstance(telemetry, dict):
+            with self._telemetry_lock:
+                merged = dict(self._v060_telemetry)
+                merged.update(telemetry)
+                parsed = self._parse_v060_telemetry(merged)
+                self._v060_telemetry = parsed
         with self._lock:
             listeners = list(self._listeners)
         for fn in listeners:

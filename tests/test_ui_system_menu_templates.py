@@ -11,6 +11,7 @@ from war3py_studio.ui_designer.schema import (  # noqa: E402
     compile_layout_to_imgui_windows,
     normalize_layout_doc,
 )
+from war3py_studio.core import render_preset_library  # noqa: E402
 
 LAYOUT_DIR = ROOT / "tools" / "templates" / "project_base" / "ui_layouts"
 LAYOUTS = [
@@ -29,6 +30,17 @@ def iter_actions(value):
     elif isinstance(value, list):
         for child in value:
             yield from iter_actions(child)
+
+
+def iter_widgets(value):
+    if isinstance(value, dict):
+        if "type" in value and "id" in value:
+            yield value
+        for child in value.values():
+            yield from iter_widgets(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from iter_widgets(child)
 
 
 class SystemMenuTemplateTests(unittest.TestCase):
@@ -94,6 +106,47 @@ class SystemMenuTemplateTests(unittest.TestCase):
                 return any(contains_combo(child) for child in value)
             return False
         self.assertTrue(any(contains_combo(window) for _, window in compiled))
+
+    def test_hardware_tiers_are_five_clean_numbered_profiles(self):
+        numbered = {
+            name: profile for name, profile in render_preset_library.HARDWARE_TIERS.items()
+            if name != "auto"
+        }
+        self.assertEqual(set(numbered), {
+            "tier4_ultra", "tier3_high", "tier2_low_igpu", "tier1_sm2", "tier0_nogpu_safe",
+        })
+        self.assertEqual({profile["value"] for profile in numbered.values()}, {0, 1, 2, 3, 4})
+        labels = [profile["label"] for profile in numbered.values()]
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertTrue(all(label.strip() and "?" not in label for label in labels))
+        self.assertEqual(
+            {name: profile["vram_budget_mib"] for name, profile in numbered.items()},
+            {"tier4_ultra": 80, "tier3_high": 48, "tier2_low_igpu": 24,
+             "tier1_sm2": 8, "tier0_nogpu_safe": 0},
+        )
+
+    def test_diablo_default_and_optional_opengl_banner_are_safe(self):
+        doc = self.load(LAYOUTS[1])
+        widgets = list(iter_widgets(doc["widgets"]))
+        diablo_presets = set(render_preset_library.DIABLO4_PRESET_NAMES)
+        self.assertTrue(diablo_presets)
+        for name in diablo_presets:
+            with self.subTest(preset=name):
+                preset = render_preset_library.get_preset(name)
+                self.assertTrue(render_preset_library.validate_preset(preset)[0])
+                self.assertEqual(preset["v060_config"]["agx_tonemap"], True)
+                self.assertIn(preset["recommended_gpu_tier"], render_preset_library.HARDWARE_TIERS)
+
+        # Any future OpenGL warning banner must remain informational and bounded.
+        for widget in widgets:
+            text = json.dumps(widget, ensure_ascii=False).lower()
+            if "opengl" not in text and "fallback" not in text:
+                continue
+            with self.subTest(widget=widget.get("id")):
+                self.assertEqual(widget.get("action_mode", "none"), "none")
+                self.assertNotIn("action", widget)
+                self.assertGreater(float(widget.get("w", 0)), 0.0)
+                self.assertGreater(float(widget.get("h", 0)), 0.0)
 
 
 if __name__ == "__main__":

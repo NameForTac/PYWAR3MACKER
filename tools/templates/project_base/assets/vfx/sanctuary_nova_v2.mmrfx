@@ -34,9 +34,9 @@
       "vortex": 18.0,
       "hdr_intensity": 3.8,
       "colors": [
-        "#FFF8D8FF",
-        "#B78BFFFF",
-        "#26104B00"
+        "#FFF5C8FF",
+        "#D59A43FF",
+        "#3A1B0800"
       ],
       "type": "emitter",
       "blend": "additive",
@@ -51,7 +51,13 @@
         0.0,
         0.0,
         1.0
-      ]
+      ],
+      "light": {
+        "enable": true,
+        "radius": 210.0,
+        "intensity": 5.2,
+        "color": "#FFD27AFF"
+      }
     },
     {
       "delay": 0.0,
@@ -66,32 +72,135 @@
       ],
       "segments": 64,
       "uv_scroll": [
-        0.8,
-        -1.2
+        1.2,
+        -1.6
       ],
       "hdr_intensity": 4.2,
       "polar_uv": true,
       "colors": [
-        "#FFF5C8FF",
-        "#6B35C000"
+        "#FFF0B0FF",
+        "#8A4A1200"
       ],
       "type": "ring",
       "blend": "additive",
-      "distortion_strength": 0.0,
-      "dissolve_edge_width": 0.0,
+      "distortion_strength": 0.28,
+      "dissolve_edge_width": 0.16,
       "offset": [
         0.0,
         0.0,
         0.0
       ]
-    }
-  ],
-  "lights": [
+    },
     {
-      "name": "sanctuary_flash",
-      "radius": 180.0,
-      "intensity": 4.5,
-      "color": "#FFE9A8FF"
+      "type": "beam",
+      "mode": "energy",
+      "blend": "additive",
+      "delay": 0.05,
+      "duration": 0.9,
+      "width": 14.0,
+      "jitter": 4.0,
+      "jitter_hz": 4.0,
+      "uv_scroll": 4.0,
+      "hdr_intensity": 5.5,
+      "segments": 10,
+      "branches": 0,
+      "offset": [
+        0.0,
+        0.0,
+        4.0
+      ],
+      "end_offset": [
+        0.0,
+        0.0,
+        170.0
+      ],
+      "color_core": "#FFFFFFFF",
+      "color_glow": "#D99A43FF"
+    },
+    {
+      "type": "emitter",
+      "render_mode": "billboard",
+      "blend": "alpha",
+      "delay": 0.08,
+      "duration": 1.2,
+      "burst": 24,
+      "rate": 8.0,
+      "spread_deg": 180.0,
+      "speed": [
+        4.0,
+        18.0
+      ],
+      "life": [
+        0.8,
+        1.4
+      ],
+      "size": [
+        64.0,
+        148.0
+      ],
+      "gravity": 2.0,
+      "drag": 0.4,
+      "hdr_intensity": 0.42,
+      "offset": [
+        0.0,
+        0.0,
+        18.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#3A2618A0",
+        "#160D0880",
+        "#07050400"
+      ],
+      "vortex": 12.0,
+      "soft_range": 84.0,
+      "soft_depth": true,
+      "dissolve_edge_width": 0.28
+    },
+    {
+      "type": "emitter",
+      "render_mode": "stretched",
+      "blend": "additive",
+      "delay": 0.06,
+      "duration": 0.5,
+      "burst": 34,
+      "rate": 0.0,
+      "spread_deg": 180.0,
+      "speed": [
+        70.0,
+        220.0
+      ],
+      "life": [
+        0.2,
+        0.5
+      ],
+      "size": [
+        16.0,
+        3.5
+      ],
+      "gravity": -90.0,
+      "drag": 0.9,
+      "hdr_intensity": 4.8,
+      "offset": [
+        0.0,
+        0.0,
+        10.0
+      ],
+      "dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "colors": [
+        "#FFFFFFFF",
+        "#FFD477FF",
+        "#A65F1E60",
+        "#160A0200"
+      ]
     }
   ],
   "meta": {

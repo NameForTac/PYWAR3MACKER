@@ -52,6 +52,26 @@ class LutBakerTests(unittest.TestCase):
         for name in BUILTIN_LUT_NAMES:
             self.assertEqual(len(get_builtin_lut_rgba(name)), LUT_RGBA_BYTES)
 
+    def test_diablo_luts_restrain_green_chroma(self):
+        for name in ("EmeraldMeadow", "DarkSanctuary"):
+            with self.subTest(name=name):
+                output = apply_lut_rgba_to_rgb(get_builtin_lut_rgba(name), 0.0, 1.0, 0.0)
+                green_dominance = output[1] - max(output[0], output[2])
+                self.assertLess(green_dominance, 0.9)
+                self.assertLess(output[1], 0.98)
+
+    def test_agx_dark_toe_is_non_crushed_and_monotonic(self):
+        lut = generate_parametric_lut_rgba(
+            agx=True,
+            shadow_saturation=0.85,
+            shadow_contrast=0.95,
+            fow_guard=True,
+        )
+        self.assertEqual(apply_lut_rgba_to_rgb(lut, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        toe = [apply_lut_rgba_to_rgb(lut, value, value, value)[0] for value in (0.01, 0.08, 0.15)]
+        self.assertTrue(all(value > 0.0 for value in toe))
+        self.assertEqual(toe, sorted(toe))
+
     def test_cube_export_and_png_export(self):
         rgba = get_builtin_lut_rgba("Identity")
         cube = export_cube_text(unpack_lut_256x16_rgba(rgba))

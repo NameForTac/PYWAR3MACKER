@@ -67,6 +67,31 @@ class ModernFxClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.set_render_param("unknown_key", 1.0)
 
+    def test_linear_hdr_and_hardware_controls_when_available(self):
+        mod = _load_mod()
+        threshold_range = mod.PARAM_RANGES.get("bloom_threshold")
+        if threshold_range is None or "force_hw_tier" not in mod.PARAM_RANGES:
+            self.skipTest("Wave 18 HDR hardware controls are not present in this client build")
+        self.assertGreaterEqual(float(threshold_range[0]), 1.25)
+        self.assertGreaterEqual(float(mod.PARAM_DEFAULTS["bloom_threshold"]), 1.25)
+
+        client = mod.ModernFxClient(offline=True)
+        self.assertEqual(client.set_render_param("bloom_threshold", 0.0), float(threshold_range[0]))
+        self.assertEqual(client.set_render_param("force_hw_tier", 3), 3.0)
+        self.assertEqual(client.get_render_param("force_hw_tier"), 3.0)
+
+        budget_range = mod.PARAM_RANGES.get("vram_budget_mb")
+        if budget_range is not None:
+            self.assertEqual(client.set_render_param("vram_budget_mb", budget_range[1] + 1.0), float(budget_range[1]))
+
+    def test_offline_telemetry_is_safe_without_native_opengl_backend(self):
+        mod = _load_mod()
+        telemetry = mod.ModernFxClient(offline=True).get_perf_telemetry()
+        self.assertIsInstance(telemetry, dict)
+        self.assertEqual(telemetry.get("supported"), 0)
+        for key in ("gpu_pass_us_last", "gpu_pass_us_p50", "gpu_pass_us_p95"):
+            self.assertGreaterEqual(float(telemetry.get(key, 0.0)), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

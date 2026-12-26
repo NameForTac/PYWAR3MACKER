@@ -23,6 +23,22 @@ EXAMPLES = (
 
 
 class EfkBakerTests(unittest.TestCase):
+    def test_bounded_embedded_textures_and_v2_glow_ranges(self):
+        one_texture = base64.b64encode(b"x" * efk_baker.MAX_EMBED_TEXTURE_BYTES).decode("ascii")
+        base = {"schema_version": 2, "name": "bounded", "duration": 1.0, "layers": [{"type": "emitter"}]}
+        too_many = dict(base, textures=[{"path": f"vfx/{i}.png", "data_base64": "eA=="} for i in range(efk_baker.MAX_EMBED_TEXTURE_COUNT + 1)])
+        self.assertTrue(any("count exceeds" in error for error in efk_baker.validate_mmrfx_v2(too_many)))
+        too_large_total = dict(base, textures=[{"path": f"vfx/{i}.png", "data_base64": one_texture} for i in range(9)])
+        self.assertTrue(any("total exceeds" in error for error in efk_baker.validate_mmrfx_v2(too_large_total)))
+
+        for field, value in (("hdr_intensity", 0.09), ("hdr_intensity", 4.51), ("dissolve_edge_glow", -0.01), ("dissolve_edge_glow", 4.51)):
+            asset = dict(base, vfx_version="0.6.0", layers=[{"type": "emitter", field: value}])
+            self.assertTrue(any(field in error for error in efk_baker.validate_mmrfx_v2(asset)))
+        legacy = dict(base, layers=[{"type": "emitter", "hdr_intensity": 12.01, "dissolve_edge_glow": 12.01}])
+        errors = efk_baker.validate_mmrfx_v2(legacy)
+        self.assertTrue(any("hdr_intensity" in error for error in errors))
+        self.assertTrue(any("dissolve_edge_glow" in error for error in errors))
+
     def test_skfe_bake_and_schema(self):
         result = efk_baker.bake_efk_bytes_to_mmrfx(
             efk_baker.build_test_efk_bytes({"name": "sprite", "layers": [{"type": "Sprite", "burst": 3}]})

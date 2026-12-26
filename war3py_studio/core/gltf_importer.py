@@ -199,11 +199,146 @@ def _read_bounded_file(path: Union[os.PathLike[str], str]) -> bytes:
     return data
 
 
+def _finite_clamped(value: Any, default: float, low: float, high: float) -> float:
+    """Return a finite, bounded JSON number without leaking NaN/Inf."""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(low, min(high, number))
+
+
+def _finite_color(value: Any, default: List[float], channels: int) -> List[float]:
+    if not isinstance(value, list) or len(value) < channels:
+        return list(default)
+    return [
+        _finite_clamped(value[idx], default[idx], 0.0, 1.0)
+        for idx in range(channels)
+    ]
+
+
+def _safe_texture_binding(
+    binding: Any,
+    texture_count: int,
+    *,
+    default_texcoord: int = 0,
+) -> Tuple[Union[int, None], int]:
+    if not isinstance(binding, dict):
+        return None, default_texcoord
+    texture_index = binding.get("index")
+    if not _is_strict_int(texture_index) or texture_index < 0 or texture_index >= texture_count:
+        texture_index = None
+    texcoord = binding.get("texCoord", default_texcoord)
+    if not _is_strict_int(texcoord) or texcoord < 0 or texcoord > 7:
+        texcoord = default_texcoord
+    return texture_index, texcoord
+
+
+def extract_pbr_material_descriptors(
+    data_or_path: Union[bytes, bytearray, os.PathLike[str], str, Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Extract bounded, renderer-friendly PBR bindings from a glTF 2.0 GLB.
+
+    Every material has all four slots. Missing optional textures are represented by
+    ``texture_index=None`` and retain safe glTF defaults, so callers do not need a
+    second fallback path for older assets.
+    """
+    if isinstance(data_or_path, dict):
+        doc = data_or_path
+    else:
+        if isinstance(data_or_path, (bytes, bytearray)):
+            raw = bytes(data_or_path)
+        else:
+            raw = _read_bounded_file(data_or_path)
+        # Reuse the strict structural validator before reading material bindings.
+        inspect_glb_bytes(raw)
+        doc, _blob = _chunks(raw)
+
+    if not isinstance(doc, dict):
+        raise ValueError("glTF document must be an object")
+    materials = doc.get("materials", [])
+    textures = doc.get("textures", [])
+    if not isinstance(materials, list) or len(materials) > MAX_OBJECTS:
+        raise ValueError("glTF materials section invalid or exceeds safety cap")
+    if not isinstance(textures, list) or len(textures) > MAX_OBJECTS:
+        raise ValueError("glTF textures section invalid or exceeds safety cap")
+
+    descriptors: List[Dict[str, Any]] = []
+    for material_index, material in enumerate(materials):
+        if not isinstance(material, dict):
+            raise ValueError(f"glTF materials[{material_index}] must be an object")
+        pbr = material.get("pbrMetallicRoughness")
+        if not isinstance(pbr, dict):
+            pbr = {}
+
+        name = material.get("name", f"Material_{material_index}")
+        if not isinstance(name, str):
+            name = f"Material_{material_index}"
+        name = name[:128]
+
+        albedo_index, albedo_uv = _safe_texture_binding(
+            pbr.get("baseColorTexture"), len(textures)
+        )
+        normal = material.get("normalTexture")
+        normal_index, normal_uv = _safe_texture_binding(normal, len(textures))
+        mr_index, mr_uv = _safe_texture_binding(
+            pbr.get("metallicRoughnessTexture"), len(textures)
+        )
+        emissive = material.get("emissiveTexture")
+        emissive_index, emissive_uv = _safe_texture_binding(emissive, len(textures))
+
+        base_factor = _finite_color(
+            pbr.get("baseColorFactor"), [1.0, 1.0, 1.0, 1.0], 4
+        )
+        emissive_factor = _finite_color(
+            material.get("emissiveFactor"), [0.0, 0.0, 0.0], 3
+        )
+        metallic_factor = _finite_clamped(pbr.get("metallicFactor", 1.0), 1.0, 0.0, 1.0)
+        roughness_factor = _finite_clamped(pbr.get("roughnessFactor", 1.0), 1.0, 0.0, 1.0)
+        normal_scale = _finite_clamped(
+            normal.get("scale", 1.0) if isinstance(normal, dict) else 1.0,
+            1.0,
+            0.0,
+            4.0,
+        )
+
+        descriptors.append({
+            "index": material_index,
+            "name": name,
+            "albedo": {
+                "texture_index": albedo_index,
+                "texcoord": albedo_uv,
+                "factor": base_factor,
+            },
+            "normal": {
+                "texture_index": normal_index,
+                "texcoord": normal_uv,
+                "scale": normal_scale,
+            },
+            "metallic_roughness": {
+                "texture_index": mr_index,
+                "texcoord": mr_uv,
+                "metallic_factor": metallic_factor,
+                "roughness_factor": roughness_factor,
+            },
+            "emissive": {
+                "texture_index": emissive_index,
+                "texcoord": emissive_uv,
+                "factor": emissive_factor,
+            },
+        })
+    return descriptors
+
+
 def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
     doc, blob = _chunks(data)
     for key in (
         "meshes", "nodes", "materials", "images", "animations",
-        "accessors", "bufferViews", "buffers", "skins",
+        "accessors", "bufferViews", "buffers", "skins", "textures",
     ):
         items = doc.get(key, [])
         if not isinstance(items, list) or len(items) > MAX_OBJECTS:
@@ -382,6 +517,10 @@ def import_glb_to_project(
     if glb_path.parent != out_dir or meta_path.parent != out_dir:
         raise ValueError("unsafe output path")
     glb_path.write_bytes(data)
-    manifest = {"source": glb_path.name, "summary": asdict(summary)}
-    meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest = {
+        "source": glb_path.name,
+        "summary": asdict(summary),
+        "pbr_materials": extract_pbr_material_descriptors(data),
+    }
+    meta_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     return manifest

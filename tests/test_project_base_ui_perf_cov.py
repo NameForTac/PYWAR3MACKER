@@ -5,6 +5,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -16,6 +17,7 @@ if str(PROJECT_BASE) not in sys.path:
 from ui import u16_world_overlay as u16  # noqa: E402
 from ui import u17_ui_assets as u17  # noqa: E402
 from ui import u18_layout_binding as u18  # noqa: E402
+from utils.modern_fx_client import ModernFxClient  # noqa: E402
 
 
 class _Bridge:
@@ -167,6 +169,29 @@ class WorldOverlayTests(unittest.TestCase):
             self.assertIsNone(overlay.pin_on_unit(None, "x"))
             overlay.set_pin_style(color="x")
             overlay.clear_all()
+
+    def test_tier0_safe_passthrough_keeps_overlay_and_layout_safe(self):
+        client = ModernFxClient(offline=True)
+        self.assertEqual(client.get_takeover_mode(), 0)
+        self.assertEqual(client.get_stats()["fallback_mode"], 0)
+
+        bridge = _Bridge()
+        with patch.object(u16, "imgui_overlay", bridge):
+            overlay = u16.WorldOverlay()
+            self.assertIsNotNone(overlay.pin_at(10, 20, 30, "safe"))
+            self.assertEqual(overlay.pin_count, 1)
+
+        registry = u18.UILayoutBindingRegistry()
+        registry.get_binding = lambda _key: SimpleNamespace(
+            rect=(0.0, 0.0, 100.0, 100.0), visible=True, anchor="top_left",
+            props={}, children_by_id={}, child_local_rects={}, layout_id="tier0"
+        )
+        spec = {"x": 1, "y": 2, "w": 3, "h": 4, "layout_key": "missing"}
+        result = registry.apply_to_window("tier0", spec)
+        self.assertGreaterEqual(result["x"], 0.0)
+        self.assertGreaterEqual(result["y"], 0.0)
+        self.assertGreaterEqual(result["w"], 8.0)
+        self.assertGreaterEqual(result["h"], 8.0)
 
 
 class LayoutBindingTests(unittest.TestCase):

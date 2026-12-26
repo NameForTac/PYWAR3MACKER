@@ -8,6 +8,31 @@ from pathlib import Path
 from typing import Any
 
 
+# ABI v1's published surface remains 352 exports.  This constant is metadata for
+# callers that perform the existing count check and does not alter validation
+# defaults for older or reduced test manifests.
+ABI_V1_EXPORT_COUNT = 352
+V060_SDK_VERSION = "0.6.0"
+V060_FX_PARAM_KEYS: tuple[str, ...] = (
+    "csm_shadow_strength",
+    "pbr_strength",
+    "aa_mode",
+    "aa_strength",
+    "shadow_quality",
+    "grass_density",
+    "volumetric_light",
+    "water_reflection",
+    "agx_tonemap",
+)
+V060_TELEMETRY_KEYS: tuple[str, ...] = (
+    "csm_active",
+    "csm_casters",
+    "pbr_stage1_ready",
+    "aa_mode",
+    "grass_instances",
+)
+
+
 @dataclass(frozen=True)
 class SdkArtifactEntry:
     path: str

@@ -169,6 +169,15 @@ class RenderBridgeV170Tests(unittest.TestCase):
             self.bridge._handle_render_param_set({"key": f"p{index}", "value": 1.0})
         self.assertLessEqual(len(self.bridge._render_params), self.bridge.MAX_RENDER_PARAMS)
 
+    def test_force_hw_tier_bridge_round_trip(self):
+        self.bridge.register_render_param_handler(lambda _key, _value: None)
+        self.addCleanup(self.bridge.register_render_param_handler, None)
+        self.bridge._handle_render_param_set({"key": "force_hw_tier", "value": 3})
+        self.assertEqual(self.bridge._render_params.get("force_hw_tier"), 3.0)
+        self.assertEqual(self.messages[-1]["type"], "render_param_ack")
+        self.assertEqual(self.messages[-1]["key"], "force_hw_tier")
+        self.assertEqual(self.messages[-1]["value"], 3.0)
+
     def test_poll_dispatches_new_command_without_reentry(self):
         self.bridge._cmd_queue.put_nowait({"type": "takeover_mode_set", "mode": 1})
         self.bridge.poll(max_per_tick=1)
@@ -246,6 +255,10 @@ class RenderBridgeV170Tests(unittest.TestCase):
         self.assertTrue(summary["hdr_fp16"])
         self.assertTrue(summary["depth_capture_active"])
         self.assertEqual(summary["va_guard_level"], 3)
+        chart.push_sample({"vram_budget_mb": 24.0, "vram_mb": 12.0, "force_hw_tier": 2})
+        budget_summary = chart.latest_summary()
+        self.assertEqual(budget_summary["vram_mb"], 12.0)
+        self.assertGreaterEqual(budget_summary["vram_mb"], 0.0)
         for index in range(130):
             chart.push_sample({"gpu_pass_us_p50": index, "gpu_pass_us_p95": index + 1})
         self.assertEqual(chart.sample_count(), 120)

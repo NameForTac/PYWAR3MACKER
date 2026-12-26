@@ -13,6 +13,7 @@ from war3py_studio.core.gltf_importer import (
     MAX_BYTES,
     _reject_unsafe_uri,
     _safe_stem,
+    extract_pbr_material_descriptors,
     import_glb_to_project,
     inspect_glb_bytes,
     inspect_glb_file,
@@ -81,6 +82,46 @@ def _skinned_animated_glb() -> bytes:
 
 
 class TestM301GltfPipeline(unittest.TestCase):
+    def test_extracts_all_pbr_texture_channels_with_bounded_bindings(self):
+        asset = {
+            "textures": [{"source": index} for index in range(4)],
+            "materials": [{
+                "name": "hero_pbr",
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {"index": 0, "texCoord": 1},
+                    "metallicRoughnessTexture": {"index": 3, "texCoord": 2},
+                    "baseColorFactor": [1.5, -0.25, 0.5, 2.0],
+                    "metallicFactor": 2.0,
+                    "roughnessFactor": -1.0,
+                },
+                "normalTexture": {"index": 1, "texCoord": 7, "scale": 9.0},
+                "emissiveTexture": {"index": 2, "texCoord": 0},
+                "emissiveFactor": [0.25, 0.5, 2.0],
+            }],
+        }
+        descriptor = extract_pbr_material_descriptors(asset)[0]
+        self.assertEqual(descriptor["albedo"]["texture_index"], 0)
+        self.assertEqual(descriptor["albedo"]["texcoord"], 1)
+        self.assertEqual(descriptor["normal"]["texture_index"], 1)
+        self.assertEqual(descriptor["normal"]["texcoord"], 7)
+        self.assertEqual(descriptor["metallic_roughness"]["texture_index"], 3)
+        self.assertEqual(descriptor["metallic_roughness"]["texcoord"], 2)
+        self.assertEqual(descriptor["emissive"]["texture_index"], 2)
+        self.assertEqual(descriptor["emissive"]["factor"], [0.25, 0.5, 1.0])
+        self.assertEqual(descriptor["normal"]["scale"], 4.0)
+        self.assertEqual(descriptor["metallic_roughness"]["metallic_factor"], 1.0)
+        self.assertEqual(descriptor["metallic_roughness"]["roughness_factor"], 0.0)
+
+        invalid = {"textures": [{"source": 0}], "materials": [{
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 99, "texCoord": 8}},
+            "normalTexture": {"index": -1, "texCoord": -2},
+        }]}
+        bounded = extract_pbr_material_descriptors(invalid)[0]
+        self.assertIsNone(bounded["albedo"]["texture_index"])
+        self.assertEqual(bounded["albedo"]["texcoord"], 0)
+        self.assertIsNone(bounded["normal"]["texture_index"])
+        self.assertEqual(bounded["normal"]["texcoord"], 0)
+
     def test_inspect_skinned_animated_glb_with_nonzero_accessor_offset(self):
         s = inspect_glb_bytes(_skinned_animated_glb())
         self.assertEqual(s.meshes, 1)

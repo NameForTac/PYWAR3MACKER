@@ -1,0 +1,275 @@
+"""Deterministic MMRFX preset library and safe v0.6.0 parameter helpers.
+
+The preset data is deliberately plain JSON-compatible data.  This keeps the
+library usable by the editor, offline exporters, and older Studio callers that
+only understand ``layers`` and ``meta``.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from typing import Any, Iterable, Mapping, MutableMapping, Optional
+
+
+VFX_V060_VERSION = "0.6.0"
+PRESET_SCHEMA_VERSION = VFX_V060_VERSION
+HDR_EMISSIVE_MAX = 4.5
+MAX_PARAMETER = 1_000_000.0
+
+# Point-light defaults stay below the same Linear HDR ceiling as emissive
+# layers.  Tinted colors preserve hue through bloom instead of producing a
+# white starburst at the center of every preset.
+_SCHOOL_LIGHT_COLORS = {
+    "frost": "#9BDFFFFF",
+    "holy": "#FFE9A8FF",
+    "celestial": "#BFD8FFFF",
+    "fire": "#FF8A3DFF",
+    "csm_ember": "#FF7040FF",
+    "abyss": "#E15A3CFF",
+    "blood": "#E83B55FF",
+    "void": "#B48CFFFF",
+    "dark_sanctuary": "#A78BDAFF",
+    "boss": "#C7A8FFFF",
+    "ultimate": "#FFD36AFF",
+}
+
+
+def _finite(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def clamp_finite(value: Any, low: float, high: float, default: float = 0.0) -> float:
+    """Return a deterministic finite value inside an inclusive interval."""
+    if low > high:
+        raise ValueError("low must not exceed high")
+    return max(float(low), min(float(high), _finite(value, default)))
+
+
+def _clamp_for_key(key: str, value: Any) -> Any:
+    lower = key.lower()
+    if isinstance(value, bool) or value is None:
+        return value
+    if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade_range", "soft_depth_fade", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "burst", "segments", "subdiv", "inner_radius", "outer_radius"}:
+        return clamp_finite(value, 0.0, MAX_PARAMETER)
+    if lower in {"spread_deg"}:
+        return clamp_finite(value, 0.0, 360.0)
+    if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "dissolve_edge_glow", "edge_glow"}:
+        return clamp_finite(value, 0.0, HDR_EMISSIVE_MAX, 1.0)
+    if lower in {"dissolve_edge_width"}:
+        return clamp_finite(value, 0.0, 0.35)
+    if lower in {"distortion_strength", "screen_distortion_strength", "shockwave_strength", "strength"}:
+        return clamp_finite(value, 0.0, 4.0)
+    if lower in {"point_light_intensity", "light_intensity", "intensity"}:
+        return clamp_finite(value, 0.0, 8.0)
+    if lower in {"bounce_restitution"}:
+        return clamp_finite(value, 0.0, 0.95)
+    if lower in {"curl_freq"}:
+        return clamp_finite(value, 0.0001, 10.0, 0.02)
+    if lower in {"curl_strength", "curl_turbulence"}:
+        return clamp_finite(value, 0.0, 4096.0)
+    if lower in {"gravity", "drag", "vortex", "jitter", "jitter_hz", "uv_scroll"}:
+        return clamp_finite(value, -MAX_PARAMETER, MAX_PARAMETER)
+    return value
+
+
+def _sanitize(value: Any, key: str = "") -> Any:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return _clamp_for_key(key, value)
+    if isinstance(value, Mapping):
+        return {str(item_key): _sanitize(item, str(item_key)) for item_key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize(item, key) for item in value]
+    return str(value)
+
+
+def clamp_preset_parameters(preset: Mapping[str, Any]) -> dict[str, Any]:
+    """Deep-copy and clamp finite v0.6.0 parameters without dropping fields."""
+    if not isinstance(preset, Mapping):
+        raise TypeError("preset must be a mapping")
+    result = _sanitize(preset)
+    result.setdefault("version", VFX_V060_VERSION)
+    result.setdefault("vfx_version", VFX_V060_VERSION)
+    if "duration" in result:
+        result["duration"] = clamp_finite(result["duration"], 0.001, MAX_PARAMETER, 1.0)
+    if isinstance(result.get("layers"), list):
+        for layer in result["layers"]:
+            if isinstance(layer, MutableMapping):
+                layer.setdefault("hdr_intensity", 1.0)
+                layer["hdr_intensity"] = clamp_finite(layer["hdr_intensity"], 0.1, HDR_EMISSIVE_MAX, 1.0)
+                if "soft_depth_fade_range" in layer:
+                    layer["soft_range"] = layer["soft_depth_fade_range"]
+                elif "soft_range" in layer:
+                    layer["soft_depth_fade_range"] = layer["soft_range"]
+    for key in ("soft_depth_fade", "distortion_shockwave", "point_light_burst", "screen_distortion"):
+        if key in result and not isinstance(result[key], Mapping):
+            result[key] = {"enabled": bool(result[key])}
+    return result
+
+
+sanitize_preset = clamp_preset_parameters
+normalize_preset = clamp_preset_parameters
+clamp_preset = clamp_preset_parameters
+
+
+def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: float, distortion: float, light_intensity: float, texture: str) -> dict[str, Any]:
+    light_color = _SCHOOL_LIGHT_COLORS.get(school, "#C7D8FFFF")
+    light_gain = min(float(light_intensity), HDR_EMISSIVE_MAX)
+    soft_depth_fade = {"enabled": True, "range": soft_range, "near": 0.0, "far": soft_range}
+    distortion_shockwave = {"enabled": distortion > 0.0, "strength": distortion, "radius": soft_range, "duration": min(duration, 1.0)}
+    point_light_burst = {"enabled": light_gain > 0.0, "intensity": light_gain, "radius": soft_range, "duration": min(duration, 0.5), "color": light_color, "fullscreen": False}
+    screen_distortion = {"enabled": distortion > 0.0, "strength": distortion * 0.5, "duration": min(duration, 1.0)}
+    linkage = {"soft_depth_fade": soft_depth_fade, "hdr_emissive_gain": hdr, "distortion_shockwave": distortion_shockwave, "point_light_burst": point_light_burst, "screen_distortion": screen_distortion}
+    return {
+        "name": name,
+        "preset_id": name,
+        "version": VFX_V060_VERSION,
+        "vfx_version": VFX_V060_VERSION,
+        "schema_version": 2,
+        "duration": duration,
+        "loop": False,
+        "textures": [{"path": texture}],
+        "layers": [
+            {
+                "type": "emitter",
+                "blend": "additive",
+                "render_mode": "billboard",
+                "burst": 32,
+                "rate": 16.0,
+                "duration": duration,
+                "life": [0.35, min(2.0, duration)],
+                "size": [10.0, 36.0],
+                "hdr_intensity": hdr,
+                "soft_depth": True,
+                "soft_depth_fade_range": soft_range,
+                "soft_range": soft_range,
+                "texture": texture,
+            }
+        ],
+        "soft_depth_fade": soft_depth_fade,
+        "hdr_emissive_gain": hdr,
+        "distortion_shockwave": distortion_shockwave,
+        "point_light_burst": point_light_burst,
+        "screen_distortion": screen_distortion,
+        "distortions": [{"name": f"{name}_shockwave", **distortion_shockwave}],
+        "lights": [{"name": f"{name}_burst", "radius": soft_range, "intensity": light_gain, "color": light_color, "fullscreen": False}],
+        "linkage": linkage,
+        "meta": {"school": school, "vfx_version": VFX_V060_VERSION},
+        "metadata": {"school": school, "vfx_version": VFX_V060_VERSION, "linkage": linkage},
+    }
+
+
+_PRESETS: dict[str, dict[str, Any]] = {
+    "sanctuary_nova_v2": _preset("sanctuary_nova_v2", "holy", 2.6, hdr=4.2, soft_range=40.0, distortion=0.2, light_intensity=4.5, texture="vfx/sanctuary_rune.png"),
+    "abyss_meteor_storm_v2": _preset("abyss_meteor_storm_v2", "abyss", 3.2, hdr=4.5, soft_range=80.0, distortion=0.7, light_intensity=5.5, texture="vfx/abyss_meteor.png"),
+    "celestial_judgment_beam_v2": _preset("celestial_judgment_beam_v2", "celestial", 2.4, hdr=4.5, soft_range=48.0, distortion=0.35, light_intensity=5.0, texture="vfx/celestial_beam.png"),
+    "blood_moon_cleave_v2": _preset("blood_moon_cleave_v2", "blood", 1.35, hdr=4.5, soft_range=32.0, distortion=0.5, light_intensity=4.0, texture="vfx/blood_moon_arc.png"),
+    "void_vortex_portal_v2": _preset("void_vortex_portal_v2", "void", 3.0, hdr=3.6, soft_range=64.0, distortion=1.0, light_intensity=4.0, texture="vfx/void_portal.png"),
+    "phoenix_rebirth_aura_v2": _preset("phoenix_rebirth_aura_v2", "fire", 3.4, hdr=4.5, soft_range=88.0, distortion=0.25, light_intensity=6.0, texture="vfx/phoenix_flame.png"),
+    "frost_nova_v2": _preset("frost_nova_v2", "frost", 2.4, hdr=4.5, soft_range=36.0, distortion=0.45, light_intensity=4.0, texture="vfx/frost_nova.png"),
+    "boss_aura_v2": _preset("boss_aura_v2", "boss", 6.0, hdr=4.5, soft_range=99.0, distortion=0.3, light_intensity=4.5, texture="vfx/boss_aura.png"),
+    "ultimate_4stage_v2": _preset("ultimate_4stage_v2", "ultimate", 4.0, hdr=4.5, soft_range=72.0, distortion=0.8, light_intensity=6.0, texture="vfx/ultimate_core.png"),
+    "ultimate_holy_cataclysm_v060": _preset("ultimate_holy_cataclysm_v060", "holy", 4.8, hdr=4.5, soft_range=96.0, distortion=1.0, light_intensity=8.0, texture="vfx/holy_cataclysm.png"),
+    "dark_sanctuary_boss_unseal_v060": _preset("dark_sanctuary_boss_unseal_v060", "dark_sanctuary", 6.5, hdr=4.5, soft_range=180.0, distortion=1.25, light_intensity=8.0, texture="vfx/dark_sanctuary.png"),
+    "frost_citadel_blizzard_v060": _preset("frost_citadel_blizzard_v060", "frost", 7.0, hdr=4.5, soft_range=220.0, distortion=0.9, light_intensity=7.0, texture="vfx/frost_citadel.png"),
+    "csm_ember_storm_v060": _preset("csm_ember_storm_v060", "csm_ember", 5.5, hdr=4.5, soft_range=140.0, distortion=1.1, light_intensity=8.0, texture="vfx/csm_ember_storm.png"),
+}
+
+
+PRESET_LIBRARY = {name: clamp_preset_parameters(value) for name, value in _PRESETS.items()}
+MMRFX_PRESETS = PRESET_LIBRARY
+BUILTIN_PRESETS = PRESET_LIBRARY
+BUILTIN_MMRFX_PRESETS = PRESET_LIBRARY
+PRESETS = PRESET_LIBRARY
+
+
+def list_presets(prefix: Optional[str] = None) -> list[str]:
+    """List preset identifiers in stable lexical order."""
+    names = sorted(PRESET_LIBRARY)
+    if prefix is None:
+        return names
+    prefix_text = str(prefix).lower()
+    return [name for name in names if name.lower().startswith(prefix_text)]
+
+
+def query_presets(query: Optional[str] = None, *, school: Optional[str] = None, version: Optional[str] = None) -> list[dict[str, Any]]:
+    """Return deterministic deep copies matching optional metadata filters."""
+    query_text = str(query).lower() if query is not None else None
+    school_text = str(school).lower() if school is not None else None
+    version_text = str(version) if version is not None else None
+    result: list[dict[str, Any]] = []
+    for name in list_presets():
+        preset = PRESET_LIBRARY[name]
+        meta = preset.get("meta", {})
+        if query_text is not None and query_text not in name.lower():
+            continue
+        if school_text is not None and str(meta.get("school", "")).lower() != school_text:
+            continue
+        if version_text is not None and str(preset.get("version")) != version_text:
+            continue
+        result.append(copy.deepcopy(preset))
+    return result
+
+
+def get_preset(name: str, default: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """Get a safe deep copy by identifier, optionally falling back to default."""
+    key = str(name)
+    if key in PRESET_LIBRARY:
+        return copy.deepcopy(PRESET_LIBRARY[key])
+    return copy.deepcopy(default) if default is not None else None
+
+
+def has_preset(name: str) -> bool:
+    return str(name) in PRESET_LIBRARY
+
+
+def require_preset(name: str) -> dict[str, Any]:
+    preset = get_preset(name)
+    if preset is None:
+        raise KeyError(f"unknown MMRFX preset: {name}")
+    return preset
+
+
+def iter_presets() -> Iterable[tuple[str, dict[str, Any]]]:
+    for name in list_presets():
+        yield name, get_preset(name) or {}
+
+
+get_mmrfx_preset = get_preset
+get_vfx_preset = get_preset
+list_mmrfx_presets = list_presets
+find_presets = query_presets
+
+
+__all__ = [
+    "VFX_V060_VERSION",
+    "PRESET_SCHEMA_VERSION",
+    "HDR_EMISSIVE_MAX",
+    "MAX_PARAMETER",
+    "clamp_finite",
+    "clamp_preset_parameters",
+    "sanitize_preset",
+    "normalize_preset",
+    "clamp_preset",
+    "PRESET_LIBRARY",
+    "MMRFX_PRESETS",
+    "BUILTIN_PRESETS",
+    "BUILTIN_MMRFX_PRESETS",
+    "PRESETS",
+    "list_presets",
+    "list_mmrfx_presets",
+    "query_presets",
+    "find_presets",
+    "get_preset",
+    "get_mmrfx_preset",
+    "get_vfx_preset",
+    "has_preset",
+    "require_preset",
+    "iter_presets",
+]

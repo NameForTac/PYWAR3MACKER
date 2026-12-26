@@ -36,6 +36,9 @@ _GRAPHICS_DEFAULTS: Dict[str, Any] = {
     "_cfg_aa_mode": 1,
     "_cfg_aa_strength": 50,
     "_cfg_shadow_quality": 2,
+    "_cfg_csm_shadow": 78,
+    "_cfg_pbr_strength": 75,
+    "_cfg_grass_density": 85,
     "_cfg_volumetric_light": 50,
     "_cfg_water_reflection": 50,
     "_cfg_agx_tonemap": True,
@@ -323,6 +326,15 @@ class ImGuiSystemMenusMixin:
         elif ev.startswith("sys:cfg_shadow_quality:") or ev.startswith("sys:cfg_shadow:"):
             prefix = "sys:cfg_shadow_quality:" if ev.startswith("sys:cfg_shadow_quality:") else "sys:cfg_shadow:"
             self._cfg_shadow_quality = _finite_int(ev[len(prefix):], 0, 3, self._cfg_shadow_quality)
+            self._apply_graphics_settings()
+        elif ev.startswith("sys:cfg_csm_shadow:"):
+            self._cfg_csm_shadow = _finite_int(ev[len("sys:cfg_csm_shadow:"):], 0, 100, self._cfg_csm_shadow)
+            self._apply_graphics_settings()
+        elif ev.startswith("sys:cfg_pbr_strength:"):
+            self._cfg_pbr_strength = _finite_int(ev[len("sys:cfg_pbr_strength:"):], 0, 100, self._cfg_pbr_strength)
+            self._apply_graphics_settings()
+        elif ev.startswith("sys:cfg_grass_density:"):
+            self._cfg_grass_density = _finite_int(ev[len("sys:cfg_grass_density:"):], 0, 100, self._cfg_grass_density)
             self._apply_graphics_settings()
         elif ev.startswith("sys:cfg_volumetric_light:") or ev.startswith("sys:cfg_volume_light:"):
             prefix = "sys:cfg_volumetric_light:" if ev.startswith("sys:cfg_volumetric_light:") else "sys:cfg_volume_light:"
@@ -947,6 +959,9 @@ class ImGuiSystemMenusMixin:
         for key in ("render_mode", "lut_preset", "lut_strength", "aa_mode", "aa_strength",
                     "shadow_quality", "volumetric_light", "water_reflection", "vfx_tier"):
             setattr(self, f"_cfg_{key}", cfg[key])
+        self._cfg_csm_shadow = cfg["csm_shadow"]
+        self._cfg_pbr_strength = cfg["pbr_strength"]
+        self._cfg_grass_density = cfg["grass_density"]
         self._cfg_split_compare = cfg["split_compare"]
         graphics_sig = tuple(getattr(self, key, None) for key in _GRAPHICS_DEFAULTS)
         menu_sig = (tab, self._cfg_reset_ver, self._game_paused_by_menu, self._cfg_cam_dist,
@@ -1234,33 +1249,36 @@ class ImGuiSystemMenusMixin:
                     "type": "clip_box",
                     "id": "sys_card_render_vfx",
                     "w": 0,
-                    "h": 390,
+                    "h": 450,
                     "border": True,
                     "scroll": True,
                     "bg_color": "#181310",
                     "border_color": "#3D3125",
                     **_skin_props("card_normal"),
                     "children": [
-                        {"type": "text", "text": "Render & VFX v0.5.0", "color": "#E8C67D", "font_size": 14},
-                        {"type": "slider", "id": f"cfg_render_mode_{v}", "label": "Render mode (0-2)", "action": "sys:cfg_render_mode", "value": self._cfg_render_mode, "min": 0, "max": 2, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_lut_preset_{v}", "label": "LUT preset", "action": "sys:cfg_lut_preset", "value": self._cfg_lut_preset, "min": 0, "max": 4, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_lut_strength_{v}", "label": "LUT strength", "action": "sys:cfg_lut_strength", "value": self._cfg_lut_strength, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
-                        {"type": "slider", "id": f"cfg_aa_mode_{v}", "label": "Anti-aliasing mode", "action": "sys:cfg_aa_mode", "value": self._cfg_aa_mode, "min": 0, "max": 3, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_aa_strength_{v}", "label": "Anti-aliasing strength", "action": "sys:cfg_aa_strength", "value": self._cfg_aa_strength, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
-                        {"type": "slider", "id": f"cfg_shadow_quality_{v}", "label": "Shadow quality", "action": "sys:cfg_shadow_quality", "value": self._cfg_shadow_quality, "min": 0, "max": 3, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_volumetric_light_{v}", "label": "Volumetric light", "action": "sys:cfg_volumetric_light", "value": self._cfg_volumetric_light, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
-                        {"type": "slider", "id": f"cfg_water_reflection_{v}", "label": "Water reflection", "action": "sys:cfg_water_reflection", "value": self._cfg_water_reflection, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
-                        {"type": "checkbox", "id": f"cfg_agx_{v}", "label": "AgX tonemapping", "action": "sys:cfg_agx", "checked": self._cfg_agx_tonemap},
-                        {"type": "slider", "id": f"cfg_split_compare_{v}", "label": "Split-screen compare", "action": "sys:cfg_split_compare", "value": self._cfg_split_compare, "min": 0.0, "max": 1.0, "format": "%.2f", "w": 300},
-                        {"type": "slider", "id": f"cfg_ssao_strength_{v}", "label": "SSAO strength", "action": "sys:cfg_ssao_strength", "value": self._cfg_ssao_strength, "min": 0, "max": 150, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_bloom_intensity_{v}", "label": "Bloom intensity", "action": "sys:cfg_bloom_intensity", "value": self._cfg_bloom_intensity, "min": 0, "max": 200, "format": "%.0f", "w": 300},
-                        {"type": "slider", "id": f"cfg_cas_sharpness_{v}", "label": "CAS sharpness", "action": "sys:cfg_cas_sharpness", "value": self._cfg_cas_sharpness, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
-                        {"type": "checkbox", "id": f"cfg_ssao_on_{v}", "label": "SSAO", "action": "sys:cfg_ssao_on", "checked": self._cfg_ssao_on},
-                        {"type": "checkbox", "id": f"cfg_water_on_{v}", "label": "Water enhancement", "action": "sys:cfg_water_on", "checked": self._cfg_water_on},
-                        {"type": "checkbox", "id": f"cfg_terrain2_on_{v}", "label": "Terrain 2-stage", "action": "sys:cfg_terrain2_on", "checked": self._cfg_terrain2_on},
-                        {"type": "checkbox", "id": f"cfg_hfog_on_{v}", "label": "Height fog", "action": "sys:cfg_hfog_on", "checked": self._cfg_hfog_on},
-                        {"type": "checkbox", "id": f"cfg_distort_on_{v}", "label": "Distortion", "action": "sys:cfg_distort_on", "checked": self._cfg_distort_on},
-                        {"type": "slider", "id": f"cfg_vfx_tier_{v}", "label": "VFX tier", "action": "sys:cfg_vfx_tier", "value": self._cfg_vfx_tier, "min": 0, "max": 2, "format": "%.0f", "w": 300},
+                        {"type": "text", "text": "渲染与特效 v0.6.0", "color": "#E8C67D", "font_size": 14},
+                        {"type": "slider", "id": f"cfg_render_mode_{v}", "label": "渲染模式（0-2）", "action": "sys:cfg_render_mode", "value": self._cfg_render_mode, "min": 0, "max": 2, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_lut_preset_{v}", "label": "色调预设", "action": "sys:cfg_lut_preset", "value": self._cfg_lut_preset, "min": 0, "max": 4, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_lut_strength_{v}", "label": "色调强度", "action": "sys:cfg_lut_strength", "value": self._cfg_lut_strength, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_aa_mode_{v}", "label": "抗锯齿模式", "action": "sys:cfg_aa_mode", "value": self._cfg_aa_mode, "min": 0, "max": 3, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_aa_strength_{v}", "label": "抗锯齿强度", "action": "sys:cfg_aa_strength", "value": self._cfg_aa_strength, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_shadow_quality_{v}", "label": "阴影质量", "action": "sys:cfg_shadow_quality", "value": self._cfg_shadow_quality, "min": 0, "max": 3, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_csm_shadow_{v}", "label": "级联阴影强度", "action": "sys:cfg_csm_shadow", "value": self._cfg_csm_shadow, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_pbr_strength_{v}", "label": "物理材质强度", "action": "sys:cfg_pbr_strength", "value": self._cfg_pbr_strength, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_grass_density_{v}", "label": "草地密度", "action": "sys:cfg_grass_density", "value": self._cfg_grass_density, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_volumetric_light_{v}", "label": "体积光强度", "action": "sys:cfg_volumetric_light", "value": self._cfg_volumetric_light, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "slider", "id": f"cfg_water_reflection_{v}", "label": "水面反射", "action": "sys:cfg_water_reflection", "value": self._cfg_water_reflection, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "checkbox", "id": f"cfg_agx_{v}", "label": "色调映射", "action": "sys:cfg_agx", "checked": self._cfg_agx_tonemap},
+                        {"type": "slider", "id": f"cfg_split_compare_{v}", "label": "分屏对比", "action": "sys:cfg_split_compare", "value": self._cfg_split_compare, "min": 0.0, "max": 1.0, "format": "%.2f", "w": 300},
+                        {"type": "slider", "id": f"cfg_ssao_strength_{v}", "label": "环境遮蔽强度", "action": "sys:cfg_ssao_strength", "value": self._cfg_ssao_strength, "min": 0, "max": 150, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_bloom_intensity_{v}", "label": "泛光强度", "action": "sys:cfg_bloom_intensity", "value": self._cfg_bloom_intensity, "min": 0, "max": 200, "format": "%.0f", "w": 300},
+                        {"type": "slider", "id": f"cfg_cas_sharpness_{v}", "label": "锐化强度", "action": "sys:cfg_cas_sharpness", "value": self._cfg_cas_sharpness, "min": 0, "max": 100, "format": "%.0f%%", "w": 300},
+                        {"type": "checkbox", "id": f"cfg_ssao_on_{v}", "label": "环境遮蔽", "action": "sys:cfg_ssao_on", "checked": self._cfg_ssao_on},
+                        {"type": "checkbox", "id": f"cfg_water_on_{v}", "label": "水面增强", "action": "sys:cfg_water_on", "checked": self._cfg_water_on},
+                        {"type": "checkbox", "id": f"cfg_terrain2_on_{v}", "label": "地形双阶段", "action": "sys:cfg_terrain2_on", "checked": self._cfg_terrain2_on},
+                        {"type": "checkbox", "id": f"cfg_hfog_on_{v}", "label": "高度雾", "action": "sys:cfg_hfog_on", "checked": self._cfg_hfog_on},
+                        {"type": "checkbox", "id": f"cfg_distort_on_{v}", "label": "画面畸变", "action": "sys:cfg_distort_on", "checked": self._cfg_distort_on},
+                        {"type": "slider", "id": f"cfg_vfx_tier_{v}", "label": "特效等级", "action": "sys:cfg_vfx_tier", "value": self._cfg_vfx_tier, "min": 0, "max": 2, "format": "%.0f", "w": 300},
                     ],
                 },
             ])
@@ -1491,6 +1509,9 @@ class ImGuiSystemMenusMixin:
         ssao_strength = _finite_int(getattr(self, "_cfg_ssao_strength", 0), 0, 150, 0)
         bloom_intensity = _finite_int(getattr(self, "_cfg_bloom_intensity", 0), 0, 200, 0)
         cas_sharpness = _finite_int(getattr(self, "_cfg_cas_sharpness", 0), 0, 100, 0)
+        csm_shadow = _finite_int(getattr(self, "_cfg_csm_shadow", 78), 0, 100, 78)
+        pbr_strength = _finite_int(getattr(self, "_cfg_pbr_strength", 75), 0, 100, 75)
+        grass_density = _finite_int(getattr(self, "_cfg_grass_density", 85), 0, 100, 85)
         return {
             "render_mode": _finite_int(getattr(self, "_cfg_render_mode", 2), 0, 2, 2),
             "lut_preset": _finite_int(getattr(self, "_cfg_lut_preset", 0), 0, 4, 0),
@@ -1500,6 +1521,12 @@ class ImGuiSystemMenusMixin:
             "aa_strength": _finite_int(getattr(self, "_cfg_aa_strength", 50), 0, 100, 50),
             "aa_strength_normalized": _finite_int(getattr(self, "_cfg_aa_strength", 50), 0, 100, 50) / 100.0,
             "shadow_quality": _finite_int(getattr(self, "_cfg_shadow_quality", 2), 0, 3, 2),
+            "csm_shadow": csm_shadow,
+            "csm_shadow_strength": csm_shadow / 100.0,
+            "pbr_strength": pbr_strength,
+            "pbr_strength_normalized": pbr_strength / 100.0,
+            "grass_density": grass_density,
+            "grass_density_normalized": grass_density / 100.0,
             "volumetric_light": _finite_int(getattr(self, "_cfg_volumetric_light", 50), 0, 100, 50),
             "volumetric_light_normalized": _finite_int(getattr(self, "_cfg_volumetric_light", 50), 0, 100, 50) / 100.0,
             "water_reflection": _finite_int(getattr(self, "_cfg_water_reflection", 50), 0, 100, 50),
@@ -1526,7 +1553,8 @@ class ImGuiSystemMenusMixin:
         payload = dict(cfg)
         payload.update({f"_cfg_{key}": value for key, value in cfg.items() if key in {
             "render_mode", "lut_preset", "lut_strength", "aa_mode", "aa_strength",
-            "shadow_quality", "volumetric_light", "water_reflection", "agx_tonemap", "split_compare",
+            "shadow_quality", "csm_shadow", "pbr_strength", "grass_density",
+            "volumetric_light", "water_reflection", "agx_tonemap", "split_compare",
             "ssao_on", "ssao_strength",
             "bloom_intensity", "cas_sharpness", "water_on", "terrain2_on", "hfog_on",
             "distort_on", "vfx_tier",
@@ -1576,6 +1604,9 @@ class ImGuiSystemMenusMixin:
                 "aa_mode": float(cfg["aa_mode"]),
                 "aa_strength": float(cfg["aa_strength"] / 100.0),
                 "shadow_quality": float(cfg["shadow_quality"]),
+                "csm_shadow_strength": float(cfg["csm_shadow_strength"]),
+                "pbr_strength": float(cfg["pbr_strength_normalized"]),
+                "grass_density": float(cfg["grass_density_normalized"]),
                 "volumetric_light": float(cfg["volumetric_light_normalized"]),
                 "water_reflection": float(cfg["water_reflection_normalized"]),
                 "agx_tonemap": 1.0 if cfg["agx_tonemap"] else 0.0,

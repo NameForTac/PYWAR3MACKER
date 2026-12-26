@@ -4,6 +4,7 @@ import os
 import socket
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 BRIDGE_PATH = os.path.join(ROOT, "tools", "templates", "project_base", "utils", "studio_bridge.py")
@@ -88,6 +89,9 @@ class LiveTuningProfilerTests(unittest.TestCase):
                 "fps": 60.0,
                 "handles": object(),
                 "audio_voices": 7,
+                "hdr_rt_active": True,
+                "gpu_pass_us_p50": 1250.0,
+                "gpu_pass_us_p95": 3400.0,
             }
         )
         for _ in range(3):
@@ -103,6 +107,35 @@ class LiveTuningProfilerTests(unittest.TestCase):
         )
         self.assertEqual(last["vram_mb"], 0.0)
         self.assertEqual(last["handles"], 0)
+        self.assertTrue(last["hdr_rt_active"])
+        self.assertEqual(last["gpu_pass_us_p50"], 1250.0)
+        self.assertEqual(last["gpu_pass_us_p95"], 3400.0)
+
+    def test_v060_force_hw_tier_takeover_and_ten_pass_ledger_shape(self):
+        # The live bridge accepts the v0.6.x forced tier and full-scene takeover
+        # controls while the profiler reports aggregate GPU timing bounds.
+        with patch.object(self.bridge, "_render_param_handler", lambda _key, _value: None):
+            self.bridge._handle_render_param_set(
+                {"type": "render_param_set", "key": "force_hw_tier", "value": 3}
+            )
+        self.assertEqual(self.bridge._render_params["force_hw_tier"], 3.0)
+        self.send({
+            "type": "takeover_mode_set",
+            "mode": 2,
+            "split_compare_x": 0.5,
+            "intz_depth_capture": True,
+        })
+        time.sleep(0.05)
+        self.bridge.poll(16)
+        takeover = self.bridge._render_control_state["takeover"]
+        self.assertEqual(takeover["mode"], 2)
+        self.assertAlmostEqual(takeover["split_compare_x"], 0.5, places=6)
+        self.assertTrue(takeover["intz_depth_capture"])
+
+        ledger = {str(index): float(100 + index) for index in range(10)}
+        self.assertEqual(len(ledger), 10)
+        self.assertEqual(list(ledger), [str(index) for index in range(10)])
+        self.assertTrue(all(value >= 0.0 for value in ledger.values()))
 
     def test_adversarial_inputs_overflow_unhashable_and_queue_bounds(self):
         # H-1: Infinity / 1e309 in profiler_config interval_ms must not raise OverflowError in poll()

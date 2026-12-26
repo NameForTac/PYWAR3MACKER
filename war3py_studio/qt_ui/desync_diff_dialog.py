@@ -25,10 +25,21 @@ from ..core.desync_diagnoser import (
     diagnose_desync_snapshots,
     load_snapshot_file,
     normalize_snapshot,
+    verify_render_only_isolation,
 )
 
 _MAX_TABLE_ROWS = 512
 _MAX_DIFF_VIEW_CHARS = 65536
+
+_TIMELINE_LABELS_ZH = {
+    "rng_drift": "RNG 漂移",
+    "handle_mismatch": "句柄不一致",
+    "local_player_side_effect": "本地玩家副作用",
+    "render_only_ok": "渲染侧 OK",
+    "frame_missing": "帧缺失",
+    "state_hash_mismatch": "状态哈希不一致",
+    "sync_ok": "同步一致",
+}
 
 
 class QtDesyncDiffDialog(QDialog):
@@ -36,14 +47,14 @@ class QtDesyncDiffDialog(QDialog):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("联机异步 Diff 诊断仪 (Desync Diagnoser)")
+        self.setWindowTitle("联机异步 Diff 诊断（Desync Diagnoser）")
         self.resize(920, 620)
         self.report: Optional[DesyncDiffReport] = None
         self._peer_a: Optional[Dict[str, Any]] = None
         self._peer_b: Optional[Dict[str, Any]] = None
 
         root = QVBoxLayout(self)
-        self.banner = QLabel("请加载 Host 与 Client 的同步快照 JSON 以定位首个异步分叉帧。")
+        self.banner = QLabel("请加载 Host 与 Client 的同步快照 JSON，定位首个异步帧。")
         self.banner.setWordWrap(True)
         root.addWidget(self.banner)
 
@@ -56,9 +67,9 @@ class QtDesyncDiffDialog(QDialog):
             btn_row.addWidget(b)
         root.addLayout(btn_row)
 
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
-            "Tick", "Host Hash64", "Client Hash64", "RNG Calls (A/B)", "Spatial CK (A/B)", "状态",
+            "Tick", "Host Hash64", "Client Hash64", "RNG Calls (A/B)", "Spatial CK (A/B)", "状态", "分类",
         ])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         root.addWidget(self.table, stretch=3)
@@ -132,8 +143,12 @@ class QtDesyncDiffDialog(QDialog):
         self._peer_b = norm_b
         self.report = r
 
+        isolation = r.render_only_isolation or {
+            "ok": verify_render_only_isolation(norm_a)["ok"] and verify_render_only_isolation(norm_b)["ok"]
+        }
+        badge = "渲染侧 OK" if isolation.get("ok") else "渲染侧隔离待核查"
         prefix = f"[异步分叉 Tick={r.first_diverged_tick}] " if r.diverged else "[同步一致] "
-        self.banner.setText(prefix + r.root_cause_summary_zh)
+        self.banner.setText(f"{prefix}{badge}｜{r.root_cause_summary_zh}")
         self.banner.setStyleSheet(
             "font-weight:bold; padding:6px; color:#ffffff; background:#b00020;"
             if r.diverged
@@ -150,6 +165,7 @@ class QtDesyncDiffDialog(QDialog):
         try:
             self.table.clearContents()
             self.table.setRowCount(len(ticks))
+            timeline_by_tick = {entry["tick"]: entry for entry in r.timeline_diff}
             for row_idx, tick in enumerate(ticks):
                 fa = am.get(tick)
                 fb = bm.get(tick)
@@ -159,8 +175,17 @@ class QtDesyncDiffDialog(QDialog):
                 rb = fb.get("rng_calls", "-") if fb is not None else "-"
                 sa = fa.get("spatial_checksum64", "-") if fa is not None else "-"
                 sb = fb.get("spatial_checksum64", "-") if fb is not None else "-"
-                status = "OK" if (fa is not None and fb is not None and _frames_match(fa, fb)) else "DIFF"
-                vals = [str(tick), str(ha), str(hb), f"{ra} / {rb}", f"{sa} / {sb}", status]
+                timeline_entry = timeline_by_tick.get(tick, {})
+                category = timeline_entry.get("category", "frame_missing")
+                status = (
+                    "RENDER-ONLY OK"
+                    if category == "render_only_ok"
+                    else "OK" if (fa is not None and fb is not None and _frames_match(fa, fb)) else "DIFF"
+                )
+                vals = [
+                    str(tick), str(ha), str(hb), f"{ra} / {rb}", f"{sa} / {sb}",
+                    status, _TIMELINE_LABELS_ZH.get(category, category),
+                ]
                 for col_idx, text in enumerate(vals):
                     item = QTableWidgetItem(text)
                     if r.diverged and tick == r.first_diverged_tick:
@@ -176,6 +201,11 @@ class QtDesyncDiffDialog(QDialog):
                 "first_diverged_tick": r.first_diverged_tick,
                 "first_diverged_event_index": r.first_diverged_event_index,
                 "event_diff": r.event_diff,
+                "render_only_isolation": r.render_only_isolation,
+                "timeline_diff": [
+                    {"tick": entry["tick"], "category": entry["category"]}
+                    for entry in r.timeline_diff
+                ],
             },
             ensure_ascii=False,
             indent=2,

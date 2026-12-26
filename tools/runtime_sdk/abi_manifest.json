@@ -1,10 +1,11 @@
 {
     "schema_version":  1,
-    "sdk_version":  "0.5.0",
+    "sdk_version":  "0.6.0",
     "abi_version":  1,
     "min_studio_abi":  1,
-    "generated_at_utc":  "2026-12-26T06:39:21.0134214Z",
+    "generated_at_utc":  "2026-12-26T14:51:03.1417518Z",
     "capabilities":  [
+                         "abi_v1",
                          "advanced_lighting_intz_dof",
                          "anim_hook",
                          "anim_hook_visual_interp",
@@ -29,6 +30,7 @@
                          "imgui_overlay",
                          "jass_vm_bridge",
                          "kk_coexist_chain_e9",
+                         "linear_hdr",
                          "mdx_glb_blend_vat_bake",
                          "mh_compat",
                          "modern_assets_zstd",
@@ -61,15 +63,15 @@
     "artifacts":  [
                       {
                           "path":  "bin/mmr_engine.dll",
-                          "sha256":  "6f0af4cbdfb93f83286a8f5d93e765467fc24c04414573669db05dd20de1a3fb",
-                          "size_bytes":  4241488,
+                          "sha256":  "35ade82485718a5937eba0131a289e107665492e5efa47aae880ade0c4ae015e",
+                          "size_bytes":  4412232,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },
                       {
                           "path":  "bin/mmr_boot.tga",
-                          "sha256":  "6f0af4cbdfb93f83286a8f5d93e765467fc24c04414573669db05dd20de1a3fb",
-                          "size_bytes":  4241488,
+                          "sha256":  "35ade82485718a5937eba0131a289e107665492e5efa47aae880ade0c4ae015e",
+                          "size_bytes":  4412232,
                           "signer":  "CN=MMR",
                           "timestamped":  true
                       },

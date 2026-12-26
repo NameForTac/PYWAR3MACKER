@@ -45,7 +45,10 @@ class PbrTextureBakerTests(unittest.TestCase):
 
     def test_all_material_profiles_are_supported(self):
         rgba = _rgba_from_gray([80, 120, 160, 200], 2, 2)
-        for profile in ("terrain_grass", "stone_brick", "metal_armor", "wood_bark", "water_ice", "generic"):
+        for profile in (
+            "terrain_grass", "stone_brick", "metal_armor", "wood_bark", "water_ice",
+            "generic", "metal", "stone", "foliage",
+        ):
             with self.subTest(profile=profile):
                 result = bake_pbr_from_rgba(rgba, 2, 2, PbrBakeConfig(material_profile=profile))
                 self.assertEqual(len(result.normal_rgba), 16)
@@ -53,6 +56,46 @@ class PbrTextureBakerTests(unittest.TestCase):
                 self.assertEqual(len(result.height_u8), 4)
                 self.assertGreaterEqual(result.mean_roughness, 0.0)
                 self.assertLessEqual(result.mean_roughness, 1.0)
+
+    def test_srgb_linearization_changes_height_and_slope(self):
+        mid_gray = _rgba_from_gray([128], 1, 1)
+        linear = bake_pbr_from_rgba(mid_gray, 1, 1, PbrBakeConfig(linearize_input=True))
+        encoded = bake_pbr_from_rgba(mid_gray, 1, 1, PbrBakeConfig(linearize_input=False))
+        self.assertEqual(linear.height_u8, bytes((55,)))
+        self.assertEqual(encoded.height_u8, bytes((128,)))
+
+        ramp = _rgba_from_gray([0, 64, 128, 255] * 4, 4, 4)
+        linear_ramp = bake_pbr_from_rgba(ramp, 4, 4, PbrBakeConfig(linearize_input=True))
+        encoded_ramp = bake_pbr_from_rgba(ramp, 4, 4, PbrBakeConfig(linearize_input=False))
+        self.assertGreater(linear_ramp.normal_rgba[4], encoded_ramp.normal_rgba[4])
+
+    def test_metallic_and_roughness_stay_in_physical_ranges(self):
+        rgba = _rgba_from_gray([80, 120, 160, 200], 2, 2)
+        results = {}
+        for profile in (
+            "water_ice", "metal_armor", "metal", "generic", "stone_brick",
+            "stone", "terrain_grass", "wood_bark", "foliage",
+        ):
+            result = bake_pbr_from_rgba(rgba, 2, 2, PbrBakeConfig(material_profile=profile))
+            results[profile] = result
+            metallic = list(result.orm_rgba[2::4])
+            roughness = list(result.orm_rgba[1::4])
+            self.assertTrue(all(0 <= value <= 255 for value in metallic + roughness))
+            self.assertEqual(roughness, list(result.pbr_rgba[2::4]))
+
+        self.assertEqual(set(results["metal_armor"].orm_rgba[2::4]), {255})
+        self.assertEqual(set(results["metal"].orm_rgba[2::4]), {255})
+        self.assertEqual(set(results["water_ice"].orm_rgba[2::4]), {0})
+        self.assertEqual(set(results["generic"].orm_rgba[2::4]), {0})
+        for profile in ("stone_brick", "stone", "terrain_grass", "wood_bark", "foliage"):
+            self.assertLessEqual(max(results[profile].orm_rgba[2::4]), 13)
+
+        self.assertLess(results["water_ice"].mean_roughness, results["metal"].mean_roughness)
+        self.assertLess(results["metal"].mean_roughness, results["generic"].mean_roughness)
+        self.assertLess(results["generic"].mean_roughness, results["stone_brick"].mean_roughness)
+
+        hinted = bake_pbr_from_rgba(rgba, 2, 2, PbrBakeConfig(material_profile="stone", metallic_hint=0.8))
+        self.assertEqual(set(hinted.orm_rgba[2::4]), {204})
 
     def test_png_export(self):
         try:

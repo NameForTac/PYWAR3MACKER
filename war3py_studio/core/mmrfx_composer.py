@@ -24,6 +24,69 @@ _RENDER_MODES = {"billboard", "stretched", "mesh_quad", "mesh"}
 _TRACK_TYPES = ("emitter", "ribbon", "beam", "ring")
 _NON_NEGATIVE_PARTS = ("duration", "delay", "radius", "size", "width", "life")
 _TEXTURE_KEYS = {"path", "file", "uri", "texture", "texture_path", "dissolve_texture"}
+VFX_V2_VERSION = "0.6.0"
+VFX_V2_HDR_MAX = 4.5
+
+
+def _finite_number(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _clamp_number(value: Any, low: float, high: float, default: float = 0.0) -> float:
+    return max(low, min(high, _finite_number(value, default)))
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Return JSON-safe data with non-finite numbers replaced deterministically."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        number = _finite_number(value, 0.0)
+        return int(number) if isinstance(value, int) and not isinstance(value, bool) else number
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    return str(value)
+
+
+def _sanitize_vfx_v2_layer(layer: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize one v0.6.0 layer while preserving its authored fields."""
+    result = _sanitize_json_value(layer)
+    kind = result.get("type") if isinstance(result, dict) else None
+    if not isinstance(result, dict):
+        return {"type": "emitter"}
+    result["delay"] = _clamp_number(result.get("delay", 0.0), 0.0, 1_000_000.0)
+    result["duration"] = _clamp_number(result.get("duration", 0.001), 0.001, 1_000_000.0, 0.001)
+    result["hdr_intensity"] = _clamp_number(result.get("hdr_intensity", 1.0), 0.1, VFX_V2_HDR_MAX, 1.0)
+    if kind == "emitter":
+        result["soft_range"] = _clamp_number(result.get("soft_range", result.get("soft_depth_fade_range", 40.0)), 0.0, 1_000_000.0, 40.0)
+        result["soft_depth_fade_range"] = result["soft_range"]
+        result["soft_depth_fade"] = result["soft_range"]
+        result["soft_depth"] = bool(result.get("soft_depth", True))
+        result["dissolve_edge_width"] = _clamp_number(result.get("dissolve_edge_width", 0.0), 0.0, 0.35)
+        result["dissolve_edge_glow"] = _clamp_number(result.get("dissolve_edge_glow", result.get("edge_glow", 0.0)), 0.0, VFX_V2_HDR_MAX)
+        result["edge_glow"] = result["dissolve_edge_glow"]
+        result["curl_strength"] = _clamp_number(result.get("curl_strength", result.get("curl_turbulence", 0.0)), 0.0, 4096.0)
+        result["curl_turbulence"] = result["curl_strength"]
+        result["curl_freq"] = _clamp_number(result.get("curl_freq", 0.02), 0.0001, 10.0, 0.02)
+        result["bounce_restitution"] = _clamp_number(result.get("bounce_restitution", 0.0), 0.0, 0.95)
+        result["bounce_enable"] = bool(result.get("bounce_enable", result.get("ground_bounce", False)))
+        result["ground_bounce"] = result["bounce_enable"]
+        result["ground_bounce_height"] = _clamp_number(result.get("ground_bounce_height", 0.0), 0.0, 1_000_000.0)
+    return result
+
+
+def _sanitize_vfx_v2_doc(doc: Mapping[str, Any]) -> dict[str, Any]:
+    result = _sanitize_json_value(doc)
+    result["vfx_version"] = VFX_V2_VERSION
+    result["layers"] = [_sanitize_vfx_v2_layer(layer) for layer in result.get("layers", []) if isinstance(layer, Mapping)]
+    result["duration"] = _clamp_number(result.get("duration", 1.0), 0.001, 1_000_000.0, 1.0)
+    return result
 
 
 @dataclass
@@ -377,11 +440,11 @@ def serialize_mmrfx_v2(doc: Mapping[str, Any], *, indent: int = 2) -> bytes:
     if not isinstance(indent, int) or isinstance(indent, bool) or indent < 0:
         raise ValueError("indent must be a non-negative integer")
     try:
-        raw = json.dumps(doc, ensure_ascii=False, allow_nan=False, indent=indent).encode("utf-8") + b"\n"
+        raw = json.dumps(doc, ensure_ascii=False, allow_nan=False, indent=indent, sort_keys=True).encode("utf-8") + b"\n"
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"unable to serialize MMRFX v2 document: {exc}") from exc
     if len(raw) > MMRFX_MAX_ASSET_BYTES:
-        compact = json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        compact = json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True).encode("utf-8") + b"\n"
         if len(compact) > MMRFX_MAX_ASSET_BYTES:
             raise ValueError("serialized asset exceeds 4 MiB")
         raw = compact
@@ -418,6 +481,90 @@ def _phoenix_rebirth_aura_v2() -> dict[str, Any]:
     return _recipe("phoenix_rebirth_aura_v2", duration=3.4, textures=("vfx/phoenix_flame.png", "vfx/ember_glow.png"), emitters=({"delay": 0.0, "duration": 2.7, "burst": 74, "rate": 26.0, "speed": [20.0, 100.0], "life": [0.65, 1.8], "size": [14.0, 44.0], "gravity": -26.0, "drag": 0.35, "vortex": 24.0, "hdr_intensity": 5.3, "offset": [0.0, 0.0, 20.0], "colors": ["#FFF5B8FF", "#FF7C24E0", "#C52A1780", "#21040A00"]}, {"delay": 1.0, "duration": 2.1, "blend": "alpha", "burst": 32, "rate": 10.0, "speed": [4.0, 20.0], "life": [1.0, 2.2], "size": [80.0, 180.0], "hdr_intensity": 0.6, "soft_range": 88.0, "colors": ["#FFB24B55", "#4A151500"]}), rings=({"delay": 0.0, "duration": 1.2, "inner_radius": [10.0, 190.0], "outer_radius": [26.0, 236.0], "segments": 56, "uv_scroll": [1.2, -0.8], "hdr_intensity": 4.8, "polar_uv": True, "colors": ["#FFD56FFF", "#6B170000"]},), lights=({"name": "phoenix_core", "radius": 240.0, "intensity": 6.0, "color": "#FF9A3DFF"},), meta={"school": "fire", "hero_ultimate": True})
 
 
+def build_ultimate_4stage_template(
+    name: str = "ultimate_4stage_v2",
+    *,
+    duration: float = 4.0,
+    stages: Optional[Sequence[Mapping[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Build a deterministic four-stage v0.6.0 ultimate choreography asset."""
+    total = _clamp_number(duration, 0.001, 1_000_000.0, 4.0)
+    default_stages = (
+        {"name": "charge", "start": 0.0, "duration": total * 0.2, "intensity": 1.0},
+        {"name": "cast", "start": total * 0.2, "duration": total * 0.25, "intensity": 2.5},
+        {"name": "impact", "start": total * 0.45, "duration": total * 0.2, "intensity": 4.5},
+        {"name": "afterglow", "start": total * 0.65, "duration": total * 0.35, "intensity": 1.5},
+    )
+    authored = list(stages) if stages is not None else list(default_stages)
+    sanitized_stages: list[dict[str, Any]] = []
+    for index in range(4):
+        stage = authored[index] if index < len(authored) and isinstance(authored[index], Mapping) else default_stages[index]
+        value = _sanitize_json_value(stage)
+        value["name"] = str(value.get("name", default_stages[index]["name"]))
+        value["start"] = _clamp_number(value.get("start", default_stages[index]["start"]), 0.0, total, default_stages[index]["start"])
+        value["duration"] = _clamp_number(value.get("duration", default_stages[index]["duration"]), 0.001, total, default_stages[index]["duration"])
+        value["intensity"] = _clamp_number(value.get("intensity", 1.0), 0.0, VFX_V2_HDR_MAX, 1.0)
+        sanitized_stages.append(value)
+    doc = _recipe(
+        str(name),
+        duration=total,
+        textures=("vfx/ultimate_core.png", "vfx/ultimate_dissolve.png", "vfx/ultimate_noise.png"),
+        emitters=(
+            {"delay": 0.0, "duration": total * 0.5, "burst": 48, "rate": 24.0, "hdr_intensity": 3.0, "soft_depth": True, "soft_depth_fade_range": 48.0, "curl_strength": 18.0, "curl_freq": 0.8, "ground_bounce": True, "bounce_restitution": 0.45, "texture": "vfx/ultimate_core.png", "dissolve_texture": "vfx/ultimate_dissolve.png", "dissolve_edge_width": 0.18, "dissolve_edge_glow": 4.5},
+            {"delay": total * 0.45, "duration": total * 0.25, "burst": 64, "rate": 0.0, "hdr_intensity": 4.5, "soft_depth": True, "soft_depth_fade_range": 72.0, "curl_strength": 32.0, "curl_freq": 1.2, "ground_bounce": True, "bounce_restitution": 0.6, "texture": "vfx/ultimate_noise.png", "dissolve_texture": "vfx/ultimate_dissolve.png", "dissolve_edge_width": 0.24, "dissolve_edge_glow": 4.5},
+        ),
+        rings=({"delay": total * 0.45, "duration": total * 0.25, "segments": 48, "hdr_intensity": 4.5, "dissolve_texture": "vfx/ultimate_dissolve.png", "dissolve_edge_width": 0.2, "dissolve_edge_glow": 4.5},),
+        meta={"vfx_version": VFX_V2_VERSION, "template": "ultimate_4stage"},
+    )
+    doc["vfx_version"] = VFX_V2_VERSION
+    doc["stages"] = sanitized_stages
+    doc["choreography"] = {"stages": sanitized_stages}
+    return _sanitize_vfx_v2_doc(doc)
+
+
+def build_boss_aura_template(
+    name: str = "boss_aura_v2",
+    *,
+    duration: float = 6.0,
+    radius: float = 220.0,
+) -> Dict[str, Any]:
+    """Build a looping-safe boss aura with soft depth, curl, dissolve, and bounce."""
+    total = _clamp_number(duration, 0.001, 1_000_000.0, 6.0)
+    aura_radius = _clamp_number(radius, 0.0, 1_000_000.0, 220.0)
+    doc = _recipe(
+        str(name),
+        duration=total,
+        textures=("vfx/boss_aura.png", "vfx/boss_dissolve.png"),
+        emitters=({"duration": total, "burst": 96, "rate": 36.0, "size": [24.0, 96.0], "hdr_intensity": 4.5, "soft_depth": True, "soft_depth_fade_range": aura_radius * 0.45, "curl_strength": 42.0, "curl_freq": 0.55, "ground_bounce": True, "bounce_restitution": 0.35, "texture": "vfx/boss_aura.png", "dissolve_texture": "vfx/boss_dissolve.png", "dissolve_edge_width": 0.2, "dissolve_edge_glow": 4.5},),
+        rings=({"duration": total, "inner_radius": [aura_radius * 0.55, aura_radius * 0.8], "outer_radius": [aura_radius * 0.7, aura_radius], "segments": 64, "hdr_intensity": 4.5, "dissolve_texture": "vfx/boss_dissolve.png", "dissolve_edge_width": 0.18, "dissolve_edge_glow": 4.5},),
+        lights=({"name": "boss_aura_core", "radius": aura_radius, "intensity": 4.5, "color": "#B48CFFFF"},),
+        meta={"vfx_version": VFX_V2_VERSION, "template": "boss_aura"},
+    )
+    doc["vfx_version"] = VFX_V2_VERSION
+    return _sanitize_vfx_v2_doc(doc)
+
+
+def build_frost_nova_template(
+    name: str = "frost_nova_v2",
+    *,
+    duration: float = 2.4,
+    radius: float = 180.0,
+) -> Dict[str, Any]:
+    """Build a frost nova preset using the v0.6.0 dissolve and ground response."""
+    total = _clamp_number(duration, 0.001, 1_000_000.0, 2.4)
+    nova_radius = _clamp_number(radius, 0.0, 1_000_000.0, 180.0)
+    doc = _recipe(
+        str(name),
+        duration=total,
+        textures=("vfx/frost_nova.png", "vfx/frost_dissolve.png"),
+        emitters=({"duration": total * 0.8, "burst": 72, "rate": 18.0, "speed": [28.0, 120.0], "size": [10.0, 44.0], "hdr_intensity": 4.5, "soft_depth": True, "soft_depth_fade_range": 36.0, "curl_strength": 12.0, "curl_freq": 1.0, "ground_bounce": True, "bounce_restitution": 0.25, "texture": "vfx/frost_nova.png", "dissolve_texture": "vfx/frost_dissolve.png", "dissolve_edge_width": 0.16, "dissolve_edge_glow": 4.5, "dissolve_edge_color": "#BDE9FFFF"},),
+        rings=({"duration": total * 0.7, "inner_radius": [0.0, nova_radius * 0.8], "outer_radius": [12.0, nova_radius], "segments": 64, "hdr_intensity": 4.5, "dissolve_texture": "vfx/frost_dissolve.png", "dissolve_edge_width": 0.22, "dissolve_edge_glow": 4.5, "colors": ["#D8F6FFFF", "#4B9DD000"]},),
+        meta={"vfx_version": VFX_V2_VERSION, "template": "frost_nova"},
+    )
+    doc["vfx_version"] = VFX_V2_VERSION
+    return _sanitize_vfx_v2_doc(doc)
+
+
 BUILTIN_ULTIMATE_V2_RECIPES: Dict[str, Callable[[], Dict[str, Any]]] = {
     "sanctuary_nova_v2": _sanctuary_nova_v2,
     "abyss_meteor_storm_v2": _abyss_meteor_storm_v2,
@@ -448,6 +595,8 @@ def write_builtin_ultimate_assets(out_dir: Union[str, Path]) -> List[Path]:
 __all__ = [
     "MMRFX_SCHEMA_VERSION",
     "MMRFX_MAX_ASSET_BYTES",
+    "VFX_V2_VERSION",
+    "VFX_V2_HDR_MAX",
     "ValidationResult",
     "build_mmrfx_v2_doc",
     "validate_mmrfx_v2_doc",
@@ -455,4 +604,7 @@ __all__ = [
     "serialize_mmrfx_v2",
     "BUILTIN_ULTIMATE_V2_RECIPES",
     "write_builtin_ultimate_assets",
+    "build_ultimate_4stage_template",
+    "build_boss_aura_template",
+    "build_frost_nova_template",
 ]
