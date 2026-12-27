@@ -17,6 +17,49 @@ LUT_RGBA_BYTES = LUT_STRIP_WIDTH * LUT_STRIP_HEIGHT * 4
 _GRID_VALUES = LUT_DIM * LUT_DIM * LUT_DIM
 LUT_SIZE = LUT_DIM
 
+# renderer_x64's PostProcessStack accepts a higher-resolution RGBA strip in
+# the same R-fastest, G-row, B-slice layout as the legacy D3D9 strip.
+LUT_DIM_32 = 32
+LUT_STRIP_WIDTH_32 = LUT_DIM_32 * LUT_DIM_32
+LUT_STRIP_HEIGHT_32 = LUT_DIM_32
+LUT_RGBA_BYTES_32 = LUT_STRIP_WIDTH_32 * LUT_STRIP_HEIGHT_32 * 4
+LUT_32_DIM = LUT_DIM_32
+LUT_32_STRIP_WIDTH = LUT_STRIP_WIDTH_32
+LUT_32_STRIP_HEIGHT = LUT_STRIP_HEIGHT_32
+LUT_32_RGBA_BYTES = LUT_RGBA_BYTES_32
+
+
+def _validate_dim(dim: Any) -> int:
+    if isinstance(dim, bool) or not isinstance(dim, int) or not 2 <= dim <= 65:
+        raise ValueError("LUT dimension must be an integer between 2 and 65")
+    return dim
+
+
+def _resolve_dim(dim: int, size: Optional[int]) -> int:
+    return _validate_dim(dim if size is None else size)
+
+
+def _strip_dimensions(dim: Any) -> Tuple[int, int, int]:
+    size = _validate_dim(dim)
+    return size, size * size, size * size * size * 4
+
+
+def _infer_dim_from_rgba_length(length: int) -> int:
+    if isinstance(length, bool) or not isinstance(length, int) or length <= 0 or length % 4:
+        raise ValueError("RGBA strip length must be a positive multiple of four")
+    texel_count = length // 4
+    low, high = 2, 65
+    while low <= high:
+        candidate = (low + high) // 2
+        cube = candidate * candidate * candidate
+        if cube == texel_count:
+            return candidate
+        if cube < texel_count:
+            low = candidate + 1
+        else:
+            high = candidate - 1
+    raise ValueError("RGBA strip length must be exactly dim^3*4 for a dimension between 2 and 65")
+
 
 def _strip_comment(line: str) -> str:
     quoted = False
@@ -79,6 +122,8 @@ def parse_cube_text(text: str) -> CubeLutData:
     """Parse a 3D Adobe .cube document into R-fastest table order."""
     if not isinstance(text, str):
         raise TypeError("text must be str")
+    if text.startswith("\ufeff"):
+        text = text[1:]
     title = ""
     size = None
     domain_min = (0.0, 0.0, 0.0)
@@ -87,12 +132,16 @@ def parse_cube_text(text: str) -> CubeLutData:
 
     seen_domain_min = False
     seen_domain_max = False
+    seen_title = False
     for line_number, raw_line in enumerate(text.splitlines(), 1):
         line = _strip_comment(raw_line).strip()
         if not line:
             continue
         upper = line.upper()
         if upper == "TITLE" or (upper.startswith("TITLE") and len(upper) > 5 and upper[5].isspace()):
+            if seen_title:
+                raise ValueError("duplicate TITLE")
+            seen_title = True
             rest = line[5:].strip()
             if not rest:
                 raise ValueError(f"line {line_number}: empty TITLE")
@@ -139,8 +188,10 @@ def parse_cube_text(text: str) -> CubeLutData:
             raise ValueError(f"line {line_number}: expected RGB triplet")
         try:
             float(parts[0])
-        except ValueError as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"line {line_number}: unknown directive") from exc
+        if size is None:
+            raise ValueError(f"line {line_number}: LUT_3D_SIZE must precede table data")
         rows.append(_parse_triplet(parts, "table row"))
 
     if size is None:
@@ -154,7 +205,7 @@ def parse_cube_text(text: str) -> CubeLutData:
 
 
 def parse_cube_file(path: Union[str, Path]) -> CubeLutData:
-    return parse_cube_text(Path(path).read_text(encoding="utf-8"))
+    return parse_cube_text(Path(path).read_text(encoding="utf-8-sig"))
 
 
 def _clamp01(value: Any) -> float:
@@ -183,7 +234,9 @@ def _domain_coordinate(value: float, domain_min: float, domain_max: float) -> fl
     return _clamp01((value / scale - scaled_min) / scaled_span)
 
 
-def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
+def resample_lut_3d(lut: CubeLutData, dim: int = LUT_DIM) -> List[Tuple[float, float, float]]:
+    """Resample a parsed .cube LUT into a dimensioned Studio grid."""
+    target_dim = _validate_dim(dim)
     if not isinstance(lut, CubeLutData) or not 2 <= lut.size <= 65:
         raise ValueError("invalid CubeLutData")
     try:
@@ -213,20 +266,20 @@ def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
         raise ValueError("invalid LUT domain")
     n = lut.size
     result: List[Tuple[float, float, float]] = []
-    for b16 in range(LUT_DIM):
-        bz = b16 / (LUT_DIM - 1)
+    for b16 in range(target_dim):
+        bz = b16 / (target_dim - 1)
         pz = _domain_coordinate(bz, domain_min[2], domain_max[2]) * (n - 1)
         z0 = min(int(math.floor(pz)), n - 1)
         z1 = min(z0 + 1, n - 1)
         fz = pz - z0
-        for g16 in range(LUT_DIM):
-            gy = g16 / (LUT_DIM - 1)
+        for g16 in range(target_dim):
+            gy = g16 / (target_dim - 1)
             py = _domain_coordinate(gy, domain_min[1], domain_max[1]) * (n - 1)
             y0 = min(int(math.floor(py)), n - 1)
             y1 = min(y0 + 1, n - 1)
             fy = py - y0
-            for r16 in range(LUT_DIM):
-                rx = r16 / (LUT_DIM - 1)
+            for r16 in range(target_dim):
+                rx = r16 / (target_dim - 1)
                 px = _domain_coordinate(rx, domain_min[0], domain_max[0]) * (n - 1)
                 x0 = min(int(math.floor(px)), n - 1)
                 x1 = min(x0 + 1, n - 1)
@@ -257,13 +310,23 @@ def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
     return result
 
 
-def _validate_grid(grid: Sequence[Tuple[float, float, float]]) -> None:
+def resample_lut_3d_to_16(lut: CubeLutData) -> List[Tuple[float, float, float]]:
+    return resample_lut_3d(lut, LUT_DIM)
+
+
+def resample_lut_3d_to_32(lut: CubeLutData) -> List[Tuple[float, float, float]]:
+    return resample_lut_3d(lut, LUT_DIM_32)
+
+
+def _validate_grid(grid: Sequence[Tuple[float, float, float]], dim: int = LUT_DIM) -> None:
+    target_dim = _validate_dim(dim)
+    expected_length = target_dim * target_dim * target_dim
     try:
         grid_length = len(grid)
     except TypeError as exc:
         raise ValueError("grid must contain RGB values") from exc
-    if grid_length != _GRID_VALUES:
-        raise ValueError(f"grid must contain {_GRID_VALUES} RGB values")
+    if grid_length != expected_length:
+        raise ValueError(f"grid must contain {expected_length} RGB values")
     for value in grid:
         try:
             if len(value) != 3:
@@ -274,15 +337,16 @@ def _validate_grid(grid: Sequence[Tuple[float, float, float]]) -> None:
             raise ValueError("grid contains an invalid RGB value")
 
 
-def pack_lut_256x16_rgba(grid_16: Sequence[Tuple[float, float, float]]) -> bytes:
-    _validate_grid(grid_16)
-    output = bytearray(LUT_RGBA_BYTES)
+def pack_lut_strip_rgba(grid: Sequence[Tuple[float, float, float]], dim: int = LUT_DIM) -> bytes:
+    target_dim, strip_width, rgba_bytes = _strip_dimensions(dim)
+    _validate_grid(grid, target_dim)
+    output = bytearray(rgba_bytes)
     index = 0
-    for b in range(LUT_DIM):
-        for g in range(LUT_DIM):
-            for r in range(LUT_DIM):
-                red, green, blue = grid_16[index]
-                offset = (g * LUT_STRIP_WIDTH + b * LUT_DIM + r) * 4
+    for b in range(target_dim):
+        for g in range(target_dim):
+            for r in range(target_dim):
+                red, green, blue = grid[index]
+                offset = (g * strip_width + b * target_dim + r) * 4
                 output[offset:offset + 4] = bytes(
                     (int(_clamp01(red) * 255.0 + 0.5),
                      int(_clamp01(green) * 255.0 + 0.5),
@@ -292,30 +356,55 @@ def pack_lut_256x16_rgba(grid_16: Sequence[Tuple[float, float, float]]) -> bytes
     return bytes(output)
 
 
-def unpack_lut_256x16_rgba(rgba: bytes) -> List[Tuple[float, float, float]]:
-    if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) != LUT_RGBA_BYTES:
-        raise ValueError(f"RGBA strip must be exactly {LUT_RGBA_BYTES} bytes")
+def pack_lut_256x16_rgba(grid_16: Sequence[Tuple[float, float, float]]) -> bytes:
+    return pack_lut_strip_rgba(grid_16, LUT_DIM)
+
+
+def pack_lut_1024x32_rgba(grid_32: Sequence[Tuple[float, float, float]]) -> bytes:
+    return pack_lut_strip_rgba(grid_32, LUT_DIM_32)
+
+
+def unpack_lut_strip_rgba(rgba: bytes, dim: Optional[int] = None) -> List[Tuple[float, float, float]]:
+    if not isinstance(rgba, (bytes, bytearray, memoryview)):
+        raise ValueError("RGBA strip must be bytes-like")
+    target_dim = _infer_dim_from_rgba_length(len(rgba)) if dim is None else _validate_dim(dim)
+    _, strip_width, rgba_bytes = _strip_dimensions(target_dim)
+    if len(rgba) != rgba_bytes:
+        raise ValueError(f"RGBA strip must be exactly {rgba_bytes} bytes")
     data = bytes(rgba)
     result: List[Tuple[float, float, float]] = []
-    for b in range(LUT_DIM):
-        for g in range(LUT_DIM):
-            for r in range(LUT_DIM):
-                offset = (g * LUT_STRIP_WIDTH + b * LUT_DIM + r) * 4
+    for b in range(target_dim):
+        for g in range(target_dim):
+            for r in range(target_dim):
+                offset = (g * strip_width + b * target_dim + r) * 4
                 result.append((data[offset] / 255.0, data[offset + 1] / 255.0, data[offset + 2] / 255.0))
     return result
 
 
+def unpack_lut_256x16_rgba(rgba: bytes) -> List[Tuple[float, float, float]]:
+    return unpack_lut_strip_rgba(rgba, LUT_DIM)
+
+
+def unpack_lut_1024x32_rgba(rgba: bytes) -> List[Tuple[float, float, float]]:
+    return unpack_lut_strip_rgba(rgba, LUT_DIM_32)
+
+
 def apply_lut_rgba_to_rgb(rgba: bytes, r: float, g: float, b: float) -> Tuple[float, float, float]:
-    if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) != LUT_RGBA_BYTES:
-        raise ValueError(f"RGBA strip must be exactly {LUT_RGBA_BYTES} bytes")
-    coords = (_clamp01(r) * 15.0, _clamp01(g) * 15.0, _clamp01(b) * 15.0)
-    x0 = [min(int(math.floor(coord)), 15) for coord in coords]
-    x1 = [min(v + 1, 15) for v in x0]
+    if not isinstance(rgba, (bytes, bytearray, memoryview)):
+        raise ValueError("RGBA strip must be bytes-like")
+    target_dim = _infer_dim_from_rgba_length(len(rgba))
+    _, strip_width, rgba_bytes = _strip_dimensions(target_dim)
+    if len(rgba) != rgba_bytes:
+        raise ValueError(f"RGBA strip must be exactly {rgba_bytes} bytes")
+    last = target_dim - 1
+    coords = (_clamp01(r) * last, _clamp01(g) * last, _clamp01(b) * last)
+    x0 = [min(int(math.floor(coord)), last) for coord in coords]
+    x1 = [min(v + 1, last) for v in x0]
     frac = [coords[i] - x0[i] for i in range(3)]
     data = bytes(rgba)
 
     def sample(rr: int, gg: int, bb: int, channel: int) -> float:
-        offset = (gg * LUT_STRIP_WIDTH + bb * LUT_DIM + rr) * 4 + channel
+        offset = (gg * strip_width + bb * target_dim + rr) * 4 + channel
         return data[offset] / 255.0
 
     out = []
@@ -405,10 +494,21 @@ def generate_parametric_lut_rgba(
     highlight_wheel: Optional[Tuple[float, float, float]] = None,
     agx_exposure: Optional[float] = None,
     wet_moss_degreen_strength: float = 0.0,
+    dim: int = LUT_DIM,
+    size: Optional[int] = None,
 ) -> bytes:
+    target_dim = _resolve_dim(dim, size)
+    if not isinstance(agx, bool):
+        raise ValueError("agx must be a boolean")
+    if not isinstance(fow_guard, bool):
+        raise ValueError("fow_guard must be a boolean")
     if agx_exposure is not None:
         exposure = agx_exposure
-    if not math.isfinite(float(wet_moss_degreen_strength)) or not 0.0 <= float(wet_moss_degreen_strength) <= 1.0:
+    try:
+        wet_moss_strength = float(wet_moss_degreen_strength)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("wet_moss_degreen_strength must be within [0, 1]") from exc
+    if not math.isfinite(wet_moss_strength) or not 0.0 <= wet_moss_strength <= 1.0:
         raise ValueError("wet_moss_degreen_strength must be within [0, 1]")
     if agx_filmic is not None:
         if not isinstance(agx_filmic, bool):
@@ -435,17 +535,26 @@ def generate_parametric_lut_rgba(
         shadow_saturation, midtone_saturation, highlight_saturation,
         shadow_contrast, midtone_contrast, highlight_contrast,
     )
-    if any(not math.isfinite(float(value)) for value in values):
+    try:
+        values_finite = all(math.isfinite(float(value)) for value in values)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("grading parameters must be finite") from exc
+    if not values_finite:
         raise ValueError("grading parameters must be finite")
-    if any(float(value) <= 0.0 for value in gamma):
+    try:
+        gamma_positive = all(float(value) > 0.0 for value in gamma)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("gamma values must be positive") from exc
+    if not gamma_positive:
         raise ValueError("gamma values must be positive")
     grid: List[Tuple[float, float, float]] = []
-    for b_index in range(LUT_DIM):
-        b = b_index / 15.0
-        for g_index in range(LUT_DIM):
-            g = g_index / 15.0
-            for r_index in range(LUT_DIM):
-                r = r_index / 15.0
+    denominator = float(target_dim - 1)
+    for b_index in range(target_dim):
+        b = b_index / denominator
+        for g_index in range(target_dim):
+            g = g_index / denominator
+            for r_index in range(target_dim):
+                r = r_index / denominator
                 if fow_guard and r == 0.0 and g == 0.0 and b == 0.0:
                     grid.append((0.0, 0.0, 0.0))
                     continue
@@ -469,7 +578,7 @@ def generate_parametric_lut_rgba(
                 channels = [(channel - 0.5) * contrast + 0.5 for channel in channels]
                 luma = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
                 channels = [luma + (channel - luma) * saturation for channel in channels]
-                channels[1] -= float(wet_moss_degreen_strength) * max(0.0, channels[1] - channels[0] * 0.9)
+                channels[1] -= wet_moss_strength * max(0.0, channels[1] - channels[0] * 0.9)
                 channels = [channels[i] + float(lift[i]) for i in range(3)]
                 if agx and not agx_pre_response:
                     channels = _apply_agx_filmic(
@@ -486,7 +595,7 @@ def generate_parametric_lut_rgba(
                     )
                 channels = [max(channel, 0.0) ** (1.0 / float(gamma[i])) * float(gain[i]) for i, channel in enumerate(channels)]
                 grid.append(tuple(_clamp01(channel) for channel in channels))  # type: ignore[arg-type]
-    return pack_lut_256x16_rgba(grid)
+    return pack_lut_strip_rgba(grid, target_dim)
 
 
 BUILTIN_LUT_NAMES = (
@@ -508,84 +617,107 @@ _BUILTIN_RECIPES = {
 }
 
 
-def get_builtin_lut_rgba(name: str) -> bytes:
+def get_builtin_lut_rgba(name: str, dim: int = LUT_DIM, size: Optional[int] = None) -> bytes:
+    target_dim = _resolve_dim(dim, size)
     if name == "Identity":
-        return generate_parametric_lut_rgba()
+        return generate_parametric_lut_rgba(dim=target_dim)
     try:
-        return generate_parametric_lut_rgba(**_BUILTIN_RECIPES[name])
+        return generate_parametric_lut_rgba(dim=target_dim, **_BUILTIN_RECIPES[name])
     except KeyError as exc:
         raise ValueError(f"unknown built-in LUT {name!r}") from exc
 
 
-def export_cube_text(grid_16: Sequence[Tuple[float, float, float]], title: str = "War3PyStudio LUT") -> str:
-    _validate_grid(grid_16)
+def export_cube_text(
+    grid_16: Sequence[Tuple[float, float, float]],
+    title: str = "War3PyStudio LUT",
+    dim: int = LUT_DIM,
+    size: Optional[int] = None,
+) -> str:
+    target_dim = _resolve_dim(dim, size)
+    _validate_grid(grid_16, target_dim)
     title_text = str(title)
     if "\n" in title_text or "\r" in title_text:
         raise ValueError("title must not contain newlines")
     escaped_title = title_text.replace('\\', '\\\\').replace('"', '\\"')
-    lines = [f'TITLE "{escaped_title}"', "LUT_3D_SIZE 16", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
+    lines = [f'TITLE "{escaped_title}"', f"LUT_3D_SIZE {target_dim}", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
     for rgb in grid_16:
         lines.append(" ".join(f"{_clamp01(float(channel)):.10f}" for channel in rgb))
     return "\n".join(lines) + "\n"
 
 
-def cube_text_to_lut_rgba(text: str) -> bytes:
-    """Read any supported .cube size and bake it into the Studio 16³ strip."""
-    return pack_lut_256x16_rgba(resample_lut_3d_to_16(parse_cube_text(text)))
+def cube_text_to_lut_rgba(text: str, dim: int = LUT_DIM, size: Optional[int] = None) -> bytes:
+    """Read any supported .cube size and bake it into a dimensioned strip."""
+    target_dim = _resolve_dim(dim, size)
+    return pack_lut_strip_rgba(resample_lut_3d(parse_cube_text(text), target_dim), target_dim)
 
 
-def cube_file_to_lut_rgba(path: Union[str, Path]) -> bytes:
-    return cube_text_to_lut_rgba(Path(path).read_text(encoding="utf-8"))
+def cube_file_to_lut_rgba(path: Union[str, Path], dim: int = LUT_DIM, size: Optional[int] = None) -> bytes:
+    return cube_text_to_lut_rgba(Path(path).read_text(encoding="utf-8-sig"), dim=dim, size=size)
 
 
 def export_cube_file(
     grid_16: Sequence[Tuple[float, float, float]], path: Union[str, Path],
-    title: str = "War3PyStudio LUT"
+    title: str = "War3PyStudio LUT", dim: int = LUT_DIM, size: Optional[int] = None
 ) -> Path:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(export_cube_text(grid_16, title), encoding="utf-8", newline="\n")
+    destination.write_text(export_cube_text(grid_16, title, dim, size=size), encoding="utf-8", newline="\n")
     return destination
 
 
 def rgba_to_cube_text(rgba: bytes, title: str = "War3PyStudio LUT") -> str:
-    return export_cube_text(unpack_lut_256x16_rgba(rgba), title)
+    target_dim = _infer_dim_from_rgba_length(len(rgba)) if isinstance(rgba, (bytes, bytearray, memoryview)) else LUT_DIM
+    return export_cube_text(unpack_lut_strip_rgba(rgba, target_dim), title, target_dim)
 
 
 def rgba_to_cube_file(rgba: bytes, path: Union[str, Path], title: str = "War3PyStudio LUT") -> Path:
-    return export_cube_file(unpack_lut_256x16_rgba(rgba), path, title)
+    target_dim = _infer_dim_from_rgba_length(len(rgba)) if isinstance(rgba, (bytes, bytearray, memoryview)) else LUT_DIM
+    return export_cube_file(unpack_lut_strip_rgba(rgba, target_dim), path, title, target_dim)
 
 
-def cube_roundtrip_error(value: Union[str, CubeLutData, bytes, bytearray, memoryview]) -> float:
+def cube_roundtrip_error(
+    value: Union[str, CubeLutData, bytes, bytearray, memoryview],
+    dim: int = LUT_DIM,
+) -> float:
     """Return the maximum channel error after a .cube/16³ strip round trip."""
+    target_dim = _validate_dim(dim)
     if isinstance(value, CubeLutData):
-        source = resample_lut_3d_to_16(value)
+        source = resample_lut_3d(value, target_dim)
     elif isinstance(value, str):
-        source = resample_lut_3d_to_16(parse_cube_text(value))
+        source = resample_lut_3d(parse_cube_text(value), target_dim)
     elif isinstance(value, (bytes, bytearray, memoryview)):
-        source = unpack_lut_256x16_rgba(value)
+        target_dim = _infer_dim_from_rgba_length(len(value))
+        if dim not in (LUT_DIM, target_dim):
+            raise ValueError("dim does not match the RGBA strip")
+        source = unpack_lut_strip_rgba(value, target_dim)
     else:
         raise TypeError("value must be cube text, CubeLutData, or RGBA strip bytes")
-    encoded = pack_lut_256x16_rgba(source)
-    decoded = unpack_lut_256x16_rgba(encoded)
+    encoded = pack_lut_strip_rgba(source, target_dim)
+    decoded = unpack_lut_strip_rgba(encoded, target_dim)
     return max(abs(float(a) - float(b)) for left, right in zip(source, decoded) for a, b in zip(left, right))
 
 
-def verify_cube_roundtrip(value: Union[str, CubeLutData, bytes, bytearray, memoryview], tolerance: float = 1.0 / 255.0 + 1e-9) -> bool:
+def verify_cube_roundtrip(
+    value: Union[str, CubeLutData, bytes, bytearray, memoryview],
+    tolerance: float = 1.0 / 255.0 + 1e-9,
+    dim: int = LUT_DIM,
+) -> bool:
     if not math.isfinite(float(tolerance)) or float(tolerance) < 0.0:
         raise ValueError("tolerance must be finite and non-negative")
-    return cube_roundtrip_error(value) <= float(tolerance)
+    return cube_roundtrip_error(value, dim=dim) <= float(tolerance)
 
 
 def identity_lut_error(rgba: bytes) -> float:
     """Measure the maximum error from the 16³ identity transform."""
-    grid = unpack_lut_256x16_rgba(rgba)
+    target_dim = _infer_dim_from_rgba_length(len(rgba)) if isinstance(rgba, (bytes, bytearray, memoryview)) else LUT_DIM
+    grid = unpack_lut_strip_rgba(rgba, target_dim)
     maximum = 0.0
     index = 0
-    for b in range(LUT_DIM):
-        for g in range(LUT_DIM):
-            for r in range(LUT_DIM):
-                expected = (r / 15.0, g / 15.0, b / 15.0)
+    denominator = float(target_dim - 1)
+    for b in range(target_dim):
+        for g in range(target_dim):
+            for r in range(target_dim):
+                expected = (r / denominator, g / denominator, b / denominator)
                 maximum = max(maximum, *(abs(grid[index][channel] - expected[channel]) for channel in range(3)))
                 index += 1
     return maximum
@@ -604,10 +736,13 @@ def assert_identity_lut(rgba: bytes, tolerance: float = 1.0 / 255.0 + 1e-9) -> N
     check_identity_error(rgba, tolerance)
 
 
-def roundtrip_cube_text(text: str, title: Optional[str] = None) -> str:
+def roundtrip_cube_text(
+    text: str, title: Optional[str] = None, dim: int = LUT_DIM, size: Optional[int] = None
+) -> str:
     lut = parse_cube_text(text)
-    grid = resample_lut_3d_to_16(lut)
-    return export_cube_text(grid, lut.title if title is None else title)
+    target_dim = _resolve_dim(dim, size)
+    grid = resample_lut_3d(lut, target_dim)
+    return export_cube_text(grid, lut.title if title is None else title, target_dim)
 
 
 def _png_chunk(kind: bytes, payload: bytes) -> bytes:
@@ -615,17 +750,21 @@ def _png_chunk(kind: bytes, payload: bytes) -> bytes:
 
 
 def export_lut_strip_png(rgba: bytes, out_path: Union[str, Path]) -> Path:
-    if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) != LUT_RGBA_BYTES:
-        raise ValueError(f"RGBA strip must be exactly {LUT_RGBA_BYTES} bytes")
+    if not isinstance(rgba, (bytes, bytearray, memoryview)):
+        raise ValueError("RGBA strip must be bytes-like")
+    target_dim = _infer_dim_from_rgba_length(len(rgba))
+    _, strip_width, rgba_bytes = _strip_dimensions(target_dim)
+    if len(rgba) != rgba_bytes:
+        raise ValueError(f"RGBA strip must be exactly {rgba_bytes} bytes")
     path = Path(out_path)
     raw = bytearray()
-    row_bytes = LUT_STRIP_WIDTH * 4
+    row_bytes = strip_width * 4
     data = bytes(rgba)
-    for row in range(LUT_STRIP_HEIGHT):
+    for row in range(target_dim):
         raw.append(0)
         raw.extend(data[row * row_bytes:(row + 1) * row_bytes])
     png = bytearray(b"\x89PNG\r\n\x1a\n")
-    png.extend(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", LUT_STRIP_WIDTH, LUT_STRIP_HEIGHT, 8, 6, 0, 0, 0)))
+    png.extend(_png_chunk(b"IHDR", struct.pack(">IIBBBBB", strip_width, target_dim, 8, 6, 0, 0, 0)))
     png.extend(_png_chunk(b"IDAT", zlib.compress(bytes(raw), 9)))
     png.extend(_png_chunk(b"IEND", b""))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -680,17 +819,167 @@ _BIOME_LUT_RECIPES: Mapping[str, Mapping[str, Any]] = {
     },
 }
 
+# Five renderer_x64 PostProcessStack looks. These recipes deliberately keep
+# the high-resolution output on the same AgX-style grading implementation used
+# by the original Studio biome baker.
+DIABLO4_AGX_LUT_NAMES = (
+    "fractured_peaks",
+    "scosglen_wet_storm",
+    "dark_cathedral",
+    "scorched_ash",
+    "dark_sanctuary_py0001",
+)
+DIABLO4_RENDERER_X64_BIOME_NAMES = (
+    "fractured_peaks", "scosglen", "dark_cathedral", "blood_moon_abyss", "dark_sanctuary",
+)
+DIABLO4_LUT_NAMES = DIABLO4_AGX_LUT_NAMES
+DIABLO4_BIOME_LUT_NAMES = DIABLO4_AGX_LUT_NAMES
+DIABLO4_AGX_BIOME_NAMES = DIABLO4_AGX_LUT_NAMES
+_DIABLO4_AGX_LUT_RECIPES: Mapping[str, Mapping[str, Any]] = {
+    "fractured_peaks": {
+        "exposure": 0.72, "contrast": 1.14, "saturation": 0.88,
+        "temperature": -0.22, "tint": 0.02, "agx": True,
+        "shadow_tint": (0.0, 0.006, 0.028),
+        "midtone_tint": (0.0, 0.001, 0.012),
+        "highlight_tint": (0.008, 0.016, 0.030),
+        "shadow_saturation": 0.82, "midtone_saturation": 0.90,
+        "highlight_saturation": 0.92, "shadow_contrast": 0.92,
+        "midtone_contrast": 1.06, "highlight_contrast": 1.02,
+    },
+    "scosglen_wet_storm": {
+        "exposure": 0.84, "contrast": 1.16, "saturation": 0.90,
+        "temperature": -0.05, "tint": 0.04, "agx": True,
+        "wet_moss_degreen_strength": 0.72,
+        "shadow_tint": (0.004, 0.010, 0.020),
+        "midtone_tint": (0.002, 0.012, 0.014),
+        "highlight_tint": (0.010, 0.018, 0.020),
+        "shadow_saturation": 0.84, "midtone_saturation": 0.94,
+        "highlight_saturation": 0.96, "shadow_contrast": 0.96,
+        "midtone_contrast": 1.08, "highlight_contrast": 1.03,
+    },
+    "dark_cathedral": {
+        "exposure": 0.66, "contrast": 1.24, "saturation": 0.84,
+        "temperature": 0.14, "tint": 0.01, "agx": True,
+        "shadow_tint": (0.012, 0.004, -0.006),
+        "midtone_tint": (0.022, 0.008, -0.004),
+        "highlight_tint": (0.040, 0.018, 0.002),
+        "shadow_saturation": 0.78, "midtone_saturation": 0.90,
+        "highlight_saturation": 0.98, "shadow_contrast": 1.10,
+        "midtone_contrast": 1.14, "highlight_contrast": 1.08,
+    },
+    "scorched_ash": {
+        "exposure": 0.70, "contrast": 1.22, "saturation": 0.90,
+        "temperature": 0.18, "tint": 0.02, "agx": True,
+        "shadow_tint": (0.010, 0.006, 0.004),
+        "midtone_tint": (0.018, 0.010, 0.006),
+        "highlight_tint": (0.030, 0.018, 0.010),
+        "shadow_saturation": 0.80, "midtone_saturation": 0.92,
+        "highlight_saturation": 0.98, "shadow_contrast": 1.06,
+        "midtone_contrast": 1.12, "highlight_contrast": 1.06,
+    },
+    "dark_sanctuary_py0001": {
+        "exposure": 0.78, "contrast": 1.20, "saturation": 0.86,
+        "temperature": 0.02, "tint": 0.03, "agx": True,
+        "shadow_tint": (0.012, 0.006, 0.026),
+        "midtone_tint": (0.008, 0.004, 0.016),
+        "highlight_tint": (0.022, 0.012, 0.010),
+        "shadow_saturation": 0.80, "midtone_saturation": 0.92,
+        "highlight_saturation": 0.96, "shadow_contrast": 1.08,
+        "midtone_contrast": 1.12, "highlight_contrast": 1.05,
+    },
+}
+_DIABLO4_AGX_LUT_ALIASES = {
+    "fracturedpeaks": "fractured_peaks",
+    "scosglen": "scosglen_wet_storm",
+    "scosglen_moor": "scosglen_wet_storm",
+    "scosglenwetstorm": "scosglen_wet_storm",
+    "blood_moon_abyss": "scorched_ash",
+    "bloodmoonabyss": "scorched_ash",
+    "darkcathedral": "dark_cathedral",
+    "scorchedash": "scorched_ash",
+    "darksanctuarypy0001": "dark_sanctuary_py0001",
+    "diablo4_fracturedpeaks": "fractured_peaks",
+    "diablo4_fractured_peaks": "fractured_peaks",
+    "diablo_4_fractured_peaks": "fractured_peaks",
+    "diablo4_scosglen": "scosglen_wet_storm",
+    "diablo_4_scosglen": "scosglen_wet_storm",
+    "diablo4_bloodmoonabyss": "scorched_ash",
+    "diablo4_blood_moon_abyss": "scorched_ash",
+    "diablo4_scosglenwetstorm": "scosglen_wet_storm",
+    "diablo4_scosglen_wet_storm": "scosglen_wet_storm",
+    "diablo4_darkcathedral": "dark_cathedral",
+    "diablo4_dark_cathedral": "dark_cathedral",
+    "diablo_4_dark_cathedral": "dark_cathedral",
+    "diablo4_scorchedash": "scorched_ash",
+    "diablo4_scorched_ash": "scorched_ash",
+    "diablo4_darksanctuarypy0001": "dark_sanctuary_py0001",
+    "diablo4_dark_sanctuary_py0001": "dark_sanctuary_py0001",
+    "diablo_4_dark_sanctuary": "dark_sanctuary_py0001",
+    "scosglen_storm": "scosglen_wet_storm",
+    "dark_sanctuary": "dark_sanctuary_py0001",
+    "py0001": "dark_sanctuary_py0001",
+}
 
-def bake_biome_lut_rgba(name: str, **overrides: Any) -> bytes:
+
+def _canonical_diablo4_agx_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise TypeError("Diablo 4 LUT name must be a string")
+    key = name.strip().lower().replace("-", "_").replace(" ", "_")
+    key = _DIABLO4_AGX_LUT_ALIASES.get(key, key)
+    if key not in _DIABLO4_AGX_LUT_RECIPES:
+        raise ValueError(f"unknown Diablo 4 renderer_x64 LUT {name!r}")
+    return key
+
+
+def bake_diablo4_agx_lut_rgba(name: str, dim: int = LUT_DIM_32, size: Optional[int] = None, **overrides: Any) -> bytes:
+    target_dim = _resolve_dim(dim, size)
+    recipe = dict(_DIABLO4_AGX_LUT_RECIPES[_canonical_diablo4_agx_name(name)])
+    recipe.update(overrides)
+    return generate_parametric_lut_rgba(dim=target_dim, **recipe)
+
+
+def get_diablo4_agx_lut_rgba(name: str, dim: int = LUT_DIM_32, size: Optional[int] = None) -> bytes:
+    return bake_diablo4_agx_lut_rgba(name, dim=dim, size=size)
+
+
+def bake_renderer_x64_lut_rgba(name: str, dim: int = LUT_DIM_32, size: Optional[int] = None, **overrides: Any) -> bytes:
+    return bake_diablo4_agx_lut_rgba(name, dim=dim, size=size, **overrides)
+
+
+def get_renderer_x64_lut_rgba(name: str, dim: int = LUT_DIM_32, size: Optional[int] = None) -> bytes:
+    return get_diablo4_agx_lut_rgba(name, dim=dim, size=size)
+
+
+bake_diablo4_biome_lut_rgba = bake_diablo4_agx_lut_rgba
+get_diablo4_biome_lut_rgba = get_diablo4_agx_lut_rgba
+
+
+def bake_biome_lut_rgba(name: str, dim: int = LUT_DIM, size: Optional[int] = None, **overrides: Any) -> bytes:
+    if isinstance(name, str) and name not in _BIOME_LUT_RECIPES:
+        try:
+            _canonical_diablo4_agx_name(name)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return bake_diablo4_agx_lut_rgba(name, dim=dim, size=size, **overrides)
     if not isinstance(name, str) or name not in _BIOME_LUT_RECIPES:
         raise ValueError(f"unknown biome LUT {name!r}")
     recipe = dict(_BIOME_LUT_RECIPES[name])
     recipe.update(overrides)
-    return generate_parametric_lut_rgba(**recipe)
+    return generate_parametric_lut_rgba(dim=dim, size=size, **recipe)
 
 
-def get_biome_lut_rgba(name: str) -> bytes:
-    return bake_biome_lut_rgba(name)
+def get_biome_lut_rgba(name: str, dim: int = LUT_DIM, size: Optional[int] = None) -> bytes:
+    if isinstance(name, str) and name in _BIOME_LUT_RECIPES:
+        return bake_biome_lut_rgba(name, dim=dim, size=size)
+    if isinstance(name, str):
+        try:
+            _canonical_diablo4_agx_name(name)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return bake_diablo4_agx_lut_rgba(name, dim=dim, size=size)
+    return bake_biome_lut_rgba(name, dim=dim, size=size)
 
 
 def bake_lut_rgba(recipe: Mapping[str, Any]) -> bytes:
@@ -710,15 +999,23 @@ identity_error = identity_lut_error
 
 
 __all__ = [
-    "BIOME_LUT_NAMES", "CubeLutData", "LUT_DIM", "LUT_SIZE", "LUT_RGBA_BYTES",
-    "LUT_STRIP_HEIGHT", "LUT_STRIP_WIDTH", "apply_lut_rgba_to_rgb",
+    "BIOME_LUT_NAMES", "DIABLO4_AGX_LUT_NAMES", "DIABLO4_RENDERER_X64_BIOME_NAMES", "DIABLO4_LUT_NAMES", "DIABLO4_BIOME_LUT_NAMES",
+    "DIABLO4_AGX_BIOME_NAMES", "CubeLutData",
+    "LUT_DIM", "LUT_SIZE", "LUT_RGBA_BYTES", "LUT_DIM_32", "LUT_STRIP_HEIGHT_32",
+    "LUT_STRIP_WIDTH_32", "LUT_RGBA_BYTES_32", "LUT_32_DIM", "LUT_32_STRIP_HEIGHT",
+    "LUT_32_STRIP_WIDTH", "LUT_32_RGBA_BYTES", "LUT_STRIP_HEIGHT", "LUT_STRIP_WIDTH",
+    "apply_lut_rgba_to_rgb",
     "assert_identity_lut", "bake_biome_lut", "bake_biome_lut_rgba", "bake_lut", "bake_lut_rgba",
+    "bake_diablo4_agx_lut_rgba", "bake_diablo4_biome_lut_rgba", "bake_renderer_x64_lut_rgba",
     "check_identity_error", "cube_file_to_lut_rgba", "cube_roundtrip_error",
     "cube_text_to_lut_rgba", "export_cube_file", "export_cube_text", "export_lut_strip_png",
     "generate_parametric_lut_rgba", "get_biome_lut_rgba", "get_builtin_lut_rgba",
+    "get_diablo4_agx_lut_rgba", "get_diablo4_biome_lut_rgba", "get_renderer_x64_lut_rgba",
     "identity_error", "identity_lut_error", "pack_lut_256x16_rgba", "parse_cube_file",
-    "parse_cube_text", "read_cube", "read_cube_file", "resample_lut_3d_to_16", "rgba_to_cube_file",
-    "rgba_to_cube_text", "roundtrip_cube_text", "unpack_lut_256x16_rgba", "verify_cube_roundtrip",
+    "pack_lut_1024x32_rgba", "pack_lut_strip_rgba", "parse_cube_text", "read_cube", "read_cube_file",
+    "resample_lut_3d", "resample_lut_3d_to_16", "resample_lut_3d_to_32", "rgba_to_cube_file",
+    "rgba_to_cube_text", "roundtrip_cube_text", "unpack_lut_256x16_rgba", "unpack_lut_1024x32_rgba",
+    "unpack_lut_strip_rgba", "verify_cube_roundtrip",
     "write_cube", "write_cube_file",
 ]
 

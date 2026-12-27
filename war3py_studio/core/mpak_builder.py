@@ -39,6 +39,12 @@ METHOD_ZLIB = 1
 METHOD_ZSTD = 2
 MAX_ZSTD_WINDOW_LOG = 24  # 16 MiB cap: matches C MMR_ZSTD_MAX_WIN_LOG, blocks 128 MiB 32-bit VA bombs
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
 _IGNORED_DIRS = {"__pycache__", ".git", ".tmp", ".pytest_cache", ".mypy_cache"}
 _IGNORED_FILES = {".DS_Store", ".tmp", ".tables_manifest.json"}
 ASSET_BUNDLE_BUDGET_BYTES = 16 * 1024 * 1024
@@ -100,6 +106,14 @@ def validate_mpak_path(path: str) -> str:
     for part in parts:
         if not part or part in (".", ".."):
             raise ValueError(f"unsafe path segment: {path!r}")
+        # Windows treats these names as device paths even when an extension is
+        # present.  Trailing dots/spaces are also normalized away by Win32 and
+        # could therefore alias a different archive entry on extraction.
+        if part != part.rstrip(". "):
+            raise ValueError(f"unsafe Windows path segment: {path!r}")
+        device_name = part.rstrip(". ").split(".", 1)[0].upper()
+        if device_name in _WINDOWS_RESERVED_NAMES:
+            raise ValueError(f"reserved Windows path segment: {path!r}")
     return path
 
 
@@ -163,9 +177,14 @@ def summarize_asset_bundle(
             normalized = validate_mpak_path(name)
             if normalized in raw_by_name:
                 raise ValueError(f"duplicate MPAK path: {normalized!r}")
-            raw_by_name[normalized] = bytes(raw)
+            value = bytes(raw)
+            if len(value) > MAX_ENTRY_RAW_SIZE:
+                raise ValueError(f"entry exceeds 64 MiB limit: {normalized!r}")
+            raw_by_name[normalized] = value
         entries = tuple(sorted(raw_by_name, key=lambda item: item.encode("utf-8")))
         total_raw = sum(len(raw_by_name[name]) for name in entries)
+        if total_raw > MAX_TOTAL_RAW_SIZE:
+            raise ValueError("MPAK total raw size exceeds 256 MiB limit")
         if archive is None:
             total_compressed = total_raw
             archive_size = total_raw
@@ -312,18 +331,35 @@ def _zstd_decompress_bounded(data: bytes, expected_raw_size: int) -> bytes:
                 if isinstance(csize, int) and csize >= 0 and csize != expected_raw_size:
                     raise ValueError("zstd content size mismatch")
                 dobj = zd.decompressobj()
-                raw = dobj.decompress(data)
-                if not dobj.eof or dobj.unused_data or dobj.unconsumed_tail:
-                    raise ValueError("incomplete Zstd frame or trailing garbage")
+                try:
+                    raw = dobj.decompress(data, max_length=expected_raw_size + 1)
+                except TypeError:
+                    # Keep compatibility with older zstandard wheels while
+                    # retaining the same output bound and strict frame-boundary check.
+                    with zd.stream_reader(io.BytesIO(data), read_across_frames=False) as sr:
+                        raw = sr.read(expected_raw_size + 1)
+                    if len(raw) != expected_raw_size:
+                        raise ValueError("zstd size mismatch")
+                    # Re-validate exact single-frame EOF and zero trailing bytes (bounded by raw size).
+                    verify_dobj = zd.decompressobj()
+                    verify_raw = verify_dobj.decompress(data)
+                    if (
+                        len(verify_raw) != expected_raw_size
+                        or not verify_dobj.eof
+                        or verify_dobj.unused_data
+                        or verify_dobj.unconsumed_tail
+                    ):
+                        raise ValueError("incomplete Zstd frame or trailing garbage")
+                else:
+                    if not dobj.eof or dobj.unused_data or dobj.unconsumed_tail:
+                        raise ValueError("incomplete Zstd frame or trailing garbage")
             else:
+                # Older zstandard wheels do not expose frame parameters. Keep
+                # this fallback bounded as well.
                 with zd.stream_reader(io.BytesIO(data), read_across_frames=False) as sr:
                     raw = sr.read(expected_raw_size + 1)
                 if len(raw) != expected_raw_size:
                     raise ValueError("zstd size mismatch")
-                dobj = zd.decompressobj()
-                raw = dobj.decompress(data)
-                if not dobj.eof or dobj.unused_data or dobj.unconsumed_tail:
-                    raise ValueError("incomplete Zstd frame or trailing garbage")
     except ValueError:
         raise
     except Exception as exc:
@@ -430,12 +466,30 @@ def build_mpak(
 ) -> bytes:
     """Compile and package a source directory into deterministic MPAK v1 bytes."""
     root = Path(source_dir)
+    try:
+        root_resolved = root.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"invalid MPAK source directory: {source_dir!r}") from exc
+    if not root_resolved.is_dir():
+        raise ValueError(f"MPAK source is not a directory: {source_dir!r}")
     excl = {s.lower() for s in (exclude_files or ())}
     files: dict[str, bytes] = {}
     pyd_meta: dict[str, bytes] = {}
     sources: dict[str, Path] = {}
 
-    for path in sorted((p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).as_posix()):
+    candidates = []
+    for candidate in root.rglob("*"):
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"broken source path: {candidate}") from exc
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError(f"source path escapes source directory: {candidate}") from exc
+        if candidate.is_file():
+            candidates.append(candidate)
+    for path in sorted(candidates, key=lambda p: p.relative_to(root).as_posix().encode("utf-8")):
         rel_parts = path.relative_to(root).parts
         if any(part in _IGNORED_DIRS for part in rel_parts):
             continue
@@ -503,6 +557,7 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
     out: dict[str, bytes] = {}
     entries = []
     total_raw = 0
+    previous_name_bytes: bytes | None = None
     for _ in range(count):
         if end - pos < TOC.size:
             raise ValueError("truncated TOC entry")
@@ -512,6 +567,10 @@ def parse_mpak(data: bytes | bytearray | memoryview, *, verify_crc: bool = True)
             raise ValueError("truncated or invalid path length")
         name = validate_mpak_path(b[pos : pos + plen].decode("utf-8"))
         pos += plen
+        name_bytes = name.encode("utf-8")
+        if previous_name_bytes is not None and name_bytes <= previous_name_bytes:
+            raise ValueError("MPAK TOC paths are not strictly sorted")
+        previous_name_bytes = name_bytes
         if name in out:
             raise ValueError(f"duplicate MPAK path: {name!r}")
         if method not in (METHOD_RAW, METHOD_ZLIB, METHOD_ZSTD) or kind > 3:

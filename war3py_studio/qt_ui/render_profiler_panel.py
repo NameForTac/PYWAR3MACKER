@@ -141,11 +141,20 @@ class QtRenderProfilerPanel(QWidget):
         "budget_target_ms",
         "budget_resolution",
     )
+    V2_PASS_TIMING_KEYS = (
+        "csm_shadow", "terrain_gbuffer", "doodad_gbuffer", "skinned_units",
+        "water_decal_gbuffer", "gtao_sscs", "clustered_lighting", "froxel_fog",
+        "water_refraction_ssr", "forward_vfx", "post_process", "imgui_hud",
+    )
+    X64_PASS_TIMING_KEYS = V2_PASS_TIMING_KEYS + ("total_frame",)
+    FPS_BUDGETS = {"900p": 144.0, "1080p": 90.0, "1440p": 75.0, "4K": 60.0}
     _REPORT_METRIC_KEYS = frozenset({
         "frame_ms", "fps", "gpu_pass_us_p50", "gpu_pass_us_p95", "gpu_pass_us_p99",
         "pass_timings_us", "pass_timings", "gpu_pass_timings", "vram_mb", "gpu_memory_mb",
         "resolution", "render_resolution", "budget_resolution", "trim_evictions_delta",
         "evict_managed_count", "rt_peak_mb", "render_target_peak_mb", "vram_peak_mb",
+        "gpu_pass_us", "vram_bytes", "gbuffer_4mrt_active", "bypass_mode", "csm_casters",
+        "units_rendered", "lights_active", "quality_tier", "pipeline_version", "renderer_arch",
     })
 
     @classmethod
@@ -179,6 +188,29 @@ class QtRenderProfilerPanel(QWidget):
     def _int32(cls, value: Any, default: int = 0, *, lo: int = _INT32_MIN, hi: int = _INT32_MAX) -> int:
         numeric = cls._finite_float(value, default, lo=lo, hi=hi)
         return max(cls._INT32_MIN, min(cls._INT32_MAX, int(numeric)))
+
+    @staticmethod
+    def _finite_telemetry_number(value: Any, default: float = 0.0, *, lo: float = 0.0, hi: float = 9.0e18) -> float:
+        """Sanitize telemetry numerics without applying the UI int32 slider bound."""
+        if isinstance(value, bool):
+            return default
+        try:
+            numeric = float(value)
+            safe_default = float(default)
+            lower = float(lo)
+            upper = float(hi)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if not math.isfinite(safe_default):
+            safe_default = 0.0
+        if not math.isfinite(lower):
+            lower = 0.0
+        if not math.isfinite(upper) or upper < lower:
+            upper = 9.0e18
+        safe_default = max(lower, min(upper, safe_default))
+        if not math.isfinite(numeric):
+            return safe_default
+        return max(lower, min(upper, numeric))
 
     @classmethod
     def _slider_value(cls, value: Any, lo: int, hi: int) -> int:
@@ -936,14 +968,21 @@ class QtRenderProfilerPanel(QWidget):
                 return None
             return cls._extract_nested_pass_timings(parsed, depth + 1)
         if isinstance(value, dict):
-            for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings"):
+            for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings", "gpu_pass_us"):
                 if key in value:
                     candidate = value[key]
-                    if isinstance(candidate, (dict, str)):
+                    if isinstance(candidate, (dict, list, tuple, str)) and candidate:
                         return candidate
-            pass_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
+            legacy_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
+            v2_keys = getattr(QtRenderTelemetryCharts, "X64_PASS_TIMING_KEYS", cls.X64_PASS_TIMING_KEYS)
+            pass_keys = tuple(legacy_keys) + tuple(v2_keys)
             if any(key in value for key in pass_keys):
                 return {key: value[key] for key in pass_keys if key in value}
+            canonical_v2 = getattr(QtRenderTelemetryCharts, "_canonical_v2_pass_key", None)
+            if callable(canonical_v2):
+                direct_v2 = {key: child for key, child in value.items() if canonical_v2(key) is not None}
+                if direct_v2:
+                    return direct_v2
             for child in value.values():
                 found = cls._extract_nested_pass_timings(child, depth + 1)
                 if found is not None:
@@ -1039,9 +1078,16 @@ class QtRenderProfilerPanel(QWidget):
 
     def performance_diagnostics(self, sample: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         row = self._flatten_telemetry_sample(sample) if isinstance(sample, dict) else (dict(self.history[-1]) if self.history else {})
-        p50 = self._num(row, "gpu_pass_us_p50", hi=10000000.0)
-        p95 = self._num(row, "gpu_pass_us_p95", hi=10000000.0)
-        p99 = self._num(row, "gpu_pass_us_p99", hi=10000000.0)
+        scalar_gpu_us = self._finite_float(row.get("gpu_pass_us", -1.0), -1.0, lo=0.0, hi=10000000.0)
+        raw_pass_timings = row.get("pass_timings_us") or self._extract_nested_pass_timings(row)
+        if QtRenderTelemetryCharts is not None and raw_pass_timings is not None:
+            timing_schema = QtRenderTelemetryCharts.V2_PASS_SCHEMA if QtRenderTelemetryCharts.is_x64_telemetry(row) else QtRenderTelemetryCharts.LEGACY_PASS_SCHEMA
+            normalized_pass_timings = QtRenderTelemetryCharts.normalize_pass_timings(raw_pass_timings, timing_schema)
+            if scalar_gpu_us < 0.0:
+                scalar_gpu_us = self._finite_telemetry_number(normalized_pass_timings.get("total_frame", 0.0), 0.0, hi=10000000.0)
+        p50 = self._num(row, "gpu_pass_us_p50", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
+        p95 = self._num(row, "gpu_pass_us_p95", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
+        p99 = self._num(row, "gpu_pass_us_p99", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
         evictions = self._num(row, "trim_evictions_delta", hi=10000000.0) + self._num(row, "evict_managed_count", hi=10000000.0)
         alerts = []
         if p50 > 3500.0:
@@ -1052,12 +1098,25 @@ class QtRenderProfilerPanel(QWidget):
             alerts.append("P99 frame-time spike")
         if evictions > 0.0:
             alerts.append("LRU eviction detected")
-        resolution = str(row.get("resolution", row.get("budget_resolution", "")))
+        resolution_value = row.get("resolution", row.get("render_resolution", row.get("budget_resolution")))
+        if resolution_value is None and "width" in row and "height" in row:
+            resolution_value = f"{row.get('width')}x{row.get('height')}"
+        resolution = str(resolution_value or "")
         res_label = QtRenderTelemetryCharts.resolution_label(resolution) if QtRenderTelemetryCharts is not None else resolution
         rt_peak = max(self._num(row, key, hi=65536.0) for key in ("rt_peak_mb", "render_target_peak_mb", "vram_peak_mb"))
         vram_used = self._num(row, "vram_mb", hi=65536.0)
+        if "vram_mb" not in row:
+            for key in ("gpu_memory_mb", "vram_used_mb"):
+                if key in row:
+                    vram_used = self._num(row, key, hi=65536.0)
+                    break
+            else:
+                vram_used = self._finite_telemetry_number(row.get("vram_bytes", 0.0)) / (1024.0 * 1024.0)
         vram_budget_raw = row.get("vram_budget_mb", row.get("vram_budget_mib"))
-        vram_tier = row.get("active_hw_tier", row.get("force_hw_tier", row.get("hw_tier", 0)))
+        is_x64 = QtRenderTelemetryCharts.is_x64_telemetry(row) if QtRenderTelemetryCharts is not None else False
+        if is_x64 and vram_budget_raw is None:
+            vram_budget_raw = QtRenderTelemetryCharts.X64_DEFAULT_VRAM_BUDGET_MB
+        vram_tier = row.get("active_hw_tier", row.get("quality_tier", row.get("force_hw_tier", row.get("hw_tier", 0))))
         if QtRenderTelemetryCharts is not None:
             vram_info = QtRenderTelemetryCharts.vram_budget_summary(vram_used, vram_tier, vram_budget_raw)
             vram_dashboard = QtRenderTelemetryCharts.vram_budget_dashboard(vram_used, vram_tier, vram_budget_raw)
@@ -1070,15 +1129,52 @@ class QtRenderProfilerPanel(QWidget):
         vram_budget = float(vram_info["vram_budget_mb"])
         if res_label == "1080p" and rt_peak > 0.0 and (rt_peak >= 1024.0 or (vram_budget > 0.0 and rt_peak >= vram_budget * 0.8)):
             alerts.append("1080p RT peak warning")
+        frame_ms = self._num(row, "frame_ms", hi=10000.0)
+        fps = self._num(row, "fps", hi=10000.0)
+        if fps <= 0.0 and frame_ms > 0.0:
+            fps = 1000.0 / frame_ms
+        fps_budget = self.FPS_BUDGETS.get(res_label, 0.0)
+        if fps_budget > 0.0 and fps > 0.0 and fps < fps_budget:
+            if res_label == "1080p":
+                alerts.append("1080p FPS below 90 budget")
+            elif res_label == "4K":
+                alerts.append("4K FPS below 60 budget")
+            else:
+                alerts.append(f"{res_label} FPS below {fps_budget:g} budget")
         timings = row.get("pass_timings_us", {})
         top_pass = None
         if QtRenderTelemetryCharts is not None:
+            if not timings:
+                timings = row
             flame = QtRenderTelemetryCharts.pass_flame_summary(timings)
             top_pass = flame.get("top_pass")
-        severity = 2 if any("P95" in alert or "LRU" in alert or "1080p" in alert for alert in alerts) or vram_info["vram_over_budget"] else (1 if alerts else 0)
+        severity = 2 if any(any(token in alert for token in ("P95", "LRU", "900p", "1080p", "1440p", "4K")) for alert in alerts) or vram_info["vram_over_budget"] else (1 if alerts else 0)
         return {"severity": severity, "alerts": alerts, "top_pass": top_pass, "sample_count": len(self.history),
                 "gpu_pass_us_p50": p50, "gpu_pass_us_p95": p95, "gpu_pass_us_p99": p99, "resolution": res_label,
-                "vram_mb": vram_used, "vram_budget_mb": vram_budget,
+                "fps": fps,
+                "fps_budget_900p": self.FPS_BUDGETS["900p"], "fps_budget_1080p": self.FPS_BUDGETS["1080p"],
+                "fps_budget_1440p": self.FPS_BUDGETS["1440p"], "fps_budget_4k": self.FPS_BUDGETS["4K"],
+                "fps_budget_900p_ok": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                "fps_budget_1080p_ok": fps >= self.FPS_BUDGETS["1080p"] if fps > 0.0 else False,
+                "fps_budget_1440p_ok": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                "fps_budget_4k_ok": fps >= self.FPS_BUDGETS["4K"] if fps > 0.0 else False,
+                "budget_900p_ok": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                "budget_1080p_ok": fps >= self.FPS_BUDGETS["1080p"] if fps > 0.0 else False,
+                "budget_1440p_ok": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                "budget_4k_ok": fps >= self.FPS_BUDGETS["4K"] if fps > 0.0 else False,
+                "resolution_budget_alerts": {
+                    label: bool(fps > 0.0 and fps < budget)
+                    for label, budget in self.FPS_BUDGETS.items()
+                },
+                "fps_budget_health": {
+                    "900p": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                    "1080p": fps >= self.FPS_BUDGETS["1080p"] if fps > 0.0 else False,
+                    "1440p": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                    "4K": fps >= self.FPS_BUDGETS["4K"] if fps > 0.0 else False,
+                },
+                "frame_budget_ms": 1000.0 / fps_budget if fps_budget > 0.0 else 0.0,
+                "frame_budget_ok": frame_ms > 0.0 and fps_budget > 0.0 and frame_ms <= 1000.0 / fps_budget,
+                "vram_mb": vram_used, "vram_budget_mb": vram_budget, "is_x64": is_x64,
                 "vram_over_budget": bool(vram_info["vram_over_budget"]),
                 "vram_alert_level": int(vram_info["vram_alert_level"]), "vram_redlines": vram_redlines}
 
@@ -1136,12 +1232,25 @@ class QtRenderProfilerPanel(QWidget):
         if not isinstance(sample, dict):
             return
         sample = self._flatten_telemetry_sample(sample)
+        is_x64 = QtRenderTelemetryCharts.is_x64_telemetry(sample) if QtRenderTelemetryCharts is not None else False
         if self.telemetry_charts is not None:
             self.telemetry_charts.push_sample(sample)
         va = self._num(sample, "va_mb", hi=65536.0)
         vram = self._num(sample, "vram_mb", hi=65536.0)
+        if "vram_mb" not in sample:
+            for key in ("gpu_memory_mb", "vram_used_mb"):
+                if key in sample:
+                    vram = self._num(sample, key, hi=65536.0)
+                    break
+            else:
+                vram = self._finite_telemetry_number(sample.get("vram_bytes", 0.0)) / (1024.0 * 1024.0)
         frame_ms = self._num(sample, "frame_ms", hi=10000.0)
         fps = self._num(sample, "fps", hi=10000.0)
+        scalar_gpu_us = self._finite_float(sample.get("gpu_pass_us", -1.0), -1.0, lo=0.0, hi=1e7)
+        if is_x64 and frame_ms <= 0.0 and scalar_gpu_us >= 0.0:
+            frame_ms = scalar_gpu_us / 1000.0
+        if is_x64 and fps <= 0.0 and frame_ms > 0.0:
+            fps = 1000.0 / frame_ms
         draw_calls = int(self._num(sample, "draw_calls", hi=1000000.0))
         handles = int(self._num(sample, "handles", hi=10000000.0))
         audio_voices = int(self._num(sample, "audio_voices", hi=4096.0))
@@ -1155,9 +1264,9 @@ class QtRenderProfilerPanel(QWidget):
         arena_active_mb = self._num(sample, "arena_active_mb", hi=65536.0)
         arena_peak_mb = self._num(sample, "arena_peak_mb", hi=65536.0)
         trim_exec = int(self._num(sample, "trim_exec_count", hi=10000000.0))
-        gpu_p50 = self._num(sample, "gpu_pass_us_p50", hi=10000000.0)
-        gpu_p95 = self._num(sample, "gpu_pass_us_p95", hi=10000000.0)
-        gpu_p99 = self._num(sample, "gpu_pass_us_p99", hi=10000000.0)
+        gpu_p50 = self._num(sample, "gpu_pass_us_p50", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
+        gpu_p95 = self._num(sample, "gpu_pass_us_p95", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
+        gpu_p99 = self._num(sample, "gpu_pass_us_p99", scalar_gpu_us if scalar_gpu_us >= 0.0 else 0.0, hi=10000000.0)
         evict_cnt = int(self._num(sample, "evict_managed_count", hi=10000000.0))
         trim_evictions_delta = int(self._num(sample, "trim_evictions_delta", hi=10000000.0))
         spatial_units = int(self._num(sample, "spatial_units", hi=10000000.0))
@@ -1187,7 +1296,7 @@ class QtRenderProfilerPanel(QWidget):
         budget_headroom_fps_60 = max(0.0, fps - 60.0)
         budget_headroom_fps_144 = max(0.0, fps - 144.0)
         inferred_depth_real = str(sample.get("depth_format", "")).upper() == "INTZ"
-        if "pass_timings_us" in sample:
+        if sample.get("pass_timings_us"):
             raw_pass_timings = sample.get("pass_timings_us")
         else:
             raw_pass_timings = self._extract_nested_pass_timings(sample)
@@ -1198,10 +1307,27 @@ class QtRenderProfilerPanel(QWidget):
                 raw_pass_timings = json.loads(raw_pass_timings[:65536])
             except (TypeError, ValueError, json.JSONDecodeError):
                 raw_pass_timings = {}
-        pass_keys = getattr(QtRenderTelemetryCharts, "PASS_TIMING_KEYS", ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa"))
-        pass_timings = {key: self._finite_float(raw_pass_timings.get(key, 0.0), 0.0, lo=0.0, hi=1e7) for key in pass_keys} if isinstance(raw_pass_timings, dict) else {key: 0.0 for key in pass_keys}
-        active_hw_tier = int(self._num(sample, "active_hw_tier", sample.get("force_hw_tier", 0), hi=4.0))
+        if QtRenderTelemetryCharts is not None:
+            pass_timings = QtRenderTelemetryCharts.normalize_pass_timings(
+                raw_pass_timings if raw_pass_timings else sample,
+                QtRenderTelemetryCharts.V2_PASS_SCHEMA if is_x64 else QtRenderTelemetryCharts.LEGACY_PASS_SCHEMA,
+            )
+            pass_keys = tuple(pass_timings)
+        else:
+            pass_keys = self.X64_PASS_TIMING_KEYS if is_x64 else ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa")
+            pass_timings = {key: self._finite_float(raw_pass_timings.get(key, 0.0), 0.0, lo=0.0, hi=1e7) for key in pass_keys} if isinstance(raw_pass_timings, dict) else {key: 0.0 for key in pass_keys}
+        aggregate_gpu_us = scalar_gpu_us if scalar_gpu_us >= 0.0 else self._finite_telemetry_number(pass_timings.get("total_frame", 0.0), 0.0, hi=10000000.0)
+        if is_x64 and frame_ms <= 0.0 and aggregate_gpu_us > 0.0:
+            frame_ms = aggregate_gpu_us / 1000.0
+            if fps <= 0.0:
+                fps = 1000.0 / frame_ms
+        gpu_p50 = self._num(sample, "gpu_pass_us_p50", aggregate_gpu_us, hi=10000000.0)
+        gpu_p95 = self._num(sample, "gpu_pass_us_p95", aggregate_gpu_us, hi=10000000.0)
+        gpu_p99 = self._num(sample, "gpu_pass_us_p99", aggregate_gpu_us, hi=10000000.0)
+        active_hw_tier = int(self._num(sample, "active_hw_tier", sample.get("quality_tier", sample.get("force_hw_tier", 0)), hi=4.0))
         vram_budget_raw = sample.get("vram_budget_mb", sample.get("vram_budget_mib"))
+        if is_x64 and vram_budget_raw is None and QtRenderTelemetryCharts is not None:
+            vram_budget_raw = QtRenderTelemetryCharts.X64_DEFAULT_VRAM_BUDGET_MB
         if QtRenderTelemetryCharts is not None:
             vram_info = QtRenderTelemetryCharts.vram_budget_summary(vram, active_hw_tier, vram_budget_raw)
             vram_dashboard = QtRenderTelemetryCharts.vram_budget_dashboard(vram, active_hw_tier, vram_budget_raw)
@@ -1211,7 +1337,10 @@ class QtRenderProfilerPanel(QWidget):
             vram_redlines = []
         vram_budget_mb = float(vram_info["vram_budget_mb"])
         p50_alert, p95_alert, eviction_alert = gpu_p50 > 3500.0, gpu_p95 > 6500.0, trim_evictions_delta > 0
-        resolution = QtRenderTelemetryCharts.resolution_label(sample.get("resolution", sample.get("budget_resolution", ""))) if QtRenderTelemetryCharts is not None else str(sample.get("resolution", ""))
+        resolution_value = sample.get("resolution", sample.get("render_resolution", sample.get("budget_resolution")))
+        if resolution_value is None and "width" in sample and "height" in sample:
+            resolution_value = f"{sample.get('width')}x{sample.get('height')}"
+        resolution = QtRenderTelemetryCharts.resolution_label(resolution_value or "") if QtRenderTelemetryCharts is not None else str(resolution_value or "")
         cleaned: Dict[str, Any] = {
             "va_mb": va,
             "vram_mb": vram,
@@ -1221,6 +1350,9 @@ class QtRenderProfilerPanel(QWidget):
             "handles": handles,
             "audio_voices": audio_voices,
             "pass_timings_us": pass_timings,
+            "pass_timing_keys": list(pass_keys),
+            "pass_schema": QtRenderTelemetryCharts.V2_PASS_SCHEMA if is_x64 and QtRenderTelemetryCharts is not None else (QtRenderTelemetryCharts.LEGACY_PASS_SCHEMA if QtRenderTelemetryCharts is not None else ("x64_v2" if is_x64 else "d3d9_10")),
+            "is_x64": is_x64,
             "active_hw_tier": active_hw_tier,
             "vram_budget_mb": vram_budget_mb,
             "vram_over_budget": bool(vram_info["vram_over_budget"]),
@@ -1228,9 +1360,56 @@ class QtRenderProfilerPanel(QWidget):
             "vram_redlines": vram_redlines,
             "trim_evictions_delta": trim_evictions_delta,
         }
+        if is_x64 or any(key in sample for key in ("gbuffer_4mrt_active", "bypass_mode", "csm_casters", "units_rendered", "lights_active")):
+            x64_csm = int(self._num(sample, "csm_casters", self._num(sample, "csm_casters_drawn", 0.0, hi=10000000.0), hi=10000000.0))
+            units_rendered = int(self._num(sample, "units_rendered", hi=10000000.0))
+            lights_active = int(self._num(sample, "lights_active", hi=10000000.0))
+            bypass_mode = int(self._num(sample, "bypass_mode", hi=3.0))
+            fps_1080p_ok = fps >= 90.0
+            fps_4k_ok = fps >= 60.0
+            cleaned.update({
+                "vram_bytes": int(self._finite_telemetry_number(sample.get("vram_bytes", 0), 0.0)),
+                "gpu_pass_us_p50": gpu_p50,
+                "gpu_pass_us_p95": gpu_p95,
+                "gpu_pass_us_p99": gpu_p99,
+                "gbuffer_4mrt_active": self._telemetry_bool(sample.get("gbuffer_4mrt_active", False)),
+                "bypass_mode": bypass_mode,
+                "bypass_mode_label": f"Mode {bypass_mode}",
+                "csm_casters": x64_csm,
+                "csm_casters_drawn": x64_csm,
+                "units_rendered": units_rendered,
+                "lights_active": lights_active,
+                "quality_tier": active_hw_tier,
+                "fps_budget_1080p": 90.0,
+                "fps_budget_900p": self.FPS_BUDGETS["900p"],
+                "fps_budget_1440p": self.FPS_BUDGETS["1440p"],
+                "fps_budget_4k": 60.0,
+                "fps_budget_900p_ok": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                "fps_budget_1080p_ok": fps_1080p_ok,
+                "fps_budget_1440p_ok": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                "fps_budget_4k_ok": fps_4k_ok,
+                "fps_900p_ok": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                "fps_1080p_ok": fps_1080p_ok,
+                "fps_1440p_ok": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                "fps_4k_ok": fps_4k_ok,
+                "budget_900p_ok": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                "budget_1080p_ok": fps_1080p_ok,
+                "budget_1440p_ok": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                "budget_4k_ok": fps_4k_ok,
+                "budget_health_900p": "PASS" if fps >= self.FPS_BUDGETS["900p"] else "FAIL",
+                "budget_health_1080p": "PASS" if fps_1080p_ok else "FAIL",
+                "budget_health_1440p": "PASS" if fps >= self.FPS_BUDGETS["1440p"] else "FAIL",
+                "budget_health_4k": "PASS" if fps_4k_ok else "FAIL",
+                "fps_budget_health": {
+                    "900p": fps >= self.FPS_BUDGETS["900p"] if fps > 0.0 else False,
+                    "1080p": fps_1080p_ok,
+                    "1440p": fps >= self.FPS_BUDGETS["1440p"] if fps > 0.0 else False,
+                    "4K": fps_4k_ok,
+                },
+            })
         if "gpu_pass_us_p99" in sample:
             cleaned["gpu_pass_us_p99"] = gpu_p99
-        if "resolution" in sample or "render_resolution" in sample or "budget_resolution" in sample:
+        if "resolution" in sample or "render_resolution" in sample or "budget_resolution" in sample or ("width" in sample and "height" in sample):
             cleaned["resolution"] = resolution
         for key in ("rt_peak_mb", "render_target_peak_mb", "vram_peak_mb"):
             if key in sample:
@@ -1300,9 +1479,9 @@ class QtRenderProfilerPanel(QWidget):
                 cleaned[str_key] = str(sample[str_key])[:32]
         self.history.append(cleaned)
         self.telemetry.emit(cleaned)
-        va_limit = 1536.0 if (cleaned.get("is_laa") is False) else 3072.0
+        va_limit = 1.0e9 if is_x64 else (1536.0 if (cleaned.get("is_laa") is False) else 3072.0)
         low_2gb_crit = "low_2gb_free_mb" in cleaned and low_2gb_free_mb < 128.0
-        severity = 2 if (va > va_limit or render_mut > 0 or va_level >= 2 or low_2gb_crit or p95_alert or eviction_alert or vram_info["vram_over_budget"]) else (1 if va_level == 1 or p50_alert or vram_redlines else 0)
+        severity = 2 if ((not is_x64 and va > va_limit) or render_mut > 0 or va_level >= 2 or low_2gb_crit or p95_alert or eviction_alert or vram_info["vram_over_budget"]) else (1 if va_level == 1 or p50_alert or vram_redlines else 0)
         if self._last_va_severity != severity:
             self._last_va_severity = severity
             color = "#F87171" if severity == 2 else ("#FBBF24" if severity == 1 else "#E2E8F0")
@@ -1324,8 +1503,23 @@ class QtRenderProfilerPanel(QWidget):
         if "gpu_pass_us_p50" in cleaned or "gpu_pass_us_p95" in cleaned:
             gpu_parts.append(f"GPU帧时 P50/P95 {gpu_p50:.0f}/{gpu_p95:.0f}us{timing_alert}")
         if pass_timings:
-            top_passes = sorted(pass_timings.items(), key=lambda item: item[1], reverse=True)[:3]
+            top_passes = sorted(
+                ((key, value) for key, value in pass_timings.items() if key != "total_frame"),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:3]
             gpu_parts.append("Pass " + ", ".join(f"{key}:{value:.0f}us" for key, value in top_passes))
+        if is_x64:
+            gbuffer_tag = "ON" if cleaned.get("gbuffer_4mrt_active") else "OFF"
+            gpu_parts.append(
+                f"x64 GBuffer4MRT {gbuffer_tag} | Bypass {cleaned.get('bypass_mode_label', 'Mode 0')} | "
+                f"CSM {cleaned.get('csm_casters', 0)} | Units {cleaned.get('units_rendered', 0)} | Lights {cleaned.get('lights_active', 0)} | "
+                f"1080p≥90 {'PASS' if cleaned.get('fps_budget_1080p_ok') else 'FAIL'} | 4K≥60 {'PASS' if cleaned.get('fps_budget_4k_ok') else 'FAIL'}"
+            )
+            gpu_parts.append(
+                f"Budget 900p>=144 {'PASS' if cleaned.get('fps_budget_900p_ok') else 'FAIL'} | "
+                f"1440p>=75 {'PASS' if cleaned.get('fps_budget_1440p_ok') else 'FAIL'}"
+            )
         gpu_parts.append(f"HW-Tier T{active_hw_tier}")
         if "replaced_shader_draws" in cleaned or "short_circuited_draws" in cleaned or "hdr_rt_active" in cleaned:
             hdr_tag = "HDR" if cleaned.get("hdr_rt_active") else "LDR"

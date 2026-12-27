@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+import struct
+import zlib
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
@@ -29,8 +31,13 @@ MAX_PARTICLES = 1_000_000
 MAX_LIGHTS = 256
 MAX_DISTORTIONS = 256
 MAX_KEYFRAMES = 256
-LINEAR_HDR_SAFETY_MAX = 3.6
+LINEAR_HDR_SAFETY_MIN = 1.2
+LINEAR_HDR_SAFETY_MAX = 2.6
+X64_VFX_INTENSITY_MAX = LINEAR_HDR_SAFETY_MAX
 THERMAL_PARTICLE_AREA_MAX = 0.35
+MMRFX_BINARY_MAGIC = b"MMRFXV2\0"
+MMRFX_BINARY_HEADER = struct.Struct("<8sII")
+MMRFX_BINARY_MAX_PAYLOAD = 4 * 1024 * 1024
 _KEYFRAME_CURVES = {"step", "constant", "linear", "smooth", "bezier", "cubic", "ease_in", "ease_out", "ease_in_out"}
 _THERMAL_BLEND_MODES = {"additive", "alpha", "multiply", "premultiplied", "alpha_additive"}
 _THERMAL_BRIGHTNESS_KEYS = {
@@ -39,6 +46,7 @@ _THERMAL_BRIGHTNESS_KEYS = {
     "emission", "emission_intensity",
 }
 _THERMAL_AREA_KEYS = {"particle_area_ratio", "particle_area_fraction", "area_ratio", "coverage_ratio", "screen_area_ratio", "particle_screen_area"}
+_PARTICLE_COUNT_KEYS = ("particle_count", "particles", "max_particles", "burst")
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -47,6 +55,20 @@ def _number(value: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError, OverflowError):
         return default
     return result if math.isfinite(result) else default
+
+
+def _clamp_hdr_scalar(value: Any, *, default: float = 0.0, floor: bool = True) -> float:
+    """Clamp an emissive scalar to the compute_vfx.hlsl linear-HDR window.
+
+    Zero remains a valid disabled/fade value.  Any active positive value is
+    kept inside the thermal-core interval so a malformed asset cannot create a
+    white bar or an opaque plastic-looking column.
+    """
+    number = _number(value, default)
+    if number <= 0.0:
+        return 0.0
+    low = LINEAR_HDR_SAFETY_MIN if floor else 0.0
+    return max(low, min(LINEAR_HDR_SAFETY_MAX, number))
 
 
 def _bounded_value(value: Any, low: float, high: float, default: float = 0.0) -> Any:
@@ -59,20 +81,22 @@ def _safe_value(value: Any, key: str = "") -> Any:
         return value
     if isinstance(value, (int, float)):
         lower = key.lower()
-        if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade", "soft_depth_fade_range", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "burst", "segments", "subdiv", "inner_radius", "outer_radius"}:
+        if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade", "soft_depth_fade_range", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "segments", "subdiv", "inner_radius", "outer_radius"}:
             return _bounded_value(value, 0.0, MAX_PARAMETER)
-        if lower in {"particle_count", "particles", "max_particles"}:
+        if lower in {"particle_count", "particles", "max_particles", "burst"}:
             return _bounded_value(value, 0.0, MAX_PARTICLES)
         if lower in {"spread_deg"}:
             return _bounded_value(value, 0.0, 360.0)
-        if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "edge_glow", "dissolve_edge_glow"}:
-            return _bounded_value(value, 0.0, HDR_EMISSIVE_MAX, 1.0)
+        if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain"}:
+            return _clamp_hdr_scalar(value, default=LINEAR_HDR_SAFETY_MIN)
+        if lower in {"edge_glow", "dissolve_edge_glow"}:
+            return _bounded_value(value, 0.0, HDR_EMISSIVE_MAX, 0.0)
         if lower in {"dissolve_edge_width"}:
             return _bounded_value(value, 0.0, 0.35)
         if lower in {"distortion_strength", "screen_distortion_strength", "shockwave_strength", "strength"}:
             return _bounded_value(value, 0.0, 4.0)
         if lower in {"intensity", "point_light_intensity", "light_intensity"}:
-            return _bounded_value(value, 0.0, 8.0)
+            return _clamp_hdr_scalar(value, default=0.0)
         if lower in {"bounce_restitution"}:
             return _bounded_value(value, 0.0, 0.95)
         if lower in {"curl_freq"}:
@@ -100,7 +124,7 @@ def _sanitize_layer(layer: Mapping[str, Any]) -> dict[str, Any]:
     result.setdefault("type", "emitter")
     result["delay"] = clamp_finite(result.get("delay", 0.0), 0.0, MAX_PARAMETER)
     result["duration"] = clamp_finite(result.get("duration", 0.001), 0.001, MAX_PARAMETER, 0.001)
-    result["hdr_intensity"] = clamp_finite(result.get("hdr_intensity", 1.0), 0.1, HDR_EMISSIVE_MAX, 1.0)
+    result["hdr_intensity"] = _clamp_hdr_scalar(result.get("hdr_intensity", LINEAR_HDR_SAFETY_MIN), default=LINEAR_HDR_SAFETY_MIN)
     if result.get("type") == "emitter":
         soft_range = result.get("soft_depth_fade_range", result.get("soft_range", result.get("soft_depth_fade", 40.0)))
         if isinstance(soft_range, Mapping):
@@ -345,14 +369,16 @@ def validate_linear_hdr_vfx(spec: Any) -> dict[str, Any]:
             warnings.append({"code": "hdr_intensity_exceeded", "path": path, "value": value, "limit": LINEAR_HDR_SAFETY_MAX, "message": "linear HDR intensity exceeds safety limit"})
         elif value < 0.0:
             warnings.append({"code": "negative_emission", "path": path, "value": value, "message": "emission cannot be negative"})
+        elif 0.0 < value < LINEAR_HDR_SAFETY_MIN:
+            warnings.append({"code": "hdr_intensity_below_floor", "path": path, "value": value, "limit": LINEAR_HDR_SAFETY_MIN, "message": "active linear HDR intensity is below the thermal-core floor"})
     def walk(value: Any, path: str = ""):
         if isinstance(value, Mapping):
             for key, child in value.items():
                 child_path = f"{path}.{key}" if path else str(key)
                 key_name = str(key).lower()
-                if key_name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)) and (not math.isfinite(float(child)) or float(child) < 0.0):
+                if key_name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)) and not isinstance(child, bool) and (not math.isfinite(float(child)) or float(child) < 0.0):
                     warnings.append({"code": "invalid_radius", "path": child_path, "value": child, "message": "radius must be finite and non-negative"})
-                if key_name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)) and (not math.isfinite(float(child)) or float(child) < 0.0 or float(child) > MAX_PARTICLES):
+                if key_name in {"particle_count", "particles", "max_particles", "burst"} and isinstance(child, (int, float)) and not isinstance(child, bool) and (not math.isfinite(float(child)) or float(child) < 0.0 or float(child) > MAX_PARTICLES):
                     warnings.append({"code": "particle_count_exceeded", "path": child_path, "value": child, "limit": MAX_PARTICLES, "message": "particle count is outside safety bounds"})
                 if key_name in {"color", "colors", "emission_color", "color_core", "color_glow"}:
                     candidates = child if isinstance(child, (list, tuple)) else [child]
@@ -376,13 +402,15 @@ def clamp_linear_hdr_safety(spec: Any) -> dict[str, Any]:
             for key, child in list(value.items()):
                 name = str(key).lower()
                 if name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (int, float)) and not isinstance(child, bool):
-                    value[key] = max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(child, 0.0)))
+                    value[key] = _clamp_hdr_scalar(child, default=0.0)
                 elif name in {"radius", "inner_radius", "outer_radius"} and isinstance(child, (int, float)) and not isinstance(child, bool):
                     value[key] = max(0.0, _number(child, 0.0))
-                elif name in {"particle_count", "particles", "max_particles"} and isinstance(child, (int, float)) and not isinstance(child, bool):
+                elif name in {"particle_count", "particles", "max_particles", "burst"} and isinstance(child, (int, float)) and not isinstance(child, bool):
                     value[key] = max(0, min(MAX_PARTICLES, int(max(0.0, _number(child, 0.0)))))
+                elif name in {"particle_count", "particles", "max_particles", "burst"} and isinstance(child, (list, tuple)):
+                    value[key] = [max(0, min(MAX_PARTICLES, int(max(0.0, _number(item, 0.0))))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0 for item in child]
                 elif name in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "intensity", "emission", "emission_intensity"} and isinstance(child, (list, tuple)):
-                    value[key] = [max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                    value[key] = [_clamp_hdr_scalar(item, default=0.0) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
                 elif name in {"color", "colors", "emission_color", "color_core", "color_glow"}:
                     if isinstance(child, str) and child.strip().upper() == "#FFFFFFFF":
                         value[key] = "#E8D8C0FF"
@@ -411,7 +439,7 @@ def validate_hdr_thermal_core(
     """
     if not isinstance(spec, Mapping):
         return {"safe": False, "valid": False, "warnings": [{"code": "invalid_spec", "message": "spec must be an object"}], "issues": ["spec must be an object"], "clamped": False}
-    brightness_limit = max(0.0, min(LINEAR_HDR_SAFETY_MAX, _number(max_brightness, LINEAR_HDR_SAFETY_MAX)))
+    brightness_limit = max(LINEAR_HDR_SAFETY_MIN, min(LINEAR_HDR_SAFETY_MAX, _number(max_brightness, LINEAR_HDR_SAFETY_MAX)))
     area_limit = max(0.0, min(1.0, _number(max_particle_area_ratio, THERMAL_PARTICLE_AREA_MAX)))
     warnings: list[dict[str, Any]] = []
 
@@ -425,7 +453,7 @@ def validate_hdr_thermal_core(
                     for candidate in candidates:
                         if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
                             number = _number(candidate, math.inf)
-                            if not math.isfinite(number) or number < 0.0 or number > brightness_limit:
+                            if not math.isfinite(number) or number < 0.0 or (0.0 < number < LINEAR_HDR_SAFETY_MIN) or number > brightness_limit:
                                 warnings.append({"code": "thermal_brightness_exceeded", "path": child_path, "value": candidate, "limit": brightness_limit, "message": "thermal-core brightness must be finite and within the linear HDR limit"})
                 if name in _THERMAL_AREA_KEYS:
                     candidates = child if isinstance(child, (list, tuple)) else (child,)
@@ -436,6 +464,11 @@ def validate_hdr_thermal_core(
                                 warnings.append({"code": "particle_area_ratio_exceeded", "path": child_path, "value": candidate, "limit": area_limit, "message": "particle screen-area coverage exceeds the thermal-core limit"})
                 if name in {"blend", "blend_mode", "thermal_blend_mode"} and (not isinstance(child, str) or child.lower() not in _THERMAL_BLEND_MODES):
                     warnings.append({"code": "unsafe_blend_mode", "path": child_path, "value": child, "message": "thermal-core blend mode is unsupported"})
+                if name in _PARTICLE_COUNT_KEYS:
+                    candidates = child if isinstance(child, (list, tuple)) else (child,)
+                    for candidate in candidates:
+                        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool) and (not math.isfinite(float(candidate)) or float(candidate) < 0.0 or float(candidate) > MAX_PARTICLES):
+                            warnings.append({"code": "particle_count_exceeded", "path": child_path, "value": candidate, "limit": MAX_PARTICLES, "message": "particle count is outside safety bounds"})
                 walk(child, child_path, value)
         elif isinstance(value, (list, tuple)):
             for index, child in enumerate(value):
@@ -456,7 +489,10 @@ def validate_hdr_thermal_core(
             width = max(0.0, _number(size[0], 0.0))
             height = max(0.0, _number(size[1], width))
             count_value = _number(count, math.inf)
-            derived = min(1.0, max(0.0, count_value) * width * height / 1_000_000.0)
+            if not math.isfinite(count_value) or count_value < 0.0 or count_value > MAX_PARTICLES:
+                warnings.append({"code": "particle_count_exceeded", "path": f"layers[{index}].{('particle_count' if 'particle_count' in layer else 'burst')}", "value": count, "limit": MAX_PARTICLES, "message": "particle count is outside safety bounds"})
+                continue
+            derived = min(1.0, count_value * width * height / 1_000_000.0)
             if derived > area_limit:
                 warnings.append({"code": "particle_area_ratio_exceeded", "path": f"layers[{index}]", "value": derived, "limit": area_limit, "message": "derived particle screen-area coverage exceeds the thermal-core limit"})
     result: dict[str, Any] = {
@@ -476,9 +512,10 @@ def validate_hdr_thermal_core(
                 for key, child in list(value.items()):
                     name = str(key).lower()
                     if name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (int, float)) and not isinstance(child, bool):
-                        value[key] = max(0.0, min(brightness_limit, _number(child, 0.0)))
+                        number = _number(child, 0.0)
+                        value[key] = 0.0 if number <= 0.0 else max(LINEAR_HDR_SAFETY_MIN, min(brightness_limit, number))
                     elif name in _THERMAL_BRIGHTNESS_KEYS and isinstance(child, (list, tuple)):
-                        value[key] = [max(0.0, min(brightness_limit, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                        value[key] = [0.0 if _number(item, 0.0) <= 0.0 else max(LINEAR_HDR_SAFETY_MIN, min(brightness_limit, _number(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
                     elif name in _THERMAL_AREA_KEYS and isinstance(child, (int, float)) and not isinstance(child, bool):
                         value[key] = max(0.0, min(area_limit, _number(child, 0.0)))
                     elif name in _THERMAL_AREA_KEYS and isinstance(child, (list, tuple)):
@@ -500,19 +537,20 @@ def validate_hdr_thermal_core(
                 if not blend_keys.intersection({"blend", "blend_mode", "thermal_blend_mode"}):
                     layer["blend"] = "premultiplied"
                 count_key = next(
-                    (key for key in ("particle_count", "particles", "max_particles", "burst")
+                    (key for key in _PARTICLE_COUNT_KEYS
                      if isinstance(layer.get(key), (int, float)) and not isinstance(layer.get(key), bool)),
                     None,
                 )
                 size = layer.get("size")
+                if count_key is not None:
+                    count_value = _number(layer[count_key], 0.0)
+                    layer[count_key] = max(0, min(MAX_PARTICLES, int(max(0.0, count_value)))) if math.isfinite(count_value) else 0
                 if count_key is not None and isinstance(size, (list, tuple)) and len(size) >= 2:
                     width = max(0.0, _number(size[0], 0.0))
                     height = max(0.0, _number(size[1], width))
                     area_per_particle = width * height / 1_000_000.0
-                    count_value = _number(layer[count_key], math.inf)
-                    if not math.isfinite(count_value) or count_value < 0.0:
-                        layer[count_key] = 0
-                    elif area_per_particle > 0.0 and count_value * area_per_particle > area_limit:
+                    count_value = float(layer[count_key])
+                    if area_per_particle > 0.0 and count_value * area_per_particle > area_limit:
                         safe_count = int(area_limit / area_per_particle)
                         layer[count_key] = max(0, min(MAX_PARTICLES, safe_count))
         result["clamped_spec"] = clamped
@@ -556,7 +594,7 @@ def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
             result[key] = _sanitize_collection(result[key], MAX_DISTORTIONS)
 
     if "hdr_emissive_gain" in result:
-        result["hdr_emissive_gain"] = clamp_finite(result["hdr_emissive_gain"], 0.0, HDR_EMISSIVE_MAX, 1.0)
+        result["hdr_emissive_gain"] = _clamp_hdr_scalar(result["hdr_emissive_gain"], default=LINEAR_HDR_SAFETY_MIN)
     for key in ("soft_depth_fade", "distortion_shockwave", "point_light_burst", "screen_distortion"):
         if key in result and isinstance(result[key], Mapping):
             result[key] = _safe_value(result[key], key)
@@ -579,7 +617,7 @@ def normalize_vfx_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(result.get("point_light_burst"), Mapping):
         burst = dict(result["point_light_burst"])
         burst["enabled"] = bool(burst.get("enabled", True))
-        burst["intensity"] = clamp_finite(burst.get("intensity", 0.0), 0.0, 8.0)
+        burst["intensity"] = _clamp_hdr_scalar(burst.get("intensity", 0.0), default=0.0)
         burst["radius"] = clamp_finite(burst.get("radius", 0.0), 0.0, MAX_PARAMETER)
         burst["duration"] = clamp_finite(burst.get("duration", 0.5), 0.001, MAX_PARAMETER, 0.5)
         result["point_light_burst"] = burst
@@ -606,6 +644,8 @@ def parse_vfx_preset(value: Any) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return normalize_vfx_preset(value)
     if isinstance(value, (bytes, bytearray, str)):
+        if isinstance(value, (bytes, bytearray)) and bytes(value).startswith(MMRFX_BINARY_MAGIC):
+            return parse_mmrfx_binary(value)
         raw = value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else value
         text = str(raw).strip()
         if text.startswith("{"):
@@ -620,6 +660,347 @@ def parse_vfx_preset(value: Any) -> dict[str, Any]:
         if preset is not None:
             return normalize_vfx_preset(preset)
     raise TypeError("preset must be a mapping, JSON object, or registered identifier")
+
+
+def serialize_mmrfx_binary(preset: Any) -> bytes:
+    """Serialize a v2 document with a bounded, checksummed binary envelope.
+
+    The payload remains canonical UTF-8 JSON so older tools can recover it,
+    while the fixed header makes truncation, oversized lengths, and corruption
+    detectable before any allocation or JSON parsing occurs.
+    """
+    document = parse_vfx_preset(preset)
+    validation = validate_vfx_preset(document)
+    if not validation.ok:
+        raise ValueError("invalid MMRFX preset: " + "; ".join(validation.errors))
+    try:
+        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"unable to serialize MMRFX preset: {exc}") from exc
+    if len(payload) > MMRFX_BINARY_MAX_PAYLOAD:
+        raise ValueError("MMRFX binary payload exceeds 4 MiB")
+    checksum = zlib.crc32(payload) & 0xFFFFFFFF
+    return MMRFX_BINARY_HEADER.pack(MMRFX_BINARY_MAGIC, len(payload), checksum) + payload
+
+
+def parse_mmrfx_binary(payload: bytes | bytearray | memoryview) -> dict[str, Any]:
+    """Read the bounded MMRFX v2 envelope and return a normalized document."""
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise TypeError("MMRFX binary payload must be bytes-like")
+    raw = bytes(payload)
+    header_size = MMRFX_BINARY_HEADER.size
+    if len(raw) < header_size:
+        raise ValueError("truncated MMRFX binary header")
+    magic, payload_size, checksum = MMRFX_BINARY_HEADER.unpack_from(raw, 0)
+    if magic != MMRFX_BINARY_MAGIC:
+        raise ValueError("invalid MMRFX binary magic")
+    if payload_size > MMRFX_BINARY_MAX_PAYLOAD:
+        raise ValueError("MMRFX binary payload exceeds 4 MiB")
+    expected_size = header_size + payload_size
+    if len(raw) != expected_size:
+        raise ValueError("MMRFX binary length does not match its header")
+    body = raw[header_size:]
+    if (zlib.crc32(body) & 0xFFFFFFFF) != checksum:
+        raise ValueError("MMRFX binary checksum mismatch")
+    def reject_constant(value: str) -> Any:
+        raise ValueError(f"non-finite JSON constant: {value}")
+    try:
+        decoded = json.loads(body.decode("utf-8"), parse_constant=reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"invalid MMRFX binary JSON payload: {exc}") from exc
+    if not isinstance(decoded, Mapping):
+        raise ValueError("MMRFX binary payload must contain an object")
+    document = normalize_vfx_preset(decoded)
+    validation = validate_vfx_preset(document)
+    if not validation.ok:
+        raise ValueError("invalid MMRFX binary document: " + "; ".join(validation.errors))
+    return document
+
+
+write_mmrfx_binary = serialize_mmrfx_binary
+read_mmrfx_binary = parse_mmrfx_binary
+export_mmrfx_binary = serialize_mmrfx_binary
+import_mmrfx_binary = parse_mmrfx_binary
+
+
+_X64_VFX_KIND_BITS = {
+    "particle": 1 << 0,
+    "beam": 1 << 1,
+    "decal": 1 << 2,
+    "trail": 1 << 3,
+    "explosion": 1 << 4,
+    "impact": 1 << 5,
+    "ambient": 1 << 6,
+    "custom": 1 << 7,
+}
+_X64_ARCHETYPE_FLAGS = {
+    "firebreath": 0,
+    "fire_breath": 0,
+    "meteor": 1,
+    "chainlightning": 2,
+    "chain_lightning": 2,
+    "stormarc": 3,
+    "storm_arc": 3,
+    "frostnova": 4,
+    "frost_nova": 4,
+    "icetornado": 5,
+    "ice_tornado": 5,
+    "bloodslash": 6,
+    "blood_slash": 6,
+    "shadowvortex": 7,
+    "shadow_vortex": 7,
+    "brazierfire": 8,
+    "brazier_fire": 8,
+    "holysanctuary": 9,
+    "holy_sanctuary": 9,
+}
+
+
+def _x64_finite(value: Any, default: float, *, label: str = "value") -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{label} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be a finite number")
+    return number
+
+
+def _x64_clamp(value: Any, low: float, high: float, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    if not math.isfinite(number):
+        number = default
+    return max(low, min(high, number))
+
+
+def _x64_vec3(value: Any, *, label: str, default: tuple[float, float, float] | None = None) -> tuple[float, float, float]:
+    if isinstance(value, Mapping):
+        values = (value.get("x"), value.get("y"), value.get("z"))
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        if len(value) < 3:
+            raise ValueError(f"{label} must contain three components")
+        values = (value[0], value[1], value[2])
+    else:
+        raise TypeError(f"{label} must be a three-component sequence or object")
+    try:
+        result = tuple(_x64_finite(component, 0.0, label=f"{label}[{index}]") for index, component in enumerate(values))
+    except ValueError:
+        if default is None:
+            raise
+        return default
+    if default is not None and result == (0.0, 0.0, 0.0):
+        return default
+    return result  # type: ignore[return-value]
+
+
+def _x64_u32(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number & 0xFFFFFFFF
+
+
+def _x64_fnv1a(value: str) -> int:
+    """Match the x64 renderer's FNV-1a hash over an ASCII-folded asset name."""
+    lowered = "".join(chr(ord(char) + 32) if "A" <= char <= "Z" else char for char in value)
+    result = 2166136261
+    for byte in lowered.encode("utf-8"):
+        result ^= byte
+        result = (result * 16777619) & 0xFFFFFFFF
+    return result
+
+
+def _x64_color_rgba(value: Any, default: int = 0xFFFFFFFF) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value & 0xFFFFFFFF
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("#"):
+            text = text[1:]
+        if len(text) in {3, 4}:
+            text = "".join(character * 2 for character in text)
+        if len(text) == 6:
+            text += "FF"
+        if len(text) == 8:
+            try:
+                red, green, blue, alpha = (int(text[index:index + 2], 16) for index in range(0, 8, 2))
+            except ValueError:
+                return default
+            return red | (green << 8) | (blue << 16) | (alpha << 24)
+        return default
+    if isinstance(value, Mapping):
+        value = (value.get("r", 1.0), value.get("g", 1.0), value.get("b", 1.0), value.get("a", 1.0))
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)) and len(value) >= 3:
+        if isinstance(value[0], str):
+            return _x64_color_rgba(value[0], default)
+        channels_source = value[:4]
+        normalized_float = all(isinstance(channel, float) and 0.0 <= channel <= 1.0 for channel in channels_source)
+        channels: list[int] = []
+        for index, channel in enumerate(channels_source):
+            number = _x64_clamp(channel, 0.0, 255.0, 1.0)
+            if normalized_float:
+                number *= 255.0
+            channels.append(int(round(number)))
+        if len(channels) == 3:
+            channels.append(255)
+        return channels[0] | (channels[1] << 8) | (channels[2] << 16) | (channels[3] << 24)
+    return default
+
+
+def _x64_event_metadata(document: Mapping[str, Any]) -> Mapping[str, Any]:
+    for key in ("x64_event", "vfx_event", "event"):
+        value = document.get(key)
+        if isinstance(value, Mapping):
+            return value
+    meta = document.get("meta")
+    if isinstance(meta, Mapping):
+        for key in ("x64_event", "vfx_event", "event"):
+            value = meta.get(key)
+            if isinstance(value, Mapping):
+                return value
+    return {}
+
+
+def _x64_resolve_preset(value: Any) -> tuple[str, dict[str, Any]]:
+    if isinstance(value, Mapping):
+        document = normalize_vfx_preset(value)
+        name = str(document.get("name", document.get("preset_id", value.get("name", value.get("preset_id", "unnamed_vfx")))))
+        return name, document
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            from .vfx_ultimate_pack import get_vfx_blueprint
+            document = get_vfx_blueprint(text)
+        except (ImportError, KeyError, TypeError):
+            document = parse_vfx_preset(text)
+        return str(document.get("name", document.get("preset_id", text))), document
+    if isinstance(value, (bytes, bytearray)):
+        document = parse_vfx_preset(value)
+        return str(document.get("name", document.get("preset_id", "unnamed_vfx"))), document
+    raise TypeError("preset_name must be a preset identifier or mapping")
+
+
+def _x64_kind(document: Mapping[str, Any], metadata: Mapping[str, Any]) -> int:
+    raw = metadata.get("kind", document.get("kind"))
+    if isinstance(raw, str):
+        try:
+            return int(raw, 0) & 0xFFFFFFFF
+        except ValueError:
+            result = 0
+            for token in raw.replace("|", ",").replace("+", ",").split(","):
+                result |= _X64_VFX_KIND_BITS.get(token.strip().lower(), 0)
+            if result:
+                return result
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+        return int(raw) & 0xFFFFFFFF
+    result = 0
+    for layer in document.get("layers", []):
+        if not isinstance(layer, Mapping):
+            continue
+        kind = str(layer.get("type", "")).lower()
+        result |= {"emitter": _X64_VFX_KIND_BITS["particle"], "ribbon": _X64_VFX_KIND_BITS["trail"], "beam": _X64_VFX_KIND_BITS["beam"], "ring": _X64_VFX_KIND_BITS["impact"]}.get(kind, 0)
+    if document.get("distortions") or document.get("screen_distortions") or document.get("shockwaves"):
+        result |= _X64_VFX_KIND_BITS["explosion"]
+    if document.get("ground_runes") or document.get("rune_decals") or document.get("decal_bindings"):
+        result |= _X64_VFX_KIND_BITS["decal"]
+    return result or _X64_VFX_KIND_BITS["custom"]
+
+
+def _x64_max_component(value: Any) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+        return max(0.0, float(value))
+    if isinstance(value, Mapping):
+        return max((_x64_max_component(item) for item in value.values()), default=0.0)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return max((_x64_max_component(item) for item in value), default=0.0)
+    return 0.0
+
+
+def _x64_radius(document: Mapping[str, Any], metadata: Mapping[str, Any]) -> float:
+    explicit = metadata.get("radius", document.get("radius"))
+    if explicit is not None:
+        return _x64_clamp(_x64_max_component(explicit), 0.25, 512.0, 2.0)
+    candidates: list[float] = []
+    for collection_name in ("layers", "lights", "light_envelopes", "dynamic_lights"):
+        collection = document.get(collection_name, [])
+        if not isinstance(collection, (list, tuple)):
+            continue
+        for item in collection:
+            if not isinstance(item, Mapping):
+                continue
+            for key in ("outer_radius", "radius", "size", "width"):
+                if key in item:
+                    candidates.append(_x64_max_component(item[key]))
+    return _x64_clamp(max(candidates, default=2.0), 0.25, 512.0, 2.0)
+
+
+def _x64_color(document: Mapping[str, Any], metadata: Mapping[str, Any]) -> int:
+    for key in ("color_rgba", "color"):
+        if key in metadata:
+            return _x64_color_rgba(metadata[key])
+    for key in ("color_rgba", "color", "colors", "emission_color"):
+        if key in document:
+            return _x64_color_rgba(document[key])
+    for layer in document.get("layers", []):
+        if not isinstance(layer, Mapping):
+            continue
+        for key in ("color_core", "color_head", "color", "colors", "color_glow"):
+            if key in layer:
+                return _x64_color_rgba(layer[key])
+    return 0xFFFFFFFF
+
+
+def export_to_x64_vfx_event(
+    preset_name: Any,
+    pos: Sequence[float] | Mapping[str, Any],
+    direction: Sequence[float] | Mapping[str, Any] = (0.0, 0.0, 1.0),
+) -> dict[str, Any]:
+    """Export an MMRFX v2 preset to the packed MmrVfxEvent field contract."""
+    name, document = _x64_resolve_preset(preset_name)
+    metadata = _x64_event_metadata(document)
+    position = _x64_vec3(pos, label="pos")
+    facing = _x64_vec3(direction, label="direction", default=(0.0, 0.0, 1.0))
+    explicit_intensity = metadata.get("intensity", document.get("intensity"))
+    if explicit_intensity is None:
+        values = [value for _path, value in _iter_linear_hdr_fields(document) if math.isfinite(value)]
+        explicit_intensity = max(values, default=1.0)
+    duration = metadata.get("duration_sec", document.get("duration", 1.0))
+    archetype = metadata.get("archetype", document.get("archetype"))
+    flags = metadata.get("flags", document.get("flags"))
+    if flags is None and archetype is not None:
+        flags = _X64_ARCHETYPE_FLAGS.get(str(archetype).lower().replace("-", "_"), 0)
+    intensity_source = explicit_intensity
+    if isinstance(explicit_intensity, (Mapping, list, tuple)):
+        intensity_source = _x64_max_component(explicit_intensity)
+    return {
+        "event_id": _x64_u32(metadata.get("event_id", document.get("event_id", 0))),
+        "kind": _x64_kind(document, metadata),
+        "asset_hash": _x64_u32(metadata.get("asset_hash", document.get("asset_hash", _x64_fnv1a(name)))),
+        "flags": _x64_u32(flags),
+        "x": position[0],
+        "y": position[1],
+        "z": position[2],
+        "dir_x": facing[0],
+        "dir_y": facing[1],
+        "dir_z": facing[2],
+        "radius": _x64_radius(document, metadata),
+        "intensity": _x64_clamp(intensity_source, 0.0, X64_VFX_INTENSITY_MAX, 1.0),
+        "duration_sec": _x64_clamp(duration, 0.05, 30.0, 1.0),
+        "color_rgba": _x64_color(document, metadata),
+        "reserved0": _x64_u32(metadata.get("reserved0", document.get("reserved0", 0))),
+        "reserved1": _x64_u32(metadata.get("reserved1", document.get("reserved1", 0))),
+    }
+
+
+export_mmr_vfx_event = export_to_x64_vfx_event
 
 
 @dataclass
@@ -684,6 +1065,15 @@ def preview_vfx_preset(preset: Any, *, quality: str = "high") -> dict[str, Any]:
     hdr_values = [_number(layer.get("hdr_intensity"), 1.0) for layer in layers if isinstance(layer, Mapping)]
     if "hdr_emissive_gain" in doc:
         hdr_values.append(_number(doc["hdr_emissive_gain"], 1.0))
+    particle_sources = doc.get("particles", doc.get("particle_systems"))
+    if isinstance(particle_sources, list):
+        particle_count = len(particle_sources)
+    else:
+        particle_count = sum(
+            int(max(0.0, _number(layer.get("particle_count", layer.get("burst", 0.0)), 0.0)))
+            for layer in layers
+            if isinstance(layer, Mapping)
+        )
     return {
         "engine_version": VFX_ENGINE_VERSION,
         "vfx_version": doc.get("vfx_version", doc.get("version", VFX_V060_VERSION)),
@@ -691,7 +1081,7 @@ def preview_vfx_preset(preset: Any, *, quality: str = "high") -> dict[str, Any]:
         "name": str(doc.get("name", doc.get("preset_id", "unnamed"))),
         "duration": doc["duration"],
         "layer_count": len(layers),
-        "particle_count": len(doc.get("particles", doc.get("particle_systems", []))) if isinstance(doc.get("particles", doc.get("particle_systems", [])), list) else 0,
+        "particle_count": particle_count,
         "light_count": len(lights) if isinstance(lights, list) else 0,
         "distortion_count": len(distortions) if isinstance(distortions, list) else 0,
         "hdr_peak": max(hdr_values, default=1.0),
@@ -738,6 +1128,12 @@ class VFXEngine:
     def export(self, value: Any = None, *, indent: Optional[int] = 2) -> bytes:
         return self.export_offline(value, indent=indent)
 
+    def export_binary(self, value: Any = None) -> bytes:
+        source = self.current_preset if value is None else value
+        if source is None:
+            raise ValueError("no preset is loaded")
+        return serialize_mmrfx_binary(source)
+
     def validate(self, value: Any = None) -> VFXValidationResult:
         source = self.current_preset if value is None else value
         if source is None:
@@ -754,8 +1150,13 @@ __all__ = [
     "MAX_LIGHTS",
     "MAX_DISTORTIONS",
     "MAX_KEYFRAMES",
+    "LINEAR_HDR_SAFETY_MIN",
     "LINEAR_HDR_SAFETY_MAX",
+    "X64_VFX_INTENSITY_MAX",
     "THERMAL_PARTICLE_AREA_MAX",
+    "MMRFX_BINARY_MAGIC",
+    "MMRFX_BINARY_HEADER",
+    "MMRFX_BINARY_MAX_PAYLOAD",
     "normalize_keyframes",
     "evaluate_keyframes",
     "normalize_vfx_timeline",
@@ -770,6 +1171,14 @@ __all__ = [
     "clamp_vfx_params",
     "parse_vfx_document",
     "parse_vfx_preset",
+    "serialize_mmrfx_binary",
+    "parse_mmrfx_binary",
+    "write_mmrfx_binary",
+    "read_mmrfx_binary",
+    "export_mmrfx_binary",
+    "import_mmrfx_binary",
+    "export_to_x64_vfx_event",
+    "export_mmr_vfx_event",
     "validate_vfx_preset",
     "VFXValidationResult",
     "export_offline_json",

@@ -43,7 +43,7 @@ class EFKError(ValueError):
 def _finite(value: Any, default: float = 0.0) -> float:
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return result if math.isfinite(result) else default
 
@@ -186,7 +186,7 @@ def _load_json_bytes(raw: bytes) -> Any:
     if len(raw) > MAX_ASSET_BYTES:
         raise EFKError("JSON exceeds 4 MiB hard limit")
     try:
-        value = json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8"), parse_constant=lambda _token: 0.0)
         _validate_json_limits(value)
         return value
     except EFKError:
@@ -296,14 +296,25 @@ def sample_fcurve(keys: Any, samples: int = 8) -> list[float]:
     if not points:
         return []
     points.sort(key=lambda pair: pair[0])
-    count = max(2, int(samples))
+    if isinstance(samples, bool) or not isinstance(samples, (int, float)):
+        raise EFKError("curve sample count must be numeric")
+    try:
+        sample_float = float(samples)
+        sample_count = int(samples)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise EFKError("curve sample count must be finite") from exc
+    if not math.isfinite(sample_float):
+        raise EFKError("curve sample count must be finite")
+    count = max(2, min(MAX_ARRAY_ELEMENTS, sample_count))
     start, end = points[0][0], points[-1][0]
     if end <= start:
         return [points[0][1]] * count
     result: list[float] = []
     cursor = 0
     for index in range(count):
-        t = start + (end - start) * index / (count - 1)
+        fraction = index / (count - 1)
+        span = end - start
+        t = start + span * fraction if math.isfinite(span) else start * (1.0 - fraction) + end * fraction
         while cursor + 1 < len(points) and points[cursor + 1][0] < t:
             cursor += 1
         left = points[cursor]
@@ -311,18 +322,23 @@ def sample_fcurve(keys: Any, samples: int = 8) -> list[float]:
         if right[0] <= left[0]:
             result.append(left[1])
         else:
-            alpha = (t - left[0]) / (right[0] - left[0])
-            result.append(left[1] + (right[1] - left[1]) * alpha)
+            time_span = right[0] - left[0]
+            alpha = (t - left[0]) / time_span if math.isfinite(time_span) else fraction
+            value_span = right[1] - left[1]
+            if math.isfinite(value_span):
+                result.append(left[1] + value_span * alpha)
+            else:
+                result.append(left[1] if alpha < 0.5 else right[1])
     return result
 
 
 def _find_json(blob: bytes) -> Any | None:
     """Find the first complete UTF-8 JSON object/array in a binary blob."""
     starts = sorted(pos for pos in (blob.find(b"{"), blob.find(b"[")) if pos >= 0)
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_constant=lambda _token: 0.0)
     for start in starts:
         try:
-            text = blob[start:].decode("utf-8", "strict")
+            text = blob[start:].decode("utf-8", "ignore")
             value, _ = decoder.raw_decode(text)
             _validate_json_limits(value)
             return value
@@ -591,14 +607,20 @@ def bake_efk_bytes_to_mmrfx(data: bytes | bytearray | memoryview | str, *, embed
     if isinstance(data, str):
         if len(data) > MAX_ASSET_BYTES:
             raise EFKError("asset exceeds 4 MiB hard limit")
-        blob = data.encode("utf-8")
+        try:
+            blob = data.encode("utf-8")
+        except UnicodeError as exc:
+            raise EFKError("asset text is not valid UTF-8") from exc
     else:
         try:
             if len(data) > MAX_ASSET_BYTES:
                 raise EFKError("asset exceeds 4 MiB hard limit")
         except TypeError as exc:
             raise EFKError("asset must be bytes or text") from exc
-        blob = bytes(data)
+        try:
+            blob = bytes(data)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise EFKError("asset must be bytes or text") from exc
     if len(blob) > MAX_ASSET_BYTES:
         raise EFKError("asset exceeds 4 MiB hard limit")
     stripped = blob.lstrip()
@@ -630,7 +652,11 @@ def _collect_nonfinite(value: Any, path: str, errors: list[str]) -> None:
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return
     if isinstance(value, (int, float)):
-        if not math.isfinite(float(value)):
+        try:
+            finite = math.isfinite(float(value))
+        except (TypeError, ValueError, OverflowError):
+            finite = False
+        if not finite:
             errors.append(f"{path} must be finite")
         return
     if isinstance(value, Mapping):
@@ -677,7 +703,10 @@ def validate_mmrfx_v2(asset: Mapping[str, Any] | str | bytes | os.PathLike[str])
     if not isinstance(value, Mapping):
         return ["invalid JSON: top-level value must be an object"]
     errors: list[str] = []
-    _collect_nonfinite(value, "$", errors)
+    try:
+        _collect_nonfinite(value, "$", errors)
+    except (RecursionError, TypeError, ValueError, OverflowError) as exc:
+        return [f"invalid JSON: {exc}"]
     if value.get("schema_version") != SCHEMA_VERSION:
         errors.append("schema_version must be 2")
     if not isinstance(value.get("name"), str) or not value["name"]:

@@ -54,6 +54,7 @@ Thumbs.db
 *.w3m
 /tools/runtime_sdk/bin/*
 !/tools/runtime_sdk/bin/.gitkeep
+/tools/runtime_sdk/x64_renderer/
 /tools/w3pack/src/
 /tools/w3pack/target/
 /tools/w3pack/Cargo.toml

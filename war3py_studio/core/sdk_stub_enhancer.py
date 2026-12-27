@@ -275,6 +275,28 @@ _V060_TELEMETRY_SPECS: Tuple[Tuple[str, str, str, str], ...] = (
     ("aa_mode", "int", "integer", "AA mode 0..3"),
     ("grass_instances", "int", "integer", "Grass instance count >= 0"),
 )
+_V20_HARDWARE_PARAM_SPECS: Tuple[Tuple[str, str], ...] = (
+    ("hardware_tier", "overall hardware tier"),
+    ("gpu_tier", "GPU capability tier"),
+    ("cpu_tier", "CPU capability tier"),
+    ("memory_tier", "memory bandwidth tier"),
+    ("feature_tier", "render feature tier"),
+)
+_V20_TELEMETRY64_SPECS: Tuple[Tuple[str, str], ...] = (
+    ("timestamp_ns", "monotonic timestamp in nanoseconds"),
+    ("frame_id", "64-bit frame sequence"),
+    ("cpu_time_ns", "CPU time in nanoseconds"),
+    ("gpu_time_ns", "GPU time in nanoseconds"),
+    ("gpu_memory_bytes", "GPU memory usage in bytes"),
+)
+V20_TAKEOVER_MODE_VALUES: Tuple[int, ...] = (0, 1, 2, 3)
+V20_HARDWARE_TIER_VALUES: Tuple[int, ...] = (0, 1, 2, 3, 4)
+V20_HARDWARE_PARAM_KEYS: Tuple[str, ...] = tuple(
+    name for name, _description in _V20_HARDWARE_PARAM_SPECS
+)
+V20_TELEMETRY64_KEYS: Tuple[str, ...] = tuple(
+    name for name, _description in _V20_TELEMETRY64_SPECS
+)
 V060_FX_PARAM_KEYS: Tuple[str, ...] = tuple(
     name for name, _bounds, _default in _V060_FX_PARAM_SPECS
 )
@@ -287,7 +309,7 @@ def _version_at_least(raw: Any, minimum: Tuple[int, int, int]) -> bool:
     parts = str(raw or "").strip().split(".")
     values: List[int] = []
     for part in parts[:3]:
-        match = re.match(r"\d+", part)
+        match = re.search(r"\d+", part)
         if match is None:
             return False
         values.append(int(match.group(0)))
@@ -312,6 +334,20 @@ def _v060_telemetry_doc() -> str:
     return f"v0.6.0 telemetry payload MmrV060Telemetry keys: {details}."
 
 
+def _v20_hardware_doc() -> str:
+    details = ", ".join(
+        f"{name} ({description})" for name, description in _V20_HARDWARE_PARAM_SPECS
+    )
+    return f"v2.0 five-tier hardware parameters use MmrHardwareTier 0..4: {details}."
+
+
+def _v20_telemetry64_doc() -> str:
+    details = ", ".join(
+        f"{name} ({description})" for name, description in _V20_TELEMETRY64_SPECS
+    )
+    return f"v2.0 64-bit telemetry values are Python int: {details}."
+
+
 def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
     group_order = [g for _, g in PREFIX_GROUPS]
     group_rank: Dict[str, int] = {}
@@ -323,28 +359,66 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
     if not isinstance(raw_exports, list):
         raise ValueError("manifest 'exports' must be a list")
 
+    for index, entry in enumerate(raw_exports):
+        if not isinstance(entry, dict):
+            raise ValueError(f"manifest export at index {index} must be an object")
+        _req_ascii_ident(entry.get("name"), f"exports[{index}].name")
     exports: List[Dict[str, Any]] = sorted(
         raw_exports,
-        key=lambda e: (group_rank.get(classify_group(str(e["name"])), 999), str(e["name"])),
+        key=lambda e: (group_rank.get(classify_group(str(e.get("name"))), 999), str(e.get("name"))),
     )
 
     sdk_ver = _sanitize_single_line(manifest.get("sdk_version", "0.2.0"))
-    abi_ver = int(manifest.get("abi_version", 1))
+    try:
+        abi_ver = int(manifest.get("abi_version", 1))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("manifest 'abi_version' must be an integer") from exc
     caps = [_sanitize_single_line(c) for c in (manifest.get("capabilities") or []) if _sanitize_single_line(c)]
     caps_str = ", ".join(caps)
     v060_enabled = _version_at_least(sdk_ver, (0, 6, 0))
+    v20_enabled = _version_at_least(sdk_ver, (2, 0, 0))
 
     py_lines = [
         '"""MMR Engine SDK Python 类型存根（自动生成，含中文子系统分组注释）。"""',
-        "from typing import Any, Literal, TypedDict" if v060_enabled else "from typing import Any",
+        "from typing import Any, Literal, TypedDict" if (v060_enabled or v20_enabled) else "from typing import Any",
         "",
         f"SDK_VERSION: str  # 当前版本: {sdk_ver}",
         f"ABI_VERSION: int  # 当前 ABI: {abi_ver}",
         f"CAPABILITIES: tuple[str, ...]  # 能力集: {caps_str}",
         "",
     ]
+    typed_declarations: List[str] = []
+    if v20_enabled:
+        typed_declarations.extend([
+            "MmrD3d9TakeoverMode = Literal[0, 1, 2, 3]",
+            "MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS: Literal[3] = 3",
+            "MmrHardwareTier = Literal[0, 1, 2, 3, 4]",
+            "MmrV20HardwareTier = MmrHardwareTier",
+            "MMR_HW_TIER_0: Literal[0] = 0",
+            "MMR_HW_TIER_1: Literal[1] = 1",
+            "MMR_HW_TIER_2: Literal[2] = 2",
+            "MMR_HW_TIER_3: Literal[3] = 3",
+            "MMR_HW_TIER_4: Literal[4] = 4",
+            "MmrU64 = int",
+            "MmrUInt64 = int",
+            "MmrInt64 = int",
+            "class MmrV20HardwareParams(TypedDict, total=False):",
+            *[
+                f"    {name}: MmrHardwareTier"
+                for name, _description in _V20_HARDWARE_PARAM_SPECS
+            ],
+            "",
+            "class MmrV20Telemetry64(TypedDict, total=False):",
+            *[
+                f"    {name}: MmrU64"
+                for name, _description in _V20_TELEMETRY64_SPECS
+            ],
+            "MmrV20Telemetry = MmrV20Telemetry64",
+            "MmrTelemetry64 = MmrV20Telemetry64",
+            "",
+        ])
     if v060_enabled:
-        py_lines[2:2] = [
+        typed_declarations.extend([
             "MmrFxParamKey = Literal[",
             *[f'    "{name}",' for name, _bounds, _default in _V060_FX_PARAM_SPECS],
             "]",
@@ -355,7 +429,9 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
                 for name, py_type, _lua_type_name, _description in _V060_TELEMETRY_SPECS
             ],
             "",
-        ]
+        ])
+    if typed_declarations:
+        py_lines[2:2] = typed_declarations
     lua_lines = [
         "---@meta",
         f"-- MMR Engine SDK v{sdk_ver} (ABI v{abi_ver}) LuaLS 中文类型提示包",
@@ -366,8 +442,27 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
         "local mmr_engine = {}",
         "",
     ]
+    lua_type_declarations: List[str] = []
+    if v20_enabled:
+        lua_type_declarations.extend([
+            "---@alias MmrD3d9TakeoverMode integer 0|1|2|3",
+            "---@type integer",
+            "MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS = 3",
+            "---@alias MmrHardwareTier integer 0|1|2|3|4",
+            "---@class MmrV20HardwareParams",
+            *[
+                f"---@field {name} MmrHardwareTier {description}"
+                for name, description in _V20_HARDWARE_PARAM_SPECS
+            ],
+            "---@class MmrV20Telemetry64",
+            *[
+                f"---@field {name} integer {description}"
+                for name, description in _V20_TELEMETRY64_SPECS
+            ],
+            "",
+        ])
     if v060_enabled:
-        lua_lines[1:1] = [
+        lua_type_declarations.extend([
             "---@alias MmrFxParamKey",
             *[f'---| "{name}"' for name, _bounds, _default in _V060_FX_PARAM_SPECS],
             "---@class MmrV060Telemetry",
@@ -376,12 +471,21 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
                 for name, _py_type_name, lua_type_name, description in _V060_TELEMETRY_SPECS
             ],
             "",
-        ]
+        ])
+    if lua_type_declarations:
+        lua_lines[1:1] = lua_type_declarations
     jass_lines = [
         f"// MMR Engine SDK v{sdk_ver} (ABI v{abi_ver}) JASS 原生函数声明（中文分组版）",
         f"// CAPABILITIES: {caps_str}",
         "",
     ]
+    if v20_enabled:
+        jass_lines.extend([
+            "// v2.0 D3D9 takeover mode 3: MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS",
+            "// v2.0 hardware tiers: 0, 1, 2, 3, 4",
+            "// v2.0 telemetry64 keys: " + ", ".join(V20_TELEMETRY64_KEYS),
+            "",
+        ])
     if v060_enabled:
         jass_lines.extend([
             "// v0.6.0 typed render parameter keys: " + ", ".join(name for name, _bounds, _default in _V060_FX_PARAM_SPECS),
@@ -407,6 +511,12 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
             doc_zh = f"{doc_zh} {_v060_param_doc()}"
         if v060_enabled and name in {"mmr_fx_get_stats_json", "mmr_engine_get_telemetry_json"}:
             doc_zh = f"{doc_zh} {_v060_telemetry_doc()}"
+        if v20_enabled and "takeover" in name:
+            doc_zh = f"{doc_zh} MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS is Mode 3."
+        if v20_enabled and any(token in name for token in ("hardware", "quality", "tier")):
+            doc_zh = f"{doc_zh} {_v20_hardware_doc()}"
+        if v20_enabled and ("telemetry" in name or name.endswith("stats_json")):
+            doc_zh = f"{doc_zh} {_v20_telemetry64_doc()}"
 
         if grp != current_group:
             py_lines.append(f"# ==================== {grp}：{grp_zh} ====================")
@@ -414,7 +524,12 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
             jass_lines.append(f"// ==================== {grp}：{grp_zh} ====================")
             current_group = grp
 
-        params = list(entry.get("parameters", []))
+        raw_parameters = entry.get("parameters", [])
+        if raw_parameters is None:
+            raw_parameters = []
+        if not isinstance(raw_parameters, list):
+            raise ValueError(f"export {name!r} parameters must be a list")
+        params = list(raw_parameters)
         used_py: Set[str] = set()
         used_lua: Set[str] = set()
         used_jass: Set[str] = set()
@@ -425,6 +540,8 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
         jass_parts: List[str] = []
 
         for i, p in enumerate(params):
+            if not isinstance(p, dict):
+                raise ValueError(f"export {name!r} parameter at index {i} must be an object")
             raw_pname = str(p.get("name", ""))
             raw_ptype = str(p.get("type", "Any"))
 
@@ -432,6 +549,10 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
             py_annotation = _py_type(raw_ptype)
             if v060_enabled and name in {"mmr_fx_set_param", "mmr_fx_get_param"} and raw_pname == "key":
                 py_annotation = "MmrFxParamKey | str"
+            if v20_enabled and "takeover" in name and raw_pname in {"mode", "takeover_mode"}:
+                py_annotation = "MmrD3d9TakeoverMode"
+            if v20_enabled and raw_pname in V20_HARDWARE_PARAM_KEYS:
+                py_annotation = "MmrHardwareTier"
             py_parts.append(f"{py_name}: {py_annotation}")
 
             lua_name = _safe_ascii_param(raw_pname, i, _LUA_RESERVED, used_lua)
@@ -439,6 +560,10 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
             lua_annotation = _lua_type(raw_ptype)
             if v060_enabled and name in {"mmr_fx_set_param", "mmr_fx_get_param"} and raw_pname == "key":
                 lua_annotation = "MmrFxParamKey|string"
+            if v20_enabled and "takeover" in name and raw_pname in {"mode", "takeover_mode"}:
+                lua_annotation = "MmrD3d9TakeoverMode"
+            if v20_enabled and raw_pname in V20_HARDWARE_PARAM_KEYS:
+                lua_annotation = "MmrHardwareTier"
             lua_param_docs.append(f"---@param {lua_name} {lua_annotation}")
 
             jass_name = _safe_ascii_param(raw_pname, i, _JASS_RESERVED, used_jass)

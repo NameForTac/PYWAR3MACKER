@@ -12,6 +12,7 @@ _DISABLED_RE = re.compile(r"^DIS(PASBTN|ATCBTN|BTN|PAS|ATC)(.+)$", re.IGNORECASE
 _ACTIVE_RE = re.compile(r"^(PASBTN|ATCBTN|BTN|PAS|ATC)(.+)$", re.IGNORECASE)
 _EXTS = {".png", ".webp", ".dds", ".tga", ".blp"}
 _PILLOW_READABLE_EXTS = {".png", ".webp", ".tga"}
+_MAX_PIXELS = 16 * 1024 * 1024
 
 
 def _replace_icon_path(path: str, disabled: bool) -> Optional[str]:
@@ -59,15 +60,29 @@ def derive_disbtn_from_btn(path: str) -> Optional[str]:
 
 def make_disbtn_rgba(rgba: bytes, width: int, height: int) -> bytes:
     """Deterministic integer fixed-point BT.709 grayscale + 0.55x darken + 2px bevel (matches C mmr_asset_make_disbtn_rgba)."""
-    if not (1 <= width <= 8192 and 1 <= height <= 8192) or len(rgba) != width * height * 4:
+    if (
+        isinstance(width, bool)
+        or isinstance(height, bool)
+        or not isinstance(width, int)
+        or not isinstance(height, int)
+        or not (1 <= width <= 8192 and 1 <= height <= 8192)
+        or width * height > _MAX_PIXELS
+        or not isinstance(rgba, (bytes, bytearray, memoryview))
+    ):
         raise ValueError("RGBA buffer size does not match dimensions")
-    out = bytearray(rgba)
+    try:
+        rgba_bytes = bytes(rgba)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("RGBA buffer size does not match dimensions") from exc
+    if len(rgba_bytes) != width * height * 4:
+        raise ValueError("RGBA buffer size does not match dimensions")
+    out = bytearray(rgba_bytes)
     apply_bevel = width >= 4 and height >= 4
     for y in range(height):
         dist_y = y if y < (height - 1 - y) else (height - 1 - y)
         for x in range(width):
             i = (y * width + x) * 4
-            gray = (54 * rgba[i] + 183 * rgba[i + 1] + 19 * rgba[i + 2] + 128) >> 8
+            gray = (54 * rgba_bytes[i] + 183 * rgba_bytes[i + 1] + 19 * rgba_bytes[i + 2] + 128) >> 8
             value = (gray * 141 + 128) >> 8
             if apply_bevel:
                 dist_x = x if x < (width - 1 - x) else (width - 1 - x)
@@ -85,9 +100,15 @@ def make_disbtn_rgba(rgba: bytes, width: int, height: int) -> bytes:
 def ensure_missing_disbtn_icons(assets_dir: Path, output_dir: Optional[Path] = None) -> list[Path]:
     from PIL import Image
 
-    assets_dir = Path(assets_dir)
-    source_roots = [p for p in assets_dir.rglob("*") if p.is_dir() and p.name.lower() == "commandbuttons"]
-    dest_base = Path(output_dir) if output_dir is not None else assets_dir
+    try:
+        assets_dir = Path(assets_dir)
+        dest_base = Path(output_dir) if output_dir is not None else assets_dir
+    except (TypeError, ValueError):
+        return []
+    try:
+        source_roots = [p for p in assets_dir.rglob("*") if p.is_dir() and p.name.lower() == "commandbuttons"]
+    except (OSError, RuntimeError, ValueError):
+        return []
     generated: list[Path] = []
     if not source_roots:
         return generated
@@ -97,10 +118,17 @@ def ensure_missing_disbtn_icons(assets_dir: Path, output_dir: Optional[Path] = N
         rel_parent = root.relative_to(assets_dir).parent
         target_dir = dest_base / rel_parent / "CommandButtonsDisabled"
         if target_dir not in existing_by_dir:
-            existing_by_dir[target_dir] = (
-                {p.stem.lower() for p in target_dir.iterdir()} if target_dir.is_dir() else set()
-            )
-        for src in sorted(root.iterdir(), key=lambda p: p.as_posix().lower()):
+            try:
+                existing_by_dir[target_dir] = (
+                    {p.stem.lower() for p in target_dir.iterdir()} if target_dir.is_dir() else set()
+                )
+            except OSError:
+                existing_by_dir[target_dir] = set()
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.as_posix().lower())
+        except OSError:
+            continue
+        for src in entries:
             pairs.append((src, target_dir))
     for src, target_dir in pairs:
         if not src.is_file() or src.suffix.lower() not in _PILLOW_READABLE_EXTS:
@@ -112,12 +140,25 @@ def ensure_missing_disbtn_icons(assets_dir: Path, output_dir: Optional[Path] = N
         existing = existing_by_dir[target_dir]
         if target.stem.lower() in existing:
             continue
-        with Image.open(src) as image:
-            rgba_image = image.convert("RGBA")
-            converted = make_disbtn_rgba(rgba_image.tobytes(), *rgba_image.size)
-            result = Image.frombytes("RGBA", rgba_image.size, converted)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            result.save(target, format="PNG")
+        try:
+            with Image.open(src) as image:
+                if image.width <= 0 or image.height <= 0 or image.width * image.height > _MAX_PIXELS:
+                    continue
+                rgba_image = image.convert("RGBA")
+                try:
+                    converted = make_disbtn_rgba(rgba_image.tobytes(), *rgba_image.size)
+                    result = Image.frombytes("RGBA", rgba_image.size, converted)
+                    try:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        result.save(target, format="PNG")
+                    finally:
+                        result.close()
+                finally:
+                    rgba_image.close()
+        except Exception:
+            # A corrupt, truncated, unsupported, or oversized source must not
+            # abort generation for the remaining icons.
+            continue
         generated.append(target)
         existing.add(target.stem.lower())
     return generated

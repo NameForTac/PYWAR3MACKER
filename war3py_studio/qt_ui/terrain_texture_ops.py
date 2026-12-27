@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -24,6 +24,76 @@ from .terrain_gl import _TILE_CODE_TO_BLP
 class TerrainTextureOpsMixin:
     """封装地表/悬崖槽位增删、纹理替换、主题一键套用与悬崖边缘去草逻辑。"""
 
+    @staticmethod
+    def _safe_rel_path(rel_path: str) -> Optional[Path]:
+        """Return a normalized relative resource path, rejecting traversal and roots."""
+        if not isinstance(rel_path, str):
+            return None
+        normalized = rel_path.replace("\\", "/").strip()
+        if not normalized:
+            return None
+        rel = Path(normalized)
+        windows_rel = PureWindowsPath(normalized)
+        if (
+            rel.is_absolute()
+            or rel.drive
+            or windows_rel.drive
+            or windows_rel.root
+            or any(part in ("", "..") for part in rel.parts)
+        ):
+            return None
+        return rel
+
+    @classmethod
+    def _safe_destination(cls, base: Path, rel_path: str) -> Optional[Path]:
+        rel = cls._safe_rel_path(rel_path)
+        if rel is None:
+            return None
+        try:
+            base_resolved = base.resolve()
+            destination = (base / rel).resolve()
+            destination.relative_to(base_resolved)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return destination
+
+    def _invalidate_texture_caches(self) -> None:
+        loader = getattr(self, "_asset_loader", None)
+        if loader is None:
+            return
+        invalidate = getattr(loader, "invalidate_resource_caches", None)
+        if callable(invalidate):
+            invalidate()
+
+    @staticmethod
+    def _normalise_local_texture(image, is_cliff: bool):
+        """Keep replacement images in the dimensions expected by the Warcraft atlas."""
+        from PIL import Image
+
+        work = image.convert("RGBA")
+        width, height = work.size
+        if is_cliff:
+            if width != height or width < 32:
+                raise ValueError("悬崖贴图必须是至少 32×32 的正方形")
+            return work
+        if width >= 256 and height >= 256 and height % 4 == 0 and (width == height or width == height * 2):
+            return work
+        if width == height and 32 <= width < 256 and 256 % width == 0:
+            atlas = Image.new(work.mode, (256, 256))
+            for y in range(0, 256, height):
+                for x in range(0, 256, width):
+                    atlas.paste(work, (x, y))
+            return atlas
+        raise ValueError("地表贴图必须是 4×4/8×4 图集，或可平铺为 256×256 图集的正方形")
+
+    @classmethod
+    def _encode_local_texture(cls, path: Path, is_cliff: bool) -> bytes:
+        from PIL import Image
+        from ..terrain_editor.mdx_renderer import encode_blp1
+
+        with Image.open(path) as image:
+            return encode_blp1(cls._normalise_local_texture(image, is_cliff))
+
     def _resolve_tile_blp_rel(self, code: str) -> Optional[str]:
         """解析地表代码对应的魔兽3 原版 BLP 路径（优先完整 TerrainArt\\Terrain.slk，回退内置表）。"""
         slk = self._asset_loader.get_terrain_slk() if self._asset_loader is not None else {}
@@ -36,14 +106,15 @@ class TerrainTextureOpsMixin:
         if not blp_rel:
             return False
         cfg = self.get_cfg()
-        rel_p = Path(blp_rel.replace("\\", "/"))
-        if cfg.project_dir and (cfg.project_path / "assets" / rel_p).is_file():
-            return True
-        if cfg.map_name and (
-            (cfg.map_lni_dir / "resource" / rel_p).is_file()
-            or (cfg.map_lni_dir / "map" / rel_p).is_file()
+        for base in (
+            cfg.project_path / "assets" if cfg.project_dir else None,
+            cfg.map_lni_dir / "resource" if cfg.map_name else None,
+            cfg.map_lni_dir / "map" if cfg.map_name else None,
         ):
-            return True
+            if base is not None:
+                destination = self._safe_destination(base, blp_rel)
+                if destination is not None and destination.is_file():
+                    return True
         return False
 
     @staticmethod
@@ -53,7 +124,10 @@ class TerrainTextureOpsMixin:
         if not lni_dir.is_dir():
             return
         imp_ini.parent.mkdir(parents=True, exist_ok=True)
-        norm = rel_path.replace("/", "\\").lstrip("\\")
+        rel = TerrainTextureOpsMixin._safe_rel_path(rel_path)
+        if rel is None:
+            return
+        norm = rel.as_posix().replace("/", "\\")
         entries: List[str] = []
         if imp_ini.is_file():
             for ln in imp_ini.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -260,10 +334,7 @@ class TerrainTextureOpsMixin:
                 if src_path.suffix.lower() == ".blp":
                     blp_bytes = src_path.read_bytes()
                 else:
-                    from PIL import Image
-                    from ..terrain_editor.mdx_renderer import encode_blp1
-                    with Image.open(src_path) as im:
-                        blp_bytes = encode_blp1(im)
+                    blp_bytes = self._encode_local_texture(src_path, is_cliff=False)
             except Exception as exc:
                 self.on_log("ERROR", f"读取或转换纹理 [{src_path.name}] 为 BLP1 失败: {exc}")
                 return
@@ -281,7 +352,7 @@ class TerrainTextureOpsMixin:
 
         written = self._write_replaced_blp(blp_rel, blp_bytes, src_path=src_path)
         self.gl_view._custom_tex_overrides.pop(code, None)
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self.on_log("OK", f"已用 [{src_desc}] 替换地表 [{code}] 原版纹理 -> {' | '.join(written)}")
         self._rebuild_tool_options()
@@ -289,21 +360,33 @@ class TerrainTextureOpsMixin:
     def _write_replaced_blp(self, blp_rel: str, blp_bytes: bytes, src_path: Optional[Path] = None) -> List[str]:
         """将 BLP1 字节按魔兽原版相对路径同步写入项目 assets/、地图 resource/ 并登记 table/imp.ini。"""
         cfg = self.get_cfg()
-        rel_p = Path(blp_rel.replace("\\", "/"))
+        rel_p = self._safe_rel_path(blp_rel)
+        if rel_p is None:
+            self.on_log("ERROR", f"拒绝写入越界纹理路径: {blp_rel}")
+            return []
+        payload = bytes(blp_bytes) if isinstance(blp_bytes, (bytes, bytearray, memoryview)) else b""
+        if not payload:
+            self.on_log("ERROR", f"拒绝写入空纹理数据: {blp_rel}")
+            return []
+        rel_text = rel_p.as_posix()
         written: List[str] = []
         if cfg.project_dir:
-            dst_assets = cfg.project_path / "assets" / rel_p
-            dst_assets.parent.mkdir(parents=True, exist_ok=True)
-            if src_path is None or src_path.resolve() != dst_assets.resolve():
-                dst_assets.write_bytes(blp_bytes)
-            written.append(f"assets/{blp_rel}")
+            dst_assets = self._safe_destination(cfg.project_path / "assets", rel_text)
+            if dst_assets is not None:
+                dst_assets.parent.mkdir(parents=True, exist_ok=True)
+                if src_path is None or src_path.resolve() != dst_assets:
+                    dst_assets.write_bytes(payload)
+                written.append(f"assets/{rel_text}")
         if cfg.map_name and cfg.map_lni_dir.is_dir():
-            dst_res = cfg.map_lni_dir / "resource" / rel_p
-            dst_res.parent.mkdir(parents=True, exist_ok=True)
-            if src_path is None or src_path.resolve() != dst_res.resolve():
-                dst_res.write_bytes(blp_bytes)
-            self._update_imp_ini(cfg.map_lni_dir, blp_rel, remove=False)
-            written.append(f"resource/{blp_rel} + imp.ini")
+            dst_res = self._safe_destination(cfg.map_lni_dir / "resource", rel_text)
+            if dst_res is not None:
+                dst_res.parent.mkdir(parents=True, exist_ok=True)
+                if src_path is None or src_path.resolve() != dst_res:
+                    dst_res.write_bytes(payload)
+                self._update_imp_ini(cfg.map_lni_dir, rel_text, remove=False)
+                written.append(f"resource/{rel_text} + imp.ini")
+        if not written:
+            self.on_log("ERROR", f"没有可写入的安全纹理目标: {rel_text}")
         return written
 
     def _batch_replace_from_local_files(self, is_cliff: bool = False) -> None:
@@ -369,10 +452,7 @@ class TerrainTextureOpsMixin:
                 if src.suffix.lower() == ".blp":
                     blp_bytes = src.read_bytes()
                 else:
-                    from PIL import Image
-                    from ..terrain_editor.mdx_renderer import encode_blp1
-                    with Image.open(src) as im:
-                        blp_bytes = encode_blp1(im)
+                    blp_bytes = self._encode_local_texture(src, is_cliff=is_cliff)
             except Exception as exc:
                 self.on_log("WARN", f"跳过无法转换的贴图 [{src.name}]: {exc}")
                 continue
@@ -383,7 +463,7 @@ class TerrainTextureOpsMixin:
             details.append(f"{src.name}→{target_code}")
 
         if replaced_cnt > 0:
-            self._asset_loader._blp_cache.clear()
+            self._invalidate_texture_caches()
             self.gl_view.invalidate_terrain_textures()
             self._rebuild_tool_options()
             self.on_log("OK", f"批量替换完成（共 {replaced_cnt} 张）：{', '.join(details[:8])}" + ("..." if len(details) > 8 else ""))
@@ -415,9 +495,12 @@ class TerrainTextureOpsMixin:
             if raw:
                 self._write_replaced_blp(dst_rel, raw)
                 cnt += 1
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
+        if cnt:
+            self._set_dirty(True)
+            self._schedule_autosync()
         self.on_log("OK", f"已一键套用整套主题 [{t_label}]，共替换 {cnt} 项地表与悬崖原版纹理！")
 
     def _on_restore_tile_original(self) -> None:
@@ -431,10 +514,9 @@ class TerrainTextureOpsMixin:
             self.gl_view._custom_tex_overrides.pop(code, None)
             removed = True
         if blp_rel:
-            rel_p = Path(blp_rel.replace("\\", "/"))
             for p in (
-                cfg.project_path / "assets" / rel_p if cfg.project_dir else None,
-                cfg.map_lni_dir / "resource" / rel_p if cfg.map_name else None,
+                self._safe_destination(cfg.project_path / "assets", blp_rel) if cfg.project_dir else None,
+                self._safe_destination(cfg.map_lni_dir / "resource", blp_rel) if cfg.map_name else None,
             ):
                 if p and p.is_file():
                     try:
@@ -444,7 +526,7 @@ class TerrainTextureOpsMixin:
                         self.on_log("WARN", f"删除旧自定义资源失败 ({p.name}): {exc}")
             if cfg.map_name and cfg.map_lni_dir.is_dir():
                 self._update_imp_ini(cfg.map_lni_dir, blp_rel, remove=True)
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         if removed:
@@ -484,14 +566,15 @@ class TerrainTextureOpsMixin:
         if not blp_rel:
             return False
         cfg = self.get_cfg()
-        rel_p = Path(blp_rel.replace("\\", "/"))
-        if cfg.project_dir and (cfg.project_path / "assets" / rel_p).is_file():
-            return True
-        if cfg.map_name and (
-            (cfg.map_lni_dir / "resource" / rel_p).is_file()
-            or (cfg.map_lni_dir / "map" / rel_p).is_file()
+        for base in (
+            cfg.project_path / "assets" if cfg.project_dir else None,
+            cfg.map_lni_dir / "resource" if cfg.map_name else None,
+            cfg.map_lni_dir / "map" if cfg.map_name else None,
         ):
-            return True
+            if base is not None:
+                destination = self._safe_destination(base, blp_rel)
+                if destination is not None and destination.is_file():
+                    return True
         return False
 
     def _make_cliff_icon(self, cid: str) -> QIcon:
@@ -623,10 +706,7 @@ class TerrainTextureOpsMixin:
                 if src_path.suffix.lower() == ".blp":
                     blp_bytes = src_path.read_bytes()
                 else:
-                    from PIL import Image
-                    from ..terrain_editor.mdx_renderer import encode_blp1
-                    with Image.open(src_path) as im:
-                        blp_bytes = encode_blp1(im)
+                    blp_bytes = self._encode_local_texture(src_path, is_cliff=True)
             except Exception as exc:
                 self.on_log("ERROR", f"读取或转换悬崖纹理 [{src_path.name}] 为 BLP1 失败: {exc}")
                 return
@@ -656,6 +736,11 @@ class TerrainTextureOpsMixin:
                         new_cid = scid
                         break
 
+        if not self._w3e.cliff_tiles:
+            self._w3e.cliff_tiles = list(ctiles)
+            self._w3e.custom_tileset = 1
+            self._set_dirty(True)
+            self._schedule_autosync()
         if new_cid != cid and new_cid not in ctiles:
             self._push_undo()
             self._w3e.cliff_tiles[self._cliff_tex_idx] = new_cid
@@ -685,11 +770,10 @@ class TerrainTextureOpsMixin:
         elif dlg.choose_local_file and dst_gt:
             gt_note = f"（提示：悬崖 [{cid}] 边缘关联地表为 [{dst_gt}]，如需替换边缘草地可在「纹理」面板替换 [{dst_gt}]）"
 
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         self.on_log("OK", f"已用 [{src_desc}] 替换悬崖 [{cid}] 原版纹理 -> {blp_rel}{gt_note}")
-        self._rebuild_tool_options()
 
     def _on_restore_cliff_original(self) -> None:
         if self._w3e is None:
@@ -702,10 +786,9 @@ class TerrainTextureOpsMixin:
         cfg = self.get_cfg()
         removed = False
         if blp_rel:
-            rel_p = Path(blp_rel.replace("\\", "/"))
             for p in (
-                cfg.project_path / "assets" / rel_p if cfg.project_dir else None,
-                cfg.map_lni_dir / "resource" / rel_p if cfg.map_name else None,
+                self._safe_destination(cfg.project_path / "assets", blp_rel) if cfg.project_dir else None,
+                self._safe_destination(cfg.map_lni_dir / "resource", blp_rel) if cfg.map_name else None,
             ):
                 if p and p.is_file():
                     try:
@@ -715,7 +798,7 @@ class TerrainTextureOpsMixin:
                         self.on_log("WARN", f"删除旧自定义资源失败 ({p.name}): {exc}")
             if cfg.map_name and cfg.map_lni_dir.is_dir():
                 self._update_imp_ini(cfg.map_lni_dir, blp_rel, remove=True)
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         if removed:
@@ -741,7 +824,7 @@ class TerrainTextureOpsMixin:
         self._w3e.custom_tileset = 1
         self._set_dirty(True)
         self._schedule_autosync()
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         cinfo = self._asset_loader.get_cliff_slk().get(new_cid, {})
@@ -773,7 +856,7 @@ class TerrainTextureOpsMixin:
             return
         self._write_replaced_blp(dst_blp, blp_bytes)
         self.gl_view._custom_tex_overrides.pop(dst_gt, None)
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         self.on_log(
@@ -793,14 +876,15 @@ class TerrainTextureOpsMixin:
         cfg = self.get_cfg()
         removed = False
         if dst_blp:
-            rel_p = Path(dst_blp.replace("\\", "/"))
             for base in (
                 cfg.map_lni_dir / "resource" if cfg.map_name else None,
                 cfg.project_path / "assets" if cfg.project_dir else None,
             ):
                 if base is None:
                     continue
-                p = base / rel_p
+                p = self._safe_destination(base, dst_blp)
+                if p is None:
+                    continue
                 if p.is_file():
                     try:
                         p.unlink()
@@ -809,7 +893,7 @@ class TerrainTextureOpsMixin:
                         self.on_log("WARN", f"删除旧自定义资源失败 ({p.name}): {exc}")
             if cfg.map_name and cfg.map_lni_dir.is_dir():
                 self._update_imp_ini(cfg.map_lni_dir, dst_blp, remove=True)
-        self._asset_loader._blp_cache.clear()
+        self._invalidate_texture_caches()
         self.gl_view.invalidate_terrain_textures()
         self._rebuild_tool_options()
         if removed:

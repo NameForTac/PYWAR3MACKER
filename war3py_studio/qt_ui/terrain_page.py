@@ -2435,6 +2435,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._w3e = None
             return
 
+        if self._w3e.ground_tiles:
+            self._tex_idx = min(max(0, self._tex_idx), len(self._w3e.ground_tiles) - 1)
+        else:
+            self._tex_idx = 0
+        if self._w3e.cliff_tiles:
+            self._cliff_tex_idx = min(max(0, self._cliff_tex_idx), len(self._w3e.cliff_tiles) - 1)
+        else:
+            self._cliff_tex_idx = 0
+
         self._units = load_units_doo(lni_dir / "map" / "war3mapUnits.doo")
         self._doodads = load_doodads_doo(lni_dir / "map" / "war3map.doo")
         self._regions = load_w3r(lni_dir / "map" / "war3map.w3r")
@@ -2484,6 +2493,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _apply_terrain_brush(self, gx_f: float, gy_f: float) -> bool:
         if self._w3e is None:
             return False
+        if self._tool == "tex":
+            if not self._w3e.ground_tiles:
+                return False
+            self._tex_idx = min(max(0, self._tex_idx), len(self._w3e.ground_tiles) - 1)
+        elif self._tool == "cliff":
+            if not self._w3e.cliff_tiles:
+                return False
+            self._cliff_tex_idx = min(max(0, self._cliff_tex_idx), len(self._w3e.cliff_tiles) - 1)
         cx, cy = int(round(gx_f)), int(round(gy_f))
         rad = max(1, self._brush_radius)
         rad_eff = max(0.75, rad - 0.5) if rad > 1 else 0.75
@@ -3925,7 +3942,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         act_player = menu.addAction("🚩 按玩家阵营自动归类单位")
         act_clean = menu.addAction("🧹 清理空文件夹")
         act_clear = menu.addAction("↺ 清空全部文件夹归类")
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen is None:
             return
         if chosen == act_type:
@@ -3994,6 +4011,14 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.gl_view.cam.target_y = d.y
             self.gl_view.update()
 
+    @staticmethod
+    def _copy_scene_text(text: str) -> bool:
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(text)
+        return True
+
     def _on_scene_tree_menu(self, pos) -> None:
         it = self.unit_tree.itemAt(pos)
         menu = QMenu(self)
@@ -4029,7 +4054,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                             if self._scene_item_folder.get(self._scene_item_key("doodad", d.creation_id, di)) == val:
                                 pts.append(f"({d.x:.1f}, {d.y:.1f})  # {d.type_id}")
                         code = f"# 文件夹: {val}\nPOINTS = [\n    " + ",\n    ".join(pts) + "\n]"
-                        QApplication.clipboard().setText(code)
+                        self._copy_scene_text(code)
                         self.on_log("OK", f"已复制文件夹 [{val}] 的 {len(pts)} 个 Python 坐标到剪贴板。")
                     elif chosen == act_rn:
                         nn, ok = QInputDialog.getText(self, "重命名文件夹", "新名称：", text=val)
@@ -4066,11 +4091,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     elif chosen == act_py:
                         if kind == "unit" and 0 <= val < len(self._units):
                             u = self._units[val]
-                            QApplication.clipboard().setText(f"({u.x:.1f}, {u.y:.1f})  # {u.type_id}")
+                            self._copy_scene_text(f"({u.x:.1f}, {u.y:.1f})  # {u.type_id}")
                             self.on_log("OK", f"已复制单位 [{u.type_id}] 坐标 ({u.x:.1f}, {u.y:.1f})。")
                         elif kind == "doodad" and 0 <= val < len(self._doodads):
                             d = self._doodads[val]
-                            QApplication.clipboard().setText(f"({d.x:.1f}, {d.y:.1f})  # {d.type_id}")
+                            self._copy_scene_text(f"({d.x:.1f}, {d.y:.1f})  # {d.type_id}")
                             self.on_log("OK", f"已复制装饰物 [{d.type_id}] 坐标 ({d.x:.1f}, {d.y:.1f})。")
                     elif chosen == act_mov:
                         self._on_move_selected_to_folder()
@@ -4114,7 +4139,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         a2 = menu.addAction("↕ 地图中心上下镜像克隆 (2P对称)")
         a3 = menu.addAction("🔄 地图中心 180° 旋转对称克隆 (MOBA斜角对称)")
         a4 = menu.addAction("❖ 地图中心四象限对称克隆 (4P对称)")
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen == a1:
             self._apply_selection_transform("clone_map_x")
         elif chosen == a2:
@@ -4133,7 +4158,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         menu.addSeparator()
         a5 = menu.addAction("🧲 吸附到 64 网格点")
         a6 = menu.addAction("🧲 吸附到 128 标准地形格点")
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen == a1:
             self._apply_selection_transform("align_y")
         elif chosen == a2:
@@ -4155,7 +4180,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         a3 = menu.addAction("⚖ 统一设为指定缩放...")
         a4 = menu.addAction("✖ 按自定义倍率缩放...")
         a5 = menu.addAction("🎲 随机模型缩放 (0.85~1.15×)")
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen == a1:
             self._apply_selection_transform("bscale_mul_0.8")
         elif chosen == a2:
@@ -4173,7 +4198,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         a2 = menu.addAction("💥 全部背向群组中心")
         a3 = menu.addAction("🎲 随机自然微调（微偏移+随机朝向+缩放）")
         a4 = menu.addAction("⛰ 全部重新贴合当前地面高度 Z")
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen == a1:
             self._apply_selection_transform("face_in")
         elif chosen == a2:
@@ -5106,6 +5131,19 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                     break
         return {"ok": True, "mode": "live_gui", "kind": k, "total": len(items), "items": items[:lim]}
 
+    def _safe_snapshot_path(self, candidate: Path) -> Optional[Path]:
+        roots = [Path(tempfile.gettempdir()).resolve()]
+        cfg = self.get_cfg()
+        if cfg.project_dir:
+            roots.append(cfg.project_path.resolve())
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if any(resolved == root or root in resolved.parents for root in roots):
+            return resolved
+        return None
+
     def _execute_ai_action_on_main(self, action: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         cfg = self.get_cfg()
         if action == "health":
@@ -5201,15 +5239,23 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             out_raw = str(payload.get("out_path") or "").strip()
             stamp = int(time.time() * 1000)
             out_res: Dict[str, Any] = {"ok": True, "mode": "live_gui", "files": {}}
+            temp_root = Path(tempfile.gettempdir()).resolve()
+
+            def _snapshot_path(tag: str) -> Optional[Path]:
+                if out_raw:
+                    base = Path(out_raw)
+                    if not base.is_absolute():
+                        base = temp_root / base
+                    candidate = base if mode == tag else base.with_name(f"{base.stem}_{tag}{base.suffix or '.png'}")
+                else:
+                    candidate = temp_root / f"war3py_terrain_{tag}_{stamp}.png"
+                return self._safe_snapshot_path(candidate)
 
             if mode in ("topdown", "both"):
-                if out_raw and mode == "topdown":
-                    td_path = Path(out_raw)
-                elif out_raw:
-                    bp = Path(out_raw)
-                    td_path = bp.with_name(f"{bp.stem}_topdown{bp.suffix or '.png'}")
-                else:
-                    td_path = Path(tempfile.gettempdir()) / f"war3py_terrain_topdown_{stamp}.png"
+                td_path = _snapshot_path("topdown")
+                if td_path is None:
+                    return {"ok": False, "mode": "live_gui", "error": "快照路径必须位于临时目录或当前项目目录内"}
+                td_path.parent.mkdir(parents=True, exist_ok=True)
                 render_topdown_map_png(
                     self._w3e,
                     self._units,
@@ -5222,13 +5268,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 out_res["files"]["topdown"] = str(td_path)
 
             if mode in ("3d", "both"):
-                if out_raw and mode == "3d":
-                    v3_path = Path(out_raw)
-                elif out_raw:
-                    bp = Path(out_raw)
-                    v3_path = bp.with_name(f"{bp.stem}_3d{bp.suffix or '.png'}")
-                else:
-                    v3_path = Path(tempfile.gettempdir()) / f"war3py_terrain_3d_{stamp}.png"
+                v3_path = _snapshot_path("3d")
+                if v3_path is None:
+                    return {"ok": False, "mode": "live_gui", "error": "快照路径必须位于临时目录或当前项目目录内"}
                 v3_path.parent.mkdir(parents=True, exist_ok=True)
                 old_pathing = self._show_pathing
                 changed_pathing = False

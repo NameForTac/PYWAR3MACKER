@@ -13,7 +13,7 @@ import struct
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 
 _PROFILES = {
@@ -399,6 +399,8 @@ def generate_mip_pyramid(
     if filter_mode not in {"box", "kaiser"}:
         raise ValueError("filter_mode must be 'box' or 'kaiser'")
     try:
+        if isinstance(kaiser_alpha, bool) or isinstance(kaiser_radius, bool):
+            raise TypeError
         safe_kaiser_alpha = float(kaiser_alpha)
         safe_kaiser_radius = float(kaiser_radius)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -411,8 +413,10 @@ def generate_mip_pyramid(
     if max_levels is None:
         level_limit = 64
     else:
+        if isinstance(max_levels, bool) or not isinstance(max_levels, int):
+            raise ValueError("max_levels must be an integer")
         try:
-            level_limit = max(1, min(64, int(max_levels)))
+            level_limit = max(1, min(64, max_levels))
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("max_levels must be an integer") from exc
     levels = [MipLevel(0, width, height, bytes(rgba))]
@@ -547,6 +551,8 @@ def _block_pixels(rgba: bytes, width: int, height: int, block_x: int, block_y: i
 
 def encode_dxt1(rgba: bytes, width: int, height: int, punchthrough_alpha: bool = False, alpha_threshold: int = 128) -> bytes:
     _validate_rgba(rgba, width, height)
+    if not isinstance(punchthrough_alpha, bool):
+        raise ValueError("punchthrough_alpha must be bool")
     if isinstance(alpha_threshold, bool) or not isinstance(alpha_threshold, int) or not 0 <= alpha_threshold <= 255:
         raise ValueError("alpha_threshold must be between 0 and 255")
     output = bytearray()
@@ -582,6 +588,12 @@ def validate_texture_budget(
 ) -> TextureBudgetReport:
     if isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
         raise ValueError("texture dimensions must be positive integers")
+    if not isinstance(include_mips, bool):
+        raise ValueError("include_mips must be bool")
+    if isinstance(max_dimension, bool) or not isinstance(max_dimension, int) or max_dimension <= 0:
+        raise ValueError("max_dimension must be a positive integer")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
     normalized_format = str(fmt).upper()
     bpp = {"RGBA8": 32, "RGB8": 24, "R8": 8, "BC1": 4, "DXT1": 4, "BC3": 8, "DXT5": 8}.get(normalized_format)
     if bpp is None:
@@ -596,8 +608,10 @@ def validate_texture_budget(
         if max_levels is None:
             level_limit = None
         else:
+            if isinstance(max_levels, bool) or not isinstance(max_levels, int):
+                raise ValueError("max_levels must be an integer")
             try:
-                level_limit = max(1, int(max_levels))
+                level_limit = max(1, max_levels)
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError("max_levels must be an integer") from exc
         while levels[-1] != (1, 1) and (level_limit is None or len(levels) < level_limit):
@@ -942,6 +956,322 @@ def _save_pbr_png(path: Path, width: int, height: int, pixels: bytes) -> None:
     _save_rgba_png(path, width, height, pixels)
 
 
+_X64_MAX_DIMENSION = 4096
+_MAX_X64_TOTAL_OUTPUT_BYTES = 128 * 1024 * 1024
+_X64_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tga"}
+_X64_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+}
+
+
+def _resize_rgba_for_x64(pixels: bytes, width: int, height: int, size: int) -> bytes:
+    """Resize an RGBA image without changing its channel color space."""
+    if (
+        isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int)
+        or width <= 0 or height <= 0 or width > _X64_MAX_DIMENSION or height > _X64_MAX_DIMENSION
+    ):
+        raise ValueError(f"source dimensions must be integers between 1 and {_X64_MAX_DIMENSION}")
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0 or size > _X64_MAX_DIMENSION:
+        raise ValueError(f"size must be an integer between 1 and {_X64_MAX_DIMENSION}")
+    if len(pixels) != width * height * 4:
+        raise ValueError("RGBA pixel data does not match dimensions")
+    if size * size * 4 > _MAX_X64_TOTAL_OUTPUT_BYTES // 2:
+        raise ValueError("resized texture exceeds the safe memory budget")
+    if width == size and height == size:
+        return bytes(pixels)
+    try:
+        from PIL import Image  # type: ignore
+    except Exception:
+        Image = None
+    if Image is not None:
+        image = Image.frombytes("RGBA", (width, height), bytes(pixels))
+        resampling = getattr(Image, "Resampling", Image)
+        # Nearest-neighbour keeps linear ORM/data channels exact and avoids
+        # introducing out-of-range ringing into packed material values.
+        filter_mode = getattr(resampling, "NEAREST", 0)
+        return image.resize((size, size), filter_mode).tobytes()
+
+    output = bytearray(size * size * 4)
+    for y in range(size):
+        y0 = min(height - 1, int((y + 0.5) * height / size))
+        for x in range(size):
+            x0 = min(width - 1, int((x + 0.5) * width / size))
+            out_offset = (y * size + x) * 4
+            for channel in range(4):
+                output[out_offset + channel] = pixels[(y0 * width + x0) * 4 + channel]
+    return bytes(output)
+
+
+def _resize_channel_for_x64(values: bytes, width: int, height: int, size: int) -> bytes:
+    if len(values) != width * height:
+        raise ValueError("channel data does not match dimensions")
+    rgba = bytearray(width * height * 4)
+    for index, value in enumerate(values):
+        rgba[index * 4:index * 4 + 4] = bytes((value, value, value, 255))
+    return _resize_rgba_for_x64(bytes(rgba), width, height, size)[::4]
+
+
+def _x64_image_candidates(source_dir: Path) -> List[Path]:
+    root = source_dir.resolve()
+    paths: List[Path] = []
+    for path in source_dir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in _X64_IMAGE_EXTENSIONS:
+            continue
+        try:
+            path.resolve().relative_to(root)
+        except (OSError, ValueError):
+            continue
+        paths.append(path)
+    return sorted(
+        paths,
+        key=lambda path: path.relative_to(source_dir).as_posix().lower(),
+    )
+
+
+def _is_within_directory(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _find_x64_map(source_dir: Path, material_name: str, kind: str, candidates: Sequence[Path]) -> Optional[Path]:
+    by_stem: Dict[str, Path] = {}
+    for path in candidates:
+        by_stem.setdefault(path.stem.lower(), path)
+    name = material_name.lower()
+    preferred = {
+        "albedo": (f"{name}_albedo", f"{name}_diffuse", f"{name}_basecolor", f"{name}_base_color", name, "albedo", "diffuse", "basecolor", "base_color"),
+        "normal": (f"{name}_normal", f"{name}_n", "normal", "normal_map"),
+        "orm": (f"{name}_orm", "orm"),
+        "metallic_roughness": (f"{name}_metallic_roughness", "metallic_roughness"),
+        "ao": (f"{name}_ao", "ao", "ambient_occlusion", "occlusion"),
+        "roughness": (f"{name}_roughness", "roughness", "rough"),
+        "metallic": (f"{name}_metallic", "metallic", "metalness", "metal"),
+        "height_wet": (f"{name}_height_wet", f"{name}_height_wetness", "height_wet", "height_wetness"),
+        "height": (f"{name}_height", f"{name}_h", "height", "displacement"),
+        "wetness": (f"{name}_wetness", "wetness", "wet"),
+    }.get(kind, (f"{name}_{kind}", kind))
+    for stem in preferred:
+        if stem in by_stem:
+            return by_stem[stem]
+    return None
+
+
+def _load_x64_map(path: Path, size: int) -> bytes:
+    pixels, width, height = _load_image(path)
+    return _resize_rgba_for_x64(pixels, width, height, size)
+
+
+def _normalize_x64_normal(pixels: bytes) -> bytes:
+    if not isinstance(pixels, (bytes, bytearray, memoryview)) or len(pixels) % 4:
+        raise ValueError("normal map must contain complete RGBA texels")
+    output = bytearray(len(pixels))
+    for offset in range(0, len(pixels), 4):
+        vector = [pixels[offset + channel] / 127.5 - 1.0 for channel in range(3)]
+        length = math.sqrt(sum(value * value for value in vector))
+        if not math.isfinite(length) or length <= 1.0e-12 or vector[2] <= 0.0:
+            vector = [0.0, 0.0, 1.0]
+            length = 1.0
+        for channel in range(3):
+            output[offset + channel] = max(0, min(255, int(round((vector[channel] / length) * 127.5 + 127.5))))
+        output[offset + 3] = 255
+    return bytes(output)
+
+
+def _x64_channel(pixels: bytes, channel: int) -> bytes:
+    if channel < 0 or channel > 3 or len(pixels) % 4:
+        raise ValueError("invalid RGBA channel")
+    return bytes(pixels[offset + channel] for offset in range(0, len(pixels), 4))
+
+
+def validate_seamless_edges(
+    rgba: bytes,
+    width: int,
+    height: int,
+    tolerance: int = 1,
+) -> bool:
+    """Check that opposite horizontal and vertical borders are tile-safe.
+
+    The check is deliberately non-mutating.  Procedural baking uses wrapped
+    sampling, while imported source maps can be audited before registration.
+    ``tolerance`` is an 8-bit per-channel difference and must be an integer.
+    """
+
+    if isinstance(tolerance, bool) or not isinstance(tolerance, int) or not 0 <= tolerance <= 255:
+        raise ValueError("tolerance must be an integer between 0 and 255")
+    if (
+        isinstance(width, bool) or isinstance(height, bool) or not isinstance(width, int) or not isinstance(height, int)
+        or width <= 0 or height <= 0 or width > _X64_MAX_DIMENSION or height > _X64_MAX_DIMENSION
+    ):
+        raise ValueError("width and height must be positive bounded integers")
+    if not isinstance(rgba, (bytes, bytearray, memoryview)) or len(rgba) != width * height * 4:
+        raise ValueError("RGBA pixel data does not match dimensions")
+    pixels = bytes(rgba)
+    for y in range(height):
+        left = (y * width) * 4
+        right = (y * width + width - 1) * 4
+        if any(abs(pixels[left + channel] - pixels[right + channel]) > tolerance for channel in range(4)):
+            return False
+    for x in range(width):
+        top = x * 4
+        bottom = ((height - 1) * width + x) * 4
+        if any(abs(pixels[top + channel] - pixels[bottom + channel]) > tolerance for channel in range(4)):
+            return False
+    return True
+
+
+def bake_x64_pbr_material_set(
+    src_dir: Union[str, Path],
+    out_dir: Union[str, Path],
+    material_name: str,
+    size: int = 1024,
+    config: Optional[PbrBakeConfig] = None,
+) -> Dict[str, Any]:
+    """Bake the four PNGs consumed by renderer_x64's ``PbrTexturePool``.
+
+    The source directory may contain a single albedo image or named auxiliary
+    maps.  Named ``ao``, ``roughness``, ``metallic``, ``normal``, and
+    ``height_wet`` maps are preserved where present.  Missing maps are derived
+    from the albedo through the existing linear-space baker.
+    """
+    source_dir = Path(src_dir)
+    output_dir = Path(out_dir)
+    if not source_dir.is_dir():
+        raise ValueError("src_dir must be a directory")
+    if isinstance(material_name, bool) or not isinstance(material_name, str) or not material_name.strip():
+        raise ValueError("material_name must be a non-empty string")
+    if (
+        "\x00" in material_name
+        or material_name != material_name.strip(" .")
+        or material_name in {".", ".."}
+        or "/" in material_name
+        or "\\" in material_name
+        or any(character in '<>:"/\\|?*' for character in material_name)
+        or any(ord(character) < 0x20 or ord(character) == 0x7F for character in material_name)
+        or material_name.split(".", 1)[0].upper() in _X64_WINDOWS_RESERVED
+    ):
+        raise ValueError("material_name must be a single safe filename stem")
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0 or size > _X64_MAX_DIMENSION:
+        raise ValueError(f"size must be an integer between 1 and {_X64_MAX_DIMENSION}")
+    estimated_output_bytes = size * size * 4 * 4
+    if estimated_output_bytes > _MAX_X64_TOTAL_OUTPUT_BYTES:
+        raise ValueError("requested PBR set exceeds the safe memory budget")
+
+    candidates = _x64_image_candidates(source_dir)
+    if not candidates:
+        raise ValueError("src_dir contains no supported source images")
+    albedo_source = _find_x64_map(source_dir, material_name, "albedo", candidates)
+    if albedo_source is None:
+        albedo_source = candidates[0]
+    albedo_raw, source_width, source_height = _load_image(albedo_source)
+    albedo = _resize_rgba_for_x64(albedo_raw, source_width, source_height, size)
+
+    cfg = config if config is not None else PbrBakeConfig()
+    _validate_config(cfg)
+    bake_pixels = albedo if size <= _MAX_DIFFUSE_DIMENSION else albedo_raw
+    bake_width = size if size <= _MAX_DIFFUSE_DIMENSION else source_width
+    bake_height = size if size <= _MAX_DIFFUSE_DIMENSION else source_height
+    baked = bake_pbr_from_rgba(bake_pixels, bake_width, bake_height, cfg)
+    baked_normal = _normalize_x64_normal(_resize_rgba_for_x64(baked.normal_rgba, bake_width, bake_height, size))
+    baked_orm = _resize_rgba_for_x64(baked.orm_rgba, bake_width, bake_height, size)
+    baked_height = _resize_channel_for_x64(baked.height_u8, bake_width, bake_height, size)
+
+    normal_source = _find_x64_map(source_dir, material_name, "normal", candidates)
+    normal = _normalize_x64_normal(_load_x64_map(normal_source, size)) if normal_source is not None else baked_normal
+
+    orm_source = _find_x64_map(source_dir, material_name, "orm", candidates)
+    if orm_source is not None:
+        orm_raw = _load_x64_map(orm_source, size)
+        orm = bytearray()
+        for offset in range(0, len(orm_raw), 4):
+            orm.extend((orm_raw[offset], orm_raw[offset + 1], orm_raw[offset + 2], 255))
+        orm_pixels = bytes(orm)
+    else:
+        orm_pixels = baked_orm
+        separate_maps = {
+            key: _find_x64_map(source_dir, material_name, key, candidates)
+            for key in ("ao", "roughness", "metallic", "metallic_roughness")
+        }
+        if any(path is not None for path in separate_maps.values()):
+            channels = [bytearray(_x64_channel(orm_pixels, channel)) for channel in range(3)]
+            for channel, key in enumerate(("ao", "roughness", "metallic")):
+                map_path = separate_maps[key]
+                if map_path is not None:
+                    channels[channel][:] = _x64_channel(_load_x64_map(map_path, size), 0)
+            metallic_roughness = separate_maps["metallic_roughness"]
+            if metallic_roughness is not None:
+                packed = _load_x64_map(metallic_roughness, size)
+                if separate_maps["roughness"] is None:
+                    channels[1][:] = _x64_channel(packed, 1)
+                if separate_maps["metallic"] is None:
+                    channels[2][:] = _x64_channel(packed, 2)
+            orm = bytearray()
+            for index in range(size * size):
+                orm.extend((channels[0][index], channels[1][index], channels[2][index], 255))
+            orm_pixels = bytes(orm)
+
+    height_wet_source = _find_x64_map(source_dir, material_name, "height_wet", candidates)
+    if height_wet_source is not None:
+        source_height_wet = _load_x64_map(height_wet_source, size)
+        height = _x64_channel(source_height_wet, 0)
+        wetness = _x64_channel(source_height_wet, 1)
+        cavity = _x64_channel(source_height_wet, 2)
+        crack = _x64_channel(source_height_wet, 3)
+    else:
+        height_source = _find_x64_map(source_dir, material_name, "height", candidates)
+        if height_source is not None:
+            height_rgba = _load_x64_map(height_source, size)
+            height = _x64_channel(height_rgba, 0)
+        else:
+            height = baked_height
+        wetness_source = _find_x64_map(source_dir, material_name, "wetness", candidates)
+        wetness = _x64_channel(_load_x64_map(wetness_source, size), 0) if wetness_source is not None else bytes(size * size)
+        cavity = _x64_channel(orm_pixels, 0)
+        crack = bytes(size * size)
+    height_wet = bytearray()
+    for index in range(size * size):
+        height_wet.extend((height[index], wetness[index], cavity[index], crack[index]))
+    height_wet_pixels = bytes(height_wet)
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    paths = {
+        "albedo": output_dir / f"{material_name}_albedo.png",
+        "normal": output_dir / f"{material_name}_normal.png",
+        "orm": output_dir / f"{material_name}_orm.png",
+        "height_wet": output_dir / f"{material_name}_height_wet.png",
+    }
+    _save_rgba_png(paths["albedo"], size, size, albedo)
+    _save_rgba_png(paths["normal"], size, size, normal)
+    _save_rgba_png(paths["orm"], size, size, orm_pixels)
+    _save_rgba_png(paths["height_wet"], size, size, height_wet_pixels)
+    return {
+        "version": 2,
+        "material_name": material_name,
+        "size": size,
+        "source": albedo_source,
+        **paths,
+        "height_wetness": paths["height_wet"],
+        "mean_roughness": sum(orm_pixels[1::4]) / (255.0 * size * size),
+        "mean_ao": sum(orm_pixels[0::4]) / (255.0 * size * size),
+        "seamless_edges": {
+            "albedo": validate_seamless_edges(albedo, size, size),
+            "normal": validate_seamless_edges(normal, size, size),
+            "orm": validate_seamless_edges(orm_pixels, size, size),
+            "height_wet": validate_seamless_edges(height_wet_pixels, size, size),
+        },
+        "contract": {
+            "albedo": "sRGB RGBA8",
+            "normal": "linear RGBA8 unit tangent-space +Z",
+            "orm": {"R": "AO", "G": "Roughness", "B": "Metallic", "color_space": "linear"},
+            "height_wet": {"R": "Height", "G": "Wetness", "B": "Cavity", "A": "Crack"},
+        },
+    }
+
+
 def _fit_auxiliary_dimensions(pixels: bytes, width: int, height: int) -> Tuple[bytes, int, int]:
     current_pixels, current_width, current_height = bytes(pixels), width, height
     while current_width > _MAX_AUX_DIMENSION or current_height > _MAX_AUX_DIMENSION:
@@ -1002,8 +1332,13 @@ def batch_bake_directory(
     source_dir = Path(src_dir)
     if not source_dir.is_dir():
         raise ValueError("src_dir must be a directory")
+    source_root = source_dir.resolve()
     results: List[Dict[str, Any]] = []
     for path in sorted(source_dir.iterdir(), key=lambda item: item.name.lower()):
+        try:
+            path.resolve().relative_to(source_root)
+        except (OSError, ValueError):
+            continue
         if path.is_file() and path.suffix.lower() in {".png", ".tga", ".bmp"}:
             outputs = bake_pbr_from_image_file(path, out_dir, config)
             results.append({"source": path, **outputs})
@@ -1028,10 +1363,12 @@ def bake_pbr_pack_directory(
         raise ValueError("src_dir must be a directory")
     cfg = config if config is not None else PbrBakeConfig()
     _validate_config(cfg)
+    source_root = source_dir.resolve()
     extensions = {".png", ".tga", ".bmp"}
     source_paths = [
         path for path in source_dir.rglob("*")
         if path.is_file() and path.suffix.lower() in extensions and not path.name.endswith("_pbr.png")
+        and _is_within_directory(path, source_root)
     ]
     source_paths.sort(key=lambda item: item.relative_to(source_dir).as_posix().lower())
     manifest: Dict[str, str] = {}
@@ -1068,6 +1405,7 @@ __all__ = [
     "bake_pbr_from_image_file",
     "batch_bake_directory",
     "bake_pbr_pack_directory",
+    "bake_x64_pbr_material_set",
     "compress_texture_dxt",
     "compress_dxt1",
     "compress_dxt5",
@@ -1081,4 +1419,5 @@ __all__ = [
     "srgb_u8_to_linear_f32",
     "validate_texture_budget",
     "validate_war3_texture_budget",
+    "validate_seamless_edges",
 ]

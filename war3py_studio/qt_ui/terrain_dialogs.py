@@ -539,7 +539,7 @@ class TexturePresetDialog(QDialog):
         acts: Dict[object, str] = {}
         for k, (label, _glist, _clist) in FULL_TILESET_THEMES.items():
             acts[menu.addAction(label)] = k
-        chosen = menu.exec(self.cursor().pos())
+        chosen = menu.exec(self.mapToGlobal(self.rect().center()))
         if chosen in acts:
             self.selected_theme_key = acts[chosen]
             self.accept()

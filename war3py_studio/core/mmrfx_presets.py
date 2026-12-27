@@ -15,7 +15,8 @@ from typing import Any, Iterable, Mapping, MutableMapping, Optional
 
 VFX_V060_VERSION = "0.6.0"
 PRESET_SCHEMA_VERSION = VFX_V060_VERSION
-HDR_EMISSIVE_MAX = 4.5
+HDR_EMISSIVE_MIN = 1.2
+HDR_EMISSIVE_MAX = 2.6
 MAX_PARAMETER = 1_000_000.0
 MAX_PARTICLES = 1_000_000
 
@@ -59,24 +60,34 @@ def clamp_finite(value: Any, low: float, high: float, default: float = 0.0) -> f
     return max(float(low), min(float(high), _finite(value, default)))
 
 
+def _clamp_active_hdr(value: Any, default: float = 0.0) -> float:
+    number = _finite(value, default)
+    if number <= 0.0:
+        return 0.0
+    return max(HDR_EMISSIVE_MIN, min(HDR_EMISSIVE_MAX, number))
+
+
 def _clamp_for_key(key: str, value: Any) -> Any:
     lower = key.lower()
     if isinstance(value, bool) or value is None:
         return value
-    if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade_range", "soft_depth_fade", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "burst", "segments", "subdiv", "inner_radius", "outer_radius"}:
+    if lower in {"duration", "delay", "start", "end", "radius", "range", "soft_range", "soft_depth_fade_range", "soft_depth_fade", "ground_bounce_height", "life", "size", "width", "width_tail", "rate", "segments", "subdiv", "inner_radius", "outer_radius"}:
         return clamp_finite(value, 0.0, MAX_PARAMETER)
-    if lower in {"particle_count", "particles", "max_particles"}:
-        return clamp_finite(value, 0.0, float(MAX_PARTICLES))
+    if lower in {"particle_count", "particles", "max_particles", "burst"}:
+        bounded = clamp_finite(value, 0.0, float(MAX_PARTICLES))
+        return int(bounded) if isinstance(value, int) and not isinstance(value, bool) else bounded
     if lower in {"spread_deg"}:
         return clamp_finite(value, 0.0, 360.0)
-    if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "dissolve_edge_glow", "edge_glow"}:
-        return clamp_finite(value, 0.0, HDR_EMISSIVE_MAX, 1.0)
+    if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain"}:
+        return _clamp_active_hdr(value, HDR_EMISSIVE_MIN)
+    if lower in {"dissolve_edge_glow", "edge_glow"}:
+        return clamp_finite(value, 0.0, HDR_EMISSIVE_MAX, 0.0)
     if lower in {"dissolve_edge_width"}:
         return clamp_finite(value, 0.0, 0.35)
     if lower in {"distortion_strength", "screen_distortion_strength", "shockwave_strength", "strength"}:
         return clamp_finite(value, 0.0, 4.0)
     if lower in {"point_light_intensity", "light_intensity", "intensity"}:
-        return clamp_finite(value, 0.0, 8.0)
+        return _clamp_active_hdr(value, 0.0)
     if lower in {"bounce_restitution"}:
         return clamp_finite(value, 0.0, 0.95)
     if lower in {"curl_freq"}:
@@ -85,7 +96,8 @@ def _clamp_for_key(key: str, value: Any) -> Any:
         return clamp_finite(value, 0.0, 4096.0)
     if lower in {"gravity", "drag", "vortex", "jitter", "jitter_hz", "uv_scroll"}:
         return clamp_finite(value, -MAX_PARAMETER, MAX_PARAMETER)
-    return value
+    number = _finite(value, 0.0)
+    return int(number) if isinstance(value, int) and not isinstance(value, bool) else number
 
 
 def _sanitize(value: Any, key: str = "") -> Any:
@@ -123,19 +135,24 @@ def clamp_preset_parameters(preset: Mapping[str, Any]) -> dict[str, Any]:
         for layer in result["layers"]:
             if isinstance(layer, MutableMapping):
                 layer.setdefault("hdr_intensity", 1.0)
-                layer["hdr_intensity"] = clamp_finite(layer["hdr_intensity"], 0.1, HDR_EMISSIVE_MAX, 1.0)
+                layer["hdr_intensity"] = _clamp_active_hdr(layer["hdr_intensity"], HDR_EMISSIVE_MIN)
                 if "soft_depth_fade_range" in layer:
                     layer["soft_range"] = layer["soft_depth_fade_range"]
                 elif "soft_range" in layer:
                     layer["soft_depth_fade_range"] = layer["soft_range"]
-    dark4_limit = 3.6 if isinstance(result.get("meta"), Mapping) and result["meta"].get("style") == "diablo4_dark" else HDR_EMISSIVE_MAX
+    dark4_limit = HDR_EMISSIVE_MAX
 
     def clamp_thermal(value: Any, in_light: bool = False) -> None:
         if isinstance(value, MutableMapping):
             for key, child in list(value.items()):
                 lower = str(key).lower()
                 child_is_light = in_light or lower in {"lights", "light_envelopes", "light_bindings", "dynamic_lights", "dynamic_point_lights", "point_light_burst"}
-                if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain", "dissolve_edge_glow", "edge_glow"} or (child_is_light and lower in {"intensity", "thermal_intensity"}):
+                if lower in {"hdr_intensity", "hdr_emissive_gain", "emissive_gain"} or (child_is_light and lower in {"intensity", "thermal_intensity"}):
+                    if isinstance(child, (int, float)) and not isinstance(child, bool):
+                        value[key] = 0.0 if _finite(child, 0.0) <= 0.0 else max(HDR_EMISSIVE_MIN, min(dark4_limit, _finite(child, 0.0)))
+                    elif isinstance(child, (list, tuple)):
+                        value[key] = [0.0 if _finite(item, 0.0) <= 0.0 else max(HDR_EMISSIVE_MIN, min(dark4_limit, _finite(item, 0.0))) if isinstance(item, (int, float)) and not isinstance(item, bool) else 0.0 for item in child]
+                elif lower in {"dissolve_edge_glow", "edge_glow"}:
                     if isinstance(child, (int, float)) and not isinstance(child, bool):
                         value[key] = clamp_finite(child, 0.0, dark4_limit)
                     elif isinstance(child, (list, tuple)):
@@ -163,7 +180,7 @@ clamp_preset = clamp_preset_parameters
 
 def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: float, distortion: float, light_intensity: float, texture: str) -> dict[str, Any]:
     light_color = _SCHOOL_LIGHT_COLORS.get(school, "#C7D8FFFF")
-    light_gain = min(float(light_intensity), HDR_EMISSIVE_MAX)
+    light_gain = _clamp_active_hdr(light_intensity, 0.0)
     soft_depth_fade = {"enabled": True, "range": soft_range, "near": 0.0, "far": soft_range}
     distortion_shockwave = {"enabled": distortion > 0.0, "strength": distortion, "radius": soft_range, "duration": min(duration, 1.0)}
     point_light_burst = {"enabled": light_gain > 0.0, "intensity": light_gain, "radius": soft_range, "duration": min(duration, 0.5), "color": light_color, "fullscreen": False}
@@ -222,14 +239,14 @@ def _preset(name: str, school: str, duration: float, *, hdr: float, soft_range: 
         "lights": [{"name": f"{name}_burst", "radius": soft_range, "intensity": light_gain, "color": light_color, "fullscreen": False}],
         "linkage": linkage,
         "light_bindings": light_bindings,
-        "dynamic_point_lights": light_bindings,
+        "dynamic_point_lights": copy.deepcopy(light_bindings),
         "ground_runes": [{"name": f"{name}_ground_rune", "delay": 0.0, "duration": duration, "radius": soft_range, "opacity": [0.0, 0.8, 0.0]}],
         "decal_bindings": decal_bindings,
-        "ground_decal_bindings": decal_bindings,
+        "ground_decal_bindings": copy.deepcopy(decal_bindings),
         "hero_linkage": {"classes": list(DIABLO4_HERO_CLASSES), "active_class": None},
         "boss_linkage": {"enabled": False, "calamities": list(DIABLO4_BOSS_CALAMITIES)},
-        "meta": {"school": school, "vfx_version": VFX_V060_VERSION, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
-        "metadata": {"school": school, "vfx_version": VFX_V060_VERSION, "linkage": linkage, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
+        "meta": {"school": school, "style": "diablo4_dark", "vfx_version": VFX_V060_VERSION, "linear_hdr_safety_min": HDR_EMISSIVE_MIN, "linear_hdr_safety_max": HDR_EMISSIVE_MAX, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
+        "metadata": {"school": school, "style": "diablo4_dark", "vfx_version": VFX_V060_VERSION, "linkage": linkage, "hero_classes": list(DIABLO4_HERO_CLASSES), "boss_calamities": list(DIABLO4_BOSS_CALAMITIES)},
     }
 
 
@@ -326,9 +343,26 @@ list_mmrfx_presets = list_presets
 find_presets = query_presets
 
 
+def serialize_mmrfx_binary(preset: Any) -> bytes:
+    """Compatibility wrapper for the engine's bounded binary envelope."""
+    from .vfx_engine import serialize_mmrfx_binary as _serialize
+    return _serialize(preset)
+
+
+def parse_mmrfx_binary(payload: bytes | bytearray | memoryview) -> dict[str, Any]:
+    """Compatibility wrapper for bounded MMRFX binary parsing."""
+    from .vfx_engine import parse_mmrfx_binary as _parse
+    return _parse(payload)
+
+
+write_mmrfx_binary = serialize_mmrfx_binary
+read_mmrfx_binary = parse_mmrfx_binary
+
+
 __all__ = [
     "VFX_V060_VERSION",
     "PRESET_SCHEMA_VERSION",
+    "HDR_EMISSIVE_MIN",
     "HDR_EMISSIVE_MAX",
     "MAX_PARAMETER",
     "DIABLO4_HERO_CLASSES",
@@ -353,4 +387,8 @@ __all__ = [
     "has_preset",
     "require_preset",
     "iter_presets",
+    "serialize_mmrfx_binary",
+    "parse_mmrfx_binary",
+    "write_mmrfx_binary",
+    "read_mmrfx_binary",
 ]

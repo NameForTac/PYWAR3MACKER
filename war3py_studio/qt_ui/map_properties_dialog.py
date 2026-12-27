@@ -84,10 +84,18 @@ def _render_preset_entries() -> List[Tuple[str, str]]:
         "v060_frost_citadel_nextgen",
     )
     names = [name for name in preferred if name in available]
-    names.extend(name for name in available if name.startswith("v060_") and name not in names)
+    names.extend(
+        name
+        for name in available
+        if name.startswith(("v060_", "v20_", "pbr_", "pbr-")) and name not in names
+    )
     for name in names:
-        suffix = name.removeprefix("v060_").removesuffix("_nextgen")
-        label = _V060_PRESET_LABELS.get(name, f"{suffix.replace('_', ' ').title()}（{suffix.replace('_', '')}）")
+        if name.startswith("v060_"):
+            suffix = name.removeprefix("v060_").removesuffix("_nextgen")
+            label = _V060_PRESET_LABELS.get(name, f"{suffix.replace('_', ' ').title()}（{suffix.replace('_', '')}）")
+        else:
+            suffix = name.removeprefix("v20_").removeprefix("pbr_").removeprefix("pbr-")
+            label = f"v2.0 PBR · {suffix.replace('_', ' ').title()}"
         entries.append((name, label))
     return entries
 

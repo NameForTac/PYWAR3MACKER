@@ -20,7 +20,16 @@ from .mmrfx_composer import (
     estimate_mmrfx_memory_bytes,
     validate_mmrfx_v2_doc,
 )
-from .vfx_engine import clamp_hdr_thermal_core, clamp_linear_hdr_safety, validate_hdr_thermal_core, validate_linear_hdr_vfx
+from .vfx_engine import (
+    clamp_hdr_thermal_core,
+    clamp_linear_hdr_safety,
+    export_to_x64_vfx_event,
+    LINEAR_HDR_SAFETY_MIN,
+    LINEAR_HDR_SAFETY_MAX,
+    MAX_PARTICLES,
+    validate_hdr_thermal_core,
+    validate_linear_hdr_vfx,
+)
 
 
 QUALITY_TIERS = ("low", "medium", "high", "ultra")
@@ -28,7 +37,8 @@ TIER_SCALE_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.25}
 _TIER_LIGHT_FACTORS = {"low": 0.40, "medium": 0.70, "high": 1.00, "ultra": 1.00}
 _PHASE_CUES = ("telegraph", "charge", "impact", "aftermath")
 _HDR_CORE_MAX = 4.5
-_DARK4_HDR_CORE_MAX = 3.6
+_DARK4_HDR_CORE_MIN = LINEAR_HDR_SAFETY_MIN
+_DARK4_HDR_CORE_MAX = LINEAR_HDR_SAFETY_MAX
 _DIABLO4_HERO_CLASSES = (
     "barbarian", "sorcerer", "rogue", "druid", "necromancer", "spiritborn",
     "paladin", "monk", "crusader", "demon_hunter", "blood_knight", "rune_master",
@@ -336,10 +346,63 @@ _DARK4_SPECS = {
     "boss_andariel_torment": {"school": "boss_torment", "hero_class": "boss", "boss_calamity": "andariel_torment", "colors": ("#D8A0B8FF", "#8C3E68FF", "#230F1BFF")},
 }
 
+_DIABLO4_X64_SPECS = {
+    "brazier_embers_x64": {
+        "school": "sanctuary_fire", "hero_class": "blood_knight",
+        "colors": ("#FFD19AFF", "#D9824CFF", "#2B0F0AFF"),
+        "x64_event": {"kind": 65, "flags": 8, "archetype": "brazier_fire", "radius": 3.5, "intensity": 2.6, "duration_sec": 3.2, "color_rgba": "#FFD19AFF"},
+        "x64_dynamic_light": {"radius": 5.5, "intensity": 1.8, "duration": 2.8, "color": "#FFD19AFF"},
+    },
+    "arcane_chain_lightning_x64": {
+        "school": "storm", "hero_class": "sorcerer",
+        "colors": ("#C9E8FFFF", "#6EA5FFFF", "#17256FFF"),
+        "x64_event": {"kind": 3, "flags": 2, "archetype": "chain_lightning", "radius": 8.0, "intensity": 3.6, "duration_sec": 1.6, "color_rgba": "#C9E8FFFF"},
+        "x64_dynamic_light": {"radius": 8.0, "intensity": 2.4, "duration": 0.7, "color": "#6EA5FFFF"},
+    },
+    "inferno_meteor_x64": {
+        "school": "fire_abyss", "hero_class": "demon_hunter",
+        "colors": ("#FFE0A3FF", "#FF5B2EFF", "#3B0A06FF"),
+        "x64_event": {"kind": 17, "flags": 1, "archetype": "meteor", "radius": 10.0, "intensity": 3.6, "duration_sec": 2.4, "color_rgba": "#FFE0A3FF"},
+        "x64_dynamic_light": {"radius": 12.0, "intensity": 3.6, "duration": 1.2, "color": "#FF5B2EFF"},
+    },
+    "frost_nova_shards_x64": {
+        "school": "frost", "hero_class": "sorcerer",
+        "colors": ("#E8FFFFFF", "#76D9FFFF", "#1D4E7CFF"),
+        "x64_event": {"kind": 33, "flags": 4, "archetype": "frost_nova", "radius": 7.0, "intensity": 3.2, "duration_sec": 1.8, "color_rgba": "#E8FFFFFF"},
+        "x64_dynamic_light": {"radius": 9.0, "intensity": 2.4, "duration": 0.9, "color": "#76D9FFFF"},
+    },
+    "crimson_blood_mist_x64": {
+        "school": "blood_wind", "hero_class": "necromancer",
+        "colors": ("#FFD0C8FF", "#D92745FF", "#410612FF"),
+        "x64_event": {"kind": 65, "flags": 6, "archetype": "blood_slash", "radius": 6.0, "intensity": 2.8, "duration_sec": 3.4, "color_rgba": "#D92745FF"},
+        "x64_dynamic_light": {"radius": 8.0, "intensity": 1.4, "duration": 2.2, "color": "#D92745FF"},
+    },
+    "sanctuary_holy_pillar_x64": {
+        "school": "solar_holy", "hero_class": "paladin",
+        "colors": ("#FFF5C7FF", "#F2C35EFF", "#6A3BA0FF"),
+        "x64_event": {"kind": 97, "flags": 9, "archetype": "holy_sanctuary", "radius": 5.0, "intensity": 3.6, "duration_sec": 2.8, "color_rgba": "#FFF5C7FF"},
+        "x64_dynamic_light": {"radius": 7.0, "intensity": 2.8, "duration": 2.0, "color": "#F2C35EFF"},
+    },
+}
+_DARK4_SPECS.update(_DIABLO4_X64_SPECS)
+
 
 ULTIMATE_BLUEPRINTS = {name: _build_blueprint(name, spec) for name, spec in _SPECS.items()}
 BUILTIN_ULTIMATE_BLUEPRINTS = ULTIMATE_BLUEPRINTS
 VFX_ULTIMATE_BLUEPRINTS = ULTIMATE_BLUEPRINTS
+
+
+_DARK4_ARCHETYPE_PROFILES: dict[str, dict[str, Any]] = {
+    "blood_moon_cleave": {"id": "blood_moon_cleave", "geometry": "blood_slash_arc", "telegraph": "crescent", "avoid_solid_column": True},
+    "frost_nova_ring": {"id": "frost_nova_ring", "geometry": "radial_ice_shards", "telegraph": "frost_ring", "avoid_solid_column": True},
+    "abyss_meteor_storm": {"id": "abyss_meteor_storm", "geometry": "falling_meteor_core", "telegraph": "impact_crater", "avoid_solid_column": True},
+    "celestial_judgment_beam": {"id": "celestial_judgment_beam", "geometry": "soft_light_beam", "telegraph": "sanctuary_rune", "avoid_solid_column": True},
+    "holy_judgment_pillar": {"id": "holy_judgment_pillar", "geometry": "segmented_light_column", "telegraph": "pillar_rune", "avoid_solid_column": True},
+    "shadow_vortex": {"id": "shadow_vortex", "geometry": "spiral_void_funnel", "telegraph": "ground_vortex", "avoid_solid_column": True},
+    "chain_lightning_storm": {"id": "chain_lightning_storm", "geometry": "branching_arc_chain", "telegraph": "storm_nodes", "avoid_solid_column": True},
+    "temple_brazier_warmth": {"id": "temple_brazier_warmth", "geometry": "gothic_brazier_flame", "telegraph": "warm_embers", "avoid_solid_column": True},
+    "scorch_ground_decal": {"id": "scorch_ground_decal", "geometry": "ground_burn_decal", "telegraph": "heat_cracks", "avoid_solid_column": True},
+}
 
 
 def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
@@ -348,7 +411,7 @@ def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]
     for index, layer in enumerate(document.get("layers", [])):
         if isinstance(layer, dict):
             layer["particle_area_ratio"] = min(0.22, 0.08 + index * 0.018)
-            layer["thermal_brightness"] = min(_DARK4_HDR_CORE_MAX, float(layer.get("hdr_intensity", 1.0)))
+            layer["thermal_brightness"] = max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(layer.get("hdr_intensity", _DARK4_HDR_CORE_MIN))))
             layer["thermal_blend_mode"] = layer.get("blend", "additive")
     meta = document.setdefault("meta", {})
     meta["style"] = "diablo4_dark"
@@ -365,6 +428,8 @@ def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]
     document["hero_linkage"] = {"classes": list(_DIABLO4_HERO_CLASSES), "active_class": meta["hero_class"]}
     document["thermal_core"] = {
         "brightness": _DARK4_HDR_CORE_MAX,
+        "brightness_min": _DARK4_HDR_CORE_MIN,
+        "brightness_max": _DARK4_HDR_CORE_MAX,
         "blend_mode": "premultiplied",
         "particle_area_ratio": 0.22,
         "safety": "linear_hdr",
@@ -372,6 +437,80 @@ def _build_dark4_blueprint(name: str, spec: Mapping[str, Any]) -> dict[str, Any]
     document = clamp_hdr_thermal_core(document)
     thermal = validate_hdr_thermal_core(document)
     document["meta"]["thermal_core_safe"] = bool(thermal["valid"])
+    if isinstance(spec.get("x64_event"), Mapping):
+        x64_event = copy.deepcopy(dict(spec["x64_event"]))
+        if "intensity" in x64_event:
+            x64_event["intensity"] = max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(x64_event["intensity"])))
+        document["x64_event"] = x64_event
+        document["meta"]["x64_event"] = copy.deepcopy(x64_event)
+        document["meta"]["x64_abi"] = "MmrVfxEvent"
+        document["meta"]["x64_version"] = "2.0"
+        light_spec = spec.get("x64_dynamic_light", {})
+        light_values = dict(light_spec) if isinstance(light_spec, Mapping) else {}
+        descriptor = {
+            "name": f"{name}_transient_light",
+            "type": "point",
+            "mode": "world_3d",
+            "transient": True,
+            "position": [0.0, 0.0, 0.0],
+            "delay": max(0.0, float(light_values.get("delay", 0.0))),
+            "duration": max(0.001, float(light_values.get("duration", x64_event.get("duration_sec", 1.0)))),
+            "radius": max(0.0, float(light_values.get("radius", x64_event.get("radius", 2.0)))),
+            "intensity": max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(light_values.get("intensity", x64_event.get("intensity", _DARK4_HDR_CORE_MIN))))),
+            "color": light_values.get("color", x64_event.get("color_rgba", spec["colors"][0])),
+            "falloff": "inverse_square",
+        }
+        document["dynamic_light_descriptors"] = [descriptor]
+        document["transient_dynamic_lights"] = copy.deepcopy(document["dynamic_light_descriptors"])
+        document["paired_dynamic_light"] = copy.deepcopy(descriptor)
+        for collection_name in ("lights", "light_envelopes", "dynamic_lights"):
+            for light in document.get(collection_name, []):
+                if isinstance(light, dict):
+                    light["transient"] = True
+                    light["descriptor_kind"] = "dynamic_point_light"
+    profile = copy.deepcopy(_DARK4_ARCHETYPE_PROFILES.get(name, {"id": name, "geometry": "dark4_layered_vfx", "telegraph": "ground_rune", "avoid_solid_column": True}))
+    document["archetype_profile"] = profile
+    document["meta"]["archetype"] = profile["id"]
+    document["meta"]["avoid_solid_plastic_column"] = True
+    document["meta"]["allow_full_white_emission"] = False
+    document["linear_hdr_safety"] = {"min": _DARK4_HDR_CORE_MIN, "max": _DARK4_HDR_CORE_MAX, "space": "linear"}
+    archetype_meshes = {
+        "blood_moon_cleave": [{"type": "slash_crescent", "phase": "impact", "radius": 260.0, "segments": 20, "solid_fill": False}],
+        "frost_nova_ring": [{"type": "frost_shard_ring", "phase": "impact", "inner_radius": 24.0, "outer_radius": 170.0, "segments": 48, "solid_fill": False}],
+        "abyss_meteor_storm": [{"type": "meteor_core", "phase": "impact", "radius": 92.0, "falloff": "soft", "solid_fill": False}],
+        "celestial_judgment_beam": [{"type": "soft_light_beam", "phase": "impact", "height": 360.0, "radius": 28.0, "edge_fade": 0.72, "solid_fill": False}],
+        "holy_judgment_pillar": [{"type": "segmented_light_pillar", "phase": "impact", "height": 320.0, "radius": 34.0, "segments": 18, "solid_fill": False}],
+        "shadow_vortex": [{"type": "void_funnel", "phase": "charge", "height": 180.0, "radius": 150.0, "solid_fill": False}],
+        "chain_lightning_storm": [{"type": "branching_lightning", "phase": "impact", "branches": 6, "arc_width": 0.12, "solid_fill": False}],
+        "temple_brazier_warmth": [{"type": "flame_ribbon", "phase": "charge", "height": 3.2, "radius": 0.8, "sway": 0.46, "solid_fill": False}, {"type": "ember_cluster", "phase": "aftermath", "particle_count": 96, "solid_fill": False}],
+        "scorch_ground_decal": [{"type": "ground_burn_decal", "phase": "aftermath", "radius": 170.0, "terrain_anchor": True, "vertical_projection": False}],
+    }
+    if name in archetype_meshes:
+        document["procedural_meshes"] = copy.deepcopy(archetype_meshes[name])
+        document["meshes"] = copy.deepcopy(document["procedural_meshes"])
+    if name == "temple_brazier_warmth":
+        document["flame_tongues"] = [
+            {"shape": "swaying_ribbon", "phase": "charge", "intensity": 1.8, "width": 0.22, "noise": 0.46},
+            {"shape": "swaying_ribbon", "phase": "aftermath", "intensity": 1.45, "width": 0.16, "noise": 0.62},
+        ]
+        document["ember_sparks"] = {"particle_count": 96, "burst": 48, "size": [0.04, 0.16], "speed": [0.8, 2.6], "intensity": 1.35, "gravity": -0.4}
+    elif name == "scorch_ground_decal":
+        document["ground_burn_decal"] = {
+            "type": "decal", "anchor": "terrain", "blend": "premultiplied", "opacity": [0.0, 0.82, 0.0],
+            "radius": 170.0, "roughness": 0.78, "emission": 1.2, "avoid_vertical_geometry": True,
+        }
+    elif name == "chain_lightning_storm":
+        document["chain_segments"] = {"count": 6, "branch_probability": 0.34, "arc_width": 0.12, "intensity": 2.2}
+    elif name == "frost_nova_ring":
+        document["frost_shards"] = {"count": 18, "inner_radius": 26.0, "outer_radius": 160.0, "intensity": 2.0, "shatter": True}
+    elif name == "abyss_meteor_storm":
+        document["meteor_core"] = {"trail": "ember_dust", "impact_radius": 92.0, "intensity": 2.4, "crater_decal": True}
+    elif name in {"holy_judgment_pillar", "celestial_judgment_beam"}:
+        document["sanctuary_beam"] = {"segments": 5, "soft_edges": True, "core_intensity": 2.3, "column_fill": 0.34}
+    elif name == "shadow_vortex":
+        document["void_funnel"] = {"turns": 2.5, "inner_radius": 16.0, "outer_radius": 190.0, "intensity": 2.1, "solid_fill": False}
+    elif name == "blood_moon_cleave":
+        document["blood_slash_arc"] = {"segments": 12, "width": 0.42, "trail": "dissolve", "intensity": 2.4, "solid_fill": False}
     return document
 
 
@@ -396,6 +535,9 @@ for _alias, _target in _DARK4_TEMPLATE_ALIASES.items():
     _aliased.setdefault("meta", {})["alias_of"] = _target
     DARK4_VFX_TEMPLATES[_alias] = _aliased
 DIABLO4_VFX_TEMPLATES = DARK4_VFX_TEMPLATES
+DIABLO4_X64_VFX_TEMPLATES = {
+    name: template for name, template in DARK4_VFX_TEMPLATES.items() if name.endswith("_x64")
+}
 
 
 def list_vfx_blueprints() -> list[str]:
@@ -415,6 +557,10 @@ def get_vfx_blueprint(name: str) -> dict[str, Any]:
 
 def list_dark4_vfx_templates() -> list[str]:
     return list(DARK4_VFX_TEMPLATES)
+
+
+def list_diablo4_x64_vfx_templates() -> list[str]:
+    return list(DIABLO4_X64_VFX_TEMPLATES)
 
 
 def validate_linear_hdr_blueprint(blueprint: Mapping[str, Any]) -> dict[str, Any]:
@@ -462,6 +608,16 @@ def validate_vfx_blueprint(blueprint: Mapping[str, Any]) -> ValidationResult:
     for index, light in enumerate(blueprint.get("lights", [])):
         if isinstance(light, Mapping) and _finite_number(light.get("intensity")) and float(light["intensity"]) > hdr_limit:
             errors.append(f"lights[{index}].intensity exceeds {hdr_limit}")
+    for index, light in enumerate(blueprint.get("dynamic_lights", [])):
+        if isinstance(light, Mapping):
+            values = light.get("intensity")
+            candidates = values if isinstance(values, (list, tuple)) else (values,)
+            if any(_finite_number(value) and float(value) > hdr_limit for value in candidates):
+                errors.append(f"dynamic_lights[{index}].intensity exceeds {hdr_limit}")
+    for collection_name in ("dynamic_light_descriptors", "transient_dynamic_lights"):
+        for index, light in enumerate(blueprint.get(collection_name, [])):
+            if isinstance(light, Mapping) and _finite_number(light.get("intensity")) and float(light["intensity"]) > hdr_limit:
+                errors.append(f"{collection_name}[{index}].intensity exceeds {hdr_limit}")
     for index, envelope in enumerate(blueprint.get("light_envelopes", [])):
         if isinstance(envelope, Mapping):
             values = envelope.get("intensity")
@@ -583,6 +739,37 @@ def scale_blueprint_for_tier(blueprint: str | Mapping[str, Any], tier: str | int
                 layer[key] = round(min(hdr_limit, scaled), 4) if key == "hdr_intensity" else round(scaled, 4)
                 if key == "hdr_intensity" and "thermal_brightness" in layer:
                     layer["thermal_brightness"] = round(min(hdr_limit, layer[key]), 4)
+    if isinstance(doc.get("meta"), Mapping) and doc["meta"].get("style") == "diablo4_dark":
+        for layer in doc.get("layers", []):
+            if not isinstance(layer, dict):
+                continue
+            if _finite_number(layer.get("particle_count")):
+                count = float(layer.get("particle_count", 0.0))
+            elif _finite_number(layer.get("burst")):
+                count = float(layer.get("burst", 0.0))
+            else:
+                count = 0.0
+            size = layer.get("size", [0.0, 0.0])
+            width = float(size[0]) if isinstance(size, (list, tuple)) and len(size) > 0 and _finite_number(size[0]) else 0.0
+            height = float(size[1]) if isinstance(size, (list, tuple)) and len(size) > 1 and _finite_number(size[1]) else width
+            derived_area = max(0.0, count) * max(0.0, width) * max(0.0, height) / 1_000_000.0
+            layer["particle_area_ratio"] = round(min(0.22, derived_area), 6)
+            if "thermal_brightness" in layer:
+                layer["thermal_brightness"] = round(max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(layer.get("hdr_intensity", _DARK4_HDR_CORE_MIN)))), 4)
+        thermal = doc.get("thermal_core")
+        if isinstance(thermal, dict):
+            thermal["brightness"] = _DARK4_HDR_CORE_MAX
+            thermal["brightness_min"] = _DARK4_HDR_CORE_MIN
+            thermal["brightness_max"] = _DARK4_HDR_CORE_MAX
+            thermal["particle_area_ratio"] = min(0.22, max(0.0, float(thermal.get("particle_area_ratio", 0.22))))
+        for event_key in ("x64_event", "paired_dynamic_light"):
+            event = doc.get(event_key)
+            if isinstance(event, dict) and _finite_number(event.get("intensity")):
+                event["intensity"] = round(max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(event["intensity"]))), 4)
+        for collection_name in ("dynamic_light_descriptors", "transient_dynamic_lights"):
+            for light in doc.get(collection_name, []):
+                if isinstance(light, dict) and _finite_number(light.get("intensity")):
+                    light["intensity"] = round(max(_DARK4_HDR_CORE_MIN, min(_DARK4_HDR_CORE_MAX, float(light["intensity"]))), 4)
     for collection_name in ("lights", "light_envelopes", "dynamic_lights"):
         for item in doc.get(collection_name, []):
             if not isinstance(item, dict) or "intensity" not in item:
@@ -683,5 +870,6 @@ __all__ = [
     "serialize_vfx_blueprint", "deserialize_vfx_blueprint", "export_blueprint_json",
     "import_blueprint_json", "build_vfx_blueprint", "get_blueprint", "BLUEPRINTS",
     "DARK4_VFX_TEMPLATES", "DIABLO4_VFX_TEMPLATES", "list_dark4_vfx_templates",
+    "DIABLO4_X64_VFX_TEMPLATES", "list_diablo4_x64_vfx_templates", "export_to_x64_vfx_event",
     "validate_linear_hdr_blueprint", "clamp_linear_hdr_blueprint",
 ]

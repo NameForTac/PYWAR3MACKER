@@ -223,12 +223,40 @@ class QtLiveConsoleDialog(QDialog):
         data = nested if isinstance(nested, dict) else sample
         aa_mode = max(0, min(3, self._v060_count(data.get("aa_mode", 0))))
         aa_names = ("\u5173\u95ed", "FXAA", "SMAA 1x", "SMAA+TAA")
-        self._v060_telemetry_label.setText(
+        summary = (
             f"CSM {'ON' if self._v060_bool(data.get('csm_active')) else 'OFF'} "
             f"({self._v060_count(data.get('csm_casters'))}) | "
             f"PBR {'Ready' if self._v060_bool(data.get('pbr_stage1_ready')) else '\u7b49\u5f85'} | "
             f"AA {aa_names[aa_mode]} | \u8349\u5730 {self._v060_count(data.get('grass_instances'))}"
         )
+        mode3 = sample.get("mode3_telemetry", sample.get("v20_telemetry"))
+        if not isinstance(mode3, dict):
+            for container_key in ("payload", "telemetry", "data"):
+                container = sample.get(container_key)
+                if isinstance(container, dict):
+                    candidate = container.get("mode3_telemetry", container.get("v20_telemetry", container))
+                    if isinstance(candidate, dict):
+                        mode3 = candidate
+                        break
+        if not isinstance(mode3, dict):
+            mode3 = data if any(
+                key in data
+                for key in (
+                    "bypass_mode",
+                    "logic_state_writes",
+                    "shm_frames_published",
+                    "simulation_mutation",
+                    "badge",
+                )
+            ) else None
+        if isinstance(mode3, dict):
+            badge = str(mode3.get("badge") or mode3.get("bypass_mode") or "Mode 3")
+            writes = self._v060_count(mode3.get("logic_state_writes"))
+            frames = self._v060_count(mode3.get("shm_frames_published"))
+            mutated = self._v060_bool(mode3.get("simulation_mutation"))
+            mutation_text = "\u662f" if mutated else "\u5426"
+            summary += f" | Mode 3 {badge} | \u5199\u5165 {writes} | SHM \u5e27 {frames} | \u4eff\u771f\u53d8\u66f4 {mutation_text}"
+        self._v060_telemetry_label.setText(summary)
 
     def _request_v060_telemetry(self) -> None:
         if self._closing:
@@ -355,10 +383,13 @@ class QtLiveConsoleDialog(QDialog):
         self.lbl_state.setText("已连接" if state else "未连接")
 
     def _append(self, kind: str, text: str) -> None:
-        self.txt_out.appendPlainText(f"[{kind}] {text}")
+        rendered = str(text)
+        if len(rendered) > 8192:
+            rendered = rendered[:8192] + "\n... [truncated]"
+        self.txt_out.appendPlainText(f"[{kind}] {rendered}")
 
     def _handle_msg(self, msg: Dict[str, Any]) -> None:
-        if self._closing:
+        if self._closing or not isinstance(msg, dict):
             return
         typ = msg.get("type", "")
         if typ == "_connected":
@@ -376,7 +407,7 @@ class QtLiveConsoleDialog(QDialog):
         elif typ == "profiler_sample":
             self.profiler_panel.update_profiler(msg)
             self._update_v060_telemetry(msg)
-        elif typ in ("v060_telemetry", "telemetry", "telemetry_sample"):
+        elif typ in ("v060_telemetry", "v20_telemetry", "mode3_telemetry", "telemetry", "telemetry_sample"):
             self._update_v060_telemetry(msg)
         elif typ == "render_param_ack":
             return
@@ -385,7 +416,13 @@ class QtLiveConsoleDialog(QDialog):
         elif typ == "error":
             self._append("stderr", str(msg.get("text", msg)))
         else:
-            self._append("stdout", str(msg.get("text") or msg.get("result") or json.dumps(msg, ensure_ascii=False)))
+            text = msg.get("text") or msg.get("result")
+            if text is None:
+                try:
+                    text = json.dumps(msg, ensure_ascii=False, default=str)
+                except (TypeError, ValueError, OverflowError):
+                    text = repr(msg)
+            self._append("stdout", str(text))
 
     def _cleanup(self, *_args) -> None:
         if self._cleaned:

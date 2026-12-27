@@ -282,6 +282,15 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         color: {t["fg_muted"]};
         font-size: 12px;
     }}
+    QLabel[role="runtime-hint"] {{
+        color: {t["amber"]};
+        background-color: rgba(245, 158, 11, 28);
+        border: 1px solid {t["amber"]};
+        border-radius: 5px;
+        padding: 2px 6px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
     QLabel#SectionTitle {{
         font-size: 13px;
         font-weight: 700;
@@ -635,6 +644,8 @@ class BackdropContainer(QWidget):
         return p
 
     def _get_scaled(self, w: int, h: int) -> Optional[QPixmap]:
+        if w <= 0 or h <= 0:
+            return None
         p = self._resolve_pixmap_path()
         if p is None:
             return None

@@ -470,9 +470,402 @@ def _audit_render_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_MODE3_MUTATION_KEYS = {
+    "simulation_mutated",
+    "sim_mutated",
+    "simulation_mutations",
+    "simulation_mutation",
+    "simulation_mutation_count",
+    "simulation_state_mutations",
+    "simulation_state_mutation_count",
+    "simulation_state_writes",
+    "simulation_writes",
+    "render_mutation_violations",
+}
+_MODE3_LOGIC_WRITE_KEYS = {"logic_state_writes", "state_writes", "sync_state_writes"}
+_MODE3_SHM_KEYS = {
+    "shm_frames_published", "shared_memory_frames_published", "shm_frame_count",
+    "shm_frames_published_count", "shared_memory_frames",
+}
+_MODE3_NESTED_KEYS = {"renderer", "bridge", "mode3", "telemetry", "render_only", "x64"}
+_MODE3_MAX_DEPTH = 8
+_MODE3_MAX_PAYLOADS = 8192
+_MODE3_LOCAL_SIDE_EFFECT_KEYS = {
+    "local_player_side_effect", "local_player_side_effects", "local_player_writes",
+    "local_state_writes", "getlocalplayer_writes", "getlocalplayer_calls",
+    "local_branch_calls", "local_player_branch_calls", "local_only_branch_calls",
+    "local_branch_side_effects", "local_branch_invocations", "local_side_effect",
+}
+_MODE3_SHM_READONLY_KEYS = {
+    "shm_read_only", "shared_memory_read_only", "renderer_shm_read_only",
+    "shared_memory_readonly", "shm_readonly", "shm_readonly_verified",
+    "shared_memory_readonly_verified", "shm_mode_read_only",
+}
+_MODE3_SHM_WRITE_KEYS = {
+    "shm_write_attempts", "shared_memory_writes", "shm_consumer_writes",
+    "shared_memory_write_attempts", "shm_readonly_violations", "shm_write_count",
+}
+
+
+def _mode3_key(value: Any) -> str:
+    return str(value).lower().replace("-", "_")
+
+
+def _mode3_compact_key(value: Any) -> str:
+    return "".join(character for character in _mode3_key(value) if character.isalnum())
+
+
+def _mode3_key_matches(value: Any, keys: set[str]) -> bool:
+    normalized = _mode3_key(value)
+    compact = _mode3_compact_key(value)
+    return normalized in keys or any(compact == _mode3_compact_key(key) for key in keys)
+
+
+def _coerce_mode3_input(value: Union[str, bytes, bytearray, Dict[str, Any]]) -> Dict[str, Any]:
+    """Parse a Mode 3 telemetry object without requiring a full snapshot schema."""
+    if isinstance(value, dict):
+        data = value
+    elif isinstance(value, (bytes, bytearray)):
+        if len(value) > _MAX_SNAPSHOT_BYTES:
+            raise ValueError("Mode 3 telemetry exceeds 16 MiB budget")
+        try:
+            data = json.loads(bytes(value).decode("utf-8"), parse_constant=_reject_nonfinite_json_constant)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"invalid Mode 3 telemetry JSON: {exc}") from exc
+    elif isinstance(value, str):
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeError as exc:
+            raise ValueError("invalid Mode 3 telemetry text encoding") from exc
+        if len(encoded) > _MAX_SNAPSHOT_BYTES:
+            raise ValueError("Mode 3 telemetry exceeds 16 MiB budget")
+        try:
+            data = json.loads(value, parse_constant=_reject_nonfinite_json_constant)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"invalid Mode 3 telemetry JSON: {exc}") from exc
+    else:
+        raise ValueError("Mode 3 telemetry must be a dict, JSON string, or UTF-8 bytes")
+    if not isinstance(data, dict):
+        raise ValueError("Mode 3 telemetry root must be a JSON object")
+    if "frames" in data:
+        _validate_snapshot_schema(data)
+    return data
+
+
+def _iter_mode3_payloads(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    payloads: List[Dict[str, Any]] = []
+    stack: List[Tuple[Dict[str, Any], int]] = [(data, 0)]
+    seen: set[int] = set()
+    while stack and len(payloads) < _MODE3_MAX_PAYLOADS:
+        current, depth = stack.pop()
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        payloads.append(current)
+        if depth >= _MODE3_MAX_DEPTH:
+            continue
+        for key, value in current.items():
+            if isinstance(value, dict):
+                stack.append((value, depth + 1))
+            elif isinstance(value, (list, tuple)):
+                for child in value[:_MAX_FRAMES_PER_SNAPSHOT]:
+                    if isinstance(child, dict):
+                        stack.append((child, depth + 1))
+    return payloads
+
+
+def _mode3_values(payloads: List[Dict[str, Any]], keys: set[str]) -> Tuple[List[Any], bool]:
+    values: List[Any] = []
+    present = False
+    for payload in payloads:
+        for raw_key, value in payload.items():
+            if _mode3_key_matches(raw_key, keys):
+                values.append(value)
+                present = True
+    return values, present
+
+
+def _mode3_hash_pairs(payloads: List[Dict[str, Any]]) -> List[Tuple[Any, Any]]:
+    pairs: List[Tuple[Any, Any]] = []
+    aliases = (
+        ("pre_simulation_hash", "post_simulation_hash"),
+        ("simulation_hash_before", "simulation_hash_after"),
+        ("simulation_state_hash_before", "simulation_state_hash_after"),
+    )
+    compact_aliases = tuple((_mode3_compact_key(before), _mode3_compact_key(after)) for before, after in aliases)
+    for payload in payloads:
+        normalized = {_mode3_compact_key(raw_key): value for raw_key, value in payload.items()}
+        for before, after in compact_aliases:
+            if before in normalized or after in normalized:
+                pairs.append((normalized.get(before), normalized.get(after)))
+    return pairs
+
+
+def _mode3_telemetry_present(value: Any) -> bool:
+    if isinstance(value, (str, bytes, bytearray)):
+        try:
+            value = _coerce_mode3_input(value)
+        except ValueError:
+            return False
+    if not isinstance(value, dict):
+        return False
+    for payload in _iter_mode3_payloads(value):
+        for raw_key, bypass in payload.items():
+            if _mode3_key_matches(raw_key, {"bypass_mode"}) and _is_strict_int(bypass) and bypass == 3:
+                return True
+    return False
+
+
+def _mode3_hash_value_valid(value: Any) -> bool:
+    if _is_strict_int(value):
+        return True
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _mode3_local_side_effect_values(payloads: List[Dict[str, Any]]) -> Tuple[List[Any], bool]:
+    values: List[Any] = []
+    event_marker = False
+    marker_tokens = ("localplayer", "getlocalplayer", "localbranch")
+    for payload in payloads:
+        for raw_key, value in payload.items():
+            compact = _mode3_compact_key(raw_key)
+            if _mode3_key_matches(raw_key, _MODE3_LOCAL_SIDE_EFFECT_KEYS):
+                values.append(value)
+            elif any(token in compact for token in marker_tokens) and any(
+                token in compact for token in ("call", "write", "branch", "sideeffect", "mutation", "invoke")
+            ):
+                values.append(value)
+            if compact in {"events", "diagevents"} and isinstance(value, (list, tuple)):
+                for event in value[:_MAX_EVENTS_PER_FRAME_SCHEMA]:
+                    if not isinstance(event, dict):
+                        continue
+                    event_text = " ".join(str(event.get(key, "")).lower() for key in ("tag", "cause", "type", "name", "event"))
+                    if any(token in event_text.replace("_", "").replace("-", "") for token in marker_tokens):
+                        event_marker = True
+    return values, event_marker
+
+
+def audit_v200_mode3_render_only(
+    snapshot_or_frame: Union[str, bytes, bytearray, Dict[str, Any]],
+    peer_b: Optional[Union[str, bytes, bytearray, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Audit v2.0 x64 full-bypass Mode 3 Render-Only telemetry.
+
+    Mode 3 is considered verified only when the bypass is explicitly enabled,
+    no synchronized logic state was written, at least one frame was published to
+    shared memory, and simulation mutation telemetry proves a zero delta.
+    """
+    if peer_b is not None:
+        left = audit_v200_mode3_render_only(snapshot_or_frame)
+        right = audit_v200_mode3_render_only(peer_b)
+        violations = [f"peer_a:{item}" for item in left["violations"]]
+        violations.extend(f"peer_b:{item}" for item in right["violations"])
+        ok = bool(left["ok"] and right["ok"])
+        return {
+            "version": "2.0.0",
+            "mode": 3,
+            "observed": bool(left["observed"] and right["observed"]),
+            "ok": ok,
+            "badge": "MODE3_RENDER_ONLY_OK" if ok else (
+                "MODE3_RENDER_ONLY_VIOLATION" if violations else "MODE3_RENDER_ONLY_UNVERIFIED"
+            ),
+            "bypass_mode": {"peer_a": left["bypass_mode"], "peer_b": right["bypass_mode"]},
+            "logic_state_writes": {
+                "peer_a": left["logic_state_writes"], "peer_b": right["logic_state_writes"],
+            },
+            "shm_frames_published": {
+                "peer_a": left["shm_frames_published"], "peer_b": right["shm_frames_published"],
+            },
+            "simulation_mutated": bool(left["simulation_mutated"] or right["simulation_mutated"]),
+            "simulation_mutation": {
+                "peer_a": left["simulation_mutation"], "peer_b": right["simulation_mutation"],
+            },
+            "simulation_mutation_count": {
+                "peer_a": left["simulation_mutation_count"], "peer_b": right["simulation_mutation_count"],
+            },
+            "simulation_mutations": {
+                "peer_a": left["simulation_mutations"], "peer_b": right["simulation_mutations"],
+            },
+            "zero_simulation_mutation": bool(left["zero_simulation_mutation"] and right["zero_simulation_mutation"]),
+            "shared_memory_read_only": {
+                "peer_a": left.get("shared_memory_read_only"), "peer_b": right.get("shared_memory_read_only"),
+            },
+            "shared_memory_write_attempts": {
+                "peer_a": left.get("shared_memory_write_attempts", []),
+                "peer_b": right.get("shared_memory_write_attempts", []),
+            },
+            "local_branch_calls_detected": bool(left.get("local_branch_calls_detected") or right.get("local_branch_calls_detected")),
+            "components": {
+                name: {
+                    "ok": bool(left["components"][name]["ok"] and right["components"][name]["ok"]),
+                    "peer_a": left["components"][name],
+                    "peer_b": right["components"][name],
+                }
+                for name in _RENDER_ONLY_COMPONENTS
+            },
+            "violations": violations,
+            "remediation_hints_zh": sorted(set(
+                left.get("remediation_hints_zh", []) + right.get("remediation_hints_zh", [])
+            )),
+            "peer_a": left,
+            "peer_b": right,
+            "summary_zh": "双端 v2.0 Mode 3 全旁路渲染隔离验证通过。" if ok else "至少一端未通过 v2.0 Mode 3 全旁路渲染隔离验证。",
+        }
+
+    data = _coerce_mode3_input(snapshot_or_frame)
+    payloads = _iter_mode3_payloads(data)
+    bypass_values, bypass_present = _mode3_values(payloads, {"bypass_mode"})
+    logic_values, logic_present = _mode3_values(payloads, _MODE3_LOGIC_WRITE_KEYS)
+    shm_values, shm_present = _mode3_values(payloads, _MODE3_SHM_KEYS)
+    mutation_values, mutation_present = _mode3_values(payloads, _MODE3_MUTATION_KEYS)
+    hash_pairs = _mode3_hash_pairs(payloads)
+    local_side_effect_values, local_event_marker = _mode3_local_side_effect_values(payloads)
+    shm_readonly_values, shm_readonly_present = _mode3_values(payloads, _MODE3_SHM_READONLY_KEYS)
+    shm_write_values, shm_write_present = _mode3_values(payloads, _MODE3_SHM_WRITE_KEYS)
+    violations: List[str] = []
+
+    valid_bypass = [value for value in bypass_values if _is_strict_int(value)]
+    if not bypass_present:
+        violations.append("bypass_mode telemetry is missing")
+    elif len(valid_bypass) != len(bypass_values):
+        violations.append("bypass_mode must be an integer")
+    elif any(value != 3 for value in valid_bypass):
+        violations.append("bypass_mode must equal 3 for full x64 bypass")
+
+    valid_logic = [value for value in logic_values if _is_strict_int(value)]
+    if not logic_present:
+        violations.append("logic_state_writes telemetry is missing")
+    elif len(valid_logic) != len(logic_values):
+        violations.append("logic_state_writes must be an integer")
+    elif any(value != 0 for value in valid_logic):
+        violations.append(f"logic_state_writes={next(value for value in valid_logic if value != 0)}")
+
+    valid_shm = [value for value in shm_values if _is_strict_int(value)]
+    if not shm_present:
+        violations.append("shm_frames_published telemetry is missing")
+    elif len(valid_shm) != len(shm_values):
+        violations.append("shm_frames_published must be an integer")
+    elif any(value < 0 for value in valid_shm):
+        violations.append("shm_frames_published cannot be negative")
+    elif any(value > 0xFFFFFFFF for value in valid_shm):
+        violations.append("shm_frames_published exceeds uint32 bounds")
+    elif any(value <= 0 for value in valid_shm):
+        violations.append("shm_frames_published must be greater than zero")
+
+    if shm_readonly_present:
+        invalid_readonly_type = any(not isinstance(value, bool) for value in shm_readonly_values)
+        if invalid_readonly_type:
+            violations.append("shared memory read-only telemetry must be boolean")
+        elif any(value is not True for value in shm_readonly_values):
+            violations.append("shared memory must remain read-only under Mode 3")
+    if shm_write_present:
+        invalid_write_type = any(
+            not isinstance(value, bool)
+            and not _is_strict_int(value)
+            and not (isinstance(value, (list, tuple, set, dict)) and not value)
+            for value in shm_write_values
+        )
+        if invalid_write_type:
+            violations.append("shared memory write telemetry must be boolean, integer, or an empty event list")
+        elif any(
+            (value is True)
+            or (_is_strict_int(value) and value != 0)
+            or (isinstance(value, (list, tuple, set, dict)) and bool(value))
+            for value in shm_write_values
+        ):
+            violations.append("shared memory write attempt detected under Mode 3")
+
+    if local_event_marker:
+        violations.append("local player or local branch call detected under Mode 3")
+    local_side_effect_bad = False
+    for value in local_side_effect_values:
+        if isinstance(value, bool):
+            local_bad = value
+        elif _is_strict_int(value):
+            local_bad = value != 0
+        elif isinstance(value, (list, tuple, set, dict)):
+            local_bad = bool(value)
+        else:
+            local_bad = True
+        if local_bad:
+            local_side_effect_bad = True
+            violations.append("local player or local branch side effect detected under Mode 3")
+            break
+
+    mutation_bad = False
+    if not mutation_present and not hash_pairs:
+        violations.append("simulation mutation telemetry is missing")
+    for value in mutation_values:
+        if isinstance(value, bool):
+            mutation_bad |= value
+        elif _is_strict_int(value):
+            mutation_bad |= value != 0
+        else:
+            mutation_bad = True
+            violations.append("simulation mutation telemetry must be boolean or integer")
+    if mutation_bad:
+        violations.append("simulation mutation must remain zero under Mode 3")
+    for before, after in hash_pairs:
+        if not _mode3_hash_value_valid(before) or not _mode3_hash_value_valid(after):
+            mutation_bad = True
+            violations.append("simulation state hash pair is incomplete under Mode 3")
+        elif before != after:
+            mutation_bad = True
+            violations.append("simulation state hash changed during Mode 3")
+
+    observed = bool(bypass_present or logic_present or shm_present or mutation_present or hash_pairs)
+    bypass_mode = valid_bypass[0] if valid_bypass else None
+    logic_state_writes = valid_logic[0] if valid_logic else None
+    shm_frames_published = max(valid_shm) if valid_shm else None
+    mutation_counts = [value for value in mutation_values if _is_strict_int(value) and not isinstance(value, bool)]
+    simulation_mutation_count = max((value for value in mutation_counts if value >= 0), default=1 if mutation_bad else 0 if mutation_present else None)
+    zero_mutation = bool((mutation_present or hash_pairs) and not mutation_bad)
+    ok = bool(observed and not violations and bypass_mode == 3 and logic_state_writes == 0 and shm_frames_published is not None and shm_frames_published > 0 and zero_mutation)
+    component_result = {
+        name: {"observed": observed, "ok": ok, "violations": list(violations)}
+        for name in _RENDER_ONLY_COMPONENTS
+    }
+    return {
+        "version": "2.0.0",
+        "mode": 3,
+        "observed": observed,
+        "ok": ok,
+        "badge": "MODE3_RENDER_ONLY_OK" if ok else (
+            "MODE3_RENDER_ONLY_VIOLATION" if violations else "MODE3_RENDER_ONLY_UNVERIFIED"
+        ),
+        "bypass_mode": bypass_mode,
+        "logic_state_writes": logic_state_writes,
+        "shm_frames_published": shm_frames_published,
+        "simulation_mutated": bool(mutation_bad),
+        "simulation_mutation": simulation_mutation_count,
+        "simulation_mutation_count": simulation_mutation_count,
+        "simulation_mutations": simulation_mutation_count,
+        "zero_simulation_mutation": zero_mutation,
+        "shared_memory_read_only": all(value is True for value in shm_readonly_values) if shm_readonly_present else None,
+        "shared_memory_write_attempts": list(shm_write_values) if shm_write_present else [],
+        "local_branch_calls_detected": bool(local_event_marker or local_side_effect_bad),
+        "violations": violations,
+        "components": component_result,
+        "remediation_hints_zh": [] if ok else [
+            "确认 bypass_mode == 3、logic_state_writes == 0，并持续发布共享内存帧。",
+            "确认全旁路期间 simulation_mutation 与 simulation_state_writes 保持为 0。",
+        ],
+        "summary_zh": "v2.0 Mode 3 全旁路渲染隔离验证通过。" if ok else "v2.0 Mode 3 全旁路渲染隔离验证未通过。",
+    }
+
+
+verify_v200_mode3_render_only = audit_v200_mode3_render_only
+verify_mode3_render_only = audit_v200_mode3_render_only
+audit_mode3_render_only = audit_v200_mode3_render_only
+verify_bypass_mode3_isolation = audit_v200_mode3_render_only
+verify_v2_mode3_render_only = audit_v200_mode3_render_only
+verify_mode3_render_only_isolation = audit_v200_mode3_render_only
+
+
 def verify_render_only_isolation(
-    snapshot_or_frame: Dict[str, Any],
-    peer_b: Optional[Dict[str, Any]] = None,
+    snapshot_or_frame: Union[str, bytes, bytearray, Dict[str, Any]],
+    peer_b: Optional[Union[str, bytes, bytearray, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Audit v0.6.0 render-only telemetry without mutating the supplied snapshot.
 
@@ -480,6 +873,12 @@ def verify_render_only_isolation(
     consumed by the CLI. Missing telemetry is reported as ``observed=False`` rather
     than silently advertised as isolated.
     """
+    if isinstance(snapshot_or_frame, (str, bytes, bytearray)):
+        snapshot_or_frame = _coerce_mode3_input(snapshot_or_frame)
+    if isinstance(peer_b, (str, bytes, bytearray)):
+        peer_b = _coerce_mode3_input(peer_b)
+    if _mode3_telemetry_present(snapshot_or_frame) or _mode3_telemetry_present(peer_b):
+        return audit_v200_mode3_render_only(snapshot_or_frame, peer_b)
     if peer_b is not None:
         left = verify_render_only_isolation(snapshot_or_frame)
         right = verify_render_only_isolation(peer_b)
@@ -738,10 +1137,16 @@ def diagnose_desync_snapshots(
     binary_first_tick = hash_chain_comparison.get("first_diverged_tick")
     isolation_a = verify_render_only_isolation(a)
     isolation_b = verify_render_only_isolation(b)
+    mode3_active = bool(isolation_a.get("mode") == 3 or isolation_b.get("mode") == 3)
     render_only_isolation = {
-        "version": "0.6.0",
+        "version": "2.0.0" if mode3_active else "0.6.0",
+        "mode": 3 if mode3_active else None,
         "ok": bool(isolation_a["ok"] and isolation_b["ok"]),
-        "badge": "RENDER_ONLY_OK" if isolation_a["ok"] and isolation_b["ok"] else "RENDER_ONLY_REVIEW",
+        "badge": (
+            "MODE3_RENDER_ONLY_OK" if mode3_active and isolation_a["ok"] and isolation_b["ok"]
+            else "MODE3_RENDER_ONLY_REVIEW" if mode3_active else
+            "RENDER_ONLY_OK" if isolation_a["ok"] and isolation_b["ok"] else "RENDER_ONLY_REVIEW"
+        ),
         "summary_zh": "双端渲染侧隔离验证通过。" if isolation_a["ok"] and isolation_b["ok"] else "至少一端未通过渲染侧隔离验证。",
         "logic_state_writes": {
             "peer_a": isolation_a["logic_state_writes"],

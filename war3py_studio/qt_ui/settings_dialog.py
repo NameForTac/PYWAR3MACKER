@@ -37,6 +37,12 @@ _RENDER_PRESET_KEY = "render_preset_default"
 _VISUAL_QA_CAPTURE_KEY = "visual_qa_auto_capture"
 _VISUAL_QA_RESOLUTION_KEY = "visual_qa_resolution"
 _VISUAL_QA_RESOLUTIONS = ("1600x900", "1920x1080")
+_X64_RENDERER_ENABLED_KEY = "renderer_x64_enabled"
+_X64_RENDERER_MODE_KEY = "renderer_x64_mode"
+_X64_RENDERER_TIER_KEY = "renderer_x64_default_tier"
+_X64_RENDERER_PATH_KEY = "renderer_x64_path"
+_X64_RENDERER_MODE = "FULL_WORLD_BYPASS"
+_X64_RENDERER_DEFAULT_TIER = 4
 _V060_PRESET_LABELS = {
     "v060_dark_sanctuary_nextgen": "暗黑圣域（DarkSanctuary）",
     "v060_golden_hour_nextgen": "黄金时刻（GoldenHour）",
@@ -92,6 +98,44 @@ def _normalise_render_settings(extra: dict[str, Any]) -> Tuple[str, bool, str]:
     return preset, capture, resolution
 
 
+def _normalise_x64_renderer_settings(extra: dict[str, Any]) -> Tuple[bool, int, str]:
+    """Read optional v2.0 renderer settings with bounded fallbacks."""
+
+    raw_enabled = _extra_value(
+        extra,
+        _X64_RENDERER_ENABLED_KEY,
+        "mmr_renderer_64_enabled",
+        "x64_renderer_enabled",
+    )
+    if isinstance(raw_enabled, str):
+        enabled = raw_enabled.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        enabled = bool(raw_enabled) if raw_enabled is not None else False
+
+    raw_tier = _extra_value(
+        extra,
+        _X64_RENDERER_TIER_KEY,
+        "renderer_x64_quality_tier",
+        "mmr_renderer_64_tier",
+    )
+    try:
+        tier = int(raw_tier)
+    except (TypeError, ValueError):
+        tier = _X64_RENDERER_DEFAULT_TIER
+    tier = max(0, min(4, tier))
+
+    renderer_path = str(
+        _extra_value(
+            extra,
+            _X64_RENDERER_PATH_KEY,
+            "mmr_renderer_64_path",
+            "renderer_64_path",
+        )
+        or ""
+    ).strip()
+    return enabled, tier, renderer_path
+
+
 class QtSettingsDialog(QDialog):
     def __init__(
         self,
@@ -105,7 +149,7 @@ class QtSettingsDialog(QDialog):
 
         self.setWindowTitle("系统设置中心 — PY作图小助手")
         self.setWindowIcon(get_app_qicon())
-        self.resize(700, 540)
+        self.resize(760, 620)
         self.setModal(True)
 
         root_lay = QVBoxLayout(self)
@@ -186,6 +230,7 @@ class QtSettingsDialog(QDialog):
         form.setSpacing(10)
         extra = dict(self.cfg.extra_settings or {})
         preset, capture, resolution = _normalise_render_settings(extra)
+        renderer_enabled, renderer_tier, renderer_path = _normalise_x64_renderer_settings(extra)
 
         self.cmb_render_preset = QComboBox()
         for key, label in _render_preset_entries():
@@ -205,6 +250,41 @@ class QtSettingsDialog(QDialog):
         form.addRow("自动截图:", self.chk_visual_qa_capture)
         form.addRow("质检分辨率:", self.cmb_visual_qa_resolution)
         lay.addWidget(group)
+
+        renderer_group = QGroupBox("v2.0 64-bit standalone renderer")
+        renderer_form = QFormLayout(renderer_group)
+        renderer_form.setSpacing(10)
+
+        self.chk_renderer_x64 = QCheckBox("Enable Mode 3 (FULL_WORLD_BYPASS)")
+        self.chk_renderer_x64.setObjectName("rendererX64Enabled")
+        self.chk_renderer_x64.setChecked(renderer_enabled)
+        self.chk_renderer_x64_enabled = self.chk_renderer_x64
+        self.chk_full_world_bypass = self.chk_renderer_x64
+
+        self.lbl_renderer_x64_mode = QLabel("Mode 3 · FULL_WORLD_BYPASS")
+        self.lbl_renderer_x64_mode.setObjectName("rendererX64Mode")
+        renderer_form.addRow("Takeover mode", self.lbl_renderer_x64_mode)
+        renderer_form.addRow("Renderer switch", self.chk_renderer_x64)
+
+        self.cmb_renderer_x64_tier = QComboBox()
+        self.cmb_renderer_x64_tier.setObjectName("rendererX64Tier")
+        for tier in range(5):
+            self.cmb_renderer_x64_tier.addItem(f"Tier {tier}", tier)
+        self.cmb_renderer_x64_tier.setCurrentIndex(renderer_tier)
+        self.cmb_renderer_x64_quality_tier = self.cmb_renderer_x64_tier
+        renderer_form.addRow("Default quality", self.cmb_renderer_x64_tier)
+
+        renderer_path_row = QHBoxLayout()
+        self.ed_renderer_x64_path = QLineEdit(renderer_path)
+        self.ed_renderer_x64_path.setObjectName("rendererX64Path")
+        self.ed_renderer_x64_path.setPlaceholderText("mmr_renderer_64.exe (leave blank for auto-discovery)")
+        self.ed_mmr_renderer_64 = self.ed_renderer_x64_path
+        btn_renderer_path = QPushButton("Browse...")
+        btn_renderer_path.clicked.connect(lambda: self._pick_renderer(self.ed_renderer_x64_path))
+        renderer_path_row.addWidget(self.ed_renderer_x64_path, 1)
+        renderer_path_row.addWidget(btn_renderer_path)
+        renderer_form.addRow("Renderer executable", renderer_path_row)
+        lay.addWidget(renderer_group)
 
         note = QLabel("预设列表会自动同步内置预设库。启用自动截图后，实时视觉质检使用这里保存的分辨率。")
         note.setWordWrap(True)
@@ -324,6 +404,16 @@ class QtSettingsDialog(QDialog):
             target.setText(d)
 
     # ── 保存与应用 ───────────────────────────────────────────────────────────
+    def _pick_renderer(self, target: QLineEdit) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select mmr_renderer_64.exe",
+            target.text().strip(),
+            "mmr_renderer_64.exe (mmr_renderer_64.exe);;Executable files (*.exe);;All files (*)",
+        )
+        if path:
+            target.setText(path)
+
     def _save(self, close_after: bool) -> None:
         # 校验快捷键冲突
         seen: Dict[str, str] = {}
@@ -376,6 +466,13 @@ class QtSettingsDialog(QDialog):
             str(self.cmb_visual_qa_resolution.currentData() or "1600x900"),
             "live_visual_qa_resolution",
         )
+        x64_enabled = bool(self.chk_renderer_x64.isChecked())
+        x64_tier = max(0, min(4, int(self.cmb_renderer_x64_tier.currentData() or 0)))
+        x64_path = self.ed_renderer_x64_path.text().strip()
+        _store_extra_value(extra, _X64_RENDERER_ENABLED_KEY, x64_enabled, "mmr_renderer_64_enabled", "x64_renderer_enabled")
+        _store_extra_value(extra, _X64_RENDERER_MODE_KEY, _X64_RENDERER_MODE, "renderer_x64_takeover_mode")
+        _store_extra_value(extra, _X64_RENDERER_TIER_KEY, x64_tier, "renderer_x64_quality_tier", "mmr_renderer_64_tier")
+        _store_extra_value(extra, _X64_RENDERER_PATH_KEY, x64_path, "mmr_renderer_64_path", "renderer_64_path")
         self.cfg.extra_settings = extra
 
         save_config(self.cfg)

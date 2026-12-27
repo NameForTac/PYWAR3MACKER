@@ -155,6 +155,47 @@ from .blueprint_custom_node_dialog import CustomNodeEditorDialog
 # 轻量 Python 语法高亮器（用于实时代码预览面板）
 # ---------------------------------------------------------------------------
 
+MODE3_RENDER_TAKEOVER = "MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS"
+_MODE3_HINT = f"v2.0 Mode 3: {MODE3_RENDER_TAKEOVER}"
+_X64_RENDER_RE = re.compile(r"(?i)(?:\bx64\b|\bamd64\b|\bwin64\b|64[\s-]?bit|64\s*位)")
+
+
+def _node_metadata_blob(nd: NodeDef, meta: Any = None) -> str:
+    parts = [str(getattr(nd, "node_type", "")), str(getattr(nd, "title", "")), str(getattr(nd, "description", ""))]
+    if isinstance(meta, dict):
+        parts.extend(f"{key}={value}" for key, value in meta.items())
+    elif meta is not None:
+        for key in (
+            "description", "doc", "notes", "tags", "capabilities", "mode", "modes",
+            "architecture", "bitness", "platform", "render_mode", "runtime",
+        ):
+            value = getattr(meta, key, None)
+            if value is not None:
+                parts.append(str(value))
+        parts.append(str(meta))
+    return " ".join(parts)
+
+
+def _node_capability_hints(nd: NodeDef, meta: Any = None) -> List[str]:
+    blob = _node_metadata_blob(nd, meta)
+    hints: List[str] = []
+    if MODE3_RENDER_TAKEOVER in blob or re.search(r"(?i)\bmode[\s_-]*3\b", blob):
+        hints.append(_MODE3_HINT)
+    if _X64_RENDER_RE.search(blob):
+        hints.append("64 位渲染节点")
+    return hints
+
+
+def _node_keyword_score(nd: NodeDef, keywords: str, meta: Any = None) -> int:
+    score = match_node_keywords(nd, keywords, meta) if meta is not None else match_node_keywords(nd, keywords)
+    if score >= 0 or not keywords.strip():
+        return score
+    blob = _node_metadata_blob(nd, meta).lower()
+    if all(token in blob for token in keywords.lower().split()):
+        return 0
+    return score
+
+
 class PythonCodeHighlighter(QSyntaxHighlighter):
     def __init__(self, parent) -> None:
         super().__init__(parent)
@@ -561,13 +602,13 @@ class NodeSearchPopup(QDialog):
 
         if self._scope in ("all", "custom"):
             for nd in custom_defs:
-                mscore = match_node_keywords(nd, kw)
+                mscore = _node_keyword_score(nd, kw)
                 if mscore >= 0:
                     scored.append((_boost(nd, mscore), nd))
 
         if self._scope in ("all", "core"):
             for nd in NODE_DEFS_LIST:
-                mscore = match_node_keywords(nd, kw)
+                mscore = _node_keyword_score(nd, kw)
                 if mscore >= 0:
                     scored.append((_boost(nd, 10 + mscore), nd))
 
@@ -578,7 +619,7 @@ class NodeSearchPopup(QDialog):
                     continue
                 meta = get_war3_node_meta(ntype)
                 if kw:
-                    mscore = match_node_keywords(nd, kw, meta)
+                    mscore = _node_keyword_score(nd, kw, meta)
                     if mscore < 0:
                         continue
                     scored.append((tier_map.get(nd.category, 30) + mscore * 3, nd))
@@ -617,11 +658,16 @@ class NodeSearchPopup(QDialog):
             sig = _format_node_signature(nd)
             pin_hint = f"  🔗{compat_pin.label or compat_pin.name}" if compat_pin is not None else ""
             sig_hint = f"  {sig}" if sig and not pin_hint else ""
-            item = QListWidgetItem(f"{icon}{fav_mark} {nd.title}{pin_hint}{sig_hint}")
+            meta = get_war3_node_meta(nd.node_type) if nd.category.startswith("war3_") else None
+            capability_hints = _node_capability_hints(nd, meta)
+            capability_hint = f"  [{' / '.join(capability_hints)}]" if capability_hints else ""
+            item = QListWidgetItem(f"{icon}{fav_mark} {nd.title}{pin_hint}{sig_hint}{capability_hint}")
             item.setData(Qt.ItemDataRole.UserRole, (nd.node_type, compat_pin.name if compat_pin else ""))
             tip_lines = [f"[{cat_label}] {nd.title}"]
             if sig:
                 tip_lines.append(f"签名: {sig}")
+            if capability_hints:
+                tip_lines.append("兼容性提示: " + " / ".join(capability_hints))
             if nd.description:
                 tip_lines.append(nd.description)
             item.setToolTip("\n".join(tip_lines))
@@ -1362,7 +1408,11 @@ class BlueprintNodeItem(QGraphicsItem):
         self._compute_pin_positions()
 
         self.setPos(float(node_data.get("x", 0.0)), float(node_data.get("y", 0.0)))
-        self.setToolTip(node_def.description)
+        capability_hints = _node_capability_hints(node_def)
+        tooltip = node_def.description
+        if capability_hints:
+            tooltip = f"{tooltip}\n兼容性提示: {' / '.join(capability_hints)}".strip()
+        self.setToolTip(tooltip)
 
     def _compute_pin_positions(self) -> None:
         self._in_pin_pos.clear()
@@ -2500,6 +2550,10 @@ class QtBlueprintEditorPage(QWidget):
         self._compile_timer.setInterval(120)
         self._compile_timer.timeout.connect(self._refresh_code_preview)
 
+        self._frame_all_timer = QTimer(self)
+        self._frame_all_timer.setSingleShot(True)
+        self._frame_all_timer.timeout.connect(self._frame_all_if_alive)
+
         self._build_ui()
         self._bind_local_shortcuts()
         self._rebuild_all()
@@ -3139,7 +3193,7 @@ class QtBlueprintEditorPage(QWidget):
                 self._set_dirty(False)
                 self._rewatch_current_file()
                 self._rebuild_all()
-                QTimer.singleShot(50, self.graph_view.frame_all)
+                self._schedule_frame_all(50)
                 return
 
             target = select_path or self._current_file
@@ -3182,7 +3236,7 @@ class QtBlueprintEditorPage(QWidget):
             self._set_dirty(False)
             self._rewatch_current_file()
             self._rebuild_all()
-            QTimer.singleShot(40, self.graph_view.frame_all)
+            self._schedule_frame_all(40)
             self._set_status(f"已加载：{path.name}")
         except Exception as exc:
             QMessageBox.warning(self, "加载失败", f"无法读取蓝图文件：\n{exc}")
@@ -3242,7 +3296,7 @@ class QtBlueprintEditorPage(QWidget):
         else:
             self._current_file = None
             self._rebuild_all()
-            QTimer.singleShot(40, self.graph_view.frame_all)
+            self._schedule_frame_all(40)
 
     def _delete_current_blueprint(self) -> None:
         if self._current_file is None or not self._current_file.is_file():
@@ -3451,9 +3505,29 @@ class QtBlueprintEditorPage(QWidget):
         except TypeError:
             self._on_log(msg)
 
+    def _schedule_frame_all(self, delay_ms: int = 40) -> None:
+        if getattr(self, "_suppress_watcher", False):
+            return
+        self._frame_all_timer.stop()
+        self._frame_all_timer.setInterval(max(0, int(delay_ms)))
+        self._frame_all_timer.start()
+
+    def _frame_all_if_alive(self) -> None:
+        graph_view = getattr(self, "graph_view", None)
+        if self._suppress_watcher or graph_view is None:
+            return
+        try:
+            if graph_view.scene() is None:
+                return
+            graph_view.frame_all()
+        except RuntimeError:
+            # The page can be closed while a queued timer event is pending.
+            return
+
     def stop_watcher(self) -> None:
         self._suppress_watcher = True
         self._compile_timer.stop()
+        self._frame_all_timer.stop()
         existing = self._watcher.files()
         if existing:
             self._watcher.removePaths(existing)
@@ -3486,10 +3560,14 @@ class QtBlueprintEditorPage(QWidget):
         self._rebuild_palette()
 
     def _make_palette_leaf(self, nd: NodeDef) -> QTreeWidgetItem:
-        ch = QTreeWidgetItem([nd.title])
+        meta = get_war3_node_meta(nd.node_type) if nd.category.startswith("war3_") else None
+        capability_hints = _node_capability_hints(nd, meta)
+        title = f"{nd.title}  [{' / '.join(capability_hints)}]" if capability_hints else nd.title
+        ch = QTreeWidgetItem([title])
         ch.setData(0, Qt.ItemDataRole.UserRole, nd.node_type)
         sig = _format_node_signature(nd)
-        tip = f"{nd.title}\n{sig}\n{nd.description}".strip() if sig else f"{nd.title}\n{nd.description}".strip()
+        hint = f"兼容性提示: {' / '.join(capability_hints)}\n" if capability_hints else ""
+        tip = f"{nd.title}\n{hint}{sig}\n{nd.description}".strip() if sig else f"{nd.title}\n{hint}{nd.description}".strip()
         ch.setToolTip(0, tip)
         return ch
 
@@ -3647,7 +3725,7 @@ class QtBlueprintEditorPage(QWidget):
                     m = get_war3_node_meta(ntype)
                     score = 0
                     if kw:
-                        score = match_node_keywords(nd, kw, m)
+                        score = _node_keyword_score(nd, kw, m)
                         if score < 0:
                             continue
                     sub_lbl = prefix_icon.get(nd.category, "") + (m.sub_category if m else nd.category)

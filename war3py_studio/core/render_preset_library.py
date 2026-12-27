@@ -105,6 +105,10 @@ V050_CONFIG_FIELDS = (
 )
 
 TAKEOVER_MODES = {0: "PASSTHROUGH", 1: "ENHANCED_OVERLAY", 2: "FULL_SCENE"}
+# renderer_x64 adds Mode 3 without changing the versioned legacy preset
+# contract above.  Keep the two maps separate so old v0.5-v0.8 validation keeps
+# rejecting an accidental Mode 3 value while x64 payloads can opt into it.
+X64_TAKEOVER_MODES = {**TAKEOVER_MODES, 3: "FULL_WORLD_BYPASS"}
 HARDWARE_TIERS: Dict[str, Dict[str, Any]] = {
     "auto": {
         "value": -1,
@@ -561,6 +565,200 @@ for _biome_id in BIOME_PRESET_NAMES:
 # engine-facing name remains ``blood_moon``.
 BIOME_PRESETS["abyss_blood_moon"] = copy.deepcopy(BIOME_PRESETS["blood_moon"])
 BIOME_PRESETS["abyss_blood_moon"]["name"] = "abyss_blood_moon"
+
+# renderer_x64 v2.0 uses numeric biome IDs and a small, independent lighting
+# contract. Keep this catalog separate from the versioned Studio preset records
+# above so adding x64 fields cannot change v0.7.0 validation or serialization.
+X64_BIOME_CONFIG_FIELDS = (
+    "sun_elevation_deg",
+    "fog_density",
+    "wetness",
+    "ambient_rgb",
+    "brazier_temp_k",
+    "agx_exposure",
+    "bloom_threshold",
+)
+X64_BIOME_PRESETS: Dict[int, Dict[str, Any]] = {
+    0: {
+        "name": "破碎群峰雪原",
+        "sun_elevation_deg": 35.0,
+        "fog_density": 0.018,
+        "wetness": 0.22,
+        "ambient_rgb": [0.18, 0.22, 0.30],
+        "brazier_temp_k": 2600.0,
+        "agx_exposure": 0.72,
+        "bloom_threshold": 1.30,
+    },
+    1: {
+        "name": "索格伦暴雨苔原",
+        "sun_elevation_deg": 38.0,
+        "fog_density": 0.026,
+        "wetness": 0.58,
+        "ambient_rgb": [0.16, 0.24, 0.18],
+        "brazier_temp_k": 2600.0,
+        "agx_exposure": 0.92,
+        "bloom_threshold": 1.28,
+    },
+    2: {
+        "name": "暗黑大教堂",
+        "sun_elevation_deg": 32.0,
+        "fog_density": 0.034,
+        "wetness": 0.36,
+        "ambient_rgb": [0.11, 0.12, 0.16],
+        "brazier_temp_k": 2600.0,
+        "agx_exposure": 0.68,
+        "bloom_threshold": 1.38,
+    },
+    3: {
+        "name": "干草原焦土废墟",
+        "sun_elevation_deg": 34.0,
+        "fog_density": 0.026,
+        "wetness": 0.72,
+        "ambient_rgb": [0.14, 0.20, 0.12],
+        "brazier_temp_k": 2600.0,
+        "agx_exposure": 0.78,
+        "bloom_threshold": 1.28,
+    },
+    4: {
+        "name": "暗黑圣域防线 PY0001",
+        "sun_elevation_deg": 32.0,
+        "fog_density": 0.024,
+        "wetness": 0.34,
+        "ambient_rgb": [0.22, 0.07, 0.05],
+        "brazier_temp_k": 2600.0,
+        "agx_exposure": 0.74,
+        "bloom_threshold": 1.32,
+    },
+}
+
+# Canonical Diablo 4 LookDev names used by the Studio UI.  The renderer's
+# original numeric order is retained for compatibility, while this explicit
+# map makes the six-preset contract unambiguous across all front ends.
+X64_CANONICAL_BIOME_IDS: Tuple[str, ...] = (
+    "scosglen_moss",
+    "fractured_peaks",
+    "hawezar_swamp",
+    "dark_cathedral",
+    "blood_moon",
+    "vanilla_2002",
+)
+X64_CANONICAL_TO_ID: Dict[str, int] = {
+    "fractured_peaks": 0,
+    "scosglen_moss": 1,
+    "dark_cathedral": 2,
+    "hawezar_swamp": 3,
+    "blood_moon": 4,
+}
+X64_ID_TO_CANONICAL: Dict[int, str] = {
+    value: key for key, value in X64_CANONICAL_TO_ID.items()
+}
+
+# Keep the numeric renderer catalog and the canonical six-preset catalog
+# isomorphic.  The numeric table remains the compatibility-facing metadata
+# source, while this derived view prevents biome 3/4 values from drifting
+# between the field-only and Mode 3 exporters.
+_X64_MODE3_CONFIGS: Dict[str, Dict[str, Any]] = {
+    canonical_id: {
+        field: copy.deepcopy(X64_BIOME_PRESETS[biome_id][field])
+        for field in X64_BIOME_CONFIG_FIELDS
+    }
+    for canonical_id, biome_id in X64_CANONICAL_TO_ID.items()
+}
+
+
+def export_x64_biome_config(biome_id: int) -> dict:
+    """Return a detached renderer_x64 v2.0 configuration for ``biome_id``.
+
+    The export deliberately contains only fields consumed by the x64 renderer.
+    Display names remain metadata on :data:`X64_BIOME_PRESETS` and are not sent
+    through the numeric lighting contract.
+    """
+    if isinstance(biome_id, bool) or not isinstance(biome_id, int):
+        raise TypeError("biome_id must be an integer in the range 0..4")
+    if biome_id not in X64_BIOME_PRESETS:
+        raise KeyError(biome_id)
+    config = {
+        field: copy.deepcopy(X64_BIOME_PRESETS[biome_id][field])
+        for field in X64_BIOME_CONFIG_FIELDS
+    }
+    _finite_json(config)
+    return config
+
+
+def export_x64_renderer_config(
+    biome: Union[int, str] = "vanilla_2002",
+    *,
+    takeover_mode: int = 3,
+    hardware_quality: int = 4,
+) -> Dict[str, Any]:
+    """Return the complete renderer_x64 Mode 3 contract.
+
+    ``export_x64_biome_config`` intentionally keeps its historical seven-field
+    shape.  This additive exporter carries the mode metadata and the aliases
+    consumed by renderer_x64 while using the canonical six-preset mapping.
+    """
+    if isinstance(biome, bool):
+        raise TypeError("biome must be an integer 0..4 or a canonical preset id")
+    if isinstance(biome, str):
+        canonical_id = biome.strip().lower()
+        if canonical_id not in X64_CANONICAL_BIOME_IDS:
+            raise KeyError(biome)
+        biome_id = X64_CANONICAL_TO_ID.get(canonical_id, -1)
+    elif isinstance(biome, int):
+        if biome not in X64_ID_TO_CANONICAL:
+            raise KeyError(biome)
+        biome_id = int(biome)
+        canonical_id = X64_ID_TO_CANONICAL[biome_id]
+    else:
+        raise TypeError("biome must be an integer 0..4 or a canonical preset id")
+    if isinstance(takeover_mode, bool) or not isinstance(takeover_mode, int):
+        raise TypeError("takeover_mode must be an integer mode")
+    if takeover_mode not in X64_TAKEOVER_MODES:
+        raise ValueError("takeover_mode must be an integer from 0 to 3")
+    if isinstance(hardware_quality, bool) or not isinstance(hardware_quality, int) or hardware_quality not in range(5):
+        raise ValueError("hardware_quality must be an integer from 0 to 4")
+
+    if canonical_id == "vanilla_2002":
+        physical = {
+            "sun_elevation_deg": 35.0,
+            "fog_density": 0.0,
+            "wetness": 0.0,
+            "ambient_rgb": [0.14, 0.14, 0.14],
+            "brazier_temp_k": 2600.0,
+            "agx_exposure": 1.0,
+            "bloom_threshold": BLOOM_THRESHOLD_MIN,
+        }
+        mode = 0
+    else:
+        physical = copy.deepcopy(_X64_MODE3_CONFIGS[canonical_id])
+        mode = int(takeover_mode)
+    payload: Dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "renderer_version": "2.0",
+        "takeover_mode": mode,
+        "takeover_mode_name": X64_TAKEOVER_MODES[mode],
+        "mode": mode,
+        "x64_mode": mode,
+        "mode_name": X64_TAKEOVER_MODES[mode],
+        "render_mode": X64_TAKEOVER_MODES[mode],
+        "mode3": mode == 3,
+        "biome_id": biome_id,
+        "x64_biome_id": biome_id,
+        "canonical_preset_id": canonical_id,
+        "hardware_quality": int(hardware_quality),
+        "hardware_quality_tier": int(hardware_quality),
+        **physical,
+        # renderer_x64's native reader uses these aliases.
+        "sun_angle_deg": physical["sun_elevation_deg"],
+        "ambient_color": copy.deepcopy(physical["ambient_rgb"]),
+        "sun_color": [1.0, 0.96, 0.90],
+        "lut_strength": 0.0 if mode == 0 else 1.0,
+    }
+    _finite_json(payload)
+    return payload
+
+
+export_x64_lookdev_config = export_x64_renderer_config
 
 # This aggregate view is additive. The legacy catalog aliases below retain their
 # original contracts for callers that rely on the v0.5.0 and v0.6.0 names.
@@ -1186,6 +1384,8 @@ def build_render_diagnostics_report(gpu_profile: Mapping[str, Any], pipeline_sta
 __all__ = [
     "ALL_PRESETS", "BUILTIN_PRESET_NAMES", "CURATED_PRESETS", "NEXTGEN_PRESETS",
     "DIABLO4_PRESETS", "DIABLO4_PRESET_NAMES", "BIOME_PRESETS", "BIOME_PRESET_NAMES", "BIOME_PRESET_ALIASES",
+    "X64_TAKEOVER_MODES", "X64_BIOME_CONFIG_FIELDS", "X64_BIOME_PRESETS",
+    "X64_CANONICAL_BIOME_IDS", "X64_CANONICAL_TO_ID", "X64_ID_TO_CANONICAL",
     "HARDWARE_COMPATIBILITY_PROFILES",
     "HARDWARE_COMPATIBILITY_TIERS", "HARDWARE_TIER_PROFILES", "HARDWARE_TIERS",
     "HARDWARE_DEGRADATION_MATRIX", "HARDWARE_TIER_VALUES", "NEXTGEN_PRESET_NAMES", "PARAM_RANGES",
@@ -1197,6 +1397,7 @@ __all__ = [
     "build_render_diagnostics_report", "export_hardware_degradation_matrix", "export_hardware_matrix",
     "export_map_config_package", "export_map_render_config", "export_map_runtime_config",
     "export_map_runtime_config_package", "generate_map_render_config",
+    "export_x64_biome_config", "export_x64_renderer_config", "export_x64_lookdev_config",
     "generate_map_runtime_config", "get_preset", "list_all_presets", "list_biome_presets", "list_diablo4_presets",
     "list_nextgen_presets",
     "list_presets", "load_user_preset",

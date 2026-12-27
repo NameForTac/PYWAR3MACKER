@@ -26,6 +26,18 @@ _V060_TELEMETRY_KEYS = (
     "aa_mode",
     "grass_instances",
 )
+_V20_TELEMETRY64_KEYS = (
+    "timestamp_ns",
+    "frame_id",
+    "cpu_time_ns",
+    "gpu_time_ns",
+    "gpu_memory_bytes",
+)
+_UINT64_MAX = (1 << 64) - 1
+
+
+def _reject_nonfinite_json_constant(token: str) -> None:
+    raise ValueError(f"non-finite JSON constant is not allowed: {token}")
 
 
 class StudioBridgeClient:
@@ -46,10 +58,31 @@ class StudioBridgeClient:
         self._params: Dict[str, float] = {}
         self._telemetry_lock = threading.Lock()
         self._v060_telemetry: Dict[str, Any] = {}
+        self._v20_telemetry64: Dict[str, int] = {}
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
         self._gen = 0
+        self._wake_close_requested = False
         self.connected = False
+
+    def _ensure_wake_pair_locked(self) -> None:
+        if self._wake_r.fileno() >= 0 and self._wake_w.fileno() >= 0:
+            return
+        for ws in (self._wake_r, self._wake_w):
+            try:
+                ws.close()
+            except OSError:
+                pass
+        self._wake_r, self._wake_w = socket.socketpair()
+        self._wake_r.setblocking(False)
+        self._wake_w.setblocking(False)
+
+    def _close_wake_pair_locked(self) -> None:
+        for ws in (self._wake_r, self._wake_w):
+            try:
+                ws.close()
+            except OSError:
+                pass
 
     def add_listener(self, fn: Callable[[Dict[str, Any]], None]) -> None:
         if not callable(fn):
@@ -87,6 +120,8 @@ class StudioBridgeClient:
             if self._thread and self._thread.is_alive():
                 return self.connected
             self._stop.clear()
+            self._ensure_wake_pair_locked()
+            self._wake_close_requested = False
             self._gen += 1
             my_gen = self._gen
         try:
@@ -106,8 +141,26 @@ class StudioBridgeClient:
             self._sock = sock
             self.connected = True
             state_listeners = list(self._state_listeners)
-            self._thread = threading.Thread(target=self._io_loop, args=(my_gen,), daemon=True)
-            self._thread.start()
+            thread = threading.Thread(target=self._io_loop, args=(my_gen,), daemon=True)
+            self._thread = thread
+            try:
+                thread.start()
+            except Exception:
+                self._thread = None
+                self._sock = None
+                self.connected = False
+                self._stop.set()
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                state_listeners = []
+                start_failed = True
+            else:
+                start_failed = False
+        if start_failed:
+            self._set_state(False, my_gen)
+            return False
         for fn in state_listeners:
             try:
                 fn(True)
@@ -143,6 +196,7 @@ class StudioBridgeClient:
         self._stop.set()
         with self._lock:
             self._gen += 1
+            self._wake_close_requested = True
             cur_gen = self._gen
             sock, self._sock = self._sock, None
             self._clear_out_queue()
@@ -166,6 +220,8 @@ class StudioBridgeClient:
         with self._lock:
             if self._thread is thread and thread and not thread.is_alive():
                 self._thread = None
+            if thread is None or not thread.is_alive():
+                self._close_wake_pair_locked()
 
     disconnect = close
 
@@ -175,13 +231,15 @@ class StudioBridgeClient:
                 return False
         try:
             raw = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+            if len(raw) > _MAX_LINE_BYTES:
+                return False
             self._out.put_nowait(raw)
             try:
                 self._wake_w.send(b"w")
             except OSError:
                 pass
             return True
-        except (queue.Full, TypeError, ValueError):
+        except (queue.Full, TypeError, ValueError, UnicodeError):
             return False
 
     def send_command(self, cmd: Any, payload: Optional[Dict[str, Any]] = None) -> bool:
@@ -325,6 +383,25 @@ class StudioBridgeClient:
             return 0
         return min(maximum, int(numeric))
 
+    @staticmethod
+    def _safe_uint64(value: Any) -> int:
+        if isinstance(value, bool):
+            return int(value)
+        if isinstance(value, int):
+            return max(0, min(_UINT64_MAX, value))
+        if isinstance(value, str):
+            try:
+                return max(0, min(_UINT64_MAX, int(value.strip(), 10)))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        if not math.isfinite(numeric) or numeric <= 0.0:
+            return 0
+        return max(0, min(_UINT64_MAX, int(numeric)))
+
     def _parse_v060_telemetry(self, value: Any) -> Dict[str, Any]:
         source = value if isinstance(value, dict) else {}
         return {
@@ -334,6 +411,19 @@ class StudioBridgeClient:
             "aa_mode": max(0, min(3, self._safe_v060_uint(source.get("aa_mode", 0), 3))),
             "grass_instances": self._safe_v060_uint(source.get("grass_instances", 0)),
         }
+
+    def _parse_v20_telemetry64(self, value: Any) -> Dict[str, int]:
+        source = value if isinstance(value, dict) else {}
+        return {
+            key: self._safe_uint64(source.get(key, 0)) for key in _V20_TELEMETRY64_KEYS
+        }
+
+    def fetch_v20_telemetry64(self) -> Dict[str, int]:
+        """Request a v2.0 snapshot and return a bounded unsigned 64-bit shape."""
+        self.send({"type": "telemetry_request", "version": "2.0.0"})
+        with self._telemetry_lock:
+            current = dict(self._v20_telemetry64)
+        return self._parse_v20_telemetry64(current)
 
     def fetch_v060_telemetry(self) -> Dict[str, Any]:
         """Request a v0.6.0 snapshot and return the latest safe snapshot.
@@ -385,13 +475,15 @@ class StudioBridgeClient:
                 break
             if isinstance(candidate, str) and candidate.strip():
                 try:
-                    decoded = json.loads(candidate)
+                    decoded = json.loads(candidate, parse_constant=_reject_nonfinite_json_constant)
                 except (TypeError, ValueError):
                     decoded = None
                 if isinstance(decoded, dict):
                     telemetry = decoded
                     break
-        if not isinstance(telemetry, dict) and any(key in msg for key in _V060_TELEMETRY_KEYS):
+        if not isinstance(telemetry, dict) and any(
+            key in msg for key in (*_V060_TELEMETRY_KEYS, *_V20_TELEMETRY64_KEYS)
+        ):
             telemetry = msg
         if isinstance(telemetry, dict):
             with self._telemetry_lock:
@@ -399,6 +491,10 @@ class StudioBridgeClient:
                 merged.update(telemetry)
                 parsed = self._parse_v060_telemetry(merged)
                 self._v060_telemetry = parsed
+                if any(key in telemetry for key in _V20_TELEMETRY64_KEYS):
+                    merged64 = dict(self._v20_telemetry64)
+                    merged64.update(telemetry)
+                    self._v20_telemetry64 = self._parse_v20_telemetry64(merged64)
         with self._lock:
             listeners = list(self._listeners)
         for fn in listeners:
@@ -430,11 +526,9 @@ class StudioBridgeClient:
                     pass
                 except OSError:
                     break
-            if not send_buf and not self._out.empty():
-                continue
             try:
-                wlist_in = [sock] if send_buf else []
-                rlist, wlist, _ = select.select([sock, self._wake_r], wlist_in, [])
+                wlist_in = [sock] if (send_buf or not self._out.empty()) else []
+                rlist, wlist, _ = select.select([sock, self._wake_r], wlist_in, [], 0.2)
                 if self._wake_r in rlist:
                     try:
                         while self._wake_r.recv(4096):
@@ -465,7 +559,10 @@ class StudioBridgeClient:
                     if len(line) > _MAX_LINE_BYTES:
                         continue
                     try:
-                        msg = json.loads(line.decode("utf-8", "replace"))
+                        msg = json.loads(
+                            line.decode("utf-8", "replace"),
+                            parse_constant=_reject_nonfinite_json_constant,
+                        )
                     except Exception:
                         continue
                     if isinstance(msg, dict):
@@ -479,6 +576,9 @@ class StudioBridgeClient:
             if sock is not None:
                 self._sock = None
             self._clear_out_queue()
+            if self._wake_close_requested and self._thread is threading.current_thread():
+                self._close_wake_pair_locked()
+                self._thread = None
         if sock:
             try:
                 sock.close()

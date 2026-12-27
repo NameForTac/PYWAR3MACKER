@@ -8,7 +8,9 @@ and import/export behaviour deterministic in a headless Qt test process.
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 import math
+import weakref
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from PySide6.QtCore import Qt, Signal
@@ -34,7 +36,10 @@ except Exception:  # pragma: no cover - exercised when the optional module is ab
     _lut_baker = None
 
 
-_LUT_SIZE = 16 * 16 * 16 * 4
+_LUT_DIM = 16
+_LUT_DIM_32 = 32
+_LUT_SIZE = _LUT_DIM * _LUT_DIM * _LUT_DIM * 4
+_LUT_SIZE_32 = _LUT_DIM_32 * _LUT_DIM_32 * _LUT_DIM_32 * 4
 _PRESETS = (
     "DarkEpic", "FrostWinter", "EmberDusk", "ClassicHD", "Identity",
     "NeutralFilmic", "DarkSanctuary", "FrostCitadel", "EmeraldMeadow", "AbyssalVoid",
@@ -45,7 +50,14 @@ try:
 except Exception:  # pragma: no cover - optional in isolated widget tests
     _BIOME_IDS = ()
 _BIOME_LUT_PRESETS = tuple(f"Diablo4_{preset_id}" for preset_id in _BIOME_IDS)
-_PRESETS = _PRESETS + _BIOME_LUT_PRESETS
+_DIABLO4_32_PRESETS = (
+    "Diablo4_FracturedPeaks",
+    "Diablo4_ScosglenWetStorm",
+    "Diablo4_DarkCathedral",
+    "Diablo4_ScorchedAsh",
+    "Diablo4_DarkSanctuaryPY0001",
+)
+_PRESETS = _PRESETS + _BIOME_LUT_PRESETS + _DIABLO4_32_PRESETS
 _PRESET_LABELS_ZH = {
     "Identity": "原色 Identity",
     "DarkEpic": "暗夜史诗 DarkEpic",
@@ -59,6 +71,24 @@ _PRESET_LABELS_ZH = {
     "AbyssalVoid": "深渊虚空 AbyssalVoid",
 }
 _PRESET_LABELS_ZH.update({name: f"Diablo 4 biome LUT · {name[8:]}" for name in _BIOME_LUT_PRESETS})
+_PRESET_LABELS_ZH.update({name: f"Diablo IV AgX 32³ / {name[8:]}" for name in _DIABLO4_32_PRESETS})
+_DIABLO4_32_PRESET_KEYS = {
+    "Diablo4_FracturedPeaks": "fractured_peaks",
+    "Diablo4_Scosglen": "scosglen_wet_storm",
+    "Diablo4_ScosglenWetStorm": "scosglen_wet_storm",
+    "Diablo4_DarkCathedral": "dark_cathedral",
+    "Diablo4_BloodMoonAbyss": "scorched_ash",
+    "Diablo4_ScorchedAsh": "scorched_ash",
+    "Diablo4_DarkSanctuaryPY0001": "dark_sanctuary_py0001",
+}
+_DIABLO4_32_PRESET_LOOKUP = {key.lower(): value for key, value in _DIABLO4_32_PRESET_KEYS.items()}
+_DIABLO4_32_RECIPE_NAMES = {
+    "fractured_peaks": "FrostCitadel",
+    "scosglen_wet_storm": "EmeraldMeadow",
+    "dark_cathedral": "DarkSanctuary",
+    "scorched_ash": "EmberDusk",
+    "dark_sanctuary_py0001": "DarkSanctuary",
+}
 _AGX_SPLIT_CONTROLS = {
     "EmberDusk": {
         "agx": True, "shadow_tint": (0.030, 0.008, -0.004), "midtone_tint": (0.020, 0.006, 0.0),
@@ -107,10 +137,11 @@ def _byte(value: float) -> int:
     return int(max(0.0, min(255.0, value)) + 0.5)
 
 
-def _normalise_rgba(value: Any) -> Optional[bytes]:
+def _normalise_rgba(value: Any, expected_size: Optional[int] = None) -> Optional[bytes]:
+    expected = _LUT_SIZE if expected_size is None else int(expected_size)
     if isinstance(value, (bytes, bytearray, memoryview)):
         raw = bytes(value)
-        if len(raw) == _LUT_SIZE:
+        if len(raw) == expected:
             return raw
         return None
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
@@ -118,19 +149,24 @@ def _normalise_rgba(value: Any) -> Optional[bytes]:
             raw = bytes(max(0, min(255, int(float(v)))) for v in value)
         except (TypeError, ValueError, OverflowError):
             return None
-        return raw if len(raw) == _LUT_SIZE else None
+        return raw if len(raw) == expected else None
     return None
 
 
-def _coerce_baker_lut(value: Any) -> Optional[bytes]:
-    raw = _normalise_rgba(value)
+def _coerce_baker_lut(value: Any, lut_dim: int = _LUT_DIM) -> Optional[bytes]:
+    expected_size = int(lut_dim) ** 3 * 4
+    raw = _normalise_rgba(value, expected_size)
     if raw is not None:
         return raw
     if value is None:
         return None
-    resampled = _call_baker("resample_lut_3d_to_16", value)
-    packed = _call_baker("pack_lut_256x16_rgba", resampled)
-    return _normalise_rgba(packed) or _normalise_rgba(resampled)
+    resampled = _call_baker("resample_lut_3d", value, lut_dim)
+    if resampled is None:
+        resampled = _call_baker("resample_lut_3d_to_32" if lut_dim == _LUT_DIM_32 else "resample_lut_3d_to_16", value)
+    packed = _call_baker("pack_lut_strip_rgba", resampled, lut_dim)
+    if packed is None:
+        packed = _call_baker("pack_lut_1024x32_rgba" if lut_dim == _LUT_DIM_32 else "pack_lut_256x16_rgba", resampled)
+    return _normalise_rgba(packed, expected_size) or _normalise_rgba(resampled, expected_size)
 
 
 def _call_baker(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -155,21 +191,56 @@ def _apply_sample(raw: bytes, rgb: Tuple[float, float, float]) -> Tuple[int, int
         except (TypeError, ValueError, OverflowError):
             pass
     safe_rgb = tuple(max(0.0, min(1.0, _finite(component, 0.0, 0.0, 1.0))) for component in rgb)
-    idx = (int(safe_rgb[1] * 15) * 16 * 16 + int(safe_rgb[2] * 15) * 16 + int(safe_rgb[0] * 15)) * 4
-    return tuple(raw[idx + index] for index in range(3))
+    lut_dim = _LUT_DIM_32 if len(raw) == _LUT_SIZE_32 else _LUT_DIM
+    last = lut_dim - 1
+    coords = tuple(component * last for component in safe_rgb)
+    base = tuple(min(last, int(math.floor(component))) for component in coords)
+    upper = tuple(min(last, value + 1) for value in base)
+    fraction = tuple(coords[index] - base[index] for index in range(3))
+
+    def sample(red: int, green: int, blue: int, channel: int) -> float:
+        offset = (green * lut_dim * lut_dim + blue * lut_dim + red) * 4 + channel
+        return raw[offset] / 255.0
+
+    values: List[float] = []
+    for channel in range(3):
+        c000 = sample(base[0], base[1], base[2], channel)
+        c100 = sample(upper[0], base[1], base[2], channel)
+        c010 = sample(base[0], upper[1], base[2], channel)
+        c110 = sample(upper[0], upper[1], base[2], channel)
+        c001 = sample(base[0], base[1], upper[2], channel)
+        c101 = sample(upper[0], base[1], upper[2], channel)
+        c011 = sample(base[0], upper[1], upper[2], channel)
+        c111 = sample(upper[0], upper[1], upper[2], channel)
+        x00 = c000 + (c100 - c000) * fraction[0]
+        x10 = c010 + (c110 - c010) * fraction[0]
+        x01 = c001 + (c101 - c001) * fraction[0]
+        x11 = c011 + (c111 - c011) * fraction[0]
+        values.append((x00 + (x10 - x00) * fraction[1]) * (1.0 - fraction[2]) + (x01 + (x11 - x01) * fraction[1]) * fraction[2])
+    return tuple(_byte(value * 255.0) for value in values)  # type: ignore[return-value]
 
 
-def _identity_lut() -> bytes:
-    out = bytearray(_LUT_SIZE)
-    for blue in range(16):
-        for green in range(16):
-            for red in range(16):
-                i = (green * 16 * 16 + blue * 16 + red) * 4
-                out[i : i + 4] = bytes((_byte(red * 17), _byte(green * 17), _byte(blue * 17), 255))
+def _identity_lut(lut_dim: int = _LUT_DIM) -> bytes:
+    dim = int(lut_dim)
+    out = bytearray(dim ** 3 * 4)
+    denominator = float(dim - 1)
+    for blue in range(dim):
+        for green in range(dim):
+            for red in range(dim):
+                i = (green * dim * dim + blue * dim + red) * 4
+                out[i : i + 4] = bytes((_byte(red / denominator * 255.0), _byte(green / denominator * 255.0), _byte(blue / denominator * 255.0), 255))
     return bytes(out)
 
 
-def _fallback_parametric(values: Dict[str, float], preset: str) -> bytes:
+@lru_cache(maxsize=2)
+def _cached_identity_lut(lut_dim: int) -> bytes:
+    return _identity_lut(lut_dim)
+
+
+def _fallback_parametric(
+    values: Dict[str, float], preset: str, lut_dim: int = _LUT_DIM,
+    split_controls: Optional[Mapping[str, Any]] = None,
+) -> bytes:
     # A compact, finite-safe RGB transform.  It matches the UI semantics and
     # produces the same 16^3 ordering used by the strip preview.
     defaults = {
@@ -181,19 +252,32 @@ def _fallback_parametric(values: Dict[str, float], preset: str) -> bytes:
         key: _finite(values.get(key, default), default, -4.0 if key == "exposure" else (-1.0 if key in ("temperature", "tint", "lift") else 0.0), 4.0 if key == "exposure" else (1.0 if key in ("temperature", "tint", "lift") else 3.0))
         for key, default in defaults.items()
     }
-    out = bytearray(_LUT_SIZE)
+    dim = int(lut_dim)
+    out = bytearray(dim ** 3 * 4)
     exposure_scale = 2.0 ** p["exposure"]
-    for blue in range(16):
-        for green in range(16):
-            for red in range(16):
-                i = (green * 16 * 16 + blue * 16 + red) * 4
-                rgb = [red / 15.0, green / 15.0, blue / 15.0]
+    denominator = float(dim - 1)
+    controls = split_controls or {}
+    shadow = tuple(_finite(v, 0.0, -1.0, 1.0) for v in controls.get("shadow_tint", (0.0, 0.0, 0.0)))
+    midtone = tuple(_finite(v, 0.0, -1.0, 1.0) for v in controls.get("midtone_tint", (0.0, 0.0, 0.0)))
+    highlight = tuple(_finite(v, 0.0, -1.0, 1.0) for v in controls.get("highlight_tint", (0.0, 0.0, 0.0)))
+    for blue in range(dim):
+        for green in range(dim):
+            for red in range(dim):
+                i = (green * dim * dim + blue * dim + red) * 4
+                rgb = [red / denominator, green / denominator, blue / denominator]
                 rgb = [((c - 0.5) * p["contrast"] + 0.5) * exposure_scale for c in rgb]
                 rgb[0] += p["temperature"] * 0.18 + p["tint"] * 0.04
                 rgb[1] += p["tint"] * 0.10
                 rgb[2] -= p["temperature"] * 0.18 + p["tint"] * 0.04
                 lum = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
                 rgb = [lum + (c - lum) * p["saturation"] for c in rgb]
+                shadow_weight = max(0.0, min(1.0, 1.0 - lum / 0.45))
+                highlight_weight = max(0.0, min(1.0, (lum - 0.55) / 0.45))
+                midtone_weight = max(0.0, 1.0 - shadow_weight - highlight_weight)
+                rgb = [
+                    channel + shadow[index] * shadow_weight + midtone[index] * midtone_weight + highlight[index] * highlight_weight
+                    for index, channel in enumerate(rgb)
+                ]
                 rgb = [(max(0.0, c + p["lift"]) ** (1.0 / max(0.1, p["gamma"]))) * p["gain"] for c in rgb]
                 if values.get("fow_guard", 0.0):
                     rgb = [max(0.015, c) for c in rgb]
@@ -201,41 +285,85 @@ def _fallback_parametric(values: Dict[str, float], preset: str) -> bytes:
     return bytes(out)
 
 
-def _parse_cube_fallback(text: str) -> Optional[bytes]:
+def _parse_cube_fallback(text: str, lut_dim: int = _LUT_DIM) -> Optional[bytes]:
     if not isinstance(text, str) or not text.strip():
         return None
-    size = 0
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    size: Optional[int] = None
     values: List[Tuple[float, float, float]] = []
+    domain_min = (0.0, 0.0, 0.0)
+    domain_max = (1.0, 1.0, 1.0)
+    seen_size = False
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
         parts = line.split()
-        if parts[0].upper() == "LUT_3D_SIZE" and len(parts) >= 2:
+        directive = parts[0].upper()
+        if directive == "TITLE":
+            if len(parts) < 2:
+                return None
+            continue
+        if directive == "LUT_1D_SIZE":
+            return None
+        if directive == "LUT_3D_SIZE":
+            if seen_size or len(parts) != 2 or not parts[1].isdigit():
+                return None
             try:
                 size = int(parts[1])
-            except (TypeError, ValueError):
-                return None
-        elif len(parts) >= 3:
-            try:
-                triplet = tuple(float(parts[index]) for index in range(3))
             except (TypeError, ValueError, OverflowError):
-                continue
-            if all(math.isfinite(v) for v in triplet):
-                values.append(triplet)  # type: ignore[arg-type]
-    if size < 2 or len(values) < size ** 3:
+                return None
+            if size < 2 or size > 65:
+                return None
+            seen_size = True
+            continue
+        if directive in ("DOMAIN_MIN", "DOMAIN_MAX"):
+            if len(parts) != 4:
+                return None
+            try:
+                triplet = tuple(float(parts[index]) for index in range(1, 4))
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if not all(math.isfinite(v) for v in triplet):
+                return None
+            if directive == "DOMAIN_MIN":
+                domain_min = triplet  # type: ignore[assignment]
+            else:
+                domain_max = triplet  # type: ignore[assignment]
+            continue
+        if len(parts) != 3 or size is None:
+            return None
+        try:
+            triplet = tuple(float(parts[index]) for index in range(3))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not all(math.isfinite(v) for v in triplet):
+            return None
+        values.append(triplet)  # type: ignore[arg-type]
+    if size is None or len(values) != size ** 3:
         return None
-    values = values[: size ** 3]
-    out = bytearray(_LUT_SIZE)
-    for blue in range(16):
-        bz = blue / 15.0 * (size - 1)
+    if any(lo >= hi for lo, hi in zip(domain_min, domain_max)):
+        return None
+    dim = int(lut_dim)
+    out = bytearray(dim ** 3 * 4)
+    denominator = float(dim - 1)
+    def coordinate(value: float, index: int) -> float:
+        lo, hi = domain_min[index], domain_max[index]
+        if value <= lo:
+            return 0.0
+        if value >= hi:
+            return 1.0
+        return max(0.0, min(1.0, (value - lo) / (hi - lo)))
+    for blue in range(dim):
+        bz = coordinate(blue / denominator, 2) * (size - 1)
         z0, z1, fz = min(size - 1, int(bz)), min(size - 1, int(bz) + 1), bz - int(bz)
-        for green in range(16):
-            gy = green / 15.0 * (size - 1)
+        for green in range(dim):
+            gy = coordinate(green / denominator, 1) * (size - 1)
             y0, y1, fy = min(size - 1, int(gy)), min(size - 1, int(gy) + 1), gy - int(gy)
-            for red in range(16):
-                i = (green * 16 * 16 + blue * 16 + red) * 4
-                rx = red / 15.0 * (size - 1)
+            for red in range(dim):
+                i = (green * dim * dim + blue * dim + red) * 4
+                rx = coordinate(red / denominator, 0) * (size - 1)
                 x0, x1, fx = min(size - 1, int(rx)), min(size - 1, int(rx) + 1), rx - int(rx)
                 def sample(x: int, y: int, z: int) -> Tuple[float, float, float]:
                     return values[z * size * size + y * size + x]
@@ -252,38 +380,91 @@ def _parse_cube_fallback(text: str) -> Optional[bytes]:
     return bytes(out)
 
 
+def _resample_raw_lut(raw: bytes, source_dim: int, target_dim: int) -> Optional[bytes]:
+    """Resize an in-memory strip when the editor dimension is changed."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        return None
+    source_size = int(source_dim) ** 3 * 4
+    if len(raw) != source_size or source_dim < 2 or target_dim < 2:
+        return None
+    data = bytes(raw)
+    source_width = int(source_dim) * int(source_dim)
+    output = bytearray(int(target_dim) ** 3 * 4)
+    source_last = float(source_dim - 1)
+    target_last = float(target_dim - 1)
+
+    def sample(red: int, green: int, blue: int, channel: int) -> float:
+        offset = (green * source_width + blue * source_dim + red) * 4 + channel
+        return data[offset] / 255.0
+
+    for blue in range(target_dim):
+        bz = blue / target_last * source_last
+        z0, z1 = min(source_dim - 1, int(bz)), min(source_dim - 1, int(bz) + 1)
+        fz = bz - int(bz)
+        for green in range(target_dim):
+            gy = green / target_last * source_last
+            y0, y1 = min(source_dim - 1, int(gy)), min(source_dim - 1, int(gy) + 1)
+            fy = gy - int(gy)
+            for red in range(target_dim):
+                rx = red / target_last * source_last
+                x0, x1 = min(source_dim - 1, int(rx)), min(source_dim - 1, int(rx) + 1)
+                fx = rx - int(rx)
+                offset = (green * target_dim * target_dim + blue * target_dim + red) * 4
+                for channel in range(3):
+                    c000 = sample(x0, y0, z0, channel); c100 = sample(x1, y0, z0, channel)
+                    c010 = sample(x0, y1, z0, channel); c110 = sample(x1, y1, z0, channel)
+                    c001 = sample(x0, y0, z1, channel); c101 = sample(x1, y0, z1, channel)
+                    c011 = sample(x0, y1, z1, channel); c111 = sample(x1, y1, z1, channel)
+                    c00 = c000 + (c100 - c000) * fx; c10 = c010 + (c110 - c010) * fx
+                    c01 = c001 + (c101 - c001) * fx; c11 = c011 + (c111 - c011) * fx
+                    value = (c00 + (c10 - c00) * fy) * (1.0 - fz) + (c01 + (c11 - c01) * fy) * fz
+                    output[offset + channel] = _byte(value * 255.0)
+                output[offset + 3] = 255
+    return bytes(output)
+
+
 class _LutStripPreview(QWidget):
     def __init__(self, owner: "QtLutEditorWidget") -> None:
         super().__init__(owner)
-        self.owner = owner
+        self._owner_ref = weakref.ref(owner)
         self.setMinimumHeight(42)
 
     def paintEvent(self, event: Any) -> None:
         del event
+        owner = self._owner_ref()
+        if owner is None:
+            return
         painter = QPainter(self)
         width, height = max(1, self.width()), max(1, self.height())
-        data = self.owner.current_lut_bytes()
+        data = owner.current_lut_bytes()
+        texel_count = max(1, len(data) // 4)
         for x in range(width):
-            index = min(4095, int(x / width * 4096)) * 4
+            index = min(texel_count - 1, int(x / width * texel_count)) * 4
             color = QColor(data[index], data[index + 1], data[index + 2], data[index + 3])
             painter.fillRect(x, 0, 1, height, color)
         painter.setPen(QPen(QColor("#FFFFFF"), 1))
         painter.drawRect(0, 0, width - 1, height - 1)
+        is_active = getattr(painter, "isActive", None)
+        if callable(is_active) and is_active():
+            painter.end()
 
 
 class _SwatchPreview(QWidget):
     def __init__(self, owner: "QtLutEditorWidget") -> None:
         super().__init__(owner)
-        self.owner = owner
+        self._owner_ref = weakref.ref(owner)
         self.setMinimumHeight(100)
 
     def paintEvent(self, event: Any) -> None:
         del event
+        owner = self._owner_ref()
+        if owner is None:
+            return
         painter = QPainter(self)
         width, height = max(2, self.width()), max(1, self.height())
         split = width // 2
         before = ((0.20, 0.38, 0.16), (0.48, 0.34, 0.18), (0.72, 0.70, 0.58), (0.16, 0.23, 0.40))
-        data = self.owner.current_lut_bytes()
+        data = owner.current_lut_bytes()
         for side, samples in ((0, before), (1, before)):
             left, right = (0, split) if side == 0 else (split, width)
             for row, sample in enumerate(samples):
@@ -293,6 +474,9 @@ class _SwatchPreview(QWidget):
                 painter.fillRect(left, row * height // 4, right - left, (row + 1) * height // 4, QColor(*rgb))
         painter.setPen(QPen(QColor("#FFFFFF"), 2))
         painter.drawLine(split, 0, split, height)
+        is_active = getattr(painter, "isActive", None)
+        if callable(is_active) and is_active():
+            painter.end()
 
 
 class _CurvePreview(QWidget):
@@ -300,11 +484,14 @@ class _CurvePreview(QWidget):
 
     def __init__(self, owner: "QtLutEditorWidget") -> None:
         super().__init__(owner)
-        self.owner = owner
+        self._owner_ref = weakref.ref(owner)
         self.setMinimumHeight(90)
 
     def paintEvent(self, event: Any) -> None:
         del event
+        owner = self._owner_ref()
+        if owner is None:
+            return
         painter = QPainter(self)
         width, height = max(2, self.width()), max(2, self.height())
         painter.fillRect(0, 0, width, height, QColor("#20242a"))
@@ -315,7 +502,7 @@ class _CurvePreview(QWidget):
             painter.drawLine(x, 0, x, height - 1)
             painter.drawLine(0, height - 1 - y, width - 1, height - 1 - y)
         painter.setPen(QPen(QColor("#d8dee9"), 2))
-        data = self.owner.current_lut_bytes()
+        data = owner.current_lut_bytes()
         previous = None
         for x in range(width):
             value = x / float(width - 1)
@@ -327,6 +514,34 @@ class _CurvePreview(QWidget):
             previous = point
         painter.setPen(QPen(QColor("#ffffff"), 1))
         painter.drawRect(0, 0, width - 1, height - 1)
+        is_active = getattr(painter, "isActive", None)
+        if callable(is_active) and is_active():
+            painter.end()
+
+
+class _ColorWheelPreview(QWidget):
+    def __init__(self, owner: "_ColorWheelControl") -> None:
+        super().__init__(owner)
+        self._owner_ref = weakref.ref(owner)
+        self.setMinimumHeight(42)
+
+    def paintEvent(self, event: Any) -> None:
+        del event
+        owner = self._owner_ref()
+        if owner is None:
+            return
+        painter = QPainter(self)
+        width, height = max(2, self.width()), max(2, self.height())
+        red, green, blue = owner.color()
+        color = QColor(_byte((red + 1.0) * 127.5), _byte((green + 1.0) * 127.5), _byte((blue + 1.0) * 127.5))
+        painter.fillRect(0, 0, width, height, color)
+        painter.setPen(QPen(QColor("#ffffff"), 1))
+        painter.drawEllipse(2, 2, width - 4, height - 4)
+        painter.drawLine(width // 2, 2, width // 2, height - 2)
+        painter.drawLine(2, height // 2, width - 2, height // 2)
+        is_active = getattr(painter, "isActive", None)
+        if callable(is_active) and is_active():
+            painter.end()
 
 
 class _ColorWheelControl(QWidget):
@@ -336,14 +551,11 @@ class _ColorWheelControl(QWidget):
 
     def __init__(self, title: str, owner: "QtLutEditorWidget") -> None:
         super().__init__(owner)
-        self.owner = owner
         self.title = title
         self.sliders: Dict[str, QSlider] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
-        self.preview = QWidget(self)
-        self.preview.setMinimumHeight(42)
-        self.preview.paintEvent = self._paint_preview  # type: ignore[method-assign]
+        self.preview = _ColorWheelPreview(self)
         layout.addWidget(self.preview)
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -373,25 +585,12 @@ class _ColorWheelControl(QWidget):
                 slider.blockSignals(False)
         self.preview.update()
 
-    def _paint_preview(self, event: Any) -> None:
-        del event
-        painter = QPainter(self.preview)
-        width, height = max(2, self.preview.width()), max(2, self.preview.height())
-        red, green, blue = self.color()
-        color = QColor(_byte((red + 1.0) * 127.5), _byte((green + 1.0) * 127.5), _byte((blue + 1.0) * 127.5))
-        painter.fillRect(0, 0, width, height, color)
-        painter.setPen(QPen(QColor("#ffffff"), 1))
-        painter.drawEllipse(2, 2, width - 4, height - 4)
-        painter.drawLine(width // 2, 2, width // 2, height - 2)
-        painter.drawLine(2, height // 2, width - 2, height // 2)
-
-
 class _HistogramPreview(QWidget):
     """Before/after luminance histogram for quick clipping comparisons."""
 
     def __init__(self, owner: "QtLutEditorWidget") -> None:
         super().__init__(owner)
-        self.owner = owner
+        self._owner_ref = weakref.ref(owner)
         self.setMinimumHeight(78)
 
     @staticmethod
@@ -404,11 +603,14 @@ class _HistogramPreview(QWidget):
 
     def paintEvent(self, event: Any) -> None:
         del event
+        owner = self._owner_ref()
+        if owner is None:
+            return
         painter = QPainter(self)
         width, height = max(2, self.width()), max(2, self.height())
         painter.fillRect(0, 0, width, height, QColor("#171a1f"))
-        before = self._histogram(_identity_lut())
-        after = self._histogram(self.owner.current_lut_bytes())
+        before = self._histogram(_cached_identity_lut(owner.lut_dim))
+        after = self._histogram(owner.current_lut_bytes())
         maximum = max(1, max(before), max(after))
         column = max(1, width // 32)
         for index in range(32):
@@ -419,6 +621,9 @@ class _HistogramPreview(QWidget):
             painter.fillRect(x + column // 3, height - after_height - 1, max(1, column // 2), after_height, QColor(240, 170, 80, 190))
         painter.setPen(QPen(QColor("#ffffff"), 1))
         painter.drawRect(0, 0, width - 1, height - 1)
+        is_active = getattr(painter, "isActive", None)
+        if callable(is_active) and is_active():
+            painter.end()
 
 
 class QtLutEditorWidget(QWidget):
@@ -427,11 +632,21 @@ class QtLutEditorWidget(QWidget):
     lut_pushed = Signal(dict)
     lut_changed = Signal(bytes)
 
-    def __init__(self, bridge: Any = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        bridge: Any = None,
+        parent: Optional[QWidget] = None,
+        lut_dim: int = _LUT_DIM,
+    ) -> None:
         super().__init__(parent)
+        if isinstance(lut_dim, bool) or not isinstance(lut_dim, int) or lut_dim not in (_LUT_DIM, _LUT_DIM_32):
+            raise ValueError("lut_dim must be 16 or 32")
         self.bridge = bridge
+        self._lut_dim = int(lut_dim)
+        self._base_lut_dim = int(lut_dim)
         self._preset_name = "Identity"
         self._custom_lut: Optional[bytes] = None
+        self._cached_lut_bytes: Optional[bytes] = None
         self._values: Dict[str, float] = {
             "exposure": 0.0, "contrast": 1.0, "saturation": 1.0,
             "temperature": 0.0, "tint": 0.0, "lift": 0.0,
@@ -453,6 +668,25 @@ class QtLutEditorWidget(QWidget):
         self._build_ui()
         self.apply_preset("Identity")
 
+    @property
+    def lut_dim(self) -> int:
+        return self._lut_dim
+
+    def set_lut_dimension(self, lut_dim: int) -> bytes:
+        if isinstance(lut_dim, bool) or not isinstance(lut_dim, int) or lut_dim not in (_LUT_DIM, _LUT_DIM_32):
+            raise ValueError("lut_dim must be 16 or 32")
+        target_dim = int(lut_dim)
+        if target_dim == self._lut_dim:
+            return self.current_lut_bytes()
+        previous_dim = self._lut_dim
+        previous_custom = self._custom_lut
+        self._base_lut_dim = target_dim
+        self._lut_dim = target_dim
+        self._custom_lut = _resample_raw_lut(previous_custom, previous_dim, target_dim) if previous_custom is not None else None
+        self._cached_lut_bytes = None
+        self._controls_changed()
+        return self.current_lut_bytes()
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -469,7 +703,7 @@ class QtLutEditorWidget(QWidget):
         self.push_button = QPushButton("一键推送至实机 (Push Custom LUT)", self)
         self.import_button.clicked.connect(self._import_cube)
         self.export_button.clicked.connect(self._export_cube)
-        self.reset_button.clicked.connect(lambda: self.apply_preset("Identity"))
+        self.reset_button.clicked.connect(self._reset_preset)
         self.push_button.clicked.connect(self.push_to_bridge)
         for button in (self.import_button, self.export_button, self.reset_button, self.push_button):
             top.addWidget(button)
@@ -487,7 +721,8 @@ class QtLutEditorWidget(QWidget):
         for key, label in (("shadow", "Dark / Shadow"), ("midtone", "Mid-gray"), ("highlight", "Highlight")):
             wheel = _ColorWheelControl(label, self)
             wheel.setToolTip(label)
-            wheel.color_changed.connect(lambda name=key: self._wheel_changed(name))
+            wheel.setProperty("wheel_name", key)
+            wheel.color_changed.connect(self._on_wheel_changed)
             self.color_wheels[key] = wheel
             wheel_layout.addWidget(wheel, 1)
         self.shadow_wheel = self.color_wheels["shadow"]
@@ -504,7 +739,8 @@ class QtLutEditorWidget(QWidget):
             slider = QSlider(Qt.Orientation.Horizontal, self)
             lo, hi = self._ranges[key]
             slider.setRange(round(lo * 100), round(hi * 100))
-            slider.valueChanged.connect(lambda raw, name=key: self._slider_changed(name, raw))
+            slider.setProperty("lut_name", key)
+            slider.valueChanged.connect(self._on_slider_changed)
             self.sliders[key] = slider
             setattr(self, f"{key}_slider", slider)
             form.addRow(label, slider)
@@ -523,24 +759,43 @@ class QtLutEditorWidget(QWidget):
         lo, hi = self._ranges[name]
         self._values[name] = _finite(raw / 100.0, self._values.get(name, 0.0), lo, hi)
         self._custom_lut = None
+        self._cached_lut_bytes = None
         self._controls_changed()
+
+    def _on_slider_changed(self, raw: int) -> None:
+        slider = self.sender()
+        name = slider.property("lut_name") if slider is not None else None
+        if isinstance(name, str) and name in self._ranges:
+            self._slider_changed(name, raw)
 
     def _wheel_changed(self, name: str) -> None:
         color = self.color_wheels[name].color()
         self._tonal_colors[name] = color
         self._split_controls[f"{name}_tint"] = color
         self._custom_lut = None
+        self._cached_lut_bytes = None
         self._controls_changed()
 
+    def _on_wheel_changed(self) -> None:
+        wheel = self.sender()
+        name = wheel.property("wheel_name") if wheel is not None else None
+        if isinstance(name, str) and name in self.color_wheels:
+            self._wheel_changed(name)
+
+    def _reset_preset(self) -> None:
+        self.apply_preset("Identity")
+
     def _controls_changed(self, *_args: Any) -> None:
+        lut_bytes = self.current_lut_bytes()
         self.curve_preview.update()
         self.strip_preview.update()
         self.swatch_preview.update()
         self.histogram_preview.update()
-        self.lut_changed.emit(self.current_lut_bytes())
+        self.lut_changed.emit(lut_bytes)
 
     def _guard_changed(self, *_args: Any) -> None:
         self._custom_lut = None
+        self._cached_lut_bytes = None
         self._controls_changed()
 
     def _generate(self) -> bytes:
@@ -554,35 +809,48 @@ class QtLutEditorWidget(QWidget):
         baker_values["gamma"] = (values.get("gamma", 1.0),) * 3
         baker_values["gain"] = (values.get("gain", 1.0),) * 3
         baker_values.update(self._split_controls)
-        result = _call_baker("generate_parametric_lut_rgba", **baker_values)
-        normal = _coerce_baker_lut(result)
+        result = _call_baker("generate_parametric_lut_rgba", dim=self._lut_dim, **baker_values)
+        normal = _coerce_baker_lut(result, self._lut_dim)
         if normal is None:
             result = _call_baker("generate_parametric_lut_rgba", values)
-            normal = _coerce_baker_lut(result)
+            normal = _coerce_baker_lut(result, self._lut_dim)
         if normal is None:
             legacy_values = {key: value for key, value in baker_values.items() if key != "fow_guard"}
             result = _call_baker("generate_parametric_lut_rgba", **legacy_values)
-            normal = _coerce_baker_lut(result)
-        return normal or _fallback_parametric(values, self._preset_name)
+            normal = _coerce_baker_lut(result, self._lut_dim)
+        return normal or _fallback_parametric(values, self._preset_name, self._lut_dim, self._split_controls)
 
     def current_lut_bytes(self) -> bytes:
+        if self._cached_lut_bytes is not None:
+            return self._cached_lut_bytes
         result = self._generate()
-        return result if len(result) == _LUT_SIZE else _identity_lut()
+        expected_size = self._lut_dim ** 3 * 4
+        self._cached_lut_bytes = result if len(result) == expected_size else _cached_identity_lut(self._lut_dim)
+        return self._cached_lut_bytes
 
     def apply_preset(self, name: str) -> bytes:
         if not isinstance(name, str) or not name:
             name = "Identity"
+        x64_key = _DIABLO4_32_PRESET_LOOKUP.get(name.lower())
+        if x64_key is not None:
+            self._lut_dim = _LUT_DIM_32
+        else:
+            self._lut_dim = self._base_lut_dim
         if name.startswith("Diablo4_"):
             library = globals().get("_render_preset_library")
             aliases = getattr(library, "BIOME_PRESET_ALIASES", {}) if library is not None else {}
             biome_id = name[len("Diablo4_"):]
             if isinstance(aliases, Mapping):
                 name = f"Diablo4_{aliases.get(biome_id, biome_id)}"
-        if name not in _PRESETS and not str(name).startswith("Diablo4_"):
+        if name.startswith("Diablo4_") and x64_key is None and name[8:] not in _BIOME_IDS:
+            name = "Identity"
+        if name not in _PRESETS and x64_key is None and not str(name).startswith("Diablo4_"):
             name = "Identity"
         self._preset_name = name
         recipe_name = name
-        if name.startswith("Diablo4_"):
+        if x64_key is not None:
+            recipe_name = _DIABLO4_32_RECIPE_NAMES[x64_key]
+        elif name.startswith("Diablo4_"):
             lowered = name.lower()
             if "frost" in lowered or "peak" in lowered:
                 recipe_name = "FrostCitadel"
@@ -623,12 +891,20 @@ class QtLutEditorWidget(QWidget):
                 slider.setValue(round(value * 100))
             finally:
                 slider.blockSignals(False)
-        builtin = _call_baker("get_builtin_lut_rgba", name)
-        builtin_bytes = _coerce_baker_lut(builtin)
+        if x64_key is not None:
+            builtin = _call_baker("bake_diablo4_agx_lut_rgba", x64_key, dim=_LUT_DIM_32)
+            if builtin is None:
+                builtin = _call_baker("get_renderer_x64_lut_rgba", x64_key, dim=_LUT_DIM_32)
+        elif name.startswith("Diablo4_") and name[8:] in _BIOME_IDS:
+            builtin = _call_baker("bake_biome_lut_rgba", name[8:], dim=self._lut_dim)
+        else:
+            builtin = _call_baker("get_builtin_lut_rgba", name, dim=self._lut_dim)
+        builtin_bytes = _coerce_baker_lut(builtin, self._lut_dim)
         if builtin_bytes is not None:
             self._custom_lut = builtin_bytes
         else:
             self._custom_lut = None
+        self._cached_lut_bytes = None
         self.preset_combo.blockSignals(True)
         try:
             if self.preset_combo.findText(name) < 0:
@@ -655,38 +931,61 @@ class QtLutEditorWidget(QWidget):
         if not isinstance(text, str):
             return False
         parsed = _call_baker("parse_cube_text", text)
-        raw = _coerce_baker_lut(parsed)
+        raw = _coerce_baker_lut(parsed, self._lut_dim)
         if raw is None:
-            parsed = _call_baker("parse_cube_file", text)
-            raw = _coerce_baker_lut(parsed)
-        if raw is None:
-            raw = _parse_cube_fallback(text)
-        if raw is None or len(raw) != _LUT_SIZE:
+            raw = _parse_cube_fallback(text, self._lut_dim)
+        if raw is None or len(raw) != self._lut_dim ** 3 * 4:
             return False
         self._custom_lut = raw
         self._preset_name = "Custom"
         self._split_controls = {}
+        self._values.update(self._preset_values("Identity"))
+        for band in ("shadow", "midtone", "highlight"):
+            self._tonal_colors[band] = (0.0, 0.0, 0.0)
+            self.color_wheels[band].set_color((0.0, 0.0, 0.0))
+        for key, value in self._values.items():
+            slider = self.sliders[key]
+            slider.blockSignals(True)
+            try:
+                slider.setValue(round(value * 100))
+            finally:
+                slider.blockSignals(False)
+        self._cached_lut_bytes = None
+        self.preset_combo.blockSignals(True)
+        try:
+            if self.preset_combo.findText("Custom") < 0:
+                self.preset_combo.addItem("Custom")
+            self.preset_combo.setCurrentText("Custom")
+        finally:
+            self.preset_combo.blockSignals(False)
         self._controls_changed()
         return True
 
     def export_current_cube_text(self) -> str:
         raw = self.current_lut_bytes()
-        grid = _call_baker("unpack_lut_256x16_rgba", raw)
-        exported = _call_baker("export_cube_text", grid or raw)
+        grid = _call_baker("unpack_lut_strip_rgba", raw, self._lut_dim)
+        if grid is None:
+            grid = _call_baker("unpack_lut_1024x32_rgba" if self._lut_dim == _LUT_DIM_32 else "unpack_lut_256x16_rgba", raw)
+        exported = _call_baker("export_cube_text", grid or raw, dim=self._lut_dim)
         if isinstance(exported, str) and exported:
             return exported
-        lines = ["# War3PyStudio LUT", "LUT_3D_SIZE 16", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
-        for blue in range(16):
-            for green in range(16):
-                for red in range(16):
-                    index = (green * 16 * 16 + blue * 16 + red) * 4
+        dim = self._lut_dim
+        lines = ["# War3PyStudio LUT", f"LUT_3D_SIZE {dim}", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
+        for blue in range(dim):
+            for green in range(dim):
+                for red in range(dim):
+                    index = (green * dim * dim + blue * dim + red) * 4
                     lines.append("{:.10f} {:.10f} {:.10f}".format(
                         raw[index] / 255.0, raw[index + 1] / 255.0, raw[index + 2] / 255.0))
         return "\n".join(lines) + "\n"
 
     def push_to_bridge(self) -> dict:
-        encoded = base64.b64encode(self.current_lut_bytes()).decode("ascii")
+        raw = self.current_lut_bytes()
+        encoded = base64.b64encode(raw).decode("ascii")
+        strip_width = self._lut_dim * self._lut_dim
         result = {"command": "render.set_custom_lut_rgba", "rgba_b64": encoded, "strength": 1.0}
+        if self._lut_dim == _LUT_DIM_32:
+            result.update({"lut_dim": self._lut_dim, "width": strip_width, "height": self._lut_dim})
         fn = getattr(self.bridge, "send_command", None) if self.bridge is not None else None
         connected = getattr(self.bridge, "connected", True) if self.bridge is not None else False
         if callable(connected):
@@ -696,7 +995,10 @@ class QtLutEditorWidget(QWidget):
                 connected = False
         if callable(fn) and bool(connected):
             try:
-                fn("render.set_custom_lut_rgba", {"rgba_b64": encoded, "strength": 1.0})
+                params = {"rgba_b64": encoded, "strength": 1.0}
+                if self._lut_dim == _LUT_DIM_32:
+                    params.update({"lut_dim": self._lut_dim, "width": strip_width, "height": self._lut_dim})
+                fn("render.set_custom_lut_rgba", params)
             except TypeError:
                 try:
                     fn(result)

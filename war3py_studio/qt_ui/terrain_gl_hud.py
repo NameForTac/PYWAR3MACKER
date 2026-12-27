@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from OpenGL import GL
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -58,7 +60,16 @@ class TerrainGLHudMixin:
         look = self.get_diablo4_lookdev_state() if hasattr(self, "get_diablo4_lookdev_state") else {}
         look_name = str(look.get("preset", "vanilla_2002"))
         look_label = str(look.get("biome_label", look_name))
-        look_tier = int(look.get("hardware_tier", 2))
+        try:
+            look_tier_value = float(look.get("hardware_tier", 2))
+            look_tier = int(look_tier_value) if math.isfinite(look_tier_value) else 2
+        except (TypeError, ValueError, OverflowError):
+            look_tier = 2
+        try:
+            look_mode_value = float(look.get("takeover_mode", 0))
+            look_mode = int(look_mode_value) if math.isfinite(look_mode_value) else 0
+        except (TypeError, ValueError, OverflowError):
+            look_mode = 0
         look_tag = f"  |  LOOKDEV {look_name}  T{max(0, min(4, look_tier))}"
         hud_txt = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}{grid_tag}{snap_tag}{path_tag}{look_tag}"
         p.fillRect(8, 8, min(self.width() - 16, len(hud_txt) * 7 + 16), 22, QColor(11, 15, 25, 165))
@@ -70,7 +81,10 @@ class TerrainGLHudMixin:
         if frame_ms > 0.001:
             fps = 1000.0 / frame_ms
         tri = max(0, int(getattr(self, "_frame_triangle_count", 0) or 0))
-        light_mode = "2026 AGX/CSM" if int(look.get("takeover_mode", 0)) else "2002 BASELINE"
+        light_mode = f"2026 AGX/CSM M{max(1, min(3, look_mode))}" if look_mode else "2002 BASELINE"
+        preview_mode = str(look.get("preview_mode", ""))
+        if bool(look.get("v2_preview", False)) and preview_mode:
+            light_mode = f"{preview_mode}  |  {light_mode}"
         badge_txt = f"BIOME {look_label}  |  HW T{max(0, min(4, look_tier))}  |  TRI {tri:,}  |  FPS {fps:4.1f}  |  {light_mode}"
         p.setFont(_HUD_FONT_8B)
         badge_w = min(self.width() - 16, max(240, len(badge_txt) * 6 + 18))
@@ -78,12 +92,27 @@ class TerrainGLHudMixin:
         p.setPen(QColor("#BAE6FD"))
         p.drawText(14, 47, badge_txt)
 
+        # v2.0 status is a visual-only pill.  No mouse event handler consumes
+        # this rectangle, so terrain picking and camera gestures stay intact.
+        if bool(look.get("v2_preview", False)):
+            v2_txt = f"DIABLO IV v2.0  |  {look_label}  |  {preview_mode or 'Mode 3 x64'}"
+            v2_w = min(max(1, self.width() - 16), max(220, p.fontMetrics().horizontalAdvance(v2_txt) + 18))
+            p.fillRect(8, 56, v2_w, 18, QColor(30, 41, 59, 205))
+            p.setPen(QColor("#FBBF24"))
+            p.drawText(QRectF(14, 56, max(1, v2_w - 12), 18), Qt.AlignmentFlag.AlignVCenter, v2_txt)
+
         compare = self.get_diablo4_split_compare_state() if hasattr(self, "get_diablo4_split_compare_state") else {}
         if bool(compare.get("enabled", False)) and self.width() > 260 and self.height() > 100:
             slider_y = self.height() - 24
             sx = 24
             sw = max(160, self.width() - 48)
-            split_x = sx + int(sw * max(0.02, min(0.98, float(compare.get("position", 0.5)))))
+            try:
+                split_value = float(compare.get("position", 0.5))
+                if not math.isfinite(split_value):
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                split_value = 0.5
+            split_x = sx + int(sw * max(0.02, min(0.98, split_value)))
             p.fillRect(sx, slider_y - 4, sw, 8, QColor(15, 23, 42, 220))
             p.setPen(QPen(QColor("#38BDF8"), 1.4))
             p.drawLine(sx, slider_y, sx + sw, slider_y)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,26 @@ V060_TELEMETRY_KEYS: tuple[str, ...] = (
     "pbr_stage1_ready",
     "aa_mode",
     "grass_instances",
+)
+
+# Runtime SDK v2.0 ships the renderer as an independent 64-bit package.  The
+# shader filenames are intentionally not prescribed here because OEM builds
+# may use different stable names, while the count and the required package
+# components are part of the manifest contract.
+RUNTIME_SDK_V20_SCHEMA_VERSION = 2
+RUNTIME_SDK_V20_VERSION_PREFIX = "2.0"
+RUNTIME_SDK_V20_REQUIRED_ARTIFACTS: tuple[str, ...] = (
+    "mmr_engine.dll",
+    "mmr_renderer_64.exe",
+    "pbr_pack",
+    "glb_pack",
+    "asset_override.json",
+)
+RUNTIME_SDK_V20_HLSL_SHADER_COUNT = 11
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
 )
 
 
@@ -61,6 +82,8 @@ class RuntimeSdkManifest:
     capabilities: tuple[str, ...] = ()
     artifacts: tuple[SdkArtifactEntry, ...] = ()
     exports: tuple[SdkExportEntry, ...] = ()
+    architecture: str = ""
+    package_kind: str = ""
 
 
 @dataclass
@@ -68,6 +91,24 @@ class ManifestValidationReport:
     ok: bool
     errors: list[str] = field(default_factory=list)
     manifest: RuntimeSdkManifest | None = None
+
+
+def _manifest_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"SDK manifest {field_name} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value.strip())
+    raise ValueError(f"SDK manifest {field_name} must be an integer")
+
+
+def _manifest_schema_version(value: Any) -> int:
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+\.0+", value.strip()):
+        return int(value.split(".", 1)[0])
+    return _manifest_int(value, "schema_version")
 
 
 def load_runtime_sdk_manifest(manifest_path: Path | str) -> RuntimeSdkManifest:
@@ -88,7 +129,7 @@ def load_runtime_sdk_manifest(manifest_path: Path | str) -> RuntimeSdkManifest:
             SdkArtifactEntry(
                 path=str(x.get("path", "")),
                 sha256=str(x.get("sha256", "")),
-                size_bytes=int(x.get("size_bytes", 0)),
+                size_bytes=_manifest_int(x.get("size_bytes", 0), "artifact size_bytes"),
                 signer=str(x.get("signer", "")),
                 timestamped=bool(x.get("timestamped", False)),
             )
@@ -110,14 +151,16 @@ def load_runtime_sdk_manifest(manifest_path: Path | str) -> RuntimeSdkManifest:
         )
     return RuntimeSdkManifest(
         path,
-        int(data.get("schema_version", 0)),
+        _manifest_schema_version(data.get("schema_version", 0)),
         str(data.get("sdk_version", "")),
-        int(data.get("abi_version", 0)),
-        int(data.get("min_studio_abi", 0)),
+        _manifest_int(data.get("abi_version", 0), "abi_version"),
+        _manifest_int(data.get("min_studio_abi", 0), "min_studio_abi"),
         str(data.get("generated_at_utc", "")),
         tuple(str(x) for x in raw_caps),
         tuple(artifacts_list),
         tuple(exports_list),
+        str(data.get("architecture", data.get("arch", data.get("renderer_arch", data.get("bitness", ""))))),
+        str(data.get("package_kind", data.get("package_type", data.get("renderer", "")))),
     )
 
 
@@ -127,13 +170,24 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         return ManifestValidationReport(False, [f"cannot load manifest: {exc}"])
     errors: list[str] = []
-    if manifest.schema_version != 1: errors.append("schema_version must be 1")
+    if manifest.schema_version not in (1, RUNTIME_SDK_V20_SCHEMA_VERSION):
+        errors.append("schema_version must be 1 or 2")
     if manifest.abi_version < expected_abi: errors.append("abi_version is below expected ABI")
     if manifest.min_studio_abi > expected_abi: errors.append("min_studio_abi is above expected ABI")
-    if require_binaries and not manifest.artifacts:
+    is_v20 = manifest.schema_version == RUNTIME_SDK_V20_SCHEMA_VERSION
+    effective_require_binaries = require_binaries or is_v20
+    if is_v20 and not manifest.sdk_version.startswith(RUNTIME_SDK_V20_VERSION_PREFIX):
+        errors.append("v2 manifest sdk_version must start with 2.0")
+    if is_v20 and manifest.architecture:
+        architecture = manifest.architecture.strip().lower().replace("-", "_")
+        if architecture not in {"x86_64", "amd64", "64_bit", "64bit", "x64", "64"}:
+            errors.append("v2 manifest architecture must be 64-bit")
+    if effective_require_binaries and not manifest.artifacts:
         errors.append("manifest declares zero artifacts")
     root = Path(manifest.manifest_path).parent.resolve()
     forbidden = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".rs", ".pdb", ".lib", ".pfx", ".map", ".obj", ".key", ".pem", ".snk"}
+    artifact_basenames: dict[str, list[SdkArtifactEntry]] = {}
+    seen_paths: set[str] = set()
     for artifact in manifest.artifacts:
         if not artifact.path.strip():
             errors.append("artifact path is empty")
@@ -146,28 +200,73 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
         if rel.is_absolute() or rel.drive or rel.root:
             errors.append(f"artifact path escapes runtime_sdk: {artifact.path}")
             continue
+        if any(part in (".", "..") or not part for part in rel.parts):
+            errors.append(f"unsafe artifact path segment: {artifact.path}")
+            continue
         try: target = (root / rel).resolve()
         except OSError: errors.append(f"invalid artifact path: {artifact.path}"); continue
         if target != root and root not in target.parents: errors.append(f"artifact path escapes runtime_sdk: {artifact.path}"); continue
+        normalized_path = "/".join(rel.parts)
+        if normalized_path in seen_paths:
+            errors.append(f"duplicate artifact path: {artifact.path}")
+        seen_paths.add(normalized_path)
+        basename = rel.name
+        artifact_basenames.setdefault(basename.lower(), []).append(artifact)
         if any(part.endswith(".") or part.endswith(" ") for part in rel.parts):
             errors.append(f"unsafe Windows artifact segment: {artifact.path}")
+        for part in rel.parts:
+            device_name = part.rstrip(". ").split(".", 1)[0].upper()
+            if device_name in _WINDOWS_RESERVED_NAMES:
+                errors.append(f"reserved Windows artifact segment: {artifact.path}")
+                break
         if any(("." + ext) in forbidden for part in rel.parts for ext in part.rstrip(". ").lower().split(".")[1:]):
             errors.append(f"source artifact extension forbidden: {artifact.path}")
         if target.is_file():
             if verify_hashes:
-                if not artifact.sha256 or len(artifact.sha256.strip()) != 64:
+                expected_sha = artifact.sha256.strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
                     errors.append(f"missing or invalid sha256: {artifact.path}")
                 else:
-                    with target.open("rb") as stream:
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    if digest.lower() != artifact.sha256.lower():
-                        errors.append(f"sha256 mismatch: {artifact.path}")
+                    try:
+                        with target.open("rb") as stream:
+                            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    except OSError as exc:
+                        errors.append(f"cannot read artifact for sha256: {artifact.path}: {exc}")
+                    else:
+                        if digest != expected_sha:
+                            errors.append(
+                                f"sha256 mismatch: {artifact.path} (expected {expected_sha}, actual {digest})"
+                            )
                 if artifact.size_bytes <= 0:
                     errors.append(f"invalid artifact size_bytes: {artifact.path}")
-                elif target.stat().st_size != artifact.size_bytes:
-                    errors.append(f"size mismatch: {artifact.path}")
-        elif require_binaries:
+                else:
+                    try:
+                        actual_size = target.stat().st_size
+                    except OSError as exc:
+                        errors.append(f"cannot stat artifact: {artifact.path}: {exc}")
+                    else:
+                        if actual_size != artifact.size_bytes:
+                            errors.append(
+                                f"size mismatch: {artifact.path} (expected {artifact.size_bytes}, actual {actual_size})"
+                            )
+        elif effective_require_binaries:
             errors.append(f"missing artifact: {artifact.path}")
+    if is_v20:
+        for required in RUNTIME_SDK_V20_REQUIRED_ARTIFACTS:
+            matches = artifact_basenames.get(required.lower(), [])
+            if not matches:
+                errors.append(f"v2 manifest missing required artifact: {required}")
+            elif len(matches) > 1:
+                errors.append(f"v2 manifest has duplicate required artifact: {required}")
+        shader_count = sum(
+            1
+            for artifact in manifest.artifacts
+            if Path(artifact.path.replace("\\", "/")).name.lower().endswith(".hlsl")
+        )
+        if shader_count != RUNTIME_SDK_V20_HLSL_SHADER_COUNT:
+            errors.append(
+                f"v2 manifest requires {RUNTIME_SDK_V20_HLSL_SHADER_COUNT} HLSL shaders, found {shader_count}"
+            )
     return ManifestValidationReport(not errors, errors, manifest)
 
 

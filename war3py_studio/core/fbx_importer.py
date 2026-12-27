@@ -6,6 +6,7 @@ and 32-bit `mmr_engine.dll` (`mmr_mdx_parse_memory` / `mmr_mdx_eval_pose_blend` 
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict, dataclass, field
 import json
 import math
@@ -16,7 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import zlib
 
 from . import gltf_importer
@@ -34,6 +35,8 @@ MAX_FBX_DEPTH = 64
 MAX_VERTICES = gltf_importer.MAX_VERTICES
 MAX_INDICES = gltf_importer.MAX_INDICES
 MAX_BONES = 512
+RENDERER_X64_MAX_JOINTS = 128
+RENDERER_X64_MAX_UV_CHANNELS = 4
 MAX_ANIM_KEYFRAMES = gltf_importer.MAX_ANIM_KEYFRAMES
 MAX_EMBEDDED_IMAGES = 128
 MAX_SINGLE_IMAGE_BYTES = 16 * 1024 * 1024
@@ -1928,6 +1931,407 @@ def build_vat_export_manifest(
     return result
 
 
+def build_x64_override_recommendation(mesh_info: Any) -> Dict[str, Any]:
+    """Validate mesh metadata against the ``renderer_x64`` override contract.
+
+    ``mesh_info`` may be a :class:`GlbModelSummary`-like object, a conversion
+    report, a VAT manifest, a ``validate_for_x64_renderer`` result, or a plain
+    mapping.  The function deliberately returns a report instead of raising so
+    import UIs can display every actionable failure at once.
+    """
+    checks: List[Dict[str, Any]] = []
+    check_map: Dict[str, Dict[str, Any]] = {}
+    errors: List[str] = []
+    warnings: List[str] = []
+    missing = object()
+
+    def to_mapping(value: Any) -> Dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        try:
+            converted = asdict(value)
+            if isinstance(converted, dict):
+                return converted
+        except (TypeError, ValueError):
+            pass
+        result: Dict[str, Any] = {}
+        for name in (
+            "vertices", "vertex_count", "triangles", "triangle_count", "bones",
+            "joints", "joint_count", "bounds_min", "bounds_max", "uvs",
+            "has_uvs", "weights", "weights_normalized", "invalid_weight_vertices",
+        ):
+            try:
+                if hasattr(value, name):
+                    result[name] = getattr(value, name)
+            except (AttributeError, RuntimeError):
+                pass
+        return result
+
+    root = to_mapping(mesh_info)
+    sources: List[Dict[str, Any]] = [root]
+    for nested_name in ("metrics", "geometry", "summary", "fbx_report", "qc_report"):
+        nested = root.get(nested_name, missing)
+        if nested is not missing:
+            nested_map = to_mapping(nested)
+            if nested_map:
+                sources.append(nested_map)
+
+    def find(*names: str) -> Any:
+        for source in sources:
+            for name in names:
+                if name in source and source[name] is not None:
+                    return source[name]
+        return missing
+
+    def finite_number(value: Any) -> Optional[float]:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) else None
+
+    def finite_count(value: Any) -> Optional[int]:
+        number = finite_number(value)
+        if number is None or number < 0.0 or not number.is_integer():
+            return None
+        return int(number)
+
+    def add_check(identifier: str, passed: bool, severity: str, message: str, value: Any = None) -> None:
+        item = {
+            "id": identifier,
+            "passed": bool(passed),
+            "severity": severity,
+            "message": message,
+            "value": value,
+        }
+        checks.append(item)
+        check_map[identifier] = item
+        if not passed:
+            if severity == "fail":
+                errors.append(message)
+            else:
+                warnings.append(message)
+
+    raw_vertices = find("vertex_count", "vertices", "verts")
+    vertex_count = 0 if raw_vertices is missing else finite_count(raw_vertices)
+    if vertex_count is None:
+        vertex_count = 0
+    add_check(
+        "vertex_budget",
+        0 < vertex_count <= MAX_VERTICES,
+        "fail",
+        f"vertex count must be in the range 1..{MAX_VERTICES}",
+        vertex_count,
+    )
+
+    raw_triangles = find("triangle_count", "triangles", "face_count", "faces")
+    triangle_count: Optional[int]
+    if raw_triangles is missing:
+        triangle_count = 0
+        add_check("triangle_budget", True, "warn", "triangle count was not supplied", triangle_count)
+    else:
+        triangle_count = finite_count(raw_triangles)
+        triangle_value_valid = triangle_count is not None
+        if triangle_count is None:
+            triangle_count = 0
+        add_check(
+            "triangle_budget",
+            triangle_value_valid and triangle_count <= MAX_INDICES // 3,
+            "fail",
+            f"triangle count exceeds the renderer_x64 budget of {MAX_INDICES // 3}",
+            triangle_count,
+        )
+
+    raw_joints = find("joint_count", "joints", "bone_count", "bones", "skin_joints")
+    joint_count = 0 if raw_joints is missing else finite_count(raw_joints)
+    joint_value_valid = raw_joints is missing or joint_count is not None
+    if joint_count is None:
+        joint_count = 0
+    add_check(
+        "joint_budget",
+        joint_value_valid and joint_count <= RENDERER_X64_MAX_JOINTS,
+        "fail",
+        f"joint count exceeds renderer_x64 limit of {RENDERER_X64_MAX_JOINTS}",
+        joint_count,
+    )
+
+    # UV presence and channel/count budgets are kept separate so a report can
+    # distinguish a missing TEXCOORD_0 from an oversized UV payload.
+    raw_uvs = find("uvs", "texcoords", "texcoord_0", "uv_coordinates", "uv_data")
+    raw_has_uvs = find("has_uvs", "has_uv", "uv_present", "uvs_present")
+    raw_missing_uvs = find("missing_uvs",)
+    missing_uv_count = finite_count(raw_missing_uvs) if raw_missing_uvs is not missing else None
+    if missing_uv_count is not None:
+        has_uvs = missing_uv_count == 0
+    elif raw_has_uvs is not missing and isinstance(raw_has_uvs, bool):
+        has_uvs = raw_has_uvs
+    elif raw_uvs is missing:
+        has_uvs = False
+    elif isinstance(raw_uvs, bool):
+        has_uvs = raw_uvs
+    elif isinstance(raw_uvs, Mapping):
+        has_uvs = bool(raw_uvs)
+    else:
+        try:
+            has_uvs = len(raw_uvs) > 0
+        except TypeError:
+            has_uvs = True
+    add_check(
+        "uv_attributes",
+        has_uvs,
+        "fail",
+        "renderer_x64 requires a valid TEXCOORD_0 UV channel",
+        has_uvs,
+    )
+
+    raw_uv_count = find("uv_count", "texcoord_count")
+    if raw_uv_count is missing:
+        if raw_uvs is not missing and not isinstance(raw_uvs, (str, bytes, Mapping, bool)):
+            try:
+                uv_count = len(raw_uvs)
+            except TypeError:
+                uv_count = 0
+        else:
+            uv_count = 0
+    else:
+        uv_count = finite_count(raw_uv_count)
+        uv_count_value_valid = uv_count is not None
+        if uv_count is None:
+            uv_count = 0
+    raw_uv_channels = find("uv_channels", "uv_sets", "texcoord_sets")
+    if raw_uv_channels is missing:
+        uv_channels = 1 if has_uvs else 0
+    elif isinstance(raw_uv_channels, (list, tuple, set)):
+        uv_channels = len(raw_uv_channels)
+    else:
+        uv_channels = finite_count(raw_uv_channels)
+        if uv_channels is None:
+            uv_channels = 0
+    if raw_uv_count is missing:
+        uv_count_value_valid = True
+    uv_budget_ok = (
+        has_uvs
+        and uv_count_value_valid
+        and uv_count <= MAX_VERTICES
+        and 0 < uv_channels <= RENDERER_X64_MAX_UV_CHANNELS
+    )
+    add_check(
+        "uv_budget",
+        uv_budget_ok,
+        "fail",
+        f"UV payload must have 1..{RENDERER_X64_MAX_UV_CHANNELS} channels and no more than {MAX_VERTICES} entries",
+        {"count": uv_count, "channels": uv_channels},
+    )
+
+    # If actual UV coordinates are present, reject NaN/Inf values without
+    # imposing a texture-space range. Mirrored or tiled UVs are valid inputs.
+    uv_values_valid = True
+    if raw_uvs is not missing and not isinstance(raw_uvs, (str, bytes, bool, Mapping)):
+        try:
+            uv_rows = raw_uvs if isinstance(raw_uvs, (list, tuple)) else list(raw_uvs)
+        except TypeError:
+            uv_rows = []
+        if len(uv_rows) > MAX_VERTICES:
+            uv_values_valid = False
+        for row in uv_rows[:MAX_VERTICES]:
+            values = row.values() if isinstance(row, Mapping) else row
+            if isinstance(values, (str, bytes)) or not hasattr(values, "__iter__"):
+                values = (values,)
+            try:
+                if not all(finite_number(value) is not None for value in values):
+                    uv_values_valid = False
+            except TypeError:
+                uv_values_valid = False
+    add_check("uv_values", uv_values_valid, "fail", "UV coordinates must be finite", uv_values_valid)
+
+    raw_weights = find("weights", "skin_weights", "weight_values", "influences")
+    raw_normalized = find("weights_normalized", "normalized_weights", "weights_are_normalized")
+    raw_invalid_weights = find("invalid_weight_vertices", "invalid_weights")
+    invalid_weight_vertices = 0 if raw_invalid_weights is missing else finite_count(raw_invalid_weights)
+    if invalid_weight_vertices is None:
+        invalid_weight_vertices = 1
+    weights_normalized: Optional[bool]
+    if raw_normalized is not missing and isinstance(raw_normalized, bool):
+        weights_normalized = raw_normalized
+    elif raw_weights is missing:
+        weights_normalized = joint_count == 0
+    else:
+        if isinstance(raw_weights, Mapping):
+            raw_weights = raw_weights.get("values", raw_weights.get("weights", list(raw_weights.values())))
+        if isinstance(raw_weights, (str, bytes)):
+            rows: List[Any] = []
+        else:
+            try:
+                rows = list(raw_weights)
+            except TypeError:
+                rows = [raw_weights]
+        if rows and all(finite_number(value) is not None for value in rows):
+            rows = [rows]
+        weights_normalized = True
+        if not rows:
+            weights_normalized = False
+        for row in rows:
+            if isinstance(row, Mapping):
+                row = row.values()
+            try:
+                values = [finite_number(value) for value in row]
+            except (TypeError, ValueError):
+                values = []
+            if not values or any(value is None or value < -1.0e-6 or value > 1.0 + 1.0e-6 for value in values):
+                weights_normalized = False
+                continue
+            total = sum(value for value in values if value is not None)
+            if not math.isfinite(total) or abs(total - 1.0) > 5.0e-3:
+                weights_normalized = False
+    if invalid_weight_vertices:
+        weights_normalized = False
+    add_check(
+        "skin_weights_normalized",
+        bool(weights_normalized),
+        "fail" if joint_count > 0 or raw_weights is not missing or raw_normalized is not missing else "warn",
+        "skinning weights must be finite, non-negative, and sum to one",
+        {"normalized": bool(weights_normalized), "invalid_vertices": invalid_weight_vertices},
+    )
+
+    # Accept either explicit min/max vectors or a compact bbox/aabb value.
+    raw_bounds_min = find("bounds_min", "bbox_min", "aabb_min")
+    raw_bounds_max = find("bounds_max", "bbox_max", "aabb_max")
+    raw_bbox = find("bbox", "aabb", "bounding_box")
+    if (raw_bounds_min is missing or raw_bounds_max is missing) and raw_bbox is not missing:
+        bbox_map = raw_bbox if isinstance(raw_bbox, Mapping) else {}
+        if bbox_map:
+            raw_bounds_min = bbox_map.get("min", bbox_map.get("bounds_min", raw_bounds_min))
+            raw_bounds_max = bbox_map.get("max", bbox_map.get("bounds_max", raw_bounds_max))
+        else:
+            try:
+                bbox_values = list(raw_bbox)
+            except TypeError:
+                bbox_values = []
+            if len(bbox_values) == 2:
+                raw_bounds_min, raw_bounds_max = bbox_values
+            elif len(bbox_values) == 6:
+                raw_bounds_min, raw_bounds_max = bbox_values[:3], bbox_values[3:]
+
+    def vector3(value: Any) -> Optional[List[float]]:
+        if isinstance(value, Mapping):
+            value = [value.get("x"), value.get("y"), value.get("z")]
+        try:
+            values = list(value)
+        except (TypeError, ValueError):
+            return None
+        if len(values) != 3:
+            return None
+        result = [finite_number(item) for item in values]
+        return [float(item) for item in result] if all(item is not None for item in result) else None
+
+    bounds_min = vector3(raw_bounds_min) if raw_bounds_min is not missing else None
+    bounds_max = vector3(raw_bounds_max) if raw_bounds_max is not missing else None
+    bounds_valid = (
+        bounds_min is not None
+        and bounds_max is not None
+        and all(bounds_min[index] <= bounds_max[index] for index in range(3))
+    )
+    safe_bounds_min = bounds_min if bounds_min is not None else [0.0, 0.0, 0.0]
+    safe_bounds_max = bounds_max if bounds_max is not None else [0.0, 0.0, 0.0]
+    add_check(
+        "bounds_valid",
+        bounds_valid,
+        "fail",
+        "bounding box must contain three finite min/max values in ascending order",
+        {"min": safe_bounds_min, "max": safe_bounds_max},
+    )
+
+    up_axis = find("up_axis", "upAxis")
+    axis_name = str(up_axis).strip().lower() if up_axis is not missing else "z"
+    ground_axis = 1 if axis_name in ("y", "y_up", "y-up") else 2
+    source_min = float(safe_bounds_min[ground_axis])
+    tolerance_raw = find("grounding_tolerance", "ground_tolerance")
+    tolerance = finite_number(tolerance_raw) if tolerance_raw is not missing else 1.0e-4
+    if tolerance is None or tolerance < 0.0:
+        tolerance = 1.0e-4
+    raw_offset = find("grounding_offset", "z_offset", "grounded_offset")
+    offset = -source_min if raw_offset is missing else finite_number(raw_offset)
+    if offset is None:
+        offset = 0.0
+    grounded_min = source_min + offset
+    grounded = bounds_valid and abs(grounded_min) <= tolerance
+    add_check(
+        "grounding_offset",
+        grounded,
+        "fail",
+        "grounding offset must place the model base on z=0",
+        offset,
+    )
+
+    raw_scale = find("scale", "import_scale", "model_scale")
+    scale = finite_number(raw_scale) if raw_scale is not missing else 1.0
+    if scale is None:
+        scale = 1.0
+    scale = max(0.01, min(100.0, scale))
+    raw_roughness = find("roughness")
+    roughness = finite_number(raw_roughness) if raw_roughness is not missing else 0.75
+    if roughness is None:
+        roughness = 0.75
+    raw_metallic = find("metallic")
+    metallic = finite_number(raw_metallic) if raw_metallic is not missing else 0.0
+    if metallic is None:
+        metallic = 0.0
+    recommended_override = {
+        "renderer": "renderer_x64",
+        "scale": scale,
+        "z_offset": float(offset),
+        "grounding_offset": float(offset),
+        "shadow_cast": True,
+        "roughness": max(0.04, min(1.0, roughness)),
+        "metallic": max(0.0, min(1.0, metallic)),
+    }
+    metrics = {
+        "vertex_count": vertex_count,
+        "vertices": vertex_count,
+        "triangle_count": triangle_count,
+        "joint_count": joint_count,
+        "bones": joint_count,
+        "max_joints": RENDERER_X64_MAX_JOINTS,
+        "has_uvs": has_uvs,
+        "uv_count": uv_count,
+        "uv_channels": uv_channels,
+        "weights_normalized": bool(weights_normalized),
+        "invalid_weight_vertices": invalid_weight_vertices,
+        "bounds_min": list(safe_bounds_min),
+        "bounds_max": list(safe_bounds_max),
+        "grounded": grounded,
+        "grounded_min_z": grounded_min,
+        "grounding_offset": float(offset),
+    }
+    passed = not errors
+    report = {
+        "version": 2,
+        "renderer": "renderer_x64",
+        "valid": passed,
+        "passed": passed,
+        "status": "fail" if errors else ("warn" if warnings else "pass"),
+        "checks": checks,
+        "check_map": check_map,
+        "metrics": metrics,
+        "recommended_override": recommended_override,
+        "override": copy.deepcopy(recommended_override),
+        "grounded": grounded,
+        "recommended_z_offset": float(offset),
+        "grounding": {
+            "source_min_z": source_min,
+            "offset": float(offset),
+            "grounded_min_z": grounded_min,
+            "tolerance": tolerance,
+        },
+        "warnings": warnings,
+        "errors": errors,
+    }
+    json.dumps(report, allow_nan=False)
+    return report
+
+
 def build_glb_lod_variants(
     glb_bytes_or_path: Union[bytes, bytearray, os.PathLike[str], str],
     *,
@@ -2327,9 +2731,12 @@ __all__ = [
     "FbxNode",
     "MAX_DECOMPRESSED_BYTES",
     "MAX_FBX_BYTES",
+    "RENDERER_X64_MAX_JOINTS",
+    "RENDERER_X64_MAX_UV_CHANNELS",
     "convert_fbx_bytes_to_glb",
     "convert_fbx_file_to_glb",
     "build_vat_export_manifest",
+    "build_x64_override_recommendation",
     "build_glb_lod_variants",
     "build_vat_animation_package",
     "bake_vat_animation_package",

@@ -2712,6 +2712,8 @@ class QtUIDesignerPage(QWidget):
     # ── 项目加载与文件监听 ────────────────────────────────────────────────
 
     def reload(self, *, force: bool = False) -> None:
+        if self._dirty and not force:
+            return
         cfg = self._get_cfg() if self._get_cfg is not None else self._cfg
         self.set_project(cfg)
 
@@ -2926,6 +2928,9 @@ class QtUIDesignerPage(QWidget):
         self._proj_events_cache = (0.0, "", [])
         if not self._suppress_watcher:
             self._handle_external_change(from_poll=True)
+        if not getattr(self, "_did_initial_fit", False):
+            self._did_initial_fit = True
+            QTimer.singleShot(50, self.canvas_view.fit_canvas)
 
     def _hot_refresh_ui_assets(self, changed_names: List[str]) -> None:
         """无损热重载 UI 贴图/模型缓存并重绘画布（不丢失未保存布局编辑）。"""
@@ -6043,7 +6048,13 @@ class QtUIDesignerPage(QWidget):
         )
         if not fp:
             return
-        res = export_ui_bundle_zip(proj, Path(fp), include_views=True)
+        try:
+            res = export_ui_bundle_zip(proj, Path(fp), include_views=True)
+        except Exception as exc:
+            self.status_hint_lbl.setText(f"UI 包导出失败: {exc}")
+            if self._on_log:
+                self._on_log("WARN", f"UI 包导出失败: {exc}")
+            return
         self.status_hint_lbl.setText(f"已导出整套 UI 包: {res['layout_count']} 布局, {res['asset_count']} 素材")
         QMessageBox.information(
             self,
@@ -6074,11 +6085,17 @@ class QtUIDesignerPage(QWidget):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
-        res = import_ui_bundle_zip(
-            Path(self._cfg.project_path),
-            Path(fp),
-            import_views=(ans == QMessageBox.StandardButton.Yes),
-        )
+        try:
+            res = import_ui_bundle_zip(
+                Path(self._cfg.project_path),
+                Path(fp),
+                import_views=(ans == QMessageBox.StandardButton.Yes),
+            )
+        except Exception as exc:
+            self.status_hint_lbl.setText(f"UI 包导入失败: {exc}")
+            if self._on_log:
+                self._on_log("WARN", f"UI 包导入失败: {exc}")
+            return
         self._tex_cache._cache.clear()
         self._refresh_file_list(select_first=True)
         self.status_hint_lbl.setText(f"已导入 UI 包: {res['layout_count']} 布局, {res['asset_count']} 素材")
@@ -6277,9 +6294,13 @@ class QtUIDesignerPage(QWidget):
     def _update_code_and_json_preview(self) -> None:
         if self.right_tabs.currentIndex() != 2:
             return
-        norm = normalize_layout_doc(self._doc, default_id=str(self._doc.get("id") or "custom_ui"))
-        self.json_preview_edit.setPlainText(json.dumps(norm, ensure_ascii=False, indent=2))
-        self.py_snippet_edit.setPlainText(generate_python_view_code(norm, already_normalized=True))
+        try:
+            norm = normalize_layout_doc(self._doc, default_id=str(self._doc.get("id") or "custom_ui"))
+            self.json_preview_edit.setPlainText(json.dumps(norm, ensure_ascii=False, indent=2, default=str))
+            self.py_snippet_edit.setPlainText(generate_python_view_code(norm, already_normalized=True))
+        except (TypeError, ValueError, OverflowError) as exc:
+            self.json_preview_edit.setPlainText(f"预览生成失败: {exc}")
+            self.py_snippet_edit.clear()
 
     def _copy_python_snippet(self) -> None:
         cb = QApplication.clipboard()
@@ -6318,6 +6339,8 @@ class QtUIDesignerPage(QWidget):
             self.live_status_lbl.setStyleSheet("font-size: 12px;")
 
     def _on_live_ack(self, obj: Dict[str, Any]) -> None:
+        if not isinstance(obj, dict):
+            return
         t = obj.get("type")
         if t == "ui_live_ack":
             self.live_status_lbl.setText(f"● 已同步 ({obj.get('windows', 0)} 窗口)")
@@ -6343,15 +6366,20 @@ class QtUIDesignerPage(QWidget):
             wins = obj.get("windows")
             if isinstance(wins, (dict, list)) and len(wins) > 0:
                 proj_root = Path(self._cfg.project_path) if (self._cfg and self._cfg.project_path) else None
-                self._push_undo()
                 cur_id = str(self._doc.get("id") or "live_captured")
                 cur_name = str(self._doc.get("name") or "局内抓取界面")
-                self._doc = convert_imgui_windows_to_layout_doc(
-                    wins,
-                    layout_id=cur_id,
-                    name=cur_name,
-                    project_root=proj_root,
-                )
+                try:
+                    converted = convert_imgui_windows_to_layout_doc(
+                        wins,
+                        layout_id=cur_id,
+                        name=cur_name,
+                        project_root=proj_root,
+                    )
+                except Exception as exc:
+                    self.status_hint_lbl.setText(f"局内界面解析失败: {exc}")
+                    return
+                self._push_undo()
+                self._doc = converted
                 self._selected_id = ""
                 self._set_dirty(True)
                 self._rebuild_scene_and_tree()
@@ -6364,12 +6392,13 @@ class QtUIDesignerPage(QWidget):
             self.live_status_lbl.setText("▲ 局内报错")
             self.live_status_lbl.setStyleSheet("color: #F87171; font-weight: 600; font-size: 12px;")
 
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if not getattr(self, "_did_initial_fit", False):
-            self._did_initial_fit = True
-            QTimer.singleShot(50, self.canvas_view.fit_canvas)
-
     def closeEvent(self, event) -> None:
+        for timer in (
+            self._live_debounce,
+            self._code_preview_debounce,
+            self._watch_debounce,
+            self._asset_poll_timer,
+        ):
+            timer.stop()
         self._live_client.stop()
         super().closeEvent(event)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
@@ -18,25 +19,34 @@ from importlib.resources.abc import ResourceReader, Traversable
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .mpak_builder import parse_mpak
+from .mpak_builder import parse_mpak, validate_mpak_path
 
 
 class MmrMpakTraversable(Traversable):
     def __init__(self, entries: dict[str, bytes], path: str = "") -> None:
         self._entries = entries
-        self._path = path.strip("/")
+        raw_path = str(path)
+        if raw_path in ("", "/"):
+            self._path = ""
+        else:
+            self._path = validate_mpak_path(raw_path)
 
     @property
     def name(self) -> str:
         return self._path.rsplit("/", 1)[-1] if self._path else ""
 
     def _full(self, name: str = "") -> str:
-        return "/".join(x for x in (self._path, str(name).strip("/")) if x)
+        child = str(name)
+        if child in ("", "/"):
+            candidate = self._path
+        else:
+            candidate = "/".join(x for x in (self._path, child) if x)
+        return validate_mpak_path(candidate) if candidate else ""
 
     def iterdir(self) -> Iterator["MmrMpakTraversable"]:
         prefix = self._path + "/" if self._path else ""
         seen: set[str] = set()
-        for key in sorted(self._entries):
+        for key in sorted(self._entries, key=lambda item: item.encode("utf-8")):
             if not key.startswith(prefix):
                 continue
             rest = key[len(prefix) :]
@@ -208,20 +218,37 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
         self._build_pyd_index()
 
     def _build_pyd_index(self) -> None:
-        for key, raw in self.entries.items():
+        for key in sorted(self.entries, key=lambda item: item.encode("utf-8")):
             if key.startswith("pyd_") and key.endswith(".pyd.meta.json"):
                 try:
-                    meta = json.loads(raw.decode("utf-8"))
+                    meta = json.loads(self.entries[key].decode("utf-8"))
                     mod = re.sub(r"\.cp\d+t?-[\w-]+$", "", str(meta.get("module") or "").strip(), flags=re.I)
                     expected_target = key[:-10]
                     target = str(meta.get("target") or expected_target).strip()
-                    if mod and target == expected_target and target in self.entries:
+                    expected_prefix = key.split("/", 1)[0]
+                    meta_sha = str(meta.get("sha256") or "").strip().lower()
+                    target_sha = hashlib.sha256(self.entries[target]).hexdigest() if target in self.entries else ""
+                    if (
+                        mod
+                        and target == expected_target
+                        and target in self.entries
+                        and re.fullmatch(r"pyd_[0-9a-f]{8}", expected_prefix, flags=re.I)
+                        and re.fullmatch(r"[0-9a-f]{64}", meta_sha)
+                        and target_sha == meta_sha
+                        and expected_prefix == f"pyd_{meta_sha[:8]}"
+                    ):
                         self._pyd_index[mod] = target
                 except Exception:
                     continue
-        for key in self.entries:
+        for key in sorted(self.entries, key=lambda item: item.encode("utf-8")):
             if key.startswith("pyd_") and key.endswith(".pyd"):
-                stem = re.sub(r"\.cp\d+t?-[\w-]+$", "", Path(key).name[:-4], flags=re.I)
+                prefix, _, filename = key.partition("/")
+                if not re.fullmatch(r"pyd_[0-9a-f]{8}", prefix, flags=re.I):
+                    continue
+                digest = hashlib.sha256(self.entries[key]).hexdigest()
+                if prefix.lower() != f"pyd_{digest[:8]}":
+                    continue
+                stem = re.sub(r"\.cp\d+t?-[\w-]+$", "", Path(filename).name[:-4], flags=re.I)
                 self._pyd_index.setdefault(stem, key)
         prefixes = set()
         for key in self.entries:
@@ -234,6 +261,7 @@ class MmrMpakFinder(importlib.abc.MetaPathFinder):
         target = self._pyd_index.get(fullname)
         if target is None:
             return None
+        validate_mpak_path(target)
         cache_root = self._pyd_cache_dir or (Path(tempfile.gettempdir()) / "War3PyRuntime" / "pyd_cache")
         dst = cache_root / target
         return _extract_atomic_bytes_once(dst, self.entries[target])
@@ -281,12 +309,14 @@ def export_pycapsule_table(entries: dict[str, int]) -> dict[str, Any]:
     api.PyCapsule_New.restype = ctypes.py_object
     api.PyCapsule_New.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
     for name, ptr in entries.items():
-        if int(ptr) == 0:
+        value = int(ptr)
+        max_pointer = (1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1
+        if value <= 0 or value > max_pointer:
             raise ValueError(f"PyCapsule pointer for {name!r} must be non-null")
         # Keep the encoded C-string alive for the lifetime of the capsule.
         cname = name.encode("utf-8")
         _capsule_names.append(cname)
-        table[name] = api.PyCapsule_New(ctypes.c_void_p(int(ptr)), cname, None)
+        table[name] = api.PyCapsule_New(ctypes.c_void_p(value), cname, None)
     _capsules.update(table)
     return table
 

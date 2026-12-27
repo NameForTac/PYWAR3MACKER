@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import csv
 import json
+import math
 import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
@@ -1106,11 +1107,27 @@ class QtObjectEditorPage(QWidget):
     def _cat_folder_data(self) -> Tuple[List[str], Dict[str, str]]:
         cfg = self.get_cfg()
         mkey = cfg.map_name or "_default"
-        m_dict = self._folder_store.setdefault(mkey, {})
-        c_dict = m_dict.setdefault(self._cat_key, {"folders": [], "assign": {}})
-        folders = c_dict.setdefault("folders", [])
-        assign = c_dict.setdefault("assign", {})
-        return folders, assign  # type: ignore[return-value]
+        if not isinstance(self._folder_store, dict):
+            self._folder_store = {}
+        m_dict = self._folder_store.get(mkey)
+        if not isinstance(m_dict, dict):
+            m_dict = {}
+            self._folder_store[mkey] = m_dict
+        c_dict = m_dict.get(self._cat_key)
+        if not isinstance(c_dict, dict):
+            c_dict = {}
+            m_dict[self._cat_key] = c_dict
+        raw_folders = c_dict.get("folders")
+        folders = [x.strip() for x in raw_folders if isinstance(x, str) and x.strip()] if isinstance(raw_folders, list) else []
+        raw_assign = c_dict.get("assign")
+        assign = {
+            str(k): v.strip()
+            for k, v in raw_assign.items()
+            if isinstance(v, str) and v.strip()
+        } if isinstance(raw_assign, dict) else {}
+        c_dict["folders"] = folders
+        c_dict["assign"] = assign
+        return folders, assign
 
     def _on_new_folder(self) -> None:
         name, ok = QInputDialog.getText(self, "新建物编文件夹", "请输入文件夹名称（如 BOSS / 小怪 / 装备 / 技能组）:")
@@ -1633,6 +1650,8 @@ class QtObjectEditorPage(QWidget):
         if k_item is None:
             return
         fkey = k_item.text().strip()
+        if not fkey:
+            return
         self._push_undo()
         entry.fields[fkey] = item.text()
         self._mark_dirty()
@@ -1712,19 +1731,39 @@ class QtObjectEditorPage(QWidget):
         entries = self._entries.get(self._cat_key, [])
         if not (0 <= item.row() < len(entries)):
             return
-        fkey, _lbl, ftype = self._batch_cols[item.column() - 2]
+        col_idx = item.column() - 2
+        if not (0 <= col_idx < len(self._batch_cols)):
+            return
+        fkey, _lbl, ftype = self._batch_cols[col_idx]
         val = item.text().strip()
         if ftype == "int":
             try:
-                val = str(int(val))
-            except ValueError:
+                iv = int(val)
+                if fkey in _FIELD_RANGES:
+                    lo, hi = _FIELD_RANGES[fkey]
+                    iv = int(max(lo, min(hi, iv)))
+                val = str(iv)
+            except (TypeError, ValueError, OverflowError):
                 return
         elif ftype == "float":
             try:
-                f = round(float(val), 4)
+                f = float(val)
+                if not math.isfinite(f):
+                    return
+                if fkey in _FIELD_RANGES:
+                    lo, hi = _FIELD_RANGES[fkey]
+                    f = max(lo, min(hi, f))
+                f = round(f, 4)
                 val = f"{f:.4f}".rstrip("0").rstrip(".") or "0"
-            except ValueError:
+            except (TypeError, ValueError, OverflowError):
                 return
+        elif fkey == "Hotkey" and ftype == "str":
+            val = val[:1].upper()
+        elif fkey in _FOURCC_LIST_FIELDS and val:
+            parts = [part.strip() for part in val.split(",") if part.strip()]
+            if any(len(part) != 4 for part in parts):
+                return
+            val = ",".join(parts)
         self._push_undo()
         entries[item.row()].set_raw(fkey, format_lni_value(val, ftype))
         item.setForeground(QColor("#60A5FA"))
@@ -1762,11 +1801,15 @@ class QtObjectEditorPage(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "导出当前物编分类为 CSV", f"{self._cat_key}.csv", "CSV (*.csv)")
         if not path:
             return
-        with open(path, "w", encoding="utf-8-sig", newline="") as f:
-            w = csv.writer(f)
-            w.writerow([self.batch_table.horizontalHeaderItem(c).text() for c in range(self.batch_table.columnCount())])
-            for r in range(self.batch_table.rowCount()):
-                w.writerow([self.batch_table.item(r, c).text() if self.batch_table.item(r, c) else "" for c in range(self.batch_table.columnCount())])
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow([self.batch_table.horizontalHeaderItem(c).text() for c in range(self.batch_table.columnCount())])
+                for r in range(self.batch_table.rowCount()):
+                    w.writerow([self.batch_table.item(r, c).text() if self.batch_table.item(r, c) else "" for c in range(self.batch_table.columnCount())])
+        except (OSError, csv.Error, UnicodeError) as exc:
+            self.on_log("WARN", f"CSV 导出失败: {exc}")
+            return
         self.on_log("OK", f"已导出 CSV: {path}")
 
     def _import_csv(self) -> None:
@@ -1775,10 +1818,14 @@ class QtObjectEditorPage(QWidget):
             return
         entries = self._entries.get(self._cat_key, [])
         by_id = {e.obj_id: e for e in entries}
+        try:
+            with open(path, "r", encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.reader(f))
+        except (OSError, csv.Error, UnicodeError) as exc:
+            self.on_log("WARN", f"CSV 导入失败: {exc}")
+            return
         self._push_undo()
         cnt = 0
-        with open(path, "r", encoding="utf-8-sig", newline="") as f:
-            rows = list(csv.reader(f))
         for row in rows[1:]:
             if not row or row[0] not in by_id:
                 continue
@@ -1977,9 +2024,13 @@ class QtObjectEditorPage(QWidget):
                     return False
             saved_cats = list(self._dirty_cats)
 
-        for ck in saved_cats:
-            if ck in self._entries:
-                save_map_objects(cfg.map_lni_dir, ck, self._entries[ck])
+        try:
+            for ck in saved_cats:
+                if ck in self._entries:
+                    save_map_objects(cfg.map_lni_dir, ck, self._entries[ck])
+        except Exception as exc:
+            self.on_log("WARN", f"鐗╃紪淇濆瓨澶辫触: {exc}")
+            return False
         self._dirty_cats.clear()
         self._external_conflict = False
         self.ext_change_bar.hide()

@@ -143,10 +143,28 @@ class QtDesyncDiffDialog(QDialog):
         self._peer_b = norm_b
         self.report = r
 
-        isolation = r.render_only_isolation or {
-            "ok": verify_render_only_isolation(norm_a)["ok"] and verify_render_only_isolation(norm_b)["ok"]
-        }
+        isolation = (
+            r.render_only_isolation
+            if isinstance(r.render_only_isolation, dict) and r.render_only_isolation
+            else {
+                "ok": verify_render_only_isolation(norm_a)["ok"]
+                and verify_render_only_isolation(norm_b)["ok"]
+            }
+        )
         badge = "渲染侧 OK" if isolation.get("ok") else "渲染侧隔离待核查"
+        mode3_summary = {
+            key: isolation[key]
+            for key in (
+                "badge",
+                "bypass_mode",
+                "logic_state_writes",
+                "shm_frames_published",
+                "simulation_mutation",
+            )
+            if key in isolation
+        }
+        if mode3_summary:
+            badge += f" / Mode 3 {mode3_summary.get('badge') or mode3_summary.get('bypass_mode') or '已采集'}"
         prefix = f"[异步分叉 Tick={r.first_diverged_tick}] " if r.diverged else "[同步一致] "
         self.banner.setText(f"{prefix}{badge}｜{r.root_cause_summary_zh}")
         self.banner.setStyleSheet(
@@ -202,6 +220,7 @@ class QtDesyncDiffDialog(QDialog):
                 "first_diverged_event_index": r.first_diverged_event_index,
                 "event_diff": r.event_diff,
                 "render_only_isolation": r.render_only_isolation,
+                "mode3_telemetry": mode3_summary,
                 "timeline_diff": [
                     {"tick": entry["tick"], "category": entry["category"]}
                     for entry in r.timeline_diff
@@ -209,6 +228,7 @@ class QtDesyncDiffDialog(QDialog):
             },
             ensure_ascii=False,
             indent=2,
+            default=str,
         )
         if len(diff_text) > _MAX_DIFF_VIEW_CHARS:
             diff_text = diff_text[:_MAX_DIFF_VIEW_CHARS] + "\n... [truncated for UI responsiveness]"
@@ -222,15 +242,15 @@ class QtDesyncDiffDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "导出诊断报告", filter=flt)
         if not path:
             return
-        text = (
-            self.report.to_markdown()
-            if fmt == "md"
-            else json.dumps(self.report.to_dict(), ensure_ascii=False, indent=2)
-        )
         try:
+            text = (
+                self.report.to_markdown()
+                if fmt == "md"
+                else json.dumps(self.report.to_dict(), ensure_ascii=False, indent=2, default=str)
+            )
             with open(path, "w", encoding="utf-8") as fp:
                 fp.write(text)
-        except OSError as exc:
+        except (OSError, TypeError, ValueError, OverflowError) as exc:
             QMessageBox.warning(self, "导出报告失败", str(exc))
 
     def closeEvent(self, event) -> None:

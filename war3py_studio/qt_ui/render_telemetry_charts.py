@@ -17,10 +17,40 @@ class QtRenderTelemetryCharts(QWidget):
     V060_AA_MODES = ("Off", "FXAA", "SMAA 1x", "SMAA+TAA")
     V060_BUDGET_TARGET_MS = 3.5
     PASS_TIMING_KEYS = ("stage1", "csm", "grass", "ssao", "ssr", "volumetric", "vfx", "bloom", "resolve", "aa")
+    V2_PASS_TIMING_KEYS = (
+        "csm_shadow", "terrain_gbuffer", "doodad_gbuffer", "skinned_units",
+        "water_decal_gbuffer", "gtao_sscs", "clustered_lighting", "froxel_fog",
+        "water_refraction_ssr", "forward_vfx", "post_process", "imgui_hud",
+    )
+    # x64 telemetry adds an aggregate total_frame entry to the twelve
+    # component passes. Keep the twelve-pass V2 contract for old reports.
+    X64_PASS_TIMING_KEYS = V2_PASS_TIMING_KEYS + ("total_frame",)
+    V2_PASS_SCHEMA = "x64_v2"
+    LEGACY_PASS_SCHEMA = "d3d9_10"
+    X64_DEFAULT_VRAM_BUDGET_MB = 8192.0
+    _V2_PASS_ALIASES = {
+        "csm_shadow": ("csm_shadow", "CsmShadow", "csmShadow"),
+        "terrain_gbuffer": ("terrain_gbuffer", "TerrainGBuffer", "terrainGBuffer"),
+        "doodad_gbuffer": ("doodad_gbuffer", "DoodadGBuffer", "doodadGBuffer"),
+        "skinned_units": ("skinned_units", "SkinnedUnits", "skinnedUnits", "skinning_units"),
+        "water_decal_gbuffer": ("water_decal_gbuffer", "WaterDecalGBuffer", "waterDecalGBuffer"),
+        "gtao_sscs": ("gtao_sscs", "GtaoSscs", "GTAOSscs", "gtao"),
+        "clustered_lighting": ("clustered_lighting", "ClusteredLighting", "clusteredLighting"),
+        "froxel_fog": ("froxel_fog", "FroxelFog", "froxelFog", "volumetric_fog"),
+        "water_refraction_ssr": ("water_refraction_ssr", "WaterRefractionSsr", "WaterRefraction", "waterRefraction"),
+        "forward_vfx": ("forward_vfx", "ForwardVfx", "forwardVfx"),
+        "post_process": ("post_process", "PostProcess", "postProcess", "postprocess"),
+        "imgui_hud": ("imgui_hud", "ImGuiHud", "imguiHud", "ImGuiUI", "imgui_ui"),
+        "total_frame": ("total_frame", "TotalFrame", "totalFrame", "frame_total"),
+    }
     VRAM_TIER_BUDGETS_MB = {0: 0.0, 1: 8.0, 2: 24.0, 3: 48.0, 4: 80.0}
     VRAM_BUDGET_LEVELS_MB = (80.0, 48.0, 24.0, 8.0, 0.0)
-    RESOLUTION_LABELS = ("900p", "1080p", "2K", "4K")
-    _PASS_COLORS = ("#22D3EE", "#60A5FA", "#A78BFA", "#22C55E", "#F59E0B", "#F97316", "#F472B6", "#EAB308", "#94A3B8", "#EF4444")
+    RESOLUTION_LABELS = ("900p", "1080p", "1440p", "4K")
+    FPS_BUDGETS = {"900p": 144.0, "1080p": 90.0, "1440p": 75.0, "4K": 60.0}
+    _PASS_COLORS = (
+        "#22D3EE", "#60A5FA", "#A78BFA", "#22C55E", "#F59E0B", "#F97316",
+        "#F472B6", "#EAB308", "#94A3B8", "#EF4444", "#38BDF8", "#C084FC",
+    )
     V060_BUDGET_RESOLUTION = "1600×900"
     _CYAN = QColor("#22D3EE")
     _AMBER = QColor("#F59E0B")
@@ -108,7 +138,7 @@ class QtRenderTelemetryCharts(QWidget):
         aliases = {
             "900p": "900p", "1600x900": "900p", "1600*900": "900p",
             "1080p": "1080p", "1920x1080": "1080p", "1920*1080": "1080p",
-            "2k": "2K", "1440p": "2K", "2560x1440": "2K", "2560*1440": "2K",
+            "2k": "1440p", "1440p": "1440p", "2560x1440": "1440p", "2560*1440": "1440p",
             "4k": "4K", "2160p": "4K", "3840x2160": "4K", "3840*2160": "4K",
         }
         if compact in aliases:
@@ -126,7 +156,7 @@ class QtRenderTelemetryCharts(QWidget):
             if pixels <= 1920 * 1080:
                 return "1080p"
             if pixels <= 2560 * 1440:
-                return "2K"
+                return "1440p"
             if pixels <= 3840 * 2160:
                 return "4K"
         return "unknown"
@@ -151,44 +181,176 @@ class QtRenderTelemetryCharts(QWidget):
         return None
 
     @classmethod
-    def normalize_pass_timings(cls, value: Any) -> Dict[str, float]:
+    def _compact_pass_key(cls, value: Any) -> str:
+        return "".join(character.lower() for character in str(value) if character.isalnum())
+
+    @classmethod
+    def _canonical_v2_pass_key(cls, value: Any) -> str | None:
+        compact = cls._compact_pass_key(value)
+        for canonical, aliases in cls._V2_PASS_ALIASES.items():
+            if compact == cls._compact_pass_key(canonical) or any(compact == cls._compact_pass_key(alias) for alias in aliases):
+                return canonical
+        return None
+
+    @classmethod
+    def _pass_schema_for_value(cls, value: Any, depth: int = 0) -> str:
+        if depth > 8 or value is None:
+            return cls.LEGACY_PASS_SCHEMA
         if isinstance(value, str):
             try:
-                value = json.loads(value[:65536])
+                return cls._pass_schema_for_value(json.loads(value[:65536]), depth + 1)
             except (TypeError, ValueError, json.JSONDecodeError):
-                value = {}
-        if isinstance(value, dict) and not any(key in value for key in cls.PASS_TIMING_KEYS):
-            value = cls._nested_value(value, ("pass_timings_us", "pass_timings", "gpu_pass_timings"))
+                return cls.LEGACY_PASS_SCHEMA
+        if isinstance(value, (list, tuple)):
+            return cls.V2_PASS_SCHEMA if len(value) >= len(cls.V2_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA
         if not isinstance(value, dict):
-            value = cls._nested_value(value, ("pass_timings_us", "pass_timings", "gpu_pass_timings"))
-        source = value if isinstance(value, dict) else {}
+            return cls.LEGACY_PASS_SCHEMA
+        marker = " ".join(str(value.get(key, "")) for key in ("pipeline_version", "telemetry_version", "pass_schema", "renderer_arch", "architecture", "arch", "renderer"))
+        marker_lower = marker.lower()
+        if "x64" in marker_lower or "64-bit" in marker_lower or "renderer_64" in marker_lower or marker_lower.strip() in {"2", "2.0", "v2", "v2.0"}:
+            return cls.V2_PASS_SCHEMA
+        if "gpu_pass_us" in value or "vram_bytes" in value or any(key in value for key in ("gbuffer_4mrt_active", "units_rendered", "lights_active")):
+            return cls.V2_PASS_SCHEMA
+        if any(cls._canonical_v2_pass_key(key) is not None for key in value) or "TotalFrame" in value or "total_frame" in value:
+            return cls.V2_PASS_SCHEMA
+        for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings"):
+            if key in value:
+                schema = cls._pass_schema_for_value(value[key], depth + 1)
+                if schema == cls.V2_PASS_SCHEMA:
+                    return schema
+        for child in value.values():
+            if isinstance(child, (dict, list, tuple)):
+                schema = cls._pass_schema_for_value(child, depth + 1)
+                if schema == cls.V2_PASS_SCHEMA:
+                    return schema
+        return cls.LEGACY_PASS_SCHEMA
+
+    @classmethod
+    def is_x64_telemetry(cls, value: Any) -> bool:
+        return cls._pass_schema_for_value(value) == cls.V2_PASS_SCHEMA
+
+    @classmethod
+    def _timing_source(cls, value: Any, depth: int = 0) -> Any:
+        if depth > 8 or value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                return cls._timing_source(json.loads(value[:65536]), depth + 1)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return None
+        if isinstance(value, (list, tuple)):
+            return value
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        if not isinstance(value, dict):
+            return None
+        for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings", "gpu_pass_us"):
+            if key in value:
+                candidate = value[key]
+                if isinstance(candidate, str):
+                    candidate = cls._timing_source(candidate, depth + 1)
+                if isinstance(candidate, (dict, list, tuple)) and candidate:
+                    return candidate
+                if candidate is not None and not isinstance(candidate, (dict, list, tuple)):
+                    return candidate
+        if any(key in value for key in cls.PASS_TIMING_KEYS) or any(cls._canonical_v2_pass_key(key) is not None for key in value):
+            return value
+        for child in value.values():
+            found = cls._timing_source(child, depth + 1)
+            if found is not None:
+                return found
+        return None
+
+    @classmethod
+    def _x64_pass_keys_for_source(cls, source: Any) -> tuple[str, ...]:
+        """Select the twelve-pass compatibility view or the full x64 schema."""
+        if isinstance(source, (list, tuple)):
+            return cls.X64_PASS_TIMING_KEYS if len(source) >= len(cls.X64_PASS_TIMING_KEYS) else cls.V2_PASS_TIMING_KEYS
+        if isinstance(source, dict):
+            for raw_key in source:
+                if cls._canonical_v2_pass_key(raw_key) == "total_frame":
+                    return cls.X64_PASS_TIMING_KEYS
+        # A scalar ``gpu_pass_us`` is an aggregate x64 frame timing. Preserve
+        # the complete 13-lane contract so the value can be represented by the
+        # ``total_frame`` lane instead of silently dropping it.
+        if isinstance(source, (int, float)) and not isinstance(source, bool):
+            return cls.X64_PASS_TIMING_KEYS
+        return cls.V2_PASS_TIMING_KEYS
+
+    @classmethod
+    def normalize_pass_timings(cls, value: Any, pass_schema: str | None = None) -> Dict[str, float]:
+        detected_schema = cls._pass_schema_for_value(value)
+        schema = cls.V2_PASS_SCHEMA if pass_schema in {cls.V2_PASS_SCHEMA, "v2", "x64", "64-bit"} else (
+            cls.LEGACY_PASS_SCHEMA if pass_schema in {cls.LEGACY_PASS_SCHEMA, "legacy", "d3d9"} else detected_schema
+        )
+        source = cls._timing_source(value)
+        if schema == cls.V2_PASS_SCHEMA:
+            x64_keys = cls._x64_pass_keys_for_source(source)
+            if isinstance(source, (list, tuple)):
+                return {
+                    key: cls._number(source[index]) if index < len(source) else 0.0
+                    for index, key in enumerate(x64_keys)
+                }
+            if isinstance(source, (int, float)) and not isinstance(source, bool):
+                normalized = {key: 0.0 for key in x64_keys}
+                if "total_frame" in normalized:
+                    normalized["total_frame"] = cls._number(source)
+                return normalized
+            if not isinstance(source, dict):
+                return {key: 0.0 for key in x64_keys}
+            normalized = {key: 0.0 for key in x64_keys}
+            for raw_key, raw_value in source.items():
+                canonical = cls._canonical_v2_pass_key(raw_key)
+                if canonical is not None:
+                    if canonical in normalized:
+                        normalized[canonical] = cls._number(raw_value)
+            return normalized
+        if not isinstance(source, dict):
+            source = {}
         return {key: cls._number(source.get(key, 0.0)) for key in cls.PASS_TIMING_KEYS}
 
     @classmethod
+    def _timing_keys_for_value(cls, value: Any) -> tuple[str, ...]:
+        if cls._pass_schema_for_value(value) == cls.V2_PASS_SCHEMA:
+            return cls._x64_pass_keys_for_source(cls._timing_source(value))
+        return cls.PASS_TIMING_KEYS
+
+    @classmethod
     def pass_timing_percentages(cls, value: Any) -> Dict[str, float]:
-        timings = cls.normalize_pass_timings(value)
-        total = sum(timings.values())
-        return {key: (timings[key] * 100.0 / total if total > 0.0 else 0.0) for key in cls.PASS_TIMING_KEYS}
+        keys = cls._timing_keys_for_value(value)
+        timings = cls.normalize_pass_timings(value, cls.V2_PASS_SCHEMA if keys in (cls.V2_PASS_TIMING_KEYS, cls.X64_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA)
+        component_keys = tuple(key for key in keys if key != "total_frame")
+        total = sum(timings.get(key, 0.0) for key in component_keys)
+        percentages = {key: (timings[key] * 100.0 / total if total > 0.0 else 0.0) for key in component_keys}
+        if "total_frame" in keys:
+            percentages["total_frame"] = 0.0
+        return percentages
 
     @classmethod
     def pass_flame_summary(cls, value: Any) -> Dict[str, Any]:
-        """Build the data model used by the horizontal 10-pass flame bar."""
-        timings = cls.normalize_pass_timings(value)
-        total = sum(timings.values())
-        top_key = max(cls.PASS_TIMING_KEYS, key=lambda key: timings[key]) if total > 0.0 else None
+        """Build the data model used by the legacy or x64 GPU flame bar."""
+        keys = cls._timing_keys_for_value(value)
+        schema = cls.V2_PASS_SCHEMA if keys in (cls.V2_PASS_TIMING_KEYS, cls.X64_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA
+        timings = cls.normalize_pass_timings(value, schema)
+        component_keys = tuple(key for key in keys if key != "total_frame")
+        total = sum(timings.get(key, 0.0) for key in component_keys)
+        if total <= 0.0 and "total_frame" in timings:
+            total = timings["total_frame"]
+        top_key = max(component_keys, key=lambda key: timings[key]) if component_keys and sum(timings.get(key, 0.0) for key in component_keys) > 0.0 else None
         segments = []
-        for index, key in enumerate(cls.PASS_TIMING_KEYS):
+        for index, key in enumerate(keys):
             duration = timings[key]
+            pct = 0.0 if key == "total_frame" else (duration * 100.0 / total if total > 0.0 else 0.0)
             segments.append({
                 "key": key,
                 "us": duration,
-                "pct": duration * 100.0 / total if total > 0.0 else 0.0,
+                "pct": pct,
                 "zero": duration <= 0.0,
-                "label": "0 us (no water)" if key == "ssr" and duration <= 0.0 else f"{duration:.0f} us",
+                "label": "0 us (no water)" if key in {"ssr", "water_refraction_ssr"} and duration <= 0.0 else f"{duration:.0f} us",
                 "bottleneck": key == top_key and duration > 0.0,
-                "color": cls._PASS_COLORS[index],
+                "color": cls._PASS_COLORS[index % len(cls._PASS_COLORS)],
             })
-        return {"total_us": total, "top_pass": top_key, "segments": segments}
+        return {"total_us": total, "top_pass": top_key, "segments": segments, "pass_schema": schema, "pass_keys": keys}
 
     @classmethod
     def vram_budget_dashboard(cls, used_mb: Any, tier: Any = 0, budget_mb: Any = None) -> Dict[str, Any]:
@@ -196,7 +358,11 @@ class QtRenderTelemetryCharts(QWidget):
         used = cls._number(used_mb)
         active = cls.vram_budget_summary(used, tier, budget_mb)
         redlines = []
-        for budget in cls.VRAM_BUDGET_LEVELS_MB:
+        levels = cls.VRAM_BUDGET_LEVELS_MB
+        if active["vram_budget_mb"] > max(levels):
+            x64_budget = active["vram_budget_mb"]
+            levels = tuple(x64_budget * fraction for fraction in (1.0, 0.8, 0.6, 0.4, 0.2))
+        for budget in levels:
             pct = used * 100.0 / budget if budget > 0.0 else (100.0 if used > 0.0 else 0.0)
             redlines.append({
                 "budget_mb": budget,
@@ -345,6 +511,7 @@ class QtRenderTelemetryCharts(QWidget):
     def push_sample(self, sample: Dict[str, Any]) -> None:
         if not isinstance(sample, dict):
             return
+        sample_schema = self._pass_schema_for_value(sample)
         depth_format = str(sample.get("depth_format", "")).upper()
         hdr_format = str(sample.get("hdr_format", sample.get("render_target_format", ""))).upper()
         level = self._level(sample)
@@ -363,37 +530,77 @@ class QtRenderTelemetryCharts(QWidget):
         has_percent_field = any(key in sample for key in reduction_keys[:4])
         if not has_percent_field and ("stateguard_reduction" in sample or "state_guard_reduction" in sample):
             reduction = reduction * 100.0 if reduction <= 1.0 else reduction
+        scalar_gpu_us = self._number(sample.get("gpu_pass_us"), -1.0)
         frame_ms = self._number(sample.get("frame_ms"))
         fps = self._number(sample.get("fps"))
+        if sample_schema == self.V2_PASS_SCHEMA and frame_ms <= 0.0 and scalar_gpu_us >= 0.0:
+            frame_ms = scalar_gpu_us / 1000.0
+        if fps <= 0.0 and frame_ms > 0.0:
+            fps = 1000.0 / frame_ms
         budget_target_ms = self._number(sample.get("budget_target_ms"), self.V060_BUDGET_TARGET_MS)
         if budget_target_ms <= 0.0:
             budget_target_ms = self.V060_BUDGET_TARGET_MS
         raw_pass_timings = sample.get("pass_timings_us")
-        if raw_pass_timings is None:
-            raw_pass_timings = self._nested_value(sample, ("pass_timings_us", "pass_timings", "gpu_pass_timings"))
-        pass_timings = self.normalize_pass_timings(raw_pass_timings or {})
-        flame = self.pass_flame_summary(pass_timings)
-        tier = sample.get("active_hw_tier", sample.get("force_hw_tier", sample.get("hw_tier", 0)))
+        if raw_pass_timings is None or raw_pass_timings == {}:
+            raw_pass_timings = self._timing_source(sample)
+        raw_schema = self._pass_schema_for_value(raw_pass_timings) if raw_pass_timings is not None else sample_schema
+        pass_schema = self.V2_PASS_SCHEMA if sample_schema == self.V2_PASS_SCHEMA or raw_schema == self.V2_PASS_SCHEMA else self.LEGACY_PASS_SCHEMA
+        pass_timings = self.normalize_pass_timings(raw_pass_timings if raw_pass_timings is not None else {}, pass_schema)
+        if pass_schema == self.V2_PASS_SCHEMA and frame_ms <= 0.0:
+            total_frame_us = self._number(pass_timings.get("total_frame"), 0.0)
+            if total_frame_us > 0.0:
+                frame_ms = total_frame_us / 1000.0
+                if fps <= 0.0:
+                    fps = 1000.0 / frame_ms
+        flame = self.pass_flame_summary({"pass_timings_us": pass_timings, "pass_schema": pass_schema})
+        tier = sample.get("active_hw_tier", sample.get("quality_tier", sample.get("force_hw_tier", sample.get("hw_tier", 0))))
+        vram_mb = self._first_number(sample, ("vram_mb", "gpu_memory_mb", "vram_used_mb"), -1.0)
+        vram_bytes = self._number(sample.get("vram_bytes"), -1.0)
+        if vram_mb < 0.0:
+            vram_mb = (vram_bytes if vram_bytes >= 0.0 else 0.0) / (1024.0 * 1024.0)
         vram_budget = sample.get("vram_budget_mb", sample.get("vram_budget_mib"))
-        vram_info = self.vram_budget_summary(self._first_number(sample, ("vram_mb", "gpu_memory_mb", "vram_used_mb")), tier, vram_budget)
-        alerts = self.budget_alerts(sample.get("gpu_pass_us_p50"), sample.get("gpu_pass_us_p95"), sample.get("trim_evictions_delta", 0))
+        if pass_schema == self.V2_PASS_SCHEMA and vram_budget is None:
+            vram_budget = self.X64_DEFAULT_VRAM_BUDGET_MB
+        vram_info = self.vram_budget_summary(vram_mb, tier, vram_budget)
+        aggregate_gpu_us = scalar_gpu_us if scalar_gpu_us >= 0.0 else self._number(pass_timings.get("total_frame"), 0.0)
+        gpu_p50 = self._number(sample.get("gpu_pass_us_p50"), aggregate_gpu_us)
+        gpu_p95 = self._number(sample.get("gpu_pass_us_p95"), aggregate_gpu_us)
+        gpu_p99 = self._number(sample.get("gpu_pass_us_p99"), aggregate_gpu_us)
+        alerts = self.budget_alerts(gpu_p50, gpu_p95, sample.get("trim_evictions_delta", 0))
+        resolution_value = sample.get("resolution", sample.get("render_resolution", sample.get("budget_resolution")))
+        if resolution_value is None and "width" in sample and "height" in sample:
+            resolution_value = f"{sample.get('width')}x{sample.get('height')}"
+        resolution = self.resolution_label(resolution_value if resolution_value is not None else self.V060_BUDGET_RESOLUTION)
+        fps_budget = self.FPS_BUDGETS.get(resolution, 0.0)
+        fps_budget_ok = fps > 0.0 and fps >= fps_budget if fps_budget > 0.0 else False
+        fps_900p_ok = fps > 0.0 and fps >= self.FPS_BUDGETS["900p"]
+        fps_1080p_ok = fps > 0.0 and fps >= self.FPS_BUDGETS["1080p"]
+        fps_1440p_ok = fps > 0.0 and fps >= self.FPS_BUDGETS["1440p"]
+        fps_4k_ok = fps > 0.0 and fps >= self.FPS_BUDGETS["4K"]
+        x64_csm = int(self._first_number(sample, ("csm_casters", "csm_casters_drawn")))
+        units_rendered = int(self._first_number(sample, ("units_rendered", "units_drawn")))
+        lights_active = int(self._first_number(sample, ("lights_active", "active_lights")))
+        bypass_mode = int(self._first_number(sample, ("bypass_mode",)))
+        gbuffer_active = self._boolean(sample, "gbuffer_4mrt_active")
+        is_x64 = pass_schema == self.V2_PASS_SCHEMA
         normalized = {
             "frame_ms": frame_ms,
             "fps": fps,
-            "gpu_pass_us_p50": self._number(sample.get("gpu_pass_us_p50")),
-            "gpu_pass_us_p95": self._number(sample.get("gpu_pass_us_p95")),
-            "gpu_pass_us_p99": self._number(sample.get("gpu_pass_us_p99")),
+            "gpu_pass_us_p50": gpu_p50,
+            "gpu_pass_us_p95": gpu_p95,
+            "gpu_pass_us_p99": gpu_p99,
             "active_particles": self._first_number(sample, ("active_particles", "vfx_active_particles", "vfx_active_count")),
             "ribbons": self._first_number(sample, ("ribbons", "vfx_ribbons", "vfx_ribbon_count")),
             "beams": self._first_number(sample, ("beams", "vfx_beams", "vfx_beam_count")),
             "rings": self._first_number(sample, ("rings", "vfx_rings", "vfx_ring_count")),
-            "vram_mb": self._first_number(sample, ("vram_mb", "gpu_memory_mb", "vram_used_mb")),
+            "vram_mb": vram_mb,
+            "vram_bytes": int(vram_bytes) if vram_bytes >= 0.0 else 0,
             "cpu_mb": self._first_number(sample, ("cpu_mb", "cpu_memory_mb", "process_cpu_mb", "ram_mb")),
             "hdr_fp16": self._boolean(sample, "hdr_fp16", "hdr_rt_active") or hdr_format == "A16B16G16R16F",
             "depth_capture_active": self._boolean(sample, "depth_capture_active", "depth_real") or depth_format == "INTZ",
             "stateguard_reduction_pct": min(100.0, reduction),
             "va_guard_level": level,
-            "csm_casters_drawn": int(self._first_number(sample, ("csm_casters_drawn",))),
+            "csm_casters_drawn": x64_csm,
             "csm_shadow_res": int(self._first_number(sample, ("csm_shadow_res",))),
             "pbr_cache_hits": int(self._first_number(sample, ("pbr_cache_hits",))),
             "pbr_synthesized_total": int(self._first_number(sample, ("pbr_synthesized_total",))),
@@ -408,10 +615,47 @@ class QtRenderTelemetryCharts(QWidget):
             "budget_headroom_fps": max(0.0, fps - 144.0),
             "budget_headroom_fps_60": max(0.0, fps - 60.0),
             "budget_headroom_fps_144": max(0.0, fps - 144.0),
-            "resolution": self.resolution_label(sample.get("resolution", sample.get("budget_resolution", self.V060_BUDGET_RESOLUTION))),
+            "resolution": resolution,
             "pass_timings_us": pass_timings,
-            "pass_timing_percentages": self.pass_timing_percentages(pass_timings),
+            "pass_timing_percentages": self.pass_timing_percentages({"pass_timings_us": pass_timings, "pass_schema": pass_schema}),
             "pass_top_bottleneck": flame["top_pass"],
+            "pass_timing_keys": list(flame["pass_keys"]),
+            "pass_schema": pass_schema,
+            "is_x64": is_x64,
+            "quality_tier": vram_info["active_hw_tier"],
+            "gbuffer_4mrt_active": gbuffer_active,
+            "bypass_mode": bypass_mode,
+            "bypass_mode_label": f"Mode {bypass_mode}",
+            "csm_casters": x64_csm,
+            "units_rendered": units_rendered,
+            "lights_active": lights_active,
+            "fps_budget_1080p": 90.0,
+            "fps_budget_900p": self.FPS_BUDGETS["900p"],
+            "fps_budget_1440p": self.FPS_BUDGETS["1440p"],
+            "fps_budget_4k": 60.0,
+            "fps_budget_900p_ok": fps_900p_ok,
+            "fps_budget_1080p_ok": fps_1080p_ok,
+            "fps_budget_1440p_ok": fps_1440p_ok,
+            "fps_budget_4k_ok": fps_4k_ok,
+            "fps_900p_ok": fps_900p_ok,
+            "fps_1080p_ok": fps_1080p_ok,
+            "fps_1440p_ok": fps_1440p_ok,
+            "fps_4k_ok": fps_4k_ok,
+            "budget_900p_ok": fps_900p_ok,
+            "budget_1080p_ok": fps_1080p_ok,
+            "budget_1440p_ok": fps_1440p_ok,
+            "budget_4k_ok": fps_4k_ok,
+            "resolution_budget_alerts": {
+                label: bool(fps > 0.0 and fps < budget)
+                for label, budget in self.FPS_BUDGETS.items()
+            },
+            "budget_health_900p": "PASS" if fps_900p_ok else "FAIL",
+            "budget_health_1080p": "PASS" if fps_1080p_ok else "FAIL",
+            "budget_health_1440p": "PASS" if fps_1440p_ok else "FAIL",
+            "budget_health_4k": "PASS" if fps_4k_ok else "FAIL",
+            "fps_budget_health": {"900p": fps_900p_ok, "1080p": fps_1080p_ok, "1440p": fps_1440p_ok, "4K": fps_4k_ok},
+            "frame_budget_ms": 1000.0 / fps_budget if fps_budget > 0.0 else 0.0,
+            "frame_budget_ok": frame_ms > 0.0 and fps_budget > 0.0 and frame_ms <= 1000.0 / fps_budget,
             **vram_info,
             "trim_evictions_delta": int(self._number(sample.get("trim_evictions_delta"))),
             "p50_over_budget": alerts["p50_over"], "p95_over_budget": alerts["p95_over"],
@@ -443,6 +687,7 @@ class QtRenderTelemetryCharts(QWidget):
                 "beams": 0.0,
                 "rings": 0.0,
                 "vram_mb": 0.0,
+                "vram_bytes": 0,
                 "cpu_mb": 0.0,
                 "hdr_fp16": False,
                 "depth_capture_active": False,
@@ -469,6 +714,40 @@ class QtRenderTelemetryCharts(QWidget):
                 "pass_top_bottleneck": None,
                 "pass_timings_us": {key: 0.0 for key in self.PASS_TIMING_KEYS},
                 "pass_timing_percentages": {key: 0.0 for key in self.PASS_TIMING_KEYS},
+                "pass_timing_keys": list(self.PASS_TIMING_KEYS),
+                "pass_schema": self.LEGACY_PASS_SCHEMA,
+                "is_x64": False,
+                "quality_tier": 0,
+                "gbuffer_4mrt_active": False,
+                "bypass_mode": 0,
+                "bypass_mode_label": "Mode 0",
+                "csm_casters": 0,
+                "units_rendered": 0,
+                "lights_active": 0,
+                "fps_budget_1080p": 90.0,
+                "fps_budget_900p": self.FPS_BUDGETS["900p"],
+                "fps_budget_1440p": self.FPS_BUDGETS["1440p"],
+                "fps_budget_4k": 60.0,
+                "fps_budget_900p_ok": False,
+                "fps_budget_1080p_ok": False,
+                "fps_budget_1440p_ok": False,
+                "fps_budget_4k_ok": False,
+                "fps_900p_ok": False,
+                "fps_1080p_ok": False,
+                "fps_1440p_ok": False,
+                "fps_4k_ok": False,
+                "budget_900p_ok": False,
+                "budget_1080p_ok": False,
+                "budget_1440p_ok": False,
+                "budget_4k_ok": False,
+                "resolution_budget_alerts": {label: False for label in self.RESOLUTION_LABELS},
+                "budget_health_900p": "FAIL",
+                "budget_health_1080p": "FAIL",
+                "budget_health_1440p": "FAIL",
+                "budget_health_4k": "FAIL",
+                "fps_budget_health": {"900p": False, "1080p": False, "1440p": False, "4K": False},
+                "frame_budget_ms": 0.0,
+                "frame_budget_ok": False,
                 "active_hw_tier": 0, "vram_budget_mb": 0.0, "vram_usage_pct": 0.0,
                 "vram_over_budget": False, "vram_alert_level": 0, "trim_evictions_delta": 0,
                 "p50_over_budget": False, "p95_over_budget": False, "eviction_alert": False, "budget_alert": False,
@@ -551,10 +830,19 @@ class QtRenderTelemetryCharts(QWidget):
         painter.fillRect(QRectF(rect.left() + 72, rect.top() + 62, (rect.width() - 78) * min(1.0, vram / max(gauge_max, budget, 1.0)), 10), vram_color)
         self._draw_text(painter, rect.left(), rect.top() + 94, f"CPU  {cpu:.0f} MB", self._TEXT)
         painter.fillRect(QRectF(rect.left() + 72, rect.top() + 82, (rect.width() - 78) * min(1.0, cpu / gauge_max), 10), self._AMBER)
+        if latest.get("is_x64"):
+            self._draw_text(
+                painter,
+                rect.left(),
+                rect.top() + 112,
+                f"x64 CSM {latest.get('csm_casters', 0)} | Units {latest.get('units_rendered', 0)} | Lights {latest.get('lights_active', 0)}",
+                self._CYAN,
+            )
 
     def _draw_pass_flame(self, painter: QPainter, rect: QRectF, latest: Dict[str, Any]) -> None:
         summary = self.pass_flame_summary(latest.get("pass_timings_us", {}))
-        self._draw_text(painter, rect.left(), rect.top() - 4, "10-Pass GPU Flame  ·  Top-1 bottleneck", self._TEXT)
+        pass_count = len(summary.get("pass_keys", self.PASS_TIMING_KEYS))
+        self._draw_text(painter, rect.left(), rect.top() - 4, f"{pass_count}-Pass GPU Flame  ·  Top-1 bottleneck", self._TEXT)
         bar = QRectF(rect.left(), rect.top() + 4, rect.width(), 14.0)
         painter.setPen(QPen(self._GRID, 1))
         painter.drawRect(bar)
@@ -571,7 +859,7 @@ class QtRenderTelemetryCharts(QWidget):
             cursor += width
         labels = []
         for segment in summary["segments"]:
-            if segment["zero"] and segment["key"] == "ssr":
+            if segment["zero"] and segment["key"] in {"ssr", "water_refraction_ssr"}:
                 labels.append(f"{segment['key']}:0 us (no water)")
             elif segment["bottleneck"]:
                 labels.append(f"{segment['key']}:{segment['us']:.0f} us TOP-1")
@@ -644,18 +932,39 @@ class QtRenderTelemetryCharts(QWidget):
         self._draw_badge(painter, pillar_x, badge_y + step * 3.0, f"草地实例 {latest['grass_instances']}/{latest['grass_draw_calls']}", latest["grass_instances"] > 0, QColor("#A78BFA"))
         budget_color = self._GREEN if latest["budget_within_target"] else self._RED
         self._draw_badge(painter, pillar_x, badge_y + step * 4.0, f"预算≤{latest['budget_target_ms']:.1f}ms {latest['budget_resolution']}", latest["budget_within_target"], budget_color)
+        if latest.get("is_x64"):
+            self._draw_badge(painter, badge_x, badge_y, "x64 GPU", True, self._CYAN)
+            self._draw_badge(painter, badge_x, badge_y + step, "GBuffer 4MRT", latest.get("gbuffer_4mrt_active", False), self._GREEN)
+            mode = int(latest.get("bypass_mode", 0))
+            self._draw_badge(painter, badge_x, badge_y + step * 2.0, f"Bypass Mode {mode}", mode > 0, self._AMBER)
+            for offset, (label, budget, key) in enumerate((
+                ("900p", 144, "fps_budget_900p_ok"),
+                ("1080p", 90, "fps_budget_1080p_ok"),
+                ("1440p", 75, "fps_budget_1440p_ok"),
+                ("4K", 60, "fps_budget_4k_ok"),
+            ), start=3):
+                passed = bool(latest.get(key, False))
+                self._draw_badge(
+                    painter,
+                    badge_x,
+                    badge_y + step * offset,
+                    f"{label} ≥{budget} {'PASS' if passed else 'FAIL'}",
+                    passed,
+                    self._GREEN,
+                )
         if self.height() >= 420:
             details_left = max(badge_x, pillar_x)
             self._draw_resolution_metrics(painter, QRectF(details_left, max(load.top(), float(self.height()) - 96.0), max(80.0, width - details_left), 54.0))
         flame_top = max(load.bottom() + 4.0, float(self.height()) - 52.0)
         self._draw_pass_flame(painter, QRectF(margin, flame_top, width, 34.0), latest)
         pass_x, pass_y, pass_w = margin, float(self.height()) - 12.0, width
-        pass_colors = (self._CYAN, self._GREEN, self._AMBER, QColor("#A78BFA"), self._ORANGE, self._YELLOW, QColor("#F472B6"), QColor("#60A5FA"), self._MUTED, self._RED)
+        pass_colors = (self._CYAN, self._GREEN, self._AMBER, QColor("#A78BFA"), self._ORANGE, self._YELLOW, QColor("#F472B6"), QColor("#60A5FA"), self._MUTED, self._RED, QColor("#38BDF8"), QColor("#C084FC"))
         cursor = pass_x
-        for index, key in enumerate(self.PASS_TIMING_KEYS):
+        pass_keys = tuple(latest.get("pass_timing_keys") or latest.get("pass_timings_us", {}).keys() or self.PASS_TIMING_KEYS)
+        for index, key in enumerate(pass_keys):
             segment = pass_w * latest.get("pass_timing_percentages", {}).get(key, 0.0) / 100.0
             if segment > 0.0:
-                painter.fillRect(QRectF(cursor, pass_y, segment, 8), pass_colors[index])
+                painter.fillRect(QRectF(cursor, pass_y, segment, 8), pass_colors[index % len(pass_colors)])
                 cursor += segment
         pass_text = " ".join(f"{key}:{value:.0f}%" for key, value in latest.get("pass_timing_percentages", {}).items())
         self._draw_text(painter, margin, float(self.height()) - 2.0, f"Pass {pass_text}", self._RED if latest.get("budget_alert") else self._MUTED)

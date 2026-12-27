@@ -540,6 +540,7 @@ class QtVfxComposerWidget(QWidget):
         self._building_editor = False
         self._parameter_widgets: dict[str, QWidget] = {}
         self._playback_time = 0.0
+        self._x64_export_dialog: Optional[QFileDialog] = None
         self._playback_timer = QTimer(self)
         self._playback_timer.setInterval(33)
         self._playback_timer.timeout.connect(self._tick_playback)
@@ -560,11 +561,13 @@ class QtVfxComposerWidget(QWidget):
         self.import_button = QPushButton("Import .efk/.efkefc")
         self.save_button = QPushButton("Save .mmrfx JSON")
         self.safe_export_button = QPushButton("Safe export .mmrfx v2")
+        self.export_x64_button = QPushButton("导出 64 位事件 JSON")
+        self.x64_export_button = self.export_x64_button
         self.apply_dark4_button = QPushButton("Apply Diablo IV preset")
         self.spawn_button = QPushButton("实机触发预览 (Spawn in Live War3)")
         for name in DIABLO4_TEMPLATE_NAMES:
             self.template_combo.addItem(f"Diablo IV / {name}", f"dark4:{name}")
-        for widget in (self.template_combo, self.load_button, self.load_dark4_button, self.apply_dark4_button, self.import_button, self.save_button, self.safe_export_button, self.spawn_button):
+        for widget in (self.template_combo, self.load_button, self.load_dark4_button, self.apply_dark4_button, self.import_button, self.save_button, self.safe_export_button, self.export_x64_button, self.spawn_button):
             header.addWidget(widget)
         root.addLayout(header)
 
@@ -627,6 +630,8 @@ class QtVfxComposerWidget(QWidget):
         footer = QHBoxLayout()
         self.validation_badge = QLabel()
         self.hdr_safety_badge = QLabel()
+        self.linear_hdr_safety_badge = self.hdr_safety_badge
+        self.linear_hdr_safety_indicator = self.hdr_safety_badge
         self.safety_clamp_button = QPushButton("Clamp linear HDR safety")
         self.memory_badge = QLabel()
         footer.addWidget(self.validation_badge)
@@ -642,6 +647,7 @@ class QtVfxComposerWidget(QWidget):
         self.import_button.clicked.connect(self._import_dialog)
         self.save_button.clicked.connect(self._save_dialog)
         self.safe_export_button.clicked.connect(self._safe_export_dialog)
+        self.export_x64_button.clicked.connect(self._export_x64_dialog)
         self.spawn_button.clicked.connect(lambda checked=False: self.spawn_in_live_war3())
         self.curve_canvas.size_curve_changed.connect(self.set_size_curve)
         self.curve_canvas.alpha_curve_changed.connect(self._set_alpha_curve)
@@ -1123,10 +1129,24 @@ class QtVfxComposerWidget(QWidget):
         self.memory_badge.setText(f"Memory {result['memory_bytes']:,} / {MAX_MMRFX_BYTES:,} bytes")
         self.validation_badge.setToolTip("\n".join(result["errors"]))
         safety = self.validate_linear_hdr_safety()
-        self.hdr_safety_badge.setText("HDR safe" if bool(safety.get("safe", False)) else "HDR overexposure warning")
-        self.hdr_safety_badge.setToolTip("\n".join(str(item) for item in safety.get("issues", [])))
+        self.hdr_safety_badge.setText("Linear HDR safe <= 4.5" if bool(safety.get("safe", False)) else "Linear HDR > 4.5")
+        details = ["linear HDR hot-core limit: 4.5"]
+        details.extend(str(item) for item in safety.get("issues", []))
+        self.hdr_safety_badge.setToolTip("\n".join(details))
 
     def validate_linear_hdr_safety(self) -> dict[str, Any]:
+        try:
+            from ..core import mmrfx_composer
+            checker = getattr(mmrfx_composer, "inspect_mmrfx_safety", None)
+            if callable(checker):
+                result = checker(self._document, thermal_limit=4.5)
+                if isinstance(result, Mapping):
+                    thermal_peak = _finite(result.get("thermal_peak", 0.0), 0.0, 0.0, 1_000_000.0)
+                    issues = [str(item) for item in result.get("issues", []) if "thermal" in str(item).lower() or "hdr" in str(item).lower()]
+                    safe = thermal_peak <= 4.5 and not issues
+                    return {"safe": safe, "valid": safe, "warnings": [], "issues": issues, "thermal_peak": thermal_peak, "limit": 4.5}
+        except Exception:
+            pass
         try:
             from ..core import vfx_engine
             validator = getattr(vfx_engine, "validate_linear_hdr_vfx", None)
@@ -1141,10 +1161,10 @@ class QtVfxComposerWidget(QWidget):
 
     def clamp_linear_hdr_safety(self) -> bool:
         try:
-            from ..core import vfx_engine
-            clamp = getattr(vfx_engine, "clamp_linear_hdr_safety", None)
-            if callable(clamp):
-                candidate = clamp(self._document)
+            from ..core import mmrfx_composer
+            repair = getattr(mmrfx_composer, "repair_mmrfx_safety", None)
+            if callable(repair):
+                candidate = repair(self._document, thermal_limit=4.5)
                 if isinstance(candidate, Mapping):
                     self._document = self._normalize_document(candidate)
                     self._sync_ui_from_document()
@@ -1153,10 +1173,10 @@ class QtVfxComposerWidget(QWidget):
         except Exception:
             pass
         try:
-            from ..core import mmrfx_composer
-            repair = getattr(mmrfx_composer, "repair_mmrfx_safety", None)
-            if callable(repair):
-                self._document = self._normalize_document(repair(self._document))
+            from ..core import vfx_engine
+            clamp = getattr(vfx_engine, "clamp_linear_hdr_safety", None)
+            if callable(clamp):
+                self._document = self._normalize_document(clamp(self._document))
                 self._sync_ui_from_document()
                 self._emit_changed()
                 return True
@@ -1222,6 +1242,38 @@ class QtVfxComposerWidget(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Safe export MMRFX v2", "effect_safe_v2.mmrfx", "MMRFX v2 (*.mmrfx);;JSON (*.json)")
         if path:
             self.safe_export_mmrfx(path)
+
+    def export_x64_vfx_event_json(self, path: str | Path | None = None) -> bytes | bool:
+        """Build the renderer_x64 event JSON without opening a modal dialog."""
+        try:
+            from ..core import mmrfx_composer
+            exporter = getattr(mmrfx_composer, "export_x64_vfx_event_json", None)
+            if not callable(exporter):
+                return False
+            payload = exporter(self._document, position=(0.0, 0.0, 0.0), direction=(0.0, 0.0, 1.0), repair=True)
+            if not isinstance(payload, (bytes, bytearray)):
+                payload = str(payload).encode("utf-8")
+            payload = bytes(payload)
+            if path is None:
+                return payload
+            with Path(path).open("wb") as handle:
+                handle.write(payload)
+            return True
+        except (OSError, ImportError, TypeError, ValueError, AttributeError):
+            return False
+
+    def _export_x64_dialog(self) -> None:
+        dialog = QFileDialog(self, "导出 64 位事件 JSON")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setNameFilter("JSON (*.json)")
+        dialog.setDefaultSuffix("json")
+        dialog.selectFile("effect_x64_event.json")
+        dialog.fileSelected.connect(self.export_x64_vfx_event_json)
+        self._x64_export_dialog = dialog
+        dialog.open()
+
+    save_x64_vfx_event_json = export_x64_vfx_event_json
+    export_x64_event_json = export_x64_vfx_event_json
 
     def import_efk(self, path: str | Path) -> bool:
         try:

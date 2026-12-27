@@ -166,6 +166,65 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect_glb_bytes(self._pack_glb({**asset, "images": [{"uri": "../escape.png"}]}))
 
+    def test_gltf_y_up_pbr_physical_bounds_and_malformed_glb_contract(self):
+        from war3py_studio.core.gltf_importer import (
+            extract_pbr_material_descriptors,
+            inspect_glb_bytes,
+            validate_for_x64_renderer,
+        )
+
+        descriptor = extract_pbr_material_descriptors({
+            "materials": [{
+                "pbrMetallicRoughness": {
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": -1.0,
+                },
+            }],
+            "textures": [],
+        })[0]
+        metallic_roughness = descriptor["metallic_roughness"]
+        self.assertGreaterEqual(metallic_roughness["metallic_factor"], 0.0)
+        self.assertLessEqual(metallic_roughness["metallic_factor"], 1.0)
+        self.assertGreaterEqual(metallic_roughness["roughness_factor"], 0.0)
+        self.assertLessEqual(metallic_roughness["roughness_factor"], 1.0)
+        self.assertEqual(descriptor["up_axis"], "Y")
+
+        positions = struct.pack(
+            "<9f",
+            0.0, 2.0, -10.0,
+            1.0, 2.0, -10.0,
+            0.0, 4.0, -10.0,
+        )
+        y_up_asset = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(positions)}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(positions)}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        }
+        y_up_glb = self._pack_glb(y_up_asset, positions)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "y_up.glb"
+            path.write_bytes(y_up_glb)
+            report = validate_for_x64_renderer(path)
+            self.assertEqual(report["grounding"]["source_up_axis"], "Y")
+            self.assertAlmostEqual(report["grounding"]["source_min_y"], 2.0)
+            self.assertAlmostEqual(report["grounding_offset"], -2.0)
+
+            for malformed in (
+                b"",
+                b"glTF\x02\x00\x00\x00\x14\x00\x00\x00",
+                y_up_glb[:-1],
+                self._pack_glb({"asset": {"version": "2.0"}, "animations": [{"channels": None}]}),
+            ):
+                with self.assertRaises(ValueError):
+                    inspect_glb_bytes(malformed)
+                bad_path = Path(td) / "malformed.glb"
+                bad_path.write_bytes(malformed)
+                bounded_report = validate_for_x64_renderer(bad_path)
+                self.assertFalse(bounded_report["passed"])
+                self.assertTrue(bounded_report["errors"])
+
     def test_vfx_and_bcn_bakers_reject_nan_empty_and_corrupt_payloads(self):
         from war3py_studio.core import efk_baker, mmrfx_composer as mmrfx
         from war3py_studio.core.pbr_texture_baker import bake_pbr_from_rgba
@@ -358,6 +417,23 @@ class V080BenchmarkTests(unittest.TestCase):
             report.render_pipeline_metrics["regression_gate"]["passed"],
         )
         json.dumps(report.to_dict())
+
+    def test_mode3_x64_4096_profile_is_deterministic_and_in_bounds(self):
+        from war3py_studio.core.benchmark_1000_map import v200_x64_4096_unit_profile
+
+        profile = v200_x64_4096_unit_profile(unit_count=4096, lookup_queries=64, iterations=1)
+        self.assertEqual(profile["mode"], 3)
+        self.assertEqual(profile["architecture"], "x64")
+        self.assertEqual(profile["architecture_bits"], 64)
+        self.assertEqual(profile["lookup_key_bits"], 64)
+        self.assertEqual(profile["unit_count"], 4096)
+        self.assertEqual(profile["out_of_bounds_count"], 0)
+        self.assertEqual(profile["snapshot_bytes"], 4096 * profile["stride_bytes"])
+        self.assertTrue(profile["passed"])
+        self.assertLess(profile["coord_min"][0], profile["coord_bounds"]["x"][1])
+        self.assertLess(profile["coord_max"][1], profile["coord_bounds"]["y"][1])
+        with self.assertRaises(ValueError):
+            v200_x64_4096_unit_profile(unit_count=8, stride_bytes=25)
 
 
 class V080QtOffscreenSmokeTests(unittest.TestCase):

@@ -219,6 +219,93 @@ _HARDWARE_SIMULATION_OPTIONS = (("auto", -1), ("tier4", 4), ("tier3", 3),
                                 ("tier2", 2), ("tier1", 1), ("tier0", 0))
 _HARDWARE_SIMULATION_VALUE_BY_ID = dict(_HARDWARE_SIMULATION_OPTIONS)
 
+# renderer_x64 v2.0 has an additive Mode 3 contract.  Keep these definitions
+# local to the LookDev UI so the legacy v0.7/v0.8 D3D9 catalog remains intact.
+X64_TAKEOVER_MODES = {
+    0: "PASSTHROUGH",
+    1: "ENHANCED_OVERLAY",
+    2: "FULL_SCENE",
+    3: "FULL_WORLD_BYPASS",
+}
+X64_MODE_3 = 3
+X64_BIOME_CONFIG_FIELDS = tuple(getattr(
+    render_preset_library,
+    "X64_BIOME_CONFIG_FIELDS",
+    ("sun_elevation_deg", "fog_density", "wetness", "ambient_rgb",
+     "brazier_temp_k", "agx_exposure", "bloom_threshold"),
+))
+X64_BIOME_PRESETS = getattr(render_preset_library, "X64_BIOME_PRESETS", {})
+X64_HARDWARE_QUALITY_OPTIONS = tuple((f"Tier {tier}", tier) for tier in range(5))
+X64_CANONICAL_BIOME_IDS = tuple(getattr(
+    render_preset_library,
+    "X64_CANONICAL_BIOME_IDS",
+    ("scosglen_moss", "fractured_peaks", "hawezar_swamp", "dark_cathedral", "blood_moon", "vanilla_2002"),
+))
+X64_CANONICAL_TO_ID = dict(getattr(
+    render_preset_library,
+    "X64_CANONICAL_TO_ID",
+    {"fractured_peaks": 0, "scosglen_moss": 1, "dark_cathedral": 2,
+     "hawezar_swamp": 3, "blood_moon": 4},
+))
+
+
+def _x64_biome_config(biome_id: int) -> Dict[str, Any]:
+    """Return a detached x64 biome config, with a safe fallback for old cores."""
+    exporter = getattr(render_preset_library, "export_x64_biome_config", None)
+    if callable(exporter):
+        result = exporter(biome_id)
+        if isinstance(result, Mapping):
+            return deepcopy(dict(result))
+    source = X64_BIOME_PRESETS.get(biome_id, {}) if isinstance(X64_BIOME_PRESETS, Mapping) else {}
+    if not isinstance(source, Mapping):
+        source = {}
+    return {
+        "sun_elevation_deg": float(source.get("sun_elevation_deg", 35.0)),
+        "fog_density": float(source.get("fog_density", 0.02)),
+        "wetness": float(source.get("wetness", 0.25)),
+        "ambient_rgb": deepcopy(source.get("ambient_rgb", [0.18, 0.22, 0.30])),
+        "brazier_temp_k": float(source.get("brazier_temp_k", 2600.0)),
+        "agx_exposure": float(source.get("agx_exposure", 0.72)),
+        "bloom_threshold": float(source.get("bloom_threshold", 1.30)),
+    }
+
+
+def _x64_mode3_config(biome_id: int) -> Dict[str, Any]:
+    """Return the canonical physical values used by the Mode 3 contract."""
+    exporter = getattr(render_preset_library, "export_x64_renderer_config", None)
+    if callable(exporter):
+        result = exporter(biome_id, takeover_mode=X64_MODE_3)
+        if isinstance(result, Mapping):
+            return {
+                field: deepcopy(result[field])
+                for field in X64_BIOME_CONFIG_FIELDS
+                if field in result
+            }
+    return _x64_biome_config(biome_id)
+
+
+def _x64_hardware_tier_name(tier: int) -> str:
+    profiles = getattr(render_preset_library, "HARDWARE_TIERS", {})
+    if isinstance(profiles, Mapping):
+        for name, profile in profiles.items():
+            if isinstance(profile, Mapping) and profile.get("value") == tier:
+                return str(name)
+    return f"tier{tier}"
+
+
+def _resolve_biome_alias(preset_id: Any) -> Any:
+    """Resolve both mapping-style and legacy tuple-style biome aliases."""
+    aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+    if not isinstance(preset_id, str):
+        return preset_id
+    if isinstance(aliases, Mapping):
+        return aliases.get(preset_id, preset_id)
+    if isinstance(aliases, (tuple, list, set)) and preset_id in aliases:
+        # The legacy catalog exposes the sole alias as ``abyss_blood_moon``.
+        # Keep the canonical v0.7 identifier on all new payloads.
+        return "blood_moon" if "blood_moon" in BIOME_MOODS else preset_id
+    return preset_id
+
 
 def _export_library_map_config(preset_id: str, tier: Optional[int]) -> Dict[str, Any]:
     """Call W22's exporter across its old and new signatures defensively."""
@@ -396,6 +483,7 @@ class QtModernLookdevPanel(QWidget):
     config_applied = Signal(dict)
     split_compare_changed = Signal(float)
     map_render_config_exported = Signal(dict)
+    x64_lookdev_preset_exported = Signal(dict)
     redline_warning_changed = Signal(list)
 
     def __init__(self, bridge: Any = None, parent: Optional[QWidget] = None) -> None:
@@ -405,7 +493,12 @@ class QtModernLookdevPanel(QWidget):
         self._lookdev_meta: Dict[str, Any] = {}
         self._last_map_render_config: Dict[str, Any] = {}
         self._last_map_render_path: Optional[str] = None
+        self._last_x64_preset_path: Optional[str] = None
         self._map_directory: Optional[Path] = None
+        self._x64_biome_id = 0
+        self._x64_ambient_rgb: List[float] = []
+        self._x64_agx_exposure = 0.72
+        self._x64_bloom_threshold = 1.30
         self._redline_warnings: List[str] = []
         self._building = True
         self._live_apply_timer = QTimer(self)
@@ -413,8 +506,21 @@ class QtModernLookdevPanel(QWidget):
         self._live_apply_timer.setInterval(40)
         self._live_apply_timer.timeout.connect(self._apply_current)
         self._build_ui()
+        self._set_x64_config(_x64_mode3_config(self._x64_biome_id))
         self._building = False
         self._apply_config(MOODS[self._mood_id], dispatch=False)
+
+    def closeEvent(self, event) -> None:
+        """Stop deferred live-apply work before the panel is destroyed."""
+        try:
+            self._live_apply_timer.stop()
+        except (AttributeError, RuntimeError):
+            pass
+        try:
+            super().closeEvent(event)
+        except (AttributeError, RuntimeError):
+            if event is not None:
+                event.accept()
 
     def _build_ui(self) -> None:
         theme = get_theme("dark") if get_theme is not None else {}
@@ -569,6 +675,79 @@ class QtModernLookdevPanel(QWidget):
         form.addRow("Fallback", self.hardware_fallback_label)
         content_layout.addWidget(controls_box)
 
+        x64_box = QGroupBox("v2.0 64-bit Mode 3 LookDev")
+        x64_form = QFormLayout(x64_box)
+        self.takeover_mode_combo = QComboBox()
+        for mode_value, mode_name in X64_TAKEOVER_MODES.items():
+            self.takeover_mode_combo.addItem(mode_name, mode_value)
+        self.takeover_mode_combo.setCurrentIndex(
+            self.takeover_mode_combo.findData(X64_MODE_3)
+        )
+        x64_form.addRow("Renderer Mode", self.takeover_mode_combo)
+        self.full_world_bypass_toggle = QCheckBox("Enable FULL_WORLD_BYPASS")
+        self.full_world_bypass_toggle.setChecked(True)
+        x64_form.addRow(self.full_world_bypass_toggle)
+
+        self.x64_biome_combo = QComboBox()
+        for biome_id, biome in sorted(
+            X64_BIOME_PRESETS.items() if isinstance(X64_BIOME_PRESETS, Mapping) else ()
+        ):
+            canonical_id = next(
+                (key for key, value in X64_CANONICAL_TO_ID.items() if value == int(biome_id)),
+                "",
+            )
+            label = canonical_id or (
+                biome.get("name", f"Biome {biome_id}")
+                if isinstance(biome, Mapping) else f"Biome {biome_id}"
+            )
+            self.x64_biome_combo.addItem(str(label), int(biome_id))
+        if self.x64_biome_combo.count() == 0:
+            for biome_id in range(5):
+                self.x64_biome_combo.addItem(f"Biome {biome_id}", biome_id)
+        x64_form.addRow("x64 Biome", self.x64_biome_combo)
+
+        self.sun_elevation_slider = self._slider(300, 450)
+        x64_form.addRow(
+            "Sun Elevation",
+            self._slider_with_value(self.sun_elevation_slider, "degrees", scale=10.0),
+        )
+
+        self.froxel_fog_density_slider = self._slider(0, 1000)
+        x64_form.addRow(
+            "Froxel Volumetric Fog Density",
+            self._slider_with_value(self.froxel_fog_density_slider, "density", scale=1000.0),
+        )
+
+        self.terrain_wetness_slider = self._slider(0, 100)
+        x64_form.addRow(
+            "Terrain Wetness",
+            self._slider_with_value(self.terrain_wetness_slider, "%"),
+        )
+
+        self.brazier_temp_k_slider = self._slider(2200, 3200)
+        x64_form.addRow(
+            "Brazier Color Temperature",
+            self._slider_with_value(self.brazier_temp_k_slider, "K", scale=1.0),
+        )
+
+        self.x64_hardware_quality_combo = QComboBox()
+        for label, tier in X64_HARDWARE_QUALITY_OPTIONS:
+            self.x64_hardware_quality_combo.addItem(label, tier)
+        self.x64_hardware_quality_combo.setCurrentIndex(
+            self.x64_hardware_quality_combo.findData(4)
+        )
+        x64_form.addRow("x64 Hardware Quality", self.x64_hardware_quality_combo)
+
+        self.x64_hardware_quality_label = QLabel()
+        self.x64_hardware_quality_label.setWordWrap(True)
+        x64_form.addRow("Quality Preview", self.x64_hardware_quality_label)
+
+        self.export_x64_preset_button = QPushButton("Export x64_lookdev_preset.json")
+        self.export_x64_preset_button.setProperty("accent", "primary")
+        self.export_x64_preset_button.clicked.connect(self._export_x64_lookdev_preset)
+        x64_form.addRow(self.export_x64_preset_button)
+        content_layout.addWidget(x64_box)
+
         redline_box = QGroupBox("Diablo 4 Art Red Lines")
         redline_layout = QVBoxLayout(redline_box)
         self.redline_warning_label = QLabel("No active warnings")
@@ -637,6 +816,30 @@ class QtModernLookdevPanel(QWidget):
         self.hw_tier_preview_selector = self.force_hw_tier_combo
         self.map_render_config_button = biome_export_button
         self.export_map_config_button = biome_export_button
+        self.x64_mode_combo = self.takeover_mode_combo
+        self.mode_combo = self.takeover_mode_combo
+        self.takeover_mode = self.takeover_mode_combo
+        self.mode3_toggle = self.full_world_bypass_toggle
+        self.x64_biome_selector = self.x64_biome_combo
+        self.sun_elevation = self.sun_elevation_slider
+        self.sun_elevation_deg = self.sun_elevation_slider
+        self.x64_sun_elevation_slider = self.sun_elevation_slider
+        self.fog_density_slider = self.froxel_fog_density_slider
+        self.froxel_fog_slider = self.froxel_fog_density_slider
+        self.froxel_volumetric_fog_density_slider = self.froxel_fog_density_slider
+        self.fog_density = self.froxel_fog_density_slider
+        self.terrain_wetness = self.terrain_wetness_slider
+        self.wetness_slider = self.terrain_wetness_slider
+        self.wetness = self.terrain_wetness_slider
+        self.brazier_temp_slider = self.brazier_temp_k_slider
+        self.brazier_color_temperature_slider = self.brazier_temp_k_slider
+        self.brazier_temp_k = self.brazier_temp_k_slider
+        self.brazier_color_temperature = self.brazier_temp_k_slider
+        self.quality_tier_combo = self.x64_hardware_quality_combo
+        self.hardware_quality_combo = self.x64_hardware_quality_combo
+        self.hardware_quality_selector = self.x64_hardware_quality_combo
+        self.x64_quality_tier_combo = self.x64_hardware_quality_combo
+        self.x64_export_button = self.export_x64_preset_button
 
         for widget in (
             self.tone_mapper_combo,
@@ -668,8 +871,28 @@ class QtModernLookdevPanel(QWidget):
                 widget.stateChanged.connect(self._on_live_control_changed)
             else:
                 widget.valueChanged.connect(self._on_live_control_changed)
+        for widget in (
+            self.takeover_mode_combo,
+            self.full_world_bypass_toggle,
+            self.x64_biome_combo,
+            self.sun_elevation_slider,
+            self.froxel_fog_density_slider,
+            self.terrain_wetness_slider,
+            self.brazier_temp_k_slider,
+            self.x64_hardware_quality_combo,
+        ):
+            if isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(self._on_x64_control_changed)
+            elif isinstance(widget, QCheckBox):
+                widget.stateChanged.connect(self._on_x64_control_changed)
+            else:
+                widget.valueChanged.connect(self._on_x64_control_changed)
         self.force_hw_tier_combo.currentIndexChanged.connect(self._on_hardware_tier_changed)
+        self.takeover_mode_combo.currentIndexChanged.connect(self._sync_full_world_bypass_toggle)
+        self.full_world_bypass_toggle.stateChanged.connect(self._on_full_world_bypass_toggled)
+        self.x64_biome_combo.currentIndexChanged.connect(self._on_x64_biome_changed)
         self._update_hardware_preview()
+        self._update_x64_hardware_preview()
         self._update_redline_warnings()
 
     @staticmethod
@@ -696,8 +919,20 @@ class QtModernLookdevPanel(QWidget):
         if not self._building:
             self._lookdev_meta["passthrough"] = False
             self._update_hardware_preview()
+            self._update_x64_hardware_preview()
             self._update_redline_warnings()
             self._live_apply_timer.start()
+
+    def _on_x64_control_changed(self, *_args: Any) -> None:
+        """Apply x64-only controls without mutating legacy LookDev state."""
+        if self._building:
+            return
+        self._update_x64_hardware_preview()
+        try:
+            payload = self._x64_lookdev_payload(self._x64_biome_id)
+        except (TypeError, ValueError, KeyError):
+            return
+        self._dispatch("render.apply_x64_lookdev", payload)
 
     def hardware_tier_details(self, tier: Optional[Any] = None) -> Dict[str, Any]:
         """Return the active VRAM cap, passes, and fallback state."""
@@ -714,6 +949,114 @@ class QtModernLookdevPanel(QWidget):
         self._update_hardware_preview()
         self._update_redline_warnings()
         self._live_apply_timer.start()
+
+    def _current_x64_config(self) -> Dict[str, Any]:
+        """Read the additive renderer_x64 controls as JSON-safe primitives."""
+        base = _x64_biome_config(self._x64_biome_id)
+        ambient = self._x64_ambient_rgb or base.get("ambient_rgb", [0.18, 0.22, 0.30])
+        return {
+            "sun_elevation_deg": self.sun_elevation_slider.value() / 10.0,
+            "fog_density": self.froxel_fog_density_slider.value() / 1000.0,
+            "wetness": self.terrain_wetness_slider.value() / 100.0,
+            "ambient_rgb": [float(channel) for channel in ambient],
+            "brazier_temp_k": float(self.brazier_temp_k_slider.value()),
+            "agx_exposure": float(self._x64_agx_exposure),
+            "bloom_threshold": float(self._x64_bloom_threshold),
+        }
+
+    def _set_x64_config(self, cfg: Mapping[str, Any]) -> None:
+        """Apply x64 values to widgets, clamping only at the UI boundary."""
+        self.sun_elevation_slider.setValue(round(_clamp(
+            cfg.get("sun_elevation_deg", 35.0), 30.0, 45.0, "sun_elevation_deg") * 10.0))
+        self.froxel_fog_density_slider.setValue(round(_clamp(
+            cfg.get("fog_density", cfg.get("froxel_fog_density", 0.02)),
+            0.0, 1.0, "fog_density") * 1000.0))
+        self.terrain_wetness_slider.setValue(round(_clamp(
+            cfg.get("wetness", cfg.get("terrain_wetness", 0.25)),
+            0.0, 1.0, "wetness") * 100.0))
+        self.brazier_temp_k_slider.setValue(round(_clamp(
+            cfg.get("brazier_temp_k", cfg.get("brazier_color_temperature", 2600.0)),
+            2200.0, 3200.0, "brazier_temp_k")))
+        ambient = cfg.get("ambient_rgb", self._x64_ambient_rgb or [0.18, 0.22, 0.30])
+        if isinstance(ambient, (list, tuple)) and len(ambient) == 3:
+            self._x64_ambient_rgb = [
+                _clamp(channel, 0.0, 1.0, f"ambient_rgb[{index}]")
+                for index, channel in enumerate(ambient)
+            ]
+        self._x64_agx_exposure = _clamp(
+            cfg.get("agx_exposure", self._x64_agx_exposure), 0.1, 4.0, "agx_exposure")
+        self._x64_bloom_threshold = _clamp(
+            cfg.get("bloom_threshold", self._x64_bloom_threshold),
+            1.25, 4.0, "bloom_threshold")
+
+    def _on_x64_biome_changed(self, index: int) -> None:
+        if self._building or index < 0:
+            return
+        value = self.x64_biome_combo.itemData(index)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return
+        if value not in X64_BIOME_PRESETS:
+            return
+        self._x64_biome_id = value
+        self._set_x64_config(_x64_mode3_config(value))
+        self._update_x64_hardware_preview()
+        self._on_x64_control_changed()
+
+    def _update_x64_hardware_preview(self) -> None:
+        if not hasattr(self, "x64_hardware_quality_label"):
+            return
+        tier = self.x64_hardware_quality_combo.currentData()
+        if isinstance(tier, bool) or not isinstance(tier, int) or tier not in range(5):
+            tier = 4
+        profile = _hardware_profile(tier)
+        self.x64_hardware_quality_label.setText(
+            f"{profile['label']} · {profile['vram_budget_mib']} MiB VRAM cap"
+        )
+
+    def set_takeover_mode(self, mode: Any, *, dispatch: bool = False) -> int:
+        """Select a renderer takeover mode, including v2.0 Mode 3."""
+        if isinstance(mode, bool):
+            raise TypeError("takeover_mode must be an integer mode")
+        try:
+            value = int(_finite(mode, "takeover_mode"))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("takeover_mode must be an integer from 0 to 3") from exc
+        if float(mode) != value or value not in X64_TAKEOVER_MODES:
+            raise ValueError("takeover_mode must be an integer from 0 to 3")
+        index = self.takeover_mode_combo.findData(value)
+        if index < 0:
+            raise ValueError(f"Unknown takeover_mode: {value}")
+        self.takeover_mode_combo.blockSignals(True)
+        try:
+            self.takeover_mode_combo.setCurrentIndex(index)
+        finally:
+            self.takeover_mode_combo.blockSignals(False)
+        if hasattr(self, "full_world_bypass_toggle"):
+            self.full_world_bypass_toggle.blockSignals(True)
+            try:
+                self.full_world_bypass_toggle.setChecked(value == X64_MODE_3)
+            finally:
+                self.full_world_bypass_toggle.blockSignals(False)
+        if dispatch and not self._building:
+            self._apply_current()
+        return value
+
+    def _on_full_world_bypass_toggled(self, state: int) -> None:
+        if self._building:
+            return
+        self.set_takeover_mode(X64_MODE_3 if bool(state) else 2)
+        self._on_x64_control_changed()
+
+    def _sync_full_world_bypass_toggle(self, index: int) -> None:
+        if self._building or index < 0:
+            return
+        value = self.takeover_mode_combo.itemData(index)
+        if isinstance(value, int) and not isinstance(value, bool):
+            self.full_world_bypass_toggle.blockSignals(True)
+            try:
+                self.full_world_bypass_toggle.setChecked(value == X64_MODE_3)
+            finally:
+                self.full_world_bypass_toggle.blockSignals(False)
 
     def _update_hardware_preview(self) -> None:
         if not hasattr(self, "hardware_tier_info_label"):
@@ -811,6 +1154,13 @@ class QtModernLookdevPanel(QWidget):
         for card in getattr(self, "biome_cards", {}).values():
             card.setChecked(False)
         self._apply_config(_ALL_MOODS[key], dispatch=False)
+        if key not in BIOME_MOODS:
+            self.set_takeover_mode(0)
+            self._set_x64_config({
+                "sun_elevation_deg": 35.0, "fog_density": 0.0, "wetness": 0.0,
+                "ambient_rgb": [0.14, 0.14, 0.14], "brazier_temp_k": 2600.0,
+                "agx_exposure": 1.0, "bloom_threshold": render_preset_library.BLOOM_THRESHOLD_MIN,
+            })
         config = self.export_config()
         self._dispatch("render.apply_nextgen_lookdev", config)
         self.config_applied.emit(deepcopy(config))
@@ -818,9 +1168,7 @@ class QtModernLookdevPanel(QWidget):
 
     def apply_biome_preset(self, preset_id: str, *, dispatch: bool = True) -> Dict[str, Any]:
         """Apply one of the v0.7.0 biome moods without opening a dialog."""
-        aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
-        if isinstance(aliases, Mapping):
-            preset_id = aliases.get(preset_id, preset_id)
+        preset_id = _resolve_biome_alias(preset_id)
         if preset_id not in BIOME_MOODS:
             raise KeyError(preset_id)
         if self.biome_preset_combo is not None:
@@ -835,6 +1183,19 @@ class QtModernLookdevPanel(QWidget):
             card.setChecked(card_id == preset_id)
         self._mood_id = preset_id
         self._apply_config(BIOME_MOODS[preset_id], dispatch=False)
+        if preset_id == "vanilla_2002":
+            self.set_takeover_mode(0)
+            self._set_x64_config({
+                "sun_elevation_deg": 35.0, "fog_density": 0.0, "wetness": 0.0,
+                "ambient_rgb": [0.14, 0.14, 0.14], "brazier_temp_k": 2600.0,
+                "agx_exposure": 1.0, "bloom_threshold": render_preset_library.BLOOM_THRESHOLD_MIN,
+            })
+        else:
+            self.set_takeover_mode(X64_MODE_3)
+            mapped_id = X64_CANONICAL_TO_ID.get(preset_id)
+            if mapped_id is not None:
+                self._x64_biome_id = mapped_id
+                self._set_x64_config(_x64_mode3_config(mapped_id))
         result = self.export_config()
         if dispatch:
             self._dispatch("render.apply_nextgen_lookdev", result)
@@ -852,9 +1213,7 @@ class QtModernLookdevPanel(QWidget):
                                  map_directory: Optional[Any] = None) -> Dict[str, Any]:
         """Export, optionally persist, and hot-push a JSON-safe map config."""
         selected = preset_id if isinstance(preset_id, str) and preset_id else self.biome_preset_combo.currentData()
-        aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
-        if isinstance(aliases, Mapping) and isinstance(selected, str):
-            selected = aliases.get(selected, selected)
+        selected = _resolve_biome_alias(selected)
         if not isinstance(selected, str) or selected not in BIOME_MOODS:
             selected = next(iter(BIOME_MOODS), "vanilla_2002")
         tier = self.force_hw_tier_combo.currentData() if hw_tier is None else hw_tier
@@ -909,6 +1268,138 @@ class QtModernLookdevPanel(QWidget):
     def _export_selected_map_config(self) -> Dict[str, Any]:
         return self.export_map_render_config()
 
+    def apply_x64_biome_preset(self, biome_id: int, *, dispatch: bool = True) -> Dict[str, Any]:
+        """Apply one of the five renderer_x64 v2.0 biome presets."""
+        if isinstance(biome_id, bool) or not isinstance(biome_id, int):
+            raise TypeError("x64 biome_id must be an integer in the range 0..4")
+        if biome_id not in range(5):
+            raise KeyError(biome_id)
+        # Use the core exporter when available so invalid or incomplete catalog
+        # records fail at the same boundary as headless x64 callers.
+        config = _x64_mode3_config(biome_id)
+        self._building = True
+        try:
+            self._x64_biome_id = biome_id
+            index = self.x64_biome_combo.findData(biome_id)
+            if index >= 0:
+                self.x64_biome_combo.setCurrentIndex(index)
+            self.takeover_mode_combo.setCurrentIndex(
+                self.takeover_mode_combo.findData(X64_MODE_3)
+            )
+            self._set_x64_config(config)
+        finally:
+            self._building = False
+        result = self.export_config()
+        if dispatch:
+            self._dispatch("render.apply_x64_lookdev", self._x64_lookdev_payload(biome_id))
+        self.config_applied.emit(deepcopy(result))
+        return result
+
+    def _x64_lookdev_payload(self, biome_id: Optional[int] = None) -> Dict[str, Any]:
+        selected = self._x64_biome_id if biome_id is None else biome_id
+        if isinstance(selected, bool) or not isinstance(selected, int):
+            raise TypeError("x64 biome_id must be an integer in the range 0..4")
+        if selected not in range(5):
+            raise ValueError("x64 biome_id must be in the range 0..4")
+        mode_data = self.takeover_mode_combo.currentData()
+        mode = int(mode_data) if isinstance(mode_data, int) and not isinstance(mode_data, bool) else X64_MODE_3
+        quality_data = self.x64_hardware_quality_combo.currentData()
+        quality = int(quality_data) if isinstance(quality_data, int) and not isinstance(quality_data, bool) else 4
+        values = self._current_x64_config()
+        canonical_id = next(
+            (key for key, value in X64_CANONICAL_TO_ID.items() if value == selected),
+            "vanilla_2002",
+        )
+        payload = {
+            "schema_version": 1,
+            "renderer_version": "2.0",
+            "takeover_mode": mode,
+            "takeover_mode_name": X64_TAKEOVER_MODES[mode],
+            "mode": mode,
+            "x64_mode": mode,
+            "mode_name": X64_TAKEOVER_MODES[mode],
+            "render_mode": X64_TAKEOVER_MODES[mode],
+            "mode3": mode == X64_MODE_3,
+            "biome_id": selected,
+            "x64_biome_id": selected,
+            "canonical_preset_id": canonical_id,
+            "force_hw_tier": quality,
+            "x64_hardware_quality": quality,
+            "hardware_quality_tier": quality,
+            "quality_tier": quality,
+            "hardware_tier": _x64_hardware_tier_name(quality),
+            **values,
+            "sun_elevation": values["sun_elevation_deg"],
+            "froxel_fog_density": values["fog_density"],
+            "froxel_volumetric_fog_density": values["fog_density"],
+            "terrain_wetness": values["wetness"],
+            "brazier_color_temperature": values["brazier_temp_k"],
+            "brazier_color_temperature_k": values["brazier_temp_k"],
+            # renderer_x64's native reader accepts these aliases directly.
+            "sun_angle_deg": values["sun_elevation_deg"],
+            "ambient_color": deepcopy(values["ambient_rgb"]),
+            "sun_color": [1.0, 0.96, 0.90],
+            "lut_strength": 0.0 if mode == 0 else 1.0,
+        }
+        payload["x64_config"] = deepcopy(values)
+        # Keep the file consumable by the x64 bridge and reject NaN/Inf before
+        # dispatching or writing it to disk.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        return payload
+
+    def export_x64_lookdev_preset(
+        self,
+        directory: Optional[Any] = None,
+        *,
+        biome_id: Optional[int] = None,
+        path: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Write the renderer_x64 v2.0 Mode 3 preset and return its payload."""
+        if biome_id is not None:
+            if isinstance(biome_id, bool) or not isinstance(biome_id, int):
+                raise TypeError("x64 biome_id must be an integer in the range 0..4")
+            if biome_id not in range(5):
+                raise ValueError("x64 biome_id must be in the range 0..4")
+            self.apply_x64_biome_preset(biome_id, dispatch=False)
+        payload = self._x64_lookdev_payload(self._x64_biome_id)
+        if path is None:
+            destination = Path(str(directory)).expanduser() if directory is not None else (
+                self._map_directory or Path.cwd()
+            )
+            if destination.suffix.lower() == ".json":
+                path = destination
+            else:
+                path = destination / "x64_lookdev_preset.json"
+        else:
+            path = Path(str(path)).expanduser()
+        output_path = Path(path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+        self._last_x64_preset_path = str(output_path)
+        self.x64_lookdev_preset_exported.emit(deepcopy(payload))
+        self._dispatch("render.apply_x64_lookdev", payload)
+        self._dispatch("render.x64_lookdev_preset_exported", {
+            "path": str(output_path),
+            "config": deepcopy(payload),
+        })
+        return payload
+
+    def export_x64_lookdev_preset_to_directory(
+        self, directory: Any, biome_id: Optional[int] = None
+    ) -> Dict[str, Any]:
+        return self.export_x64_lookdev_preset(directory, biome_id=biome_id)
+
+    def _export_x64_lookdev_preset(self) -> Dict[str, Any]:
+        return self.export_x64_lookdev_preset()
+
+    export_x64_preset = export_x64_lookdev_preset
+    export_x64_lookdev_config = export_x64_lookdev_preset
+    export_x64_preset_to_directory = export_x64_lookdev_preset_to_directory
+    apply_x64_preset = apply_x64_biome_preset
+
     def _set_slider01(self, slider: QSlider, value: Any, name: str) -> None:
         slider.setValue(round(_clamp(value, 0.0, 1.0, name) * 100))
 
@@ -928,6 +1419,59 @@ class QtModernLookdevPanel(QWidget):
             hbao = section("hbao")
             rays = section("god_rays")
             ssr = section("ssr")
+            nested_x64 = cfg.get("x64_lookdev", cfg.get("x64_config"))
+            x64_cfg = nested_x64 if isinstance(nested_x64, Mapping) else {}
+
+            def x64_value(name: str, *aliases: str, default: Any = None) -> Any:
+                for source in (cfg, x64_cfg):
+                    for key in (name, *aliases):
+                        if key in source:
+                            return source[key]
+                return default
+
+            x64_keys = {
+                "takeover_mode", "mode", "x64_mode", "x64_biome_id", "biome_id", "canonical_preset_id",
+                "sun_elevation_deg", "sun_elevation", "fog_density",
+                "froxel_fog_density", "froxel_volumetric_fog_density", "wetness", "terrain_wetness",
+                "brazier_temp_k", "brazier_color_temperature", "brazier_color_temperature_k", "ambient_rgb",
+                "agx_exposure", "x64_hardware_quality",
+                "hardware_quality_tier", "quality_tier",
+            }
+            if x64_keys.intersection(cfg) or x64_cfg:
+                mode_value = x64_value("takeover_mode", "mode", "x64_mode", default=X64_MODE_3)
+                self.set_takeover_mode(mode_value)
+                biome_value = x64_value(
+                    "x64_biome_id", "biome_id", default=self._x64_biome_id)
+                if biome_value is None:
+                    canonical_value = x64_value("canonical_preset_id")
+                    if isinstance(canonical_value, str):
+                        biome_value = X64_CANONICAL_TO_ID.get(canonical_value)
+                if isinstance(biome_value, int) and not isinstance(biome_value, bool) and biome_value in range(5):
+                    self._x64_biome_id = biome_value
+                    biome_index = self.x64_biome_combo.findData(biome_value)
+                    if biome_index >= 0:
+                        self.x64_biome_combo.setCurrentIndex(biome_index)
+                self._set_x64_config({
+                    "sun_elevation_deg": x64_value(
+                        "sun_elevation_deg", "sun_elevation", default=self.sun_elevation_slider.value() / 10.0),
+                    "fog_density": x64_value(
+                        "fog_density", "froxel_fog_density", "froxel_volumetric_fog_density",
+                        default=self.froxel_fog_density_slider.value() / 1000.0),
+                    "wetness": x64_value(
+                        "wetness", "terrain_wetness", default=self.terrain_wetness_slider.value() / 100.0),
+                    "brazier_temp_k": x64_value(
+                        "brazier_temp_k", "brazier_color_temperature", "brazier_color_temperature_k",
+                        default=self.brazier_temp_k_slider.value()),
+                    "ambient_rgb": x64_value("ambient_rgb", default=self._x64_ambient_rgb),
+                    "agx_exposure": x64_value("agx_exposure", default=self._x64_agx_exposure),
+                    "bloom_threshold": x64_value("bloom_threshold", default=self._x64_bloom_threshold),
+                })
+                quality_value = x64_value(
+                    "x64_hardware_quality", "hardware_quality_tier", "quality_tier", default=4)
+                if isinstance(quality_value, int) and not isinstance(quality_value, bool) and quality_value in range(5):
+                    quality_index = self.x64_hardware_quality_combo.findData(quality_value)
+                    if quality_index >= 0:
+                        self.x64_hardware_quality_combo.setCurrentIndex(quality_index)
             self.fxaa_toggle.setChecked(bool(fxaa.get("enabled", False)))
             self._set_slider01(self.fxaa_subpixel_slider, fxaa.get("subpixel", 0.0), "fxaa.subpixel")
             self.sscs_toggle.setChecked(bool(sscs.get("enabled", False)))
@@ -988,6 +1532,7 @@ class QtModernLookdevPanel(QWidget):
         finally:
             self._building = False
         self._update_hardware_preview()
+        self._update_x64_hardware_preview()
         self._update_redline_warnings()
         if dispatch:
             self._apply_current()
@@ -1016,8 +1561,17 @@ class QtModernLookdevPanel(QWidget):
         budget = _BUDGETS.get(budget_name, _BUDGETS["Off"])
         aa_data = self.aa_mode_combo.currentData()
         tier_data = self.force_hw_tier_combo.currentData()
+        mode_data = self.takeover_mode_combo.currentData()
+        x64_quality_data = self.x64_hardware_quality_combo.currentData()
         aa_mode = int(aa_data) if isinstance(aa_data, int) and not isinstance(aa_data, bool) else 0
         force_hw_tier = int(tier_data) if isinstance(tier_data, int) and not isinstance(tier_data, bool) else -1
+        takeover_mode = int(mode_data) if isinstance(mode_data, int) and not isinstance(mode_data, bool) else X64_MODE_3
+        x64_quality = (
+            int(x64_quality_data)
+            if isinstance(x64_quality_data, int) and not isinstance(x64_quality_data, bool)
+            else 4
+        )
+        x64_config = self._current_x64_config()
         return {
             "mood_id": self._mood_id,
             "tone_mapper": self.tone_mapper_combo.currentText(),
@@ -1066,6 +1620,40 @@ class QtModernLookdevPanel(QWidget):
             "passthrough": bool(self._lookdev_meta.get("passthrough", False)),
             "split_compare": self.split_compare_slider.value() / 100.0,
             "redline_warnings": list(self._redline_warnings),
+            # Additive renderer_x64 v2.0 Mode 3 fields.  Legacy D3D9 fields
+            # above retain their original names and ranges.
+            "takeover_mode": takeover_mode,
+            "takeover_mode_name": X64_TAKEOVER_MODES[takeover_mode],
+            "mode": takeover_mode,
+            "x64_mode": takeover_mode,
+            "mode_name": X64_TAKEOVER_MODES[takeover_mode],
+            "render_mode": X64_TAKEOVER_MODES[takeover_mode],
+            "mode3": takeover_mode == X64_MODE_3,
+            "x64_biome_id": int(self._x64_biome_id),
+            "sun_elevation_deg": x64_config["sun_elevation_deg"],
+            "sun_elevation": x64_config["sun_elevation_deg"],
+            "fog_density": x64_config["fog_density"],
+            "froxel_fog_density": x64_config["fog_density"],
+            "froxel_volumetric_fog_density": x64_config["fog_density"],
+            "wetness": x64_config["wetness"],
+            "terrain_wetness": x64_config["wetness"],
+            "brazier_temp_k": x64_config["brazier_temp_k"],
+            "brazier_color_temperature": x64_config["brazier_temp_k"],
+            "brazier_color_temperature_k": x64_config["brazier_temp_k"],
+            "ambient_rgb": deepcopy(x64_config["ambient_rgb"]),
+            "agx_exposure": x64_config["agx_exposure"],
+            "bloom_threshold": x64_config["bloom_threshold"],
+            "x64_hardware_quality": x64_quality,
+            "hardware_quality_tier": x64_quality,
+            "quality_tier": x64_quality,
+            "x64_lookdev": {
+                "takeover_mode": takeover_mode,
+                "takeover_mode_name": X64_TAKEOVER_MODES[takeover_mode],
+                "biome_id": int(self._x64_biome_id),
+                "hardware_quality_tier": x64_quality,
+                "quality_tier": x64_quality,
+                **deepcopy(x64_config),
+            },
         }
 
     def load_config(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -1126,6 +1714,68 @@ class QtModernLookdevPanel(QWidget):
             _finite(normalized["split_compare"], "split_compare")
         if "cas" in normalized:
             _finite(normalized["cas"], "cas")
+        x64_nested = normalized.get("x64_lookdev", normalized.get("x64_config", {}))
+        if x64_nested is None:
+            x64_nested = {}
+        if not isinstance(x64_nested, Mapping):
+            raise TypeError("x64_lookdev must be a mapping")
+
+        def x64_lookup(name: str, *aliases: str) -> Any:
+            for key in (name, *aliases):
+                if key in normalized:
+                    return normalized[key]
+            for key in (name, *aliases):
+                if key in x64_nested:
+                    return x64_nested[key]
+            return None
+
+        if any(key in normalized for key in ("takeover_mode", "mode", "x64_mode")) or x64_nested:
+            mode_value = x64_lookup("takeover_mode", "mode", "x64_mode")
+            if mode_value is not None:
+                if isinstance(mode_value, bool):
+                    raise TypeError("takeover_mode must be an integer mode")
+                mode_number = _finite(mode_value, "takeover_mode")
+                if not mode_number.is_integer() or int(mode_number) not in X64_TAKEOVER_MODES:
+                    raise ValueError("takeover_mode must be an integer from 0 to 3")
+                normalized["takeover_mode"] = int(mode_number)
+        biome_value = x64_lookup("x64_biome_id", "biome_id")
+        if biome_value is not None:
+            if isinstance(biome_value, bool) or not isinstance(biome_value, int):
+                raise TypeError("x64 biome_id must be an integer in the range 0..4")
+            if biome_value not in range(5):
+                raise ValueError("x64 biome_id must be in the range 0..4")
+            normalized["x64_biome_id"] = int(biome_value)
+        for name, aliases, low, high in (
+            ("sun_elevation_deg", ("sun_elevation",), 30.0, 45.0),
+            ("fog_density", ("froxel_fog_density", "froxel_volumetric_fog_density"), 0.0, 1.0),
+            ("wetness", ("terrain_wetness",), 0.0, 1.0),
+            ("brazier_temp_k", ("brazier_color_temperature", "brazier_color_temperature_k"), 2200.0, 3200.0),
+            ("agx_exposure", (), 0.1, 4.0),
+            ("bloom_threshold", (), 1.25, 4.0),
+        ):
+            value = x64_lookup(name, *aliases)
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                raise TypeError(f"{name} must be numeric")
+            number = _finite(value, name)
+            if not low <= number <= high:
+                raise ValueError(f"{name} must be between {low} and {high}")
+        ambient = x64_lookup("ambient_rgb")
+        if ambient is not None:
+            if not isinstance(ambient, (list, tuple)) or len(ambient) != 3:
+                raise ValueError("ambient_rgb must contain exactly three channels")
+            for index, channel in enumerate(ambient):
+                channel_value = _finite(channel, f"ambient_rgb[{index}]")
+                if not 0.0 <= channel_value <= 1.0:
+                    raise ValueError(f"ambient_rgb[{index}] must be between 0 and 1")
+        quality_value = x64_lookup("x64_hardware_quality", "hardware_quality_tier", "quality_tier")
+        if quality_value is not None:
+            if isinstance(quality_value, bool):
+                raise TypeError("x64_hardware_quality must be an integer tier")
+            quality_number = _finite(quality_value, "x64_hardware_quality")
+            if not quality_number.is_integer() or int(quality_number) not in range(5):
+                raise ValueError("x64_hardware_quality must be one of 0, 1, 2, 3, or 4")
         budget_cfg = normalized.get("gpu_budget") or {}
         if not isinstance(budget_cfg, Mapping):
             raise TypeError("gpu_budget must be a mapping")
@@ -1140,4 +1790,9 @@ class QtModernLookdevPanel(QWidget):
         return result
 
 
-__all__ = ["BIOME_MOODS", "DIABLO4_MOODS", "MOODS", "QtModernLookdevPanel"]
+__all__ = [
+    "BIOME_MOODS", "DIABLO4_MOODS", "MOODS", "QtModernLookdevPanel",
+    "X64_BIOME_CONFIG_FIELDS", "X64_BIOME_PRESETS", "X64_MODE_3",
+    "X64_TAKEOVER_MODES", "X64_HARDWARE_QUALITY_OPTIONS",
+    "X64_CANONICAL_BIOME_IDS", "X64_CANONICAL_TO_ID",
+]

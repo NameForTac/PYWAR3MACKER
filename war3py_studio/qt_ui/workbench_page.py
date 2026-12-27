@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -53,6 +54,8 @@ class QtWorkbenchPage(QWidget):
         self._busy = False
         self._log_buffer: List[Tuple[str, str, str]] = []  # (ts, level, msg)
         self._live_console: Optional[QtLiveConsoleDialog] = None
+        self._asset_override_dialog: Optional[QDialog] = None
+        self._asset_override_editor: Optional[QWidget] = None
         self._env_snapshot: Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]] = ((), ())
 
         self.sig_log.connect(self._append_log_ui)
@@ -177,6 +180,8 @@ class QtWorkbenchPage(QWidget):
         grid = QGridLayout()
         grid.setSpacing(8)
         primary_tools = [
+            ("Asset Override Editor", "Open the v2.0 asset override editor", self.open_asset_override_editor),
+            ("64-bit Dark 4 Preview", "Render a Mode 3 FULL_WORLD_BYPASS Dark Sanctuary preview", self.trigger_64bit_dark4_preview),
             ("🗺 地图属性", "编辑地图名称、版本号、载入图、迷雾环境、12 玩家与队伍设置", self._on_open_map_properties),
             ("📂 解包地图 (JSON)", "使用 w3pack 将 .w3x 高速解包为 map/ + objects/*.json 工程", lambda: self.convert_map("lni")),
             ("⚡ 增量打包 (.w3x)", "使用 w3pack 增量打包为 1.27a .w3x（兼容 YDWE/KKWE）", lambda: self.convert_map("obj")),
@@ -642,6 +647,41 @@ class QtWorkbenchPage(QWidget):
 
     def _on_open_vscode(self) -> None:
         runner.open_in_vscode(self.get_cfg().project_path, on_log=self.log)
+
+    def open_asset_override_editor(self) -> None:
+        from .asset_override_editor import AssetOverrideEditorWidget
+
+        if self._asset_override_dialog is not None and self._asset_override_dialog.isVisible():
+            self._asset_override_dialog.raise_()
+            self._asset_override_dialog.activateWindow()
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("v2.0 Asset Override Editor")
+        dlg.resize(960, 620)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(8, 8, 8, 8)
+        editor = AssetOverrideEditorWidget(dlg)
+        lay.addWidget(editor)
+        self._asset_override_dialog = dlg
+        self._asset_override_editor = editor
+        dlg.show()
+
+    def trigger_64bit_dark4_preview(self) -> None:
+        from ..core.renderer_x64_bridge import RendererX64Bridge
+
+        cfg = self.get_cfg()
+
+        def _task() -> None:
+            bridge = RendererX64Bridge()
+            out_dir = Path(cfg.project_dir or ".") / ".cache" / "x64_preview"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            res = bridge.render_preview(out_dir=out_dir, width=1280, height=720)
+            if getattr(res, "ok", False):
+                self.log("OK", f"64-bit Dark 4 preview rendered to {out_dir}")
+            else:
+                self.log("WARN", f"64-bit Dark 4 preview failed: {getattr(res, 'error', res)}")
+
+        self._run_bg("64-bit Dark 4 Preview", _task)
 
     def _on_open_project_dir(self) -> None:
         runner.open_folder(self.get_cfg().project_path, create_if_missing=False, on_log=self.log)

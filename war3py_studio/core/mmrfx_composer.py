@@ -452,6 +452,9 @@ class MMRFXTimeline:
     def export_mmrfx_v2(self, document: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> bytes:
         return export_mmrfx_v2(document if document is not None else self, **kwargs)
 
+    def export_x64_vfx_event_json(self, document: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> bytes:
+        return export_x64_vfx_event_json(document if document is not None else self, **kwargs)
+
 
 class MMRFXComposer:
     """Stateful facade used by editors that want a document-backed composer."""
@@ -484,6 +487,9 @@ class MMRFXComposer:
 
     def export_mmrfx_v2(self, **kwargs: Any) -> bytes:
         return export_mmrfx_v2(self.document, **kwargs)
+
+    def export_x64_vfx_event_json(self, **kwargs: Any) -> bytes:
+        return export_x64_vfx_event_json(self.document, **kwargs)
 
 
 MMRFXComposerModel = MMRFXComposer
@@ -677,6 +683,294 @@ def repair_mmrfx_v2(document: Mapping[str, Any], **kwargs: Any) -> dict[str, Any
 def export_mmrfx_v2(document: Mapping[str, Any], *, repair: bool = True, indent: int = 2) -> bytes:
     candidate = repair_mmrfx_safety(document) if repair else dict(document)
     return serialize_mmrfx_v2(candidate, indent=indent)
+
+
+def _x64_finite(value: Any, default: float = 0.0) -> float:
+    return _finite_number(value, default) if math.isfinite(_finite_number(value, default)) else default
+
+
+def _x64_u32(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value) & 0xFFFFFFFF
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _x64_vec3(value: Any, default: Sequence[float]) -> list[float]:
+    if isinstance(value, Mapping):
+        values = (value.get("x"), value.get("y"), value.get("z"))
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        values = tuple(value[:3])
+    else:
+        values = ()
+    if len(values) < 3:
+        values = tuple(default)
+    return [_x64_finite(component, float(default[index])) for index, component in enumerate(values[:3])]
+
+
+def _x64_max_component(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return max(0.0, _x64_finite(value, default))
+    if isinstance(value, Mapping):
+        return max((_x64_max_component(item, default) for item in value.values()), default=default)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return max((_x64_max_component(item, default) for item in value), default=default)
+    return default
+
+
+def _x64_color_hex(value: Any, default: str = "#FFFFFFFF") -> str:
+    if isinstance(value, int) and not isinstance(value, bool):
+        packed = int(value) & 0xFFFFFFFF
+        return f"#{packed & 0xFF:02X}{(packed >> 8) & 0xFF:02X}{(packed >> 16) & 0xFF:02X}{(packed >> 24) & 0xFF:02X}"
+    if isinstance(value, str):
+        text = value.strip().upper()
+        if text.startswith("#"):
+            text = text[1:]
+        if len(text) in (3, 4):
+            text = "".join(character * 2 for character in text)
+        if len(text) == 6:
+            text += "FF"
+        if len(text) == 8:
+            try:
+                int(text, 16)
+                return "#" + text
+            except ValueError:
+                pass
+    if isinstance(value, Mapping):
+        value = (value.get("r", 1.0), value.get("g", 1.0), value.get("b", 1.0), value.get("a", 1.0))
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)) and len(value) >= 3:
+        channels: list[int] = []
+        for channel in value[:4]:
+            number = max(0.0, min(255.0, _x64_finite(channel, 1.0)))
+            if number <= 1.0:
+                number *= 255.0
+            channels.append(int(round(number)))
+        if len(channels) == 3:
+            channels.append(255)
+        return "#" + "".join(f"{channel:02X}" for channel in channels[:4])
+    return default
+
+
+def _x64_curve(value: Any, fallback: Any, thermal_limit: float, *, color: bool = False) -> list[dict[str, Any]]:
+    points = value if isinstance(value, list) else []
+    result: list[dict[str, Any]] = []
+    for point in points[:64]:
+        if not isinstance(point, Mapping):
+            continue
+        time = max(0.0, _x64_finite(point.get("time", point.get("t", 0.0))))
+        raw_value = point.get("value", point.get("v", fallback))
+        if color:
+            normalized = _x64_color_hex(raw_value)
+        elif isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool):
+            normalized = max(0.0, min(thermal_limit, _x64_finite(raw_value)))
+        else:
+            normalized = _sanitize_json_value(raw_value)
+        result.append({"time": time, "value": normalized})
+    if not result:
+        result.append({"time": 0.0, "value": _x64_color_hex(fallback) if color else max(0.0, min(thermal_limit, _x64_finite(fallback, 1.0)))})
+    result.sort(key=lambda item: item["time"])
+    return result
+
+
+def _x64_clamp_hdr_fields(value: Any, thermal_limit: float) -> None:
+    if not isinstance(value, dict):
+        return
+    for key in ("hdr_intensity", "thermal_intensity", "intensity", "thermal_brightness", "emissive_brightness", "emission_intensity", "dissolve_edge_glow", "edge_glow"):
+        if key in value:
+            value[key] = max(0.0, min(thermal_limit, _x64_finite(value.get(key), 0.0)))
+    for curve_name in ("thermal_curve", "thermal_intensity_curve", "thermal_keyframes"):
+        curve = value.get(curve_name)
+        if isinstance(curve, list):
+            for point in curve:
+                if isinstance(point, dict) and "value" in point and isinstance(point.get("value"), (int, float)):
+                    point["value"] = max(0.0, min(thermal_limit, _x64_finite(point.get("value"), 0.0)))
+
+
+def _x64_clamp_hdr_tree(value: Any, thermal_limit: float) -> None:
+    if isinstance(value, dict):
+        _x64_clamp_hdr_fields(value, thermal_limit)
+        for child in value.values():
+            _x64_clamp_hdr_tree(child, thermal_limit)
+    elif isinstance(value, list):
+        for child in value:
+            _x64_clamp_hdr_tree(child, thermal_limit)
+
+
+def _x64_prepare_document(document: Mapping[str, Any], *, repair: bool, thermal_limit: float) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    source = _sanitize_json_value(document)
+    if not isinstance(source, dict):
+        raise TypeError("document must be a mapping, MMRFXTimeline, or MMRFXComposer")
+    before = inspect_mmrfx_safety(source, thermal_limit=thermal_limit)
+    if not repair and float(before.get("thermal_peak", 0.0)) > thermal_limit:
+        raise ValueError(f"linear HDR thermal peak exceeds {thermal_limit:.3f}")
+    candidate = repair_mmrfx_safety(source, thermal_limit=thermal_limit) if repair else source
+    if not isinstance(candidate, dict):
+        candidate = source
+    candidate = _sanitize_json_value(candidate)
+    if not isinstance(candidate, dict):
+        raise TypeError("document must be JSON-compatible")
+    for collection_name in ("layers", "lights", "light_envelopes", "dynamic_lights", "transient_dynamic_lights", "dynamic_light_descriptors", "distortions", "sub_emitters"):
+        collection = candidate.get(collection_name)
+        if isinstance(collection, list):
+            for item in collection:
+                _x64_clamp_hdr_fields(item, thermal_limit)
+    timeline = candidate.get("timeline")
+    if isinstance(timeline, dict):
+        for item in (timeline.get("tracks"), timeline.get("lights"), timeline.get("light_tracks")):
+            if isinstance(item, list):
+                for entry in item:
+                    _x64_clamp_hdr_fields(entry, thermal_limit)
+    for event_key in ("x64_event", "vfx_event", "event"):
+        event = candidate.get(event_key)
+        if isinstance(event, dict):
+            _x64_clamp_hdr_fields(event, thermal_limit)
+    _x64_clamp_hdr_tree(candidate, thermal_limit)
+    after = inspect_mmrfx_safety(candidate, thermal_limit=thermal_limit)
+    return candidate, after, bool(repair and float(before.get("thermal_peak", 0.0)) > thermal_limit)
+
+
+def _x64_event_fallback(document: Mapping[str, Any], pos: Sequence[float], direction: Sequence[float], duration: float, thermal_limit: float) -> dict[str, Any]:
+    name = str(document.get("name", "untitled_vfx"))
+    lowered = name.lower()
+    asset_hash = 2166136261
+    for byte in lowered.encode("utf-8"):
+        asset_hash = ((asset_hash ^ byte) * 16777619) & 0xFFFFFFFF
+    kind = 0
+    for layer in document.get("layers", []):
+        if isinstance(layer, Mapping):
+            kind |= {"emitter": 1, "beam": 2, "ribbon": 8, "ring": 32}.get(str(layer.get("type", "")).lower(), 128)
+    if document.get("distortions"):
+        kind |= 16
+    if not kind:
+        kind = 128
+    layers = document.get("layers", []) if isinstance(document.get("layers", []), list) else []
+    intensity = max((max(0.0, min(thermal_limit, _x64_finite(item.get("hdr_intensity", 1.0)))) for item in layers if isinstance(item, Mapping)), default=1.0)
+    first_color = "#FFFFFFFF"
+    for layer in layers:
+        if isinstance(layer, Mapping):
+            first_color = _x64_color_hex(layer.get("color_core", layer.get("color_head", (layer.get("colors") or [first_color])[0] if isinstance(layer.get("colors"), list) else first_color)))
+            break
+    channels = [int(first_color[index:index + 2], 16) for index in (1, 3, 5, 7)]
+    return {"event_id": _x64_u32(document.get("event_id", 0)), "kind": kind, "asset_hash": asset_hash, "flags": _x64_u32(document.get("flags", 0)), "x": pos[0], "y": pos[1], "z": pos[2], "dir_x": direction[0], "dir_y": direction[1], "dir_z": direction[2], "radius": max(0.25, min(512.0, _x64_max_component(document.get("radius", 2.0), 2.0))), "intensity": intensity, "duration_sec": max(0.05, min(30.0, duration)), "color_rgba": channels[0] | (channels[1] << 8) | (channels[2] << 16) | (channels[3] << 24), "reserved0": 0, "reserved1": 0}
+
+
+def _x64_transient_lights(document: Mapping[str, Any], timeline: MMRFXTimeline, event: Mapping[str, Any], thermal_limit: float) -> list[dict[str, Any]]:
+    candidates: list[Mapping[str, Any]] = []
+    for collection_name in ("transient_dynamic_lights", "dynamic_light_descriptors", "dynamic_lights", "lights", "light_envelopes"):
+        collection = document.get(collection_name)
+        if isinstance(collection, list):
+            candidates.extend(item for item in collection if isinstance(item, Mapping))
+    candidates.extend(item for item in timeline.light_tracks if isinstance(item, Mapping))
+    for track in timeline.tracks:
+        if isinstance(track.light_track, Mapping):
+            candidates.append(track.light_track)
+    lights: list[dict[str, Any]] = []
+    names: set[str] = set()
+    for index, source in enumerate(candidates):
+        name = str(source.get("name", f"{document.get('name', 'vfx')}_light_{index + 1}"))
+        if name in names:
+            continue
+        names.add(name)
+        duration = max(0.001, _x64_finite(source.get("duration", source.get("duration_sec", event.get("duration_sec", 1.0))), 1.0))
+        color = source.get("color", source.get("color_rgba", source.get("colors", "#FFFFFFFF")))
+        if isinstance(color, list):
+            color = color[0] if color else "#FFFFFFFF"
+        lights.append({"name": name, "type": "point", "mode": "world_3d", "transient": True, "position": _x64_vec3(source.get("position", source.get("offset")), (0.0, 0.0, 0.0)), "delay": max(0.0, _x64_finite(source.get("delay", source.get("start_time", 0.0)))), "duration": duration, "radius": max(0.25, min(512.0, _x64_max_component(source.get("radius", source.get("outer_radius", event.get("radius", 2.0))), 2.0))), "intensity": max(0.0, min(thermal_limit, _x64_finite(source.get("intensity", source.get("hdr_intensity", source.get("thermal_intensity", event.get("intensity", 1.0)))), 1.0))), "color": _x64_color_hex(color), "falloff": str(source.get("falloff", "inverse_square"))})
+    return lights
+
+
+def export_x64_vfx_event_json(
+    document: Mapping[str, Any] | MMRFXTimeline | MMRFXComposer,
+    pos: Sequence[float] | Mapping[str, Any] = (0.0, 0.0, 0.0),
+    direction: Sequence[float] | Mapping[str, Any] = (0.0, 0.0, 1.0),
+    *,
+    position: Sequence[float] | Mapping[str, Any] | None = None,
+    repair: bool = True,
+    indent: Optional[int] = 2,
+    thermal_limit: float = VFX_V2_HDR_MAX,
+) -> bytes:
+    """Serialize an MMRFX v2 graph as a renderer_x64 ``MmrVfxEvent`` payload.
+
+    The event keeps the packed renderer ABI fields while ``emitters`` retains
+    every authored track in deterministic order.  Light aliases mirror the
+    renderer's existing transient dynamic-light descriptor names.  All linear
+    HDR values are clamped to the hard 4.5 hot-core limit before serialization.
+    """
+    if indent is not None and (not isinstance(indent, int) or isinstance(indent, bool) or indent < 0):
+        raise ValueError("indent must be a non-negative integer or None")
+    limit = max(0.0, min(VFX_V2_HDR_MAX, _x64_finite(thermal_limit, VFX_V2_HDR_MAX)))
+    if isinstance(document, MMRFXComposer):
+        source, timeline = _timeline_documents(document.document)
+    elif isinstance(document, MMRFXTimeline):
+        source, timeline = _timeline_documents(document)
+    elif isinstance(document, Mapping):
+        source, timeline = _timeline_documents(document)
+    else:
+        raise TypeError("document must be a mapping, MMRFXTimeline, or MMRFXComposer")
+    candidate, safety, clamped = _x64_prepare_document(source, repair=repair, thermal_limit=limit)
+    if position is not None:
+        pos = position
+    safe_position = _x64_vec3(pos, (0.0, 0.0, 0.0))
+    safe_direction = _x64_vec3(direction, (0.0, 0.0, 1.0))
+    try:
+        from .vfx_engine import export_to_x64_vfx_event
+        event = export_to_x64_vfx_event(candidate, safe_position, safe_direction)
+    except (ImportError, TypeError, ValueError, KeyError):
+        event = _x64_event_fallback(candidate, safe_position, safe_direction, _x64_finite(candidate.get("duration", 1.0), 1.0), limit)
+    event = _sanitize_json_value(event)
+    if not isinstance(event, dict):
+        raise ValueError("renderer_x64 event exporter returned an invalid payload")
+    event["intensity"] = max(0.0, min(limit, _x64_finite(event.get("intensity", 1.0), 1.0)))
+    emitters: list[dict[str, Any]] = []
+    for track in timeline.tracks:
+        item = _sanitize_json_value(track.to_mapping())
+        if not isinstance(item, dict):
+            continue
+        item["track_id"] = str(item.get("track_id", track.track_id))
+        item["name"] = str(item.get("name", track.name))
+        item["type"] = str(item.get("type", track.data.get("type", "emitter"))).lower()
+        item["start_time"] = max(0.0, _x64_finite(item.get("start_time", track.start_time)))
+        item["end_time"] = max(item["start_time"], _x64_finite(item.get("end_time", track.end_time), track.end_time))
+        item["delay"] = max(0.0, _x64_finite(item.get("delay", 0.0)))
+        item["duration"] = max(0.001, _x64_finite(item.get("duration", item["end_time"] - item["start_time"]), 1.0))
+        item["burst"] = max(0.0, _x64_finite(item.get("burst", track.burst)))
+        item["rate"] = max(0.0, _x64_finite(item.get("rate", track.particle_rate)))
+        item["hdr_intensity"] = max(0.0, min(limit, _x64_finite(item.get("hdr_intensity", 1.0), 1.0)))
+        item["thermal_intensity"] = max(0.0, min(limit, _x64_finite(item.get("thermal_intensity", item["hdr_intensity"]), item["hdr_intensity"])))
+        item["size_curve"] = _x64_curve(item.get("size_curve"), item.get("size", 1.0), limit)
+        item["color_curve"] = _x64_curve(item.get("color_curve"), (item.get("colors") or ["#FFFFFFFF"])[0] if isinstance(item.get("colors"), list) else "#FFFFFFFF", limit, color=True)
+        item["thermal_curve"] = _x64_curve(item.get("thermal_curve"), item["thermal_intensity"], limit)
+        _x64_clamp_hdr_tree(item, limit)
+        emitters.append(item)
+    lights = _x64_transient_lights(candidate, timeline, event, limit)
+    graph = candidate.get("node_graph") if isinstance(candidate.get("node_graph"), Mapping) else timeline.node_graph
+    payload: dict[str, Any] = {
+        "schema": "renderer_x64.vfx_event",
+        "renderer": "renderer_x64",
+        "schema_version": MMRFX_SCHEMA_VERSION,
+        "abi": "MmrVfxEvent",
+        "x64_version": "2.0",
+        "name": str(candidate.get("name", "untitled_vfx")),
+        "linear_hdr_limit": limit,
+        "linear_hdr": {"safe": bool(safety.get("safe", True)), "thermal_peak": min(limit, _x64_finite(safety.get("thermal_peak", 0.0))), "clamped": clamped},
+        "event": event,
+        "x64_event": event,
+        "emitters": emitters,
+        "transient_lights": lights,
+        "transient_dynamic_lights": lights,
+        "dynamic_light_descriptors": lights,
+        "node_graph": _sanitize_json_value(graph),
+        "sub_emitter_events": _sanitize_json_value(timeline.sub_emitter_events),
+        "safety": {"safe": bool(safety.get("safe", True)), "thermal_peak": min(limit, _x64_finite(safety.get("thermal_peak", 0.0))), "particle_count": _x64_finite(safety.get("particle_count", 0.0)), "estimated_vram_bytes": int(max(0.0, _x64_finite(safety.get("estimated_vram_bytes", 0.0)))), "max_particles": int(max(0.0, _x64_finite(safety.get("max_particles", MMRFX_MAX_PARTICLES), MMRFX_MAX_PARTICLES))), "max_vram_bytes": int(max(0.0, _x64_finite(safety.get("max_vram_bytes", MMRFX_MAX_VRAM_BYTES), MMRFX_MAX_VRAM_BYTES)))},
+    }
+    try:
+        return (json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=indent, sort_keys=True) + "\n").encode("utf-8")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"unable to serialize renderer_x64 VFX event: {exc}") from exc
 
 
 def _copy_track(item: Mapping[str, Any], kind: str, duration: float) -> dict[str, Any]:
@@ -1355,6 +1649,7 @@ __all__ = [
     "repair_mmrfx_safety",
     "repair_mmrfx_v2",
     "export_mmrfx_v2",
+    "export_x64_vfx_event_json",
     "build_mmrfx_v2_doc",
     "validate_mmrfx_v2_doc",
     "estimate_mmrfx_memory_bytes",

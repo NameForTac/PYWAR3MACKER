@@ -9,10 +9,24 @@ import json
 import math
 from pathlib import Path
 import random
+import struct
 import sys
 import time
 import tracemalloc
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Protocol, Tuple
+
+MODE3_WORLD_LIMIT = 4096.0
+MODE3_COORD_BOUNDS = {
+    "x": (-MODE3_WORLD_LIMIT, MODE3_WORLD_LIMIT),
+    "y": (-MODE3_WORLD_LIMIT, MODE3_WORLD_LIMIT),
+    "z": (-MODE3_WORLD_LIMIT, MODE3_WORLD_LIMIT),
+}
+
+
+def _clamp_world_coordinate(value: float, world_size: float, margin: float = 0.9) -> float:
+    """Keep generated client coordinates strictly inside the configured map."""
+    half_extent = max(0.0, float(world_size) * 0.5 * float(margin))
+    return max(-half_extent, min(half_extent, float(value)))
 
 
 @dataclass(frozen=True)
@@ -36,7 +50,9 @@ class Benchmark1000Spec:
                 raise ValueError(f"{name} must be an integer")
         if (
             self.unit_count <= 0
+            or self.unit_count > 4096
             or self.projectile_count <= 0
+            or self.projectile_count > 2048
             or self.decal_count < 0
             or self.floating_text_count < 0
             or self.archetype_count <= 0
@@ -44,7 +60,7 @@ class Benchmark1000Spec:
             or not math.isfinite(self.dt)
             or self.dt <= 0.0
             or not math.isfinite(self.world_size)
-            or self.world_size <= 0.0
+            or self.world_size < 1.0
             or not math.isfinite(self.cell_size)
             or self.cell_size <= 0.0
             or not math.isfinite(self.hit_radius)
@@ -487,14 +503,15 @@ def _init_entities(
 ) -> Tuple[List[List[float]], List[List[float]]]:
     ru = random.Random(spec.seed)
     rp = random.Random(spec.seed + 1)
+    half = spec.world_size * 0.5
     units: List[List[float]] = []
     for i in range(spec.unit_count):
         ang = ru.uniform(0.0, 2.0 * math.pi)
         spd = ru.uniform(60.0, 180.0)
         units.append([
             float(10000 + i),
-            ru.uniform(0.0, spec.world_size),
-            ru.uniform(0.0, spec.world_size),
+            ru.uniform(-half, half),
+            ru.uniform(-half, half),
             math.cos(ang) * spd,
             math.sin(ang) * spd,
         ])
@@ -504,8 +521,8 @@ def _init_entities(
         spd = 520.0
         projs.append([
             float(50000 + i),
-            rp.uniform(0.0, spec.world_size),
-            rp.uniform(0.0, spec.world_size),
+            rp.uniform(-half, half),
+            rp.uniform(-half, half),
             math.cos(ang) * spd,
             math.sin(ang) * spd,
         ])
@@ -526,6 +543,7 @@ def _simulate_phase(
     units, projs = _init_entities(spec, scramble=scramble)
     ticks = ticks_override if ticks_override is not None else spec.ticks
     w = spec.world_size
+    half = w * 0.5
     dt = spec.dt
     cs = spec.cell_size
     r2 = spec.hit_radius * spec.hit_radius
@@ -539,11 +557,11 @@ def _simulate_phase(
     for _ in range(ticks):
         t0 = time.perf_counter()
         for u in units:
-            u[1] = (u[1] + u[3] * dt) % w
-            u[2] = (u[2] + u[4] * dt) % w
+            u[1] = ((u[1] + u[3] * dt + half) % w) - half
+            u[2] = ((u[2] + u[4] * dt + half) % w) - half
         for p in projs:
-            p[1] = (p[1] + p[3] * dt) % w
-            p[2] = (p[2] + p[4] * dt) % w
+            p[1] = ((p[1] + p[3] * dt + half) % w) - half
+            p[2] = ((p[2] + p[4] * dt + half) % w) - half
 
         tick_hits: List[Tuple[int, int]] = []
         if optimized:
@@ -650,18 +668,36 @@ def _measure_real_clients_and_long_run(
                 clean_resets = False
 
             for i in range(spec.decal_count):
-                fx.add_decal(id=200 + i, shape=i % 5, x=float(i * 10), y=0.0, radius=180.0, progress=0.5, duration=3.0)
+                fx.add_decal(
+                    id=200 + i,
+                    shape=i % 5,
+                    x=_clamp_world_coordinate(float(i * 10), spec.world_size),
+                    y=0.0,
+                    radius=180.0,
+                    progress=0.5,
+                    duration=3.0,
+                )
 
             next_text_id = 10000
             for t in range(churn_ticks_per_cycle):
                 hits = spatial.step_projectiles(spec.dt)
-                for ev in hits[:max(1, spec.floating_text_count // max(1, churn_ticks_per_cycle))]:
+                text_limit = spec.floating_text_count // max(1, churn_ticks_per_cycle)
+                if spec.floating_text_count > 0:
+                    text_limit = max(1, text_limit)
+                for ev in hits[:text_limit]:
                     fx.add_floating_text(id=next_text_id, x=ev.hit_x, y=ev.hit_y, z=ev.hit_z, value=125.0, style=0, lifetime=0.8)
                     next_text_id += 1
                 # Churn: remove & respawn 10 transient units/projectiles each tick
                 for k in range(10):
                     uid = 900000 + t * 10 + k
-                    spatial.upsert_unit(uid, float(k * 5), float(t * 5), 0.0, 20.0, 2)
+                    spatial.upsert_unit(
+                        uid,
+                        _clamp_world_coordinate(float(k * 5), spec.world_size),
+                        _clamp_world_coordinate(float(t * 5), spec.world_size),
+                        0.0,
+                        20.0,
+                        2,
+                    )
                     spatial.remove_unit(uid)
 
             cstats = crowd.get_stats()
@@ -830,12 +866,210 @@ def run_abba_benchmark(
     )
 
 
+def v200_x64_4096_unit_profile(
+    unit_count: int = 4096,
+    *,
+    lookup_queries: int = 4096,
+    iterations: int = 10,
+    seed: int = 20261224,
+    stride_bytes: int = 32,
+    override_hit_ratio: float = 0.25,
+) -> Dict[str, Any]:
+    """Benchmark v2.0 x64 snapshot packing and 64-bit asset override lookup.
+
+    The profile is deliberately offline and deterministic.  It exercises a fixed
+    64-bit record layout and wide integer keys without touching the renderer DLL,
+    filesystem, or global benchmark state.
+    """
+    for name, value in (
+        ("unit_count", unit_count),
+        ("lookup_queries", lookup_queries),
+        ("iterations", iterations),
+        ("seed", seed),
+        ("stride_bytes", stride_bytes),
+    ):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"{name} must be an integer")
+    if unit_count <= 0 or unit_count > 4096:
+        raise ValueError("unit_count must be between 1 and 4096")
+    if lookup_queries <= 0 or lookup_queries > 1_000_000:
+        raise ValueError("lookup_queries must be between 1 and 1000000")
+    if iterations <= 0 or iterations > 1000:
+        raise ValueError("iterations must be between 1 and 1000")
+    if stride_bytes < 24 or stride_bytes > 4096 or stride_bytes % 8 != 0:
+        raise ValueError("stride_bytes must be between 24 and 4096 and 8-byte aligned")
+    if isinstance(override_hit_ratio, bool) or not isinstance(override_hit_ratio, (int, float)):
+        raise ValueError("override_hit_ratio must be a finite number")
+    override_hit_ratio = float(override_hit_ratio)
+    if not math.isfinite(override_hit_ratio) or not 0.0 <= override_hit_ratio <= 1.0:
+        raise ValueError("override_hit_ratio must be between 0 and 1")
+
+    record_struct = struct.Struct("<QfffI")
+    unit_ids = [
+        (0x2000000000000000 | ((index * 0x9E3779B1) & 0xFFFFFFFF))
+        for index in range(unit_count)
+    ]
+    unit_rows = [
+        (
+            unit_ids[index],
+            float((index * 2654435761) % int(MODE3_WORLD_LIMIT * 2.0) - MODE3_WORLD_LIMIT),
+            float((index * 2246822519) % int(MODE3_WORLD_LIMIT * 2.0) - MODE3_WORLD_LIMIT),
+            float((index % 17) - 8),
+            index & 0xFFFFFFFF,
+        )
+        for index in range(unit_count)
+    ]
+    snapshot = bytearray(unit_count * stride_bytes)
+    pack_times: List[float] = []
+    snapshot_digest = hashlib.sha256()
+    for _ in range(iterations):
+        started = time.perf_counter()
+        snapshot[:] = b"\x00" * len(snapshot)
+        for index, row in enumerate(unit_rows):
+            record_struct.pack_into(snapshot, index * stride_bytes, *row)
+        snapshot_digest = hashlib.sha256(snapshot)
+        snapshot_digest.digest()
+        pack_times.append((time.perf_counter() - started) * 1000.0)
+
+    override_count = int(unit_count * override_hit_ratio)
+    if override_hit_ratio > 0.0 and override_count == 0:
+        override_count = 1
+    overrides = {unit_ids[index]: index for index in range(override_count)}
+    query_rng = random.Random(seed ^ 0xA5A55A5A)
+    query_keys: List[int] = []
+    for query_index in range(lookup_queries):
+        want_hit = bool(overrides) and query_rng.random() < override_hit_ratio
+        if want_hit:
+            query_keys.append(unit_ids[query_rng.randrange(override_count)])
+        else:
+            query_keys.append((0x6000000000000000 | query_rng.randrange(1 << 32)) & 0xFFFFFFFFFFFFFFFF)
+
+    lookup_times: List[float] = []
+    total_hits = 0
+    total_misses = 0
+    lookup_checksum64 = 0
+    for _ in range(iterations):
+        started = time.perf_counter()
+        for key in query_keys:
+            value = overrides.get(key)
+            if value is None:
+                total_misses += 1
+                lookup_checksum64 = (lookup_checksum64 ^ key ^ 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+            else:
+                total_hits += 1
+                lookup_checksum64 = (lookup_checksum64 + key + int(value)) & 0xFFFFFFFFFFFFFFFF
+        lookup_times.append((time.perf_counter() - started) * 1000.0)
+
+    pack_ms_total = sum(pack_times)
+    lookup_ms_total = sum(lookup_times)
+    total_queries = lookup_queries * iterations
+    snapshot_sha256 = snapshot_digest.hexdigest()
+    snapshot_checksum64 = int.from_bytes(bytes.fromhex(snapshot_sha256[:16]), "big")
+    coordinate_rows = [(row[1], row[2], row[3]) for row in unit_rows]
+    out_of_bounds_count = sum(
+        int(
+            not (
+                MODE3_COORD_BOUNDS["x"][0] <= x < MODE3_COORD_BOUNDS["x"][1]
+                and MODE3_COORD_BOUNDS["y"][0] <= y < MODE3_COORD_BOUNDS["y"][1]
+                and MODE3_COORD_BOUNDS["z"][0] <= z <= MODE3_COORD_BOUNDS["z"][1]
+            )
+        )
+        for x, y, z in coordinate_rows
+    )
+    coordinate_min = [min(row[index] for row in coordinate_rows) for index in range(3)]
+    coordinate_max = [max(row[index] for row in coordinate_rows) for index in range(3)]
+    pack_summary = {
+        "unit_count": unit_count,
+        "iterations": iterations,
+        "stride_bytes": stride_bytes,
+        "snapshot_bytes": len(snapshot),
+        "bytes_per_unit": stride_bytes,
+        "pack_ms_avg": sum(pack_times) / len(pack_times),
+        "pack_ms_p95": _percentile(pack_times, 0.95),
+        "pack_ms_p99": _percentile(pack_times, 0.99),
+        "snapshot_sha256": snapshot_sha256,
+        "snapshot_checksum64": snapshot_checksum64,
+    }
+    lookup_summary = {
+        "unit_count": unit_count,
+        "iterations": iterations,
+        "queries_per_iteration": lookup_queries,
+        "total_queries": total_queries,
+        "override_count": override_count,
+        "override_hit_ratio": override_hit_ratio,
+        "hits": total_hits,
+        "misses": total_misses,
+        "lookup_ms_avg": sum(lookup_times) / len(lookup_times),
+        "lookup_ms_p95": _percentile(lookup_times, 0.95),
+        "lookup_ms_p99": _percentile(lookup_times, 0.99),
+        "lookup_checksum64": lookup_checksum64,
+    }
+    pack_ms_avg = pack_summary["pack_ms_avg"]
+    lookup_ms_avg = lookup_summary["lookup_ms_avg"]
+    lookups_per_sec = (total_queries / (lookup_ms_total / 1000.0)) if lookup_ms_total > 0.0 else 0.0
+    passed = bool(
+        unit_count > 0
+        and len(snapshot) == unit_count * stride_bytes
+        and total_hits + total_misses == total_queries
+        and out_of_bounds_count == 0
+        and all(math.isfinite(value) for row in coordinate_rows for value in row)
+        and all(math.isfinite(float(value)) and float(value) >= 0.0 for value in (*pack_times, *lookup_times))
+    )
+    return {
+        "version": "2.0.0",
+        "profile": "v200_x64_4096_unit_profile",
+        "mode": 3,
+        "mode_name": "Mode 3 Render-Only",
+        "architecture": "x64",
+        "arch": "x64",
+        "architecture_bits": 64,
+        "lookup_key_bits": 64,
+        "unit_count": unit_count,
+        "lookup_queries": lookup_queries,
+        "iterations": iterations,
+        "stride_bytes": stride_bytes,
+        "snapshot_bytes": len(snapshot),
+        "bytes_per_unit": stride_bytes,
+        "snapshot_checksum64": snapshot_checksum64,
+        "snapshot_sha256": snapshot_sha256,
+        "pack_ms_avg": pack_ms_avg,
+        "pack_ms_p95": pack_summary["pack_ms_p95"],
+        "pack_ms_p99": pack_summary["pack_ms_p99"],
+        "snapshot_pack_ms_avg": pack_ms_avg,
+        "snapshot_pack_ms_p95": pack_summary["pack_ms_p95"],
+        "snapshot_pack_count": iterations,
+        "lookup_ms_avg": lookup_ms_avg,
+        "lookup_ms_p95": lookup_summary["lookup_ms_p95"],
+        "lookup_ms_p99": lookup_summary["lookup_ms_p99"],
+        "override_hits": total_hits,
+        "override_misses": total_misses,
+        "override_hit_rate": total_hits / total_queries if total_queries else 0.0,
+        "override_key_bits": 64,
+        "lookup_checksum64": lookup_checksum64,
+        "lookups_per_sec": lookups_per_sec,
+        "coord_bounds": {axis: list(bounds) for axis, bounds in MODE3_COORD_BOUNDS.items()},
+        "coord_min": coordinate_min,
+        "coord_max": coordinate_max,
+        "out_of_bounds_count": out_of_bounds_count,
+        "snapshot_packing": pack_summary,
+        "override_lookup": lookup_summary,
+        "passed": passed,
+    }
+
+
+run_v200_x64_4096_unit_profile = v200_x64_4096_unit_profile
+benchmark_v200_x64_4096_units = v200_x64_4096_unit_profile
+profile_v200_x64_4096_units = v200_x64_4096_unit_profile
+
+
 def generate_benchmark_1000_project(
     out_dir: Path,
     spec: Optional[Benchmark1000Spec] = None,
 ) -> Dict[str, object]:
     """Generate a self-contained runnable War3Py 1,000-unit + 500-projectile benchmark map project."""
     s = spec or Benchmark1000Spec()
+    map_world_size = min(float(s.world_size), MODE3_WORLD_LIMIT * 2.0)
+    map_half_extent = map_world_size * 0.5
     out = Path(out_dir)
     src_dir = out / "src"
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -856,11 +1090,18 @@ def generate_benchmark_1000_project(
         f"floating_text_count = {s.floating_text_count}\n"
         f"archetype_count = {s.archetype_count}\n"
         f"seed = {s.seed}\n"
+        f"world_size = {map_world_size}\n"
         "\n[render_pipeline]\n"
         'version = "0.6.0"\n'
         'assets = ["PBR", "LUT", "MMRFX"]\n'
         "gpu_budget_ms = 8.0\n"
         "texture_budget_mb = 256.0\n"
+        "\n[renderer_x64.mode3]\n"
+        "mode = 3\n"
+        "architecture_bits = 64\n"
+        "unit_capacity = 4096\n"
+        f"world_min = {-map_half_extent}\n"
+        f"world_max = {map_half_extent}\n"
     )
     war3map_text = f'''"""Auto-generated 1,000-unit + 500-projectile War3Py benchmark map entry."""
 from __future__ import annotations
@@ -874,7 +1115,15 @@ PROJECTILE_COUNT = {s.projectile_count}
 DECAL_COUNT = {s.decal_count}
 FLOATING_TEXT_COUNT = {s.floating_text_count}
 ARCHETYPE_COUNT = {s.archetype_count}
-WORLD_SIZE = {s.world_size}
+WORLD_SIZE = {map_world_size}
+MODE = 3
+ARCHITECTURE_BITS = 64
+UNIT_CAPACITY = 4096
+
+
+def _wrap_world_coordinate(value):
+    half = WORLD_SIZE * 0.5
+    return ((float(value) + half) % WORLD_SIZE) - half
 
 _NEXT_TEXT_ID = 1000
 _PROJ_STATE = []
@@ -919,7 +1168,7 @@ def run_benchmark_tick(spatial, crowd, fx, dt: float = {s.dt}):
     if _PROJ_STATE:
         updated = []
         for x, y, z, vx, vy, vz, scale, color in _PROJ_STATE:
-            updated.append((x + vx * dt, y + vy * dt, z + vz * dt, vx, vy, vz, scale, color))
+            updated.append((_wrap_world_coordinate(x + vx * dt), _wrap_world_coordinate(y + vy * dt), z + vz * dt, vx, vy, vz, scale, color))
         _PROJ_STATE[:] = updated
         crowd.submit_projectiles(_PROJ_STATE)
     for idx, ev in enumerate(hits[:FLOATING_TEXT_COUNT]):
@@ -945,8 +1194,8 @@ def bootstrap_benchmark(spatial, crowd, fx):
         crowd.register_crowd_archetype(aid, bone_count=24, frame_count=8)
     per_arch = {{a: [] for a in range(1, ARCHETYPE_COUNT + 1)}}
     for i in range(UNIT_COUNT):
-        ux = rng.uniform(-WORLD_SIZE * 0.5, WORLD_SIZE * 0.5)
-        uy = rng.uniform(-WORLD_SIZE * 0.5, WORLD_SIZE * 0.5)
+        ux = _wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.5, WORLD_SIZE * 0.5))
+        uy = _wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.5, WORLD_SIZE * 0.5))
         spatial.upsert_unit(10000 + i, ux, uy, 0.0, 32.0, (i & 1) + 1)
         aid = (i % ARCHETYPE_COUNT) + 1
         per_arch[aid].append((ux, uy, 0.0, 0.0, 1.0, float(i % 8), 0xFF00CCFF, 0))
@@ -954,8 +1203,8 @@ def bootstrap_benchmark(spatial, crowd, fx):
         crowd.submit_crowd(aid, insts)
     for i in range(PROJECTILE_COUNT):
         ang = rng.uniform(0.0, 2.0 * math.pi)
-        px = rng.uniform(-WORLD_SIZE * 0.4, WORLD_SIZE * 0.4)
-        py = rng.uniform(-WORLD_SIZE * 0.4, WORLD_SIZE * 0.4)
+        px = _wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.4, WORLD_SIZE * 0.4))
+        py = _wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.4, WORLD_SIZE * 0.4))
         vx, vy = math.cos(ang) * 520.0, math.sin(ang) * 520.0
         spatial.spawn_projectile(
             id=50000 + i, owner_handle=10000 + (i % 100),
@@ -967,7 +1216,8 @@ def bootstrap_benchmark(spatial, crowd, fx):
     for i in range(DECAL_COUNT):
         fx.add_decal(
             id=200 + i, shape=i % 5,
-            x=rng.uniform(-2000.0, 2000.0), y=rng.uniform(-2000.0, 2000.0),
+            x=_wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.45, WORLD_SIZE * 0.45)),
+            y=_wrap_world_coordinate(rng.uniform(-WORLD_SIZE * 0.45, WORLD_SIZE * 0.45)),
             radius=220.0, progress=0.75, duration=5.0,
         )
     return spatial.get_stats()
@@ -988,6 +1238,15 @@ def bootstrap_benchmark(spatial, crowd, fx):
         "assets": ["PBR", "LUT", "MMRFX"],
         "gpu_budget_ms": 8.0,
         "texture_budget_mb": 256.0,
+        "mode3": {
+            "mode": 3,
+            "architecture": "x64",
+            "architecture_bits": 64,
+            "unit_capacity": 4096,
+            "world_min": -map_half_extent,
+            "world_max": map_half_extent,
+            "coord_bounds": {axis: list(bounds) for axis, bounds in MODE3_COORD_BOUNDS.items()},
+        },
     }
     manifest_path.write_text(
         json.dumps({"spec": asdict(s), "files": files, "render_pipeline": render_pipeline}, sort_keys=True, indent=2),

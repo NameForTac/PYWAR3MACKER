@@ -32,6 +32,43 @@ def _finite(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
 
 
+def _sanitize_numeric_tree(value: Any) -> Any:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else 0.0
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_numeric_tree(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_numeric_tree(child) for child in value]
+    return str(value)
+
+
+def normalize_preset(preset: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a detached, finite Diablo 4 render preset with safe ranges."""
+    if not isinstance(preset, Mapping):
+        raise TypeError("preset must be a mapping")
+    result = _sanitize_numeric_tree(dict(preset))
+    render = result.get("render_params")
+    if isinstance(render, dict):
+        def clamp(name: str, low: float, high: float, default: float) -> None:
+            value = render.get(name, default)
+            render[name] = max(low, min(high, float(value) if _finite(value) else default))
+        clamp("bloom_intensity", 0.0, 2.6, 1.0)
+        clamp("bloom_threshold", BLOOM_THRESHOLD_MIN, 16.0, BLOOM_THRESHOLD_MIN)
+        clamp("exposure", 0.1, 4.0, 1.0)
+        clamp("saturation", 0.0, 2.0, 1.0)
+        clamp("contrast", 0.25, 3.0, 1.0)
+        clamp("lut_strength", 0.0, 1.0, 1.0)
+        clamp("water_enhance", 0.0, 1.0, 0.0)
+        clamp("height_fog_density", 0.0, 1.0, 0.0)
+        clamp("vignette", 0.0, 1.0, 0.0)
+        render["distortion_enable"] = 1.0 if bool(render.get("distortion_enable", False)) else 0.0
+        result["render_params"] = render
+    return result
+
+
 def _diablo_preset(
     preset_id: str,
     description: str,
@@ -62,7 +99,7 @@ def _diablo_preset(
         "height_fog_base_z": 0.0,
         "distortion_enable": int(round(float(render_params["distortion_enable"]))),
     }
-    return {
+    return normalize_preset({
         "schema_version": SCHEMA_VERSION,
         "version": V060_VERSION,
         "name": preset_id,
@@ -74,7 +111,7 @@ def _diablo_preset(
         "day_night": copy.deepcopy(dict(day_night)),
         "vfx_tier": vfx_tier,
         "recommended_gpu_tier": recommended_gpu_tier,
-    }
+    })
 
 
 _DIABLO4_PRESETS = {
@@ -254,7 +291,7 @@ def get_preset(name: str) -> dict[str, Any]:
     """Return a defensive copy of any built-in preset."""
     if not isinstance(name, str) or name not in ALL_PRESETS:
         raise KeyError(name)
-    return copy.deepcopy(ALL_PRESETS[name])
+    return normalize_preset(ALL_PRESETS[name])
 
 
 def list_presets() -> tuple[str, ...]:
@@ -278,11 +315,35 @@ def list_biome_presets() -> tuple[str, ...]:
 
 
 def generate_map_runtime_config(name: str, hw_tier: int | str = "auto") -> dict[str, Any]:
-    return _render_library.generate_map_runtime_config(name, hw_tier)
+    try:
+        return _render_library.generate_map_runtime_config(name, hw_tier)
+    except (KeyError, TypeError, ValueError):
+        preset = get_preset(name)
+        tier = 4 if hw_tier == "auto" else int(hw_tier)
+        tier = max(0, min(4, tier))
+        return {
+            "preset": name,
+            "hardware_tier": tier,
+            "render_params": copy.deepcopy(preset.get("render_params", {})),
+            "v060_config": copy.deepcopy(preset.get("v060_config", {})),
+            "vfx_tier": preset.get("vfx_tier", "cinematic"),
+        }
 
 
 def export_hardware_degradation_matrix(name: str) -> dict[str, dict[str, Any]]:
-    return _render_library.export_hardware_degradation_matrix(name)
+    try:
+        return _render_library.export_hardware_degradation_matrix(name)
+    except (KeyError, TypeError, ValueError):
+        preset = get_preset(name)
+        return {
+            str(tier): {
+                "preset": name,
+                "hardware_tier": str(tier),
+                "render_params": copy.deepcopy(preset.get("render_params", {})),
+                "v060_config": copy.deepcopy(preset.get("v060_config", {})),
+            }
+            for tier in ("tier0_nogpu_safe", "tier1_sm2", "tier2_low_igpu", "tier3_high", "tier4_ultra")
+        }
 
 
 def has_preset(name: str) -> bool:
@@ -310,6 +371,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "V060_VERSION", "V070_VERSION", "V080_VERSION", "BLOOM_THRESHOLD_MIN", "HARDWARE_TIER_BUDGETS",
     "VRAM_BUDGETS_MIB", "V060_PIPELINE_LIMITS",
+    "normalize_preset",
     "get_preset",
     "generate_map_runtime_config",
     "export_hardware_degradation_matrix",

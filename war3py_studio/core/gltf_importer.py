@@ -18,6 +18,11 @@ MAX_INDICES = 6_000_000
 MAX_BONES = 512
 MAX_ANIM_KEYFRAMES = 500_000
 MAX_ANIM_SEC = 100_000.0
+GLTF_VERSION = "2.0"
+GLTF_UP_AXIS = "Y"
+GLTF_COORDINATE_SYSTEM = "right_handed_y_up"
+PBR_PHYSICAL_MIN = 0.04
+PBR_PHYSICAL_MAX = 1.0
 
 _WIN_RESERVED = {
     "CON", "PRN", "AUX", "NUL",
@@ -34,6 +39,10 @@ _INDEX_FMT: Dict[int, Tuple[int, str]] = {
 
 def _is_strict_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_bytes_like(value: Any) -> bool:
+    return isinstance(value, (bytes, bytearray, memoryview))
 
 
 def _req_nonneg_int(v: Any, label: str) -> int:
@@ -56,6 +65,8 @@ class GlbModelSummary:
     bounds_min: List[float] = field(default_factory=lambda: [math.inf, math.inf, math.inf])
     bounds_max: List[float] = field(default_factory=lambda: [-math.inf, -math.inf, -math.inf])
     warnings: List[str] = field(default_factory=list)
+    up_axis: str = GLTF_UP_AXIS
+    coordinate_system: str = GLTF_COORDINATE_SYSTEM
 
 
 def _reject_json_constant(value: str) -> None:
@@ -63,6 +74,8 @@ def _reject_json_constant(value: str) -> None:
 
 
 def _chunks(data: bytes) -> Tuple[Dict[str, Any], bytes]:
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValueError("GLB data must be bytes-like")
     if len(data) > MAX_BYTES or len(data) < 20 or data[:4] != b"glTF":
         raise ValueError("invalid GLB header")
     version, total = struct.unpack_from("<II", data, 4)
@@ -106,7 +119,7 @@ def _chunks(data: bytes) -> Tuple[Dict[str, Any], bytes]:
     if not isinstance(doc, dict):
         raise ValueError("GLB JSON root must be an object")
     asset = doc.get("asset")
-    if not isinstance(asset, dict) or asset.get("version") != "2.0":
+    if not isinstance(asset, dict) or asset.get("version") != GLTF_VERSION:
         raise ValueError("invalid glTF 2.0 asset version")
     return doc, (bin_chunk if bin_chunk is not None else b"")
 
@@ -143,7 +156,7 @@ def _reject_unsafe_uri(uri: Any) -> None:
 
 
 def _safe_stem(name_or_path: Union[bytes, bytearray, os.PathLike[str], str]) -> str:
-    if isinstance(name_or_path, (bytes, bytearray)):
+    if _is_bytes_like(name_or_path):
         return "model"
     raw_stem = Path(name_or_path).stem
     clean = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_stem).strip("_")
@@ -194,11 +207,17 @@ def _view_slice(
 
 
 def _read_bounded_file(path: Union[os.PathLike[str], str]) -> bytes:
-    p = Path(path)
-    if not p.is_file():
-        raise ValueError(f"GLB path is not a regular file: {p}")
-    with p.open("rb") as fp:
-        data = fp.read(MAX_BYTES + 1)
+    try:
+        p = Path(path)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("GLB path must be path-like") from exc
+    try:
+        if not p.is_file():
+            raise ValueError(f"GLB path is not a regular file: {p}")
+        with p.open("rb") as fp:
+            data = fp.read(MAX_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"unable to read GLB file: {p}") from exc
     if len(data) > MAX_BYTES:
         raise ValueError("GLB file exceeds 64 MiB limit")
     return data
@@ -255,7 +274,7 @@ def extract_pbr_material_descriptors(
     if isinstance(data_or_path, dict):
         doc = data_or_path
     else:
-        if isinstance(data_or_path, (bytes, bytearray)):
+        if _is_bytes_like(data_or_path):
             raw = bytes(data_or_path)
         else:
             raw = _read_bounded_file(data_or_path)
@@ -265,6 +284,10 @@ def extract_pbr_material_descriptors(
 
     if not isinstance(doc, dict):
         raise ValueError("glTF document must be an object")
+    if "asset" in doc:
+        asset = doc.get("asset")
+        if not isinstance(asset, dict) or asset.get("version") != GLTF_VERSION:
+            raise ValueError("glTF asset version must be 2.0")
     materials = doc.get("materials", [])
     textures = doc.get("textures", [])
     if not isinstance(materials, list) or len(materials) > MAX_OBJECTS:
@@ -302,8 +325,12 @@ def extract_pbr_material_descriptors(
         emissive_factor = _finite_color(
             material.get("emissiveFactor"), [0.0, 0.0, 0.0], 3
         )
-        metallic_factor = _finite_clamped(pbr.get("metallicFactor", 1.0), 1.0, 0.0, 1.0)
-        roughness_factor = _finite_clamped(pbr.get("roughnessFactor", 1.0), 1.0, 0.0, 1.0)
+        metallic_factor = _finite_clamped(
+            pbr.get("metallicFactor", 1.0), 1.0, 0.0, PBR_PHYSICAL_MAX
+        )
+        roughness_factor = _finite_clamped(
+            pbr.get("roughnessFactor", 1.0), 1.0, 0.0, PBR_PHYSICAL_MAX
+        )
         normal_scale = _finite_clamped(
             normal.get("scale", 1.0) if isinstance(normal, dict) else 1.0,
             1.0,
@@ -314,6 +341,8 @@ def extract_pbr_material_descriptors(
         descriptors.append({
             "index": material_index,
             "name": name,
+            "up_axis": GLTF_UP_AXIS,
+            "coordinate_system": GLTF_COORDINATE_SYSTEM,
             "albedo": {
                 "texture_index": albedo_index,
                 "texcoord": albedo_uv,
@@ -339,7 +368,7 @@ def extract_pbr_material_descriptors(
     return descriptors
 
 
-def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
+def _inspect_glb_bytes_impl(data: bytes) -> GlbModelSummary:
     doc, blob = _chunks(data)
     for key in (
         "meshes", "nodes", "materials", "images", "animations",
@@ -391,6 +420,9 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
             total_prims += 1
             if total_prims > MAX_OBJECTS or not isinstance(prim, dict):
                 raise ValueError("mesh primitive invalid or count exceeds safety cap")
+            targets = prim.get("targets", [])
+            if targets is not None and not isinstance(targets, list):
+                raise ValueError("primitive.targets must be a list")
             attrs = prim.get("attributes")
             mode = prim.get("mode", 4)
             if mode != 4:
@@ -463,6 +495,12 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
         samplers = anim.get("samplers", [])
         if not isinstance(samplers, list):
             raise ValueError("animation.samplers must be a list")
+        channels = anim.get("channels", [])
+        if not isinstance(channels, list):
+            raise ValueError("animation.channels must be a list")
+        for channel in channels:
+            if not isinstance(channel, dict):
+                raise ValueError("animation channel must be an object")
         max_sec = 0.0
         for s in samplers:
             total_samplers += 1
@@ -527,6 +565,20 @@ def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
     return summary
 
 
+def inspect_glb_bytes(data: bytes) -> GlbModelSummary:
+    """Inspect a GLB and normalize malformed-input failures to ``ValueError``.
+
+    Public callers receive a stable validation error for truncated or malformed
+    payloads instead of implementation-specific ``struct``/container exceptions.
+    """
+    try:
+        return _inspect_glb_bytes_impl(data)
+    except ValueError:
+        raise
+    except (AttributeError, TypeError, KeyError, IndexError, OverflowError, UnicodeError, struct.error, RecursionError) as exc:
+        raise ValueError(f"invalid GLB structure: {exc}") from exc
+
+
 def inspect_glb_file(path: Union[os.PathLike[str], str]) -> GlbModelSummary:
     return inspect_glb_bytes(_read_bounded_file(path))
 
@@ -550,7 +602,7 @@ _TYPE_COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 def _load_glb_parts(
     data_or_path: Union[bytes, bytearray, os.PathLike[str], str],
 ) -> Tuple[bytes, Dict[str, Any], bytes]:
-    if isinstance(data_or_path, (bytes, bytearray)):
+    if _is_bytes_like(data_or_path):
         raw = bytes(data_or_path)
     else:
         raw = _read_bounded_file(data_or_path)
@@ -579,6 +631,8 @@ def _extract_accessor_values(
         raise ValueError(f"accessor type must be {expected_type}")
     components = _TYPE_COMPONENTS.get(kind)
     component_type = acc.get("componentType")
+    if not _is_strict_int(component_type):
+        raise ValueError("unsupported accessor componentType")
     info = _COMPONENT_INFO.get(component_type)
     count = acc.get("count", 0)
     if components is None or info is None or not _is_strict_int(count) or count < 0 or count > max_count:
@@ -833,6 +887,9 @@ def generate_mesh_lods(
         lods.append(entry)
     return {
         "version": 1,
+        "gltf_version": GLTF_VERSION,
+        "up_axis": GLTF_UP_AXIS,
+        "coordinate_system": GLTF_COORDINATE_SYSTEM,
         "source_vertices": source_vertices,
         "source_triangles": source_triangles,
         "lods": lods,
@@ -906,7 +963,10 @@ def bake_vat_data(
     # static statues and simple transform clips.
     translations: Dict[int, Tuple[List[float], List[Tuple[float, ...]]]] = {}
     if animations:
-        for channel in animations[animation_index].get("channels", []):
+        channels = animations[animation_index].get("channels", [])
+        if not isinstance(channels, list):
+            raise ValueError("animation.channels must be a list")
+        for channel in channels:
             if not isinstance(channel, dict):
                 continue
             target = channel.get("target", {})
@@ -976,11 +1036,19 @@ def bake_vat_data(
         positions_norm.append(normalized_row)
     return {
         "version": 1,
+        "up_axis": GLTF_UP_AXIS,
+        "coordinate_system": GLTF_COORDINATE_SYSTEM,
         "clip_name": clip_name,
         "mode": "transform_translation" if translations else "static_identity_pose",
         "animation_types": ["translation"] if translations else [],
         "skinning_evaluated": False,
-        "morph_targets": sum(len(primitive.get("targets", [])) for mesh in doc.get("meshes", []) if isinstance(mesh, dict) for primitive in mesh.get("primitives", []) if isinstance(primitive, dict)),
+        "morph_targets": sum(
+            len(primitive.get("targets", []))
+            for mesh in doc.get("meshes", [])
+            if isinstance(mesh, dict)
+            for primitive in mesh.get("primitives", [])
+            if isinstance(primitive, dict) and isinstance(primitive.get("targets", []), list)
+        ),
         "animation_index": animation_index if animations else None,
         "fps": safe_fps,
         "duration_ms": int(round(duration * 1000.0)),
@@ -1016,6 +1084,8 @@ def build_vat_export_manifest(
     high_poly = summary.vertices > 65535 or summary.triangles > 21845
     return {
         "version": 1,
+        "up_axis": GLTF_UP_AXIS,
+        "coordinate_system": GLTF_COORDINATE_SYSTEM,
         "source": _safe_stem(source_name),
         "geometry": {
             "mesh_count": len(doc.get("meshes", [])),
@@ -1102,6 +1172,9 @@ def generate_asset_qc_report(
     passed = not errors
     return {
         "version": 1,
+        "gltf_version": GLTF_VERSION,
+        "up_axis": GLTF_UP_AXIS,
+        "coordinate_system": GLTF_COORDINATE_SYSTEM,
         "passed": passed,
         "status": "fail" if errors else ("warn" if warnings else "pass"),
         "checks": checks,
@@ -1109,6 +1182,376 @@ def generate_asset_qc_report(
         "warnings": warnings,
         "errors": errors,
         "repair_suggestions": (["reduce mesh density or enable generated LODs"] if summary.triangles > max_triangles else []) + (["merge or remove bones above 72"] if summary.bones > max_bones else []) + (["recompute normals and UVs"] if (missing_uv or missing_normal) else []) + (["remove zero-area triangles"] if degenerate else []),
+    }
+
+
+def _x64_glb_layout_checks(data: bytes) -> Dict[str, bool]:
+    """Return inexpensive GLB container checks used by the x64 report."""
+    checks = {
+        "gltf_header": len(data) >= 12 and data[:4] == b"glTF",
+        "version_2": False,
+        "declared_length": False,
+        "file_alignment": len(data) % 4 == 0,
+        "chunk_alignment": False,
+        "chunk_bounds": False,
+        "json_chunk_first": False,
+    }
+    if not checks["gltf_header"] or len(data) < 12:
+        return checks
+    try:
+        version, declared_length = struct.unpack_from("<II", data, 4)
+    except struct.error:
+        return checks
+    checks["version_2"] = version == 2
+    checks["declared_length"] = declared_length == len(data)
+    if not checks["declared_length"]:
+        return checks
+    pos = 12
+    first = True
+    all_aligned = True
+    all_bounded = True
+    first_json = False
+    while pos < declared_length:
+        if pos + 8 > declared_length:
+            all_bounded = False
+            break
+        chunk_length, chunk_type = struct.unpack_from("<II", data, pos)
+        pos += 8
+        if chunk_length % 4:
+            all_aligned = False
+        if chunk_length > declared_length - pos:
+            all_bounded = False
+            break
+        if first:
+            first_json = chunk_type == 0x4E4F534A
+            first = False
+        pos += chunk_length
+    checks["chunk_alignment"] = all_aligned and pos == declared_length
+    checks["chunk_bounds"] = all_bounded and pos == declared_length
+    checks["json_chunk_first"] = first_json
+    return checks
+
+
+def validate_for_x64_renderer(
+    glb_path: Union[os.PathLike[str], str],
+    *,
+    max_bones: int = 72,
+    grounding_offset: Optional[float] = None,
+    grounding_tolerance: float = 1.0e-4,
+) -> Dict[str, Any]:
+    """Validate a GLB against the renderer_x64 vertex and grounding contract.
+
+    Container failures are returned as a report so import UIs can display all
+    actionable errors without having to catch a parser exception.  A valid GLB
+    still has to provide normals, tangents, UVs, and normalized skin weights
+    whenever skinning attributes are present.
+    """
+    path_text = str(glb_path)
+    checks: List[Dict[str, Any]] = []
+    check_map: Dict[str, Dict[str, Any]] = {}
+    warnings: List[str] = []
+    errors: List[str] = []
+
+    def add_check(identifier: str, passed: bool, severity: str, message: str, value: Any = None) -> None:
+        item = {
+            "id": identifier,
+            "passed": bool(passed),
+            "severity": severity,
+            "message": message,
+            "value": value,
+        }
+        checks.append(item)
+        check_map[identifier] = item
+        if not passed:
+            if severity == "fail":
+                errors.append(message)
+            else:
+                warnings.append(message)
+
+    try:
+        raw = _read_bounded_file(glb_path)
+    except (OSError, TypeError, ValueError) as exc:
+        message = f"unable to read GLB: {exc}"
+        add_check("readable", False, "fail", message)
+        return {
+            "version": 2,
+            "valid": False,
+            "passed": False,
+            "status": "fail",
+            "path": path_text,
+            "checks": checks,
+            "check_map": check_map,
+            "metrics": {},
+            "summary": None,
+            "grounding_offset": None,
+            "grounding": None,
+            "warnings": warnings,
+            "errors": errors,
+            "repair_suggestions": ["export a self-contained glTF 2.0 binary (.glb)"],
+        }
+
+    layout = _x64_glb_layout_checks(raw)
+    add_check("gltf_header", layout["gltf_header"], "fail", "GLB magic header is missing", layout["gltf_header"])
+    add_check("version_2", layout["version_2"], "fail", "GLB container version must be 2", layout["version_2"])
+    add_check("declared_length", layout["declared_length"], "fail", "GLB declared length does not match the file", layout["declared_length"])
+    add_check("file_alignment", layout["file_alignment"], "fail", "GLB file length is not 4-byte aligned", layout["file_alignment"])
+    add_check("chunk_alignment", layout["chunk_alignment"], "fail", "GLB chunk lengths are not 4-byte aligned", layout["chunk_alignment"])
+    add_check("chunk_bounds", layout["chunk_bounds"], "fail", "GLB chunk bounds are invalid", layout["chunk_bounds"])
+    add_check("json_chunk_first", layout["json_chunk_first"], "fail", "the first GLB chunk must be JSON", layout["json_chunk_first"])
+    if errors:
+        return {
+            "version": 2,
+            "valid": False,
+            "passed": False,
+            "status": "fail",
+            "path": path_text,
+            "checks": checks,
+            "check_map": check_map,
+            "metrics": {"bytes": len(raw)},
+            "summary": None,
+            "grounding_offset": None,
+            "grounding": None,
+            "warnings": warnings,
+            "errors": errors,
+            "repair_suggestions": ["repair GLB header and 4-byte chunk padding"],
+        }
+
+    try:
+        summary = inspect_glb_bytes(raw)
+        doc, blob = _chunks(raw)
+    except (AttributeError, ValueError, TypeError, KeyError, IndexError, OverflowError, struct.error, RecursionError) as exc:
+        add_check("gltf_document", False, "fail", f"invalid glTF 2.0 document: {exc}")
+        return {
+            "version": 2,
+            "valid": False,
+            "passed": False,
+            "status": "fail",
+            "path": path_text,
+            "checks": checks,
+            "check_map": check_map,
+            "metrics": {"bytes": len(raw)},
+            "summary": None,
+            "grounding_offset": None,
+            "grounding": None,
+            "warnings": warnings,
+            "errors": errors,
+            "repair_suggestions": ["export a valid glTF 2.0 asset with an embedded BIN chunk"],
+        }
+
+    add_check("asset_version", doc.get("asset", {}).get("version") == "2.0", "fail", "glTF asset version must be 2.0", doc.get("asset", {}).get("version"))
+    primitive_count = 0
+    missing_normals = 0
+    missing_tangents = 0
+    missing_uvs = 0
+    weight_sets = 0
+    invalid_weight_vertices = 0
+    primitive_errors = 0
+    for mesh in doc.get("meshes", []):
+        for primitive in mesh.get("primitives", []):
+            primitive_count += 1
+            attrs = primitive.get("attributes", {})
+            position_index = attrs.get("POSITION") if isinstance(attrs, dict) else None
+            try:
+                position_count = int(doc["accessors"][position_index].get("count", 0))
+            except (IndexError, KeyError, TypeError, ValueError):
+                position_count = 0
+
+            def attribute_available(name: str, expected_type: str) -> bool:
+                index = attrs.get(name) if isinstance(attrs, dict) else None
+                if not _is_strict_int(index):
+                    return False
+                try:
+                    values = _extract_accessor_values(
+                        doc, blob, index, expected_type=expected_type, max_count=position_count,
+                    )
+                except (IndexError, KeyError, TypeError, ValueError, struct.error):
+                    return False
+                return len(values) == position_count
+
+            if not attribute_available("NORMAL", "VEC3"):
+                missing_normals += 1
+            if not attribute_available("TANGENT", "VEC4"):
+                missing_tangents += 1
+            if not attribute_available("TEXCOORD_0", "VEC2"):
+                missing_uvs += 1
+
+            joint_index = attrs.get("JOINTS_0") if isinstance(attrs, dict) else None
+            weight_index = attrs.get("WEIGHTS_0") if isinstance(attrs, dict) else None
+            if (joint_index is None) != (weight_index is None):
+                primitive_errors += 1
+                invalid_weight_vertices += max(1, position_count)
+            elif joint_index is not None and weight_index is not None:
+                weight_sets += 1
+                try:
+                    joints = _extract_accessor_values(doc, blob, joint_index, expected_type="VEC4", max_count=position_count)
+                    weights = _extract_accessor_values(doc, blob, weight_index, expected_type="VEC4", max_count=position_count)
+                    if len(joints) != position_count or len(weights) != position_count:
+                        raise ValueError("skinning accessor count does not match POSITION")
+                    for values in weights:
+                        total = sum(values)
+                        if (not all(math.isfinite(value) and -1.0e-6 <= value <= 1.0 + 1.0e-6 for value in values)
+                                or not math.isfinite(total) or abs(total - 1.0) > 5.0e-3):
+                            invalid_weight_vertices += 1
+                except (IndexError, KeyError, TypeError, ValueError, struct.error):
+                    invalid_weight_vertices += max(1, position_count)
+
+    add_check("normal_attributes", missing_normals == 0, "fail", "one or more primitives have no valid NORMAL attribute", missing_normals)
+    add_check("tangent_attributes", missing_tangents == 0, "fail", "one or more primitives have no valid TANGENT attribute", missing_tangents)
+    add_check("uv_attributes", missing_uvs == 0, "fail", "one or more primitives have no valid TEXCOORD_0 attribute", missing_uvs)
+    add_check("geometry_presence", primitive_count > 0 and summary.vertices > 0, "fail", "GLB must contain at least one non-empty mesh primitive", primitive_count)
+    add_check("skin_weights_normalized", invalid_weight_vertices == 0, "fail", "skinning weights must be finite, non-negative, and sum to one", invalid_weight_vertices)
+    try:
+        bone_limit = max(0, int(max_bones))
+    except (TypeError, ValueError, OverflowError):
+        bone_limit = 72
+    add_check("bone_limit", summary.bones <= bone_limit, "fail", "bone count exceeds renderer_x64 limit", summary.bones)
+
+    # glTF 2.0 is right-handed with +Y up.  Keep source coordinates intact and
+    # ground against the source Y axis instead of treating Z as vertical.
+    source_min_y = float(summary.bounds_min[1]) if summary.bounds_min else 0.0
+    source_min_z = float(summary.bounds_min[2]) if summary.bounds_min else 0.0
+    tolerance: Optional[float] = None
+    try:
+        tolerance = float(grounding_tolerance)
+        if not math.isfinite(tolerance) or tolerance < 0.0:
+            raise ValueError
+        requested_offset = -source_min_y if grounding_offset is None else float(grounding_offset)
+        if not math.isfinite(requested_offset):
+            raise ValueError
+        grounded_min_y = source_min_y + requested_offset
+        grounded = abs(grounded_min_y) <= tolerance
+    except (TypeError, ValueError, OverflowError):
+        tolerance = None
+        requested_offset = None
+        grounded_min_y = None
+        grounded = False
+    add_check("grounding_offset", grounded, "fail", "grounding offset must place the model base on glTF +Y=0", requested_offset)
+    if primitive_errors:
+        add_check("skinning_attributes", False, "fail", "JOINTS_0 and WEIGHTS_0 must be supplied together", primitive_errors)
+
+    metrics = {
+        "bytes": len(raw),
+        "meshes": summary.meshes,
+        "primitives": primitive_count,
+        "vertices": summary.vertices,
+        "triangles": summary.triangles,
+        "bones": summary.bones,
+        "weight_sets": weight_sets,
+        "invalid_weight_vertices": invalid_weight_vertices,
+        "missing_normals": missing_normals,
+        "missing_tangents": missing_tangents,
+        "missing_uvs": missing_uvs,
+        "bounds_min": list(summary.bounds_min),
+        "bounds_max": list(summary.bounds_max),
+        "grounded_min_y": grounded_min_y,
+        "grounded_min_z": grounded_min_y,
+    }
+    passed = not errors
+    return {
+        "version": 2,
+        "valid": passed,
+        "passed": passed,
+        "status": "fail" if errors else ("warn" if warnings else "pass"),
+        "path": path_text,
+        "checks": checks,
+        "check_map": check_map,
+        "metrics": metrics,
+        "summary": asdict(summary),
+        "grounding_offset": requested_offset,
+        "grounding": {
+            "source_up_axis": GLTF_UP_AXIS,
+            "source_min_y": source_min_y,
+            "source_min_z": source_min_z,
+            "offset": requested_offset,
+            "grounded_min_y": grounded_min_y,
+            "grounded_min_z": grounded_min_y,
+            "tolerance": tolerance,
+        },
+        "warnings": warnings,
+        "errors": errors,
+        "repair_suggestions": (
+            (["add NORMAL, TANGENT, and TEXCOORD_0 vertex attributes"] if missing_normals or missing_tangents or missing_uvs else [])
+            + (["normalize each JOINTS_0/WEIGHTS_0 influence tuple"] if invalid_weight_vertices else [])
+            + (["apply the reported grounding_offset before registration"] if not grounded else [])
+        ),
+    }
+
+
+def register_glb_in_override_json(
+    override_json_path: Union[os.PathLike[str], str],
+    rawcode: str,
+    glb_rel_path: str,
+    category: str = "units",
+    *,
+    asset_root: Optional[Union[os.PathLike[str], str]] = None,
+    merge: bool = True,
+    **fields: Any,
+) -> Dict[str, Any]:
+    """Register a GLB in the v2 override document using atomic persistence.
+
+    ``path`` is the Studio bridge spelling.  ``glb_path`` is emitted as an
+    additive alias for the native renderer registry, whose v2 loader uses that
+    name.  Existing tuning fields are retained when ``merge`` is true.
+    """
+    from .renderer_x64_bridge import AssetOverrideModel
+
+    destination = Path(override_json_path)
+    if not isinstance(glb_rel_path, str) or not glb_rel_path.strip() or "\x00" in glb_rel_path:
+        raise ValueError("glb_rel_path must be a non-empty string without NUL bytes")
+    root = Path(asset_root) if asset_root is not None else destination.parent
+    if category not in AssetOverrideModel.CATEGORIES:
+        raise ValueError(f"unknown override category: {category}")
+    if destination.is_file():
+        model = AssetOverrideModel(destination, asset_root=root)
+        try:
+            model.load()
+        except ValueError:
+            # The native x64 registry historically used ``glb_path`` while
+            # the Studio bridge required ``path``.  Normalize that legacy
+            # spelling in memory before handing the document to the bridge's
+            # validator, preserving the original alias on save.
+            with destination.open("r", encoding="utf-8") as handle:
+                legacy_document = json.load(handle)
+            if not isinstance(legacy_document, dict):
+                raise
+            for legacy_category in ("units", "doodads", "terrain_tiles"):
+                entries = legacy_document.get(legacy_category)
+                if not isinstance(entries, dict):
+                    continue
+                for legacy_entry in entries.values():
+                    if isinstance(legacy_entry, dict) and "path" not in legacy_entry and isinstance(legacy_entry.get("glb_path"), str):
+                        legacy_entry["path"] = legacy_entry["glb_path"]
+            model = AssetOverrideModel(destination, asset_root=root, data=legacy_document)
+    else:
+        model = AssetOverrideModel(destination, asset_root=root)
+
+    existing = model.data.setdefault(category, {}).get(rawcode, {})
+    entry: Dict[str, Any] = dict(existing) if merge and isinstance(existing, dict) else {}
+    nested_fields = fields.pop("override", None)
+    entry_fields = fields.pop("entry", None)
+    if nested_fields is not None and entry_fields is not None:
+        raise TypeError("pass only one of override or entry")
+    if nested_fields is None:
+        nested_fields = entry_fields
+    if nested_fields is not None:
+        if not isinstance(nested_fields, dict):
+            raise TypeError("override or entry must be a mapping")
+        entry.update(nested_fields)
+    entry.update(fields)
+    entry["path"] = glb_rel_path
+    entry["glb_path"] = glb_rel_path
+    clean = model.set_override(category, rawcode, entry)
+    clean["glb_path"] = clean["path"]
+    model.data[category][rawcode] = clean
+    saved = model.save()
+    return {
+        "version": 2,
+        "category": category,
+        "rawcode": rawcode,
+        "entry": dict(clean),
+        "glb_rel_path": clean["path"],
+        "path": saved,
+        "override_json": saved,
     }
 
 
@@ -1127,7 +1570,7 @@ def import_glb_to_project(
     include_vat: bool = False,
     include_qc: bool = False,
 ) -> Dict[str, Any]:
-    if isinstance(data_or_path, (bytes, bytearray)):
+    if _is_bytes_like(data_or_path):
         data = bytes(data_or_path)
     else:
         data = _read_bounded_file(data_or_path)
@@ -1145,6 +1588,9 @@ def import_glb_to_project(
     glb_path.write_bytes(data)
     manifest = {
         "source": glb_path.name,
+        "gltf_version": GLTF_VERSION,
+        "up_axis": GLTF_UP_AXIS,
+        "coordinate_system": GLTF_COORDINATE_SYSTEM,
         "summary": asdict(summary),
         "pbr_materials": extract_pbr_material_descriptors(data),
     }
@@ -1171,6 +1617,9 @@ def import_glb_to_project(
 
 __all__ = [
     "GlbModelSummary",
+    "GLTF_COORDINATE_SYSTEM",
+    "GLTF_UP_AXIS",
+    "GLTF_VERSION",
     "MAX_ANIM_KEYFRAMES",
     "MAX_ANIM_SEC",
     "MAX_BONES",
@@ -1178,6 +1627,8 @@ __all__ = [
     "MAX_INDICES",
     "MAX_OBJECTS",
     "MAX_VERTICES",
+    "PBR_PHYSICAL_MAX",
+    "PBR_PHYSICAL_MIN",
     "bake_vat_data",
     "bake_vat_animation",
     "build_vat_export_manifest",
@@ -1191,4 +1642,6 @@ __all__ = [
     "inspect_glb_bytes",
     "inspect_glb_file",
     "quality_check_asset",
+    "register_glb_in_override_json",
+    "validate_for_x64_renderer",
 ]

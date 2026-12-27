@@ -62,6 +62,18 @@ _CAT_LABEL_MAP: Dict[str, str] = {c[0]: c[1] for c in OBJECT_CATEGORIES}
 _CAT_LABEL_MAP["region"] = "地图区域"
 _CAT_LABEL_MAP["unknown"] = "未知"
 _LAYER_LABEL_MAP: Dict[str, str] = {k: v for k, v in LAYER_ORDER}
+MODE3_RENDER_TAKEOVER = "MMR_D3D9_TAKEOVER_FULL_WORLD_BYPASS"
+_X64_RENDER_RE = re.compile(r"(?i)(?:\bx64\b|\bamd64\b|\bwin64\b|64[\s-]?bit|64\s*位)")
+
+
+def _runtime_compatibility_hints(text: str) -> List[str]:
+    value = str(text or "")
+    hints: List[str] = []
+    if MODE3_RENDER_TAKEOVER in value or re.search(r"(?i)\bmode[\s_-]*3\b", value):
+        hints.append(f"v2.0 Mode 3: {MODE3_RENDER_TAKEOVER}")
+    if _X64_RENDER_RE.search(value):
+        hints.append("64 位渲染节点")
+    return hints
 
 
 class _PythonMiniHighlighter(QSyntaxHighlighter):
@@ -414,6 +426,11 @@ class QtCodeStructurePage(QWidget):
         self.lbl_file_info = QLabel("源码预览")
         self.lbl_file_info.setProperty("role", "muted")
         code_head.addWidget(self.lbl_file_info, 1)
+        self.lbl_runtime_hint = QLabel("")
+        self.lbl_runtime_hint.setProperty("role", "runtime-hint")
+        self.lbl_runtime_hint.setWordWrap(True)
+        self.lbl_runtime_hint.setVisible(False)
+        code_head.addWidget(self.lbl_runtime_hint)
         self.btn_toggle_md = QPushButton("📝 查看源码")
         self.btn_toggle_md.setFixedHeight(26)
         self.btn_toggle_md.setVisible(False)
@@ -656,6 +673,17 @@ class QtCodeStructurePage(QWidget):
         super().showEvent(event)
         self._check_external_changes()
 
+    def stop_watcher(self) -> None:
+        self._ext_poll_timer.stop()
+        self._ext_debounce_timer.stop()
+        paths = self._fs_watcher.files() + self._fs_watcher.directories()
+        if paths:
+            self._fs_watcher.removePaths(paths)
+
+    def closeEvent(self, event) -> None:
+        self.stop_watcher()
+        super().closeEvent(event)
+
     def _check_external_changes(self) -> bool:
         cfg = self.get_cfg()
         if not cfg.project_dir or not cfg.project_path.is_dir():
@@ -694,6 +722,8 @@ class QtCodeStructurePage(QWidget):
             self.sym_tree.clear()
             self.ref_tree.clear()
             self.code_view.setPlainText("")
+            self.lbl_runtime_hint.clear()
+            self.lbl_runtime_hint.setVisible(False)
             self.lbl_stats.setText("未选择项目")
             self._disk_snapshot.clear()
             self._sync_file_watcher([])
@@ -1023,6 +1053,13 @@ class QtCodeStructurePage(QWidget):
             text = f"# 读取失败: {exc}"
 
         self._highlighter.enabled = f.ext == ".py"
+        runtime_hints = _runtime_compatibility_hints(text)
+        if runtime_hints:
+            self.lbl_runtime_hint.setText("兼容性提示: " + " / ".join(runtime_hints))
+            self.lbl_runtime_hint.setVisible(True)
+        else:
+            self.lbl_runtime_hint.clear()
+            self.lbl_runtime_hint.setVisible(False)
         self.code_view.setLineWrapMode(
             QPlainTextEdit.LineWrapMode.WidgetWidth
             if f.ext in (".md", ".txt")

@@ -14,7 +14,7 @@ import math
 import os
 import struct
 import time
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import OpenGL
@@ -77,11 +77,10 @@ DIABLO4_LOOKDEV_PRESETS: Dict[str, Dict[str, float]] = {
         "ssao_strength": 0.0, "grass_density": 0.0,
     },
 }
-
 _DIABLO4_LOOKDEV_DEFAULTS: Dict[str, float] = {
     "takeover_mode": 1, "lut_preset": 0, "exposure": 1.0, "contrast": 1.0,
     "csm_shadow_strength": 0.0, "ssao_strength": 0.0, "grass_density": 0.0,
-    "bloom_threshold": 1.0, "height_fog_density": 0.0, "water_enhance": 0.0,
+    "bloom_threshold": 1.25, "height_fog_density": 0.0, "water_enhance": 0.0,
     "vignette": 0.0,
 }
 
@@ -91,10 +90,11 @@ _DIABLO4_LOOKDEV_DEFAULTS: Dict[str, float] = {
 DIABLO4_BIOME_PARAMETERS: Dict[str, Dict[str, object]] = {
     "scosglen_moss": {
         "label": "Scosglen dark moss",
-        "base_tint": (0.76, 0.90, 0.70),
+        "base_tint": (0.60, 0.70, 0.58),
         "pbr_roughness_layers": (0.88, 0.66, 0.46),
         "humidity": 0.42, "wet_stone_specular": 0.30, "shadow_coolness": 0.24,
         "height_fog_density": 0.12, "water_enhance": 0.42, "weather_id": "RAhr",
+        "wet_moss_degreen_strength": 0.72,
     },
     "fractured_peaks": {
         "label": "Fractured Peaks snowfield",
@@ -109,6 +109,7 @@ DIABLO4_BIOME_PARAMETERS: Dict[str, Dict[str, object]] = {
         "pbr_roughness_layers": (0.82, 0.48, 0.28),
         "humidity": 0.86, "wet_stone_specular": 0.62, "shadow_coolness": 0.28,
         "height_fog_density": 0.26, "water_enhance": 1.00, "weather_id": "RAhr",
+        "wet_moss_degreen_strength": 0.62,
     },
     "dark_cathedral": {
         "label": "Dark Cathedral",
@@ -124,6 +125,20 @@ DIABLO4_BIOME_PARAMETERS: Dict[str, Dict[str, object]] = {
         "humidity": 0.38, "wet_stone_specular": 0.48, "shadow_coolness": 0.20,
         "height_fog_density": 0.16, "water_enhance": 0.26, "weather_id": "FDbl",
     },
+    "dry_steppes_scorch": {
+        "label": "Dry Steppes scorched earth",
+        "base_tint": (0.78, 0.58, 0.38),
+        "pbr_roughness_layers": (0.94, 0.76, 0.48),
+        "humidity": 0.12, "wet_stone_specular": 0.24, "shadow_coolness": 0.30,
+        "height_fog_density": 0.08, "water_enhance": 0.06, "weather_id": "none",
+    },
+    "dark_sanctum_py0001": {
+        "label": "Dark Sanctum Frontline PY0001",
+        "base_tint": (0.38, 0.40, 0.48),
+        "pbr_roughness_layers": (0.80, 0.54, 0.34),
+        "humidity": 0.34, "wet_stone_specular": 0.56, "shadow_coolness": 0.46,
+        "height_fog_density": 0.16, "water_enhance": 0.10, "weather_id": "FDbl",
+    },
     "vanilla_2002": {
         "label": "Warcraft III 2002 baseline",
         "base_tint": (1.0, 1.0, 1.0),
@@ -132,9 +147,108 @@ DIABLO4_BIOME_PARAMETERS: Dict[str, Dict[str, object]] = {
         "height_fog_density": 0.0, "water_enhance": 0.0, "weather_id": "none",
     },
 }
+# Keep the earlier abyss identifier as a read-compatible alias while the
+# canonical renderer contract uses ``blood_moon``.
+DIABLO4_BIOME_PARAMETERS["blood_moon"] = dict(DIABLO4_BIOME_PARAMETERS["abyss_blood_moon"])
+DIABLO4_BIOME_PARAMETERS["blood_moon"]["label"] = "Abyss blood moon"
 
 DIABLO4_LIGHT_AZIMUTH_DEG = 35.0
 DIABLO4_LIGHT_ELEVATION_DEG = 42.0
+
+# v2.0 LookDev sync contract.  The integer order is stable so the Studio
+# controls can switch previews without depending on localized preset names.
+DIABLO4_V2_BIOMES: Tuple[Dict[str, object], ...] = (
+    {
+        "key": "fractured_peaks", "label": "Fractured Peaks snowfield",
+        "shadow_tint": (0.34, 0.46, 0.72), "brazier_fill": (1.00, 0.42, 0.16),
+        "sun_angle_deg": 35.0, "wet_stone_specular": 0.30, "height_fog_density": 0.12,
+    },
+    {
+        "key": "scosglen_moss", "label": "Scosglen dark moss",
+        "shadow_tint": (0.20, 0.38, 0.64), "brazier_fill": (1.00, 0.48, 0.18),
+        "sun_angle_deg": 35.0, "wet_stone_specular": 0.84, "height_fog_density": 0.18,
+    },
+    {
+        "key": "dark_cathedral", "label": "Dark Cathedral",
+        "shadow_tint": (0.18, 0.25, 0.52), "brazier_fill": (1.00, 0.34, 0.10),
+        "sun_angle_deg": 35.0, "wet_stone_specular": 0.72, "height_fog_density": 0.14,
+    },
+    {
+        "key": "hawezar_swamp", "label": "Hawezar rot swamp",
+        "shadow_tint": (0.24, 0.34, 0.58), "brazier_fill": (1.00, 0.52, 0.20),
+        "sun_angle_deg": 34.0, "wet_stone_specular": 0.62, "height_fog_density": 0.20,
+    },
+    {
+        "key": "blood_moon", "label": "Abyss blood moon",
+        "shadow_tint": (0.16, 0.28, 0.58), "brazier_fill": (1.00, 0.38, 0.12),
+        "sun_angle_deg": 32.0, "wet_stone_specular": 0.48, "height_fog_density": 0.16,
+    },
+)
+DIABLO4_V2_BIOME_KEYS: Tuple[str, ...] = tuple(str(item["key"]) for item in DIABLO4_V2_BIOMES)
+DIABLO4_V2_BIOME_LABELS: Tuple[str, ...] = tuple(str(item["label"]) for item in DIABLO4_V2_BIOMES)
+DIABLO4_CANONICAL_BIOME_IDS: Tuple[str, ...] = (
+    "scosglen_moss", "fractured_peaks", "hawezar_swamp",
+    "dark_cathedral", "blood_moon", "vanilla_2002",
+)
+DIABLO4_CANONICAL_TO_X64_ID = {
+    "fractured_peaks": 0, "scosglen_moss": 1, "dark_cathedral": 2,
+    "hawezar_swamp": 3, "blood_moon": 4,
+}
+
+# Compatibility-profile shader used for terrain batches.  Fixed-function
+# rendering remains the fallback for drivers that do not expose GLSL 1.20.
+_DIABLO4_TERRAIN_VERTEX_SHADER = """
+#version 120
+uniform vec4 u_sun_dir;
+varying vec4 v_color;
+varying vec2 v_uv;
+varying float v_ndotl;
+varying float v_eye_depth;
+void main() {
+    vec3 normal_raw = gl_NormalMatrix * gl_Normal;
+    float normal_len = length(normal_raw);
+    vec3 normal = normal_len > 1e-5 ? normal_raw / normal_len : vec3(0.0, 0.0, 1.0);
+    vec3 light_raw = gl_NormalMatrix * u_sun_dir.xyz;
+    float light_len = length(light_raw);
+    vec3 light_dir = light_len > 1e-5 ? light_raw / light_len : vec3(0.0, 0.0, 1.0);
+    v_ndotl = max(dot(normal, light_dir), 0.0);
+    v_color = gl_Color;
+    v_uv = gl_MultiTexCoord0.st;
+    v_eye_depth = length((gl_ModelViewMatrix * gl_Vertex).xyz);
+    gl_Position = ftransform();
+}
+"""
+
+_DIABLO4_TERRAIN_FRAGMENT_SHADER = """
+#version 120
+uniform sampler2D u_terrain_texture;
+uniform vec3 u_shadow_tint;
+uniform vec3 u_brazier_fill;
+uniform vec4 u_fog_color;
+uniform float u_shadow_strength;
+uniform float u_wetness_specular;
+uniform float u_fog_density;
+varying vec4 v_color;
+varying vec2 v_uv;
+varying float v_ndotl;
+varying float v_eye_depth;
+void main() {
+    vec4 texel = texture2D(u_terrain_texture, v_uv);
+    vec3 base = texel.rgb * v_color.rgb;
+    float green_cap = max(base.r, base.b) * 1.18 + 0.02;
+    base.g = min(base.g, green_cap);
+    float shadow = clamp(1.0 - v_ndotl, 0.0, 1.0) * clamp(u_shadow_strength, 0.0, 1.0);
+    base = mix(base, base * u_shadow_tint, shadow * 0.42);
+    base += u_brazier_fill * (0.035 + shadow * 0.085);
+    float wet_spec = clamp(u_wetness_specular, 0.0, 2.0) * pow(max(v_ndotl, 0.0), 8.0) * 0.12;
+    base += vec3(0.20, 0.30, 0.46) * wet_spec;
+    float fog = clamp(1.0 - exp(-max(u_fog_density, 0.0) * v_eye_depth * 0.00085), 0.0, 0.72);
+    base = mix(base, u_fog_color.rgb, fog);
+    green_cap = max(base.r, base.b) * 1.18 + 0.02;
+    base.g = min(base.g, green_cap);
+    gl_FragColor = vec4(clamp(base, 0.0, 1.0), texel.a * v_color.a);
+}
+"""
 
 
 class _MdxLayerState(NamedTuple):
@@ -415,6 +529,14 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._light_preset: str = "noon"
         self._weather_id: str = "none"
         self._diablo4_lookdev_state: Dict[str, object] = self._build_diablo4_lookdev_state("vanilla_2002")
+        self._terrain_shader_program: int = 0
+        self._terrain_shader_uniforms: Dict[str, int] = {}
+        self._terrain_shader_ready: bool = False
+        self._cleaned_up: bool = False
+        try:
+            self.destroyed.connect(self.cleanup)
+        except (AttributeError, RuntimeError):
+            pass
         self._split_compare_enabled: bool = False
         self._split_compare_position: float = 0.5
         self._split_compare_drag: bool = False
@@ -502,7 +624,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._clear_gl_texture_dict(self._unit_gl_tex_cache)
         self._clear_gl_texture_dict(self._gl_tex_cache)
         self._gl_tex_meta.clear()
+        self._delete_gl_texture_ids(self._water_anim_tex_ids)
         self._water_anim_tex_ids.clear()
+        self._delete_gl_texture_ids((self._shadow_gl_tex, self._shore_gl_tex))
+        self._shadow_gl_tex = 0
+        self._shore_gl_tex = 0
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = self._N_grid = self._water_grid = None
@@ -588,6 +714,130 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._release_wpm_vbos()
         self._release_all_doodad_vbos()
 
+    @staticmethod
+    def _positive_gl_ids(values: Iterable[object]) -> List[int]:
+        result: List[int] = []
+        for value in values:
+            try:
+                number = int(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if number > 0:
+                result.append(number)
+        return result
+
+    def _delete_gl_texture_ids(self, values: Iterable[object]) -> None:
+        tids = self._positive_gl_ids(values)
+        if not tids:
+            return
+        try:
+            valid = bool(self.isValid())
+        except (AttributeError, RuntimeError):
+            valid = False
+        if not valid:
+            return
+        made_current = False
+        try:
+            self.makeCurrent()
+            made_current = True
+            GL.glDeleteTextures(tids)
+        except Exception:
+            pass
+        finally:
+            if made_current:
+                try:
+                    self.doneCurrent()
+                except (AttributeError, RuntimeError):
+                    pass
+
+    def cleanup(self) -> None:
+        """Release GL resources while a context is available, idempotently."""
+        if getattr(self, "_cleaned_up", False):
+            return
+        self._cleaned_up = True
+        timer = getattr(self, "_water_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except (AttributeError, RuntimeError):
+                pass
+
+        made_current = False
+        try:
+            valid = bool(self.isValid())
+            context = self.context()
+        except (AttributeError, RuntimeError):
+            valid, context = False, None
+        try:
+            if valid and context is not None:
+                self.makeCurrent()
+                made_current = True
+                self._release_all_vbos()
+                self._flush_stale_vbos()
+                for texture_dict in (self._unit_gl_tex_cache, self._gl_tex_cache):
+                    tids = self._positive_gl_ids(texture_dict.values())
+                    texture_dict.clear()
+                    if tids:
+                        GL.glDeleteTextures(tids)
+                tids = self._positive_gl_ids(self._water_anim_tex_ids)
+                self._water_anim_tex_ids.clear()
+                if tids:
+                    GL.glDeleteTextures(tids)
+                for attr in ("_shadow_gl_tex", "_shore_gl_tex"):
+                    tid = int(getattr(self, attr, 0) or 0)
+                    if tid > 0:
+                        GL.glDeleteTextures([tid])
+                    setattr(self, attr, 0)
+                program = int(getattr(self, "_terrain_shader_program", 0) or 0)
+                if program > 0:
+                    GL.glUseProgram(0)
+                    GL.glDeleteProgram(program)
+                self._terrain_shader_program = 0
+                self._terrain_shader_uniforms = {}
+                self._terrain_shader_ready = False
+            else:
+                self._release_all_vbos()
+                self._stale_vbos.clear()
+                self._unit_gl_tex_cache.clear()
+                self._gl_tex_cache.clear()
+                self._water_anim_tex_ids.clear()
+                self._shadow_gl_tex = 0
+                self._shore_gl_tex = 0
+                self._terrain_shader_program = 0
+                self._terrain_shader_uniforms = {}
+                self._terrain_shader_ready = False
+        except Exception:
+            # Destruction must remain safe even when the context is already
+            # being torn down or a driver rejects one late delete call.
+            self._stale_vbos.clear()
+            self._unit_gl_tex_cache.clear()
+            self._gl_tex_cache.clear()
+            self._water_anim_tex_ids.clear()
+            self._shadow_gl_tex = 0
+            self._shore_gl_tex = 0
+            self._terrain_shader_program = 0
+            self._terrain_shader_uniforms = {}
+            self._terrain_shader_ready = False
+        finally:
+            if made_current:
+                try:
+                    self.doneCurrent()
+                except (AttributeError, RuntimeError):
+                    pass
+
+        self._mdx_tex_cache.clear()
+        self._cliff_mdx_cache.clear()
+        self._doodad_rest_pose_cache.clear()
+        self._particle_profiles.clear()
+
+    def closeEvent(self, event) -> None:
+        self.cleanup()
+        try:
+            super().closeEvent(event)
+        except (AttributeError, RuntimeError):
+            if event is not None:
+                event.accept()
+
     def _upload_vbo_arrays(self, *arrays: Optional[np.ndarray]) -> Tuple[int, List[int]]:
         """将多个连续 float32 数组打包上传至单个 GPU VBO，返回 (vbo_id, offsets)。"""
         offsets: List[int] = []
@@ -623,15 +873,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _clear_gl_texture_dict(self, tex_dict: Dict[str, int]) -> None:
         if not tex_dict:
             return
-        tids = [int(t) for t in tex_dict.values() if isinstance(t, int) and t > 0]
+        tids = self._positive_gl_ids(tex_dict.values())
         tex_dict.clear()
-        if tids and self.isValid():
-            try:
-                self.makeCurrent()
-                GL.glDeleteTextures(tids)
-                self.doneCurrent()
-            except Exception:
-                pass
+        self._delete_gl_texture_ids(tids)
 
     def invalidate_asset_caches(self, include_terrain_tex: bool = True) -> None:
         """热重载外部模型与贴图资源缓存（保留当前镜头与未保存地形编辑）。"""
@@ -649,7 +893,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._clear_gl_texture_dict(self._gl_tex_cache)
             self._gl_tex_meta.clear()
             self._custom_tex_overrides.clear()
+            self._delete_gl_texture_ids(self._water_anim_tex_ids)
             self._water_anim_tex_ids.clear()
+            self._delete_gl_texture_ids((self._shadow_gl_tex, self._shore_gl_tex))
+            self._shadow_gl_tex = 0
+            self._shore_gl_tex = 0
             self._water_anim_loaded = False
             self._shore_tex_loaded = False
             self._minimap_pm = None
@@ -717,6 +965,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._water_timer.stop()
 
     def _on_anim_tick(self) -> None:
+        if getattr(self, "_cleaned_up", False):
+            return
         self._anim_tick_count += 1
         has_w = self._water_verts is not None
         has_p = self._weather_id not in ("none", "FDwh", "FDbl")
@@ -746,15 +996,40 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             pass
 
     @staticmethod
-    def _build_diablo4_lookdev_state(name: str, overrides: Optional[Dict[str, object]] = None) -> Dict[str, object]:
-        key = str(name or "vanilla_2002").strip().lower()
-        if key not in DIABLO4_LOOKDEV_PRESETS:
-            key = "vanilla_2002"
+    def _coerce_diablo4_v2_biome_index(value) -> Optional[int]:
+        try:
+            if isinstance(value, bool):
+                return None
+            index = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return index if 0 <= index < len(DIABLO4_V2_BIOMES) else None
+
+    @staticmethod
+    def _build_diablo4_lookdev_state(name: Union[int, str], overrides: Optional[Dict[str, object]] = None) -> Dict[str, object]:
+        v2_index = TerrainGLWidget._coerce_diablo4_v2_biome_index(name)
+        if isinstance(overrides, dict) and "biome_index" in overrides:
+            override_index = TerrainGLWidget._coerce_diablo4_v2_biome_index(overrides.get("biome_index"))
+            if override_index is not None:
+                v2_index = override_index
+        if v2_index is not None:
+            v2_profile = DIABLO4_V2_BIOMES[v2_index]
+            key = str(v2_profile["key"])
+        else:
+            key = str(name or "vanilla_2002").strip().lower()
+            if key not in DIABLO4_LOOKDEV_PRESETS and key not in DIABLO4_V2_BIOME_KEYS:
+                key = "vanilla_2002"
+            # Named presets keep their legacy contract.  A v2.0 status is
+            # activated by the stable integer index or explicit biome_index.
+            v2_profile = None
+        preset_key = key if key in DIABLO4_LOOKDEV_PRESETS else "abyss_blood_moon"
         state: Dict[str, object] = dict(_DIABLO4_LOOKDEV_DEFAULTS)
-        state.update(DIABLO4_LOOKDEV_PRESETS[key])
+        state.update(DIABLO4_LOOKDEV_PRESETS[preset_key])
         profile = DIABLO4_BIOME_PARAMETERS.get(key, DIABLO4_BIOME_PARAMETERS["vanilla_2002"])
         state["preset"] = key
         state["biome"] = key
+        state["canonical_preset_id"] = key if key in DIABLO4_CANONICAL_BIOME_IDS else "vanilla_2002"
+        state["x64_biome_id"] = DIABLO4_CANONICAL_TO_X64_ID.get(key, -1)
         state["biome_label"] = str(profile.get("label", key))
         state["tonemapper"] = "agx" if key != "vanilla_2002" else "legacy"
         state["shadow_mode"] = "csm_soft_cool" if key != "vanilla_2002" else "legacy"
@@ -766,9 +1041,22 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         state["humidity"] = profile.get("humidity", 0.0)
         state["wet_stone_specular"] = profile.get("wet_stone_specular", 0.0)
         state["shadow_coolness"] = profile.get("shadow_coolness", 0.0)
+        state["wet_moss_degreen_strength"] = profile.get("wet_moss_degreen_strength", 0.0)
         state["height_fog_density"] = profile.get("height_fog_density", state.get("height_fog_density", 0.0))
         state["water_enhance"] = profile.get("water_enhance", state.get("water_enhance", 0.0))
         state["weather_id"] = profile.get("weather_id", "none")
+        state["biome_index"] = -1 if v2_profile is None else v2_index
+        state["v2_preview"] = v2_profile is not None
+        state["v2_version"] = "2.0" if v2_profile is not None else ""
+        state["preview_mode"] = "Mode 3 x64" if v2_profile is not None else ""
+        state["sun_angle_deg"] = DIABLO4_LIGHT_AZIMUTH_DEG
+        state["shadow_tint"] = (0.22, 0.34, 0.62)
+        state["brazier_fill"] = (1.0, 0.42, 0.14)
+        if v2_profile is not None:
+            state["biome_label"] = str(v2_profile.get("label", state["biome_label"]))
+            for field in ("sun_angle_deg", "shadow_tint", "brazier_fill", "wet_stone_specular", "height_fog_density"):
+                if field in v2_profile:
+                    state[field] = v2_profile[field]
         if isinstance(overrides, dict):
             for field in _DIABLO4_LOOKDEV_DEFAULTS:
                 if field in overrides:
@@ -777,13 +1065,17 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 state["hardware_tier"] = overrides["hardware_tier"]
             for field in (
                 "sun_azimuth", "sun_elevation", "humidity", "wet_stone_specular",
-                "shadow_coolness", "height_fog_density", "water_enhance", "weather_id",
+                "shadow_coolness", "wet_moss_degreen_strength", "height_fog_density", "water_enhance", "weather_id",
+                "sun_angle_deg", "shadow_tint", "brazier_fill", "ground_wetness_specular",
+                "agx_exposure", "fog_density", "wetness", "ambient_rgb",
             ):
                 if field in overrides:
                     state[field] = overrides[field]
             for field in ("base_tint", "pbr_roughness_layers"):
                 if field in overrides and isinstance(overrides[field], (tuple, list)):
                     state[field] = tuple(overrides[field])
+            if "sun_angle_deg" not in overrides and "sun_azimuth" in overrides:
+                state["sun_angle_deg"] = state["sun_azimuth"]
         for field in _DIABLO4_LOOKDEV_DEFAULTS:
             try:
                 value = float(state[field])
@@ -794,7 +1086,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if field == "lut_preset":
                 value = int(max(0, min(4, value)))
             elif field == "takeover_mode":
-                value = int(bool(value))
+                value = int(max(0, min(3, value)))
             elif field == "contrast":
                 value = max(0.25, min(3.0, value))
             elif field == "exposure":
@@ -825,7 +1117,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             else:
                 value = max(0.0, min(upper, value))
             state[field] = value
-        for field, fallback in (("base_tint", (1.0, 1.0, 1.0)), ("pbr_roughness_layers", (0.9, 0.75, 0.5))):
+        for field, fallback in (("base_tint", (1.0, 1.0, 1.0)), ("pbr_roughness_layers", (0.9, 0.75, 0.5)), ("shadow_tint", (0.22, 0.34, 0.62)), ("brazier_fill", (1.0, 0.42, 0.14))):
             raw = state.get(field, fallback)
             try:
                 values = tuple(float(v) for v in raw)
@@ -834,6 +1126,75 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if len(values) != 3 or not all(math.isfinite(v) for v in values):
                 values = fallback
             state[field] = tuple(max(0.0, min(1.0, v)) for v in values)
+        try:
+            sun_angle = float(state.get("sun_angle_deg", DIABLO4_LIGHT_AZIMUTH_DEG))
+            if not math.isfinite(sun_angle):
+                raise ValueError
+        except (TypeError, ValueError):
+            sun_angle = DIABLO4_LIGHT_AZIMUTH_DEG
+        state["sun_angle_deg"] = max(0.0, min(360.0, sun_angle))
+        try:
+            wet_specular = float(state.get("ground_wetness_specular", state.get("wet_stone_specular", 0.0)))
+            if not math.isfinite(wet_specular):
+                raise ValueError
+        except (TypeError, ValueError):
+            wet_specular = float(state.get("wet_stone_specular", 0.0))
+        state["ground_wetness_specular"] = max(0.0, min(2.0, wet_specular))
+        try:
+            degreen = float(state.get("wet_moss_degreen_strength", 0.0))
+            if not math.isfinite(degreen):
+                raise ValueError
+        except (TypeError, ValueError):
+            degreen = 0.0
+        state["wet_moss_degreen_strength"] = max(0.0, min(1.0, degreen))
+        if "agx_exposure" in state:
+            try:
+                agx_exposure = float(state["agx_exposure"])
+                if math.isfinite(agx_exposure):
+                    state["exposure"] = max(0.05, min(4.0, agx_exposure))
+            except (TypeError, ValueError):
+                pass
+        if "fog_density" in state:
+            try:
+                x64_fog = float(state["fog_density"])
+                if math.isfinite(x64_fog):
+                    state["height_fog_density"] = max(0.0, min(1.0, x64_fog))
+            except (TypeError, ValueError):
+                pass
+        if isinstance(overrides, dict) and "wetness" in overrides:
+            try:
+                x64_wetness = float(state.get("wetness", 0.0))
+                if not math.isfinite(x64_wetness):
+                    raise ValueError
+            except (TypeError, ValueError):
+                x64_wetness = 0.0
+            x64_wetness = max(0.0, min(1.0, x64_wetness))
+            # The x64 contract exposes one normalized wetness control.  Feed
+            # it into both material humidity and the wet-stone highlight so
+            # headless previews and the GLSL path share the same response.
+            state["wetness"] = x64_wetness
+            state["humidity"] = x64_wetness
+            state["wet_stone_specular"] = max(0.0, min(2.0, x64_wetness * 2.0))
+            state["ground_wetness_specular"] = state["wet_stone_specular"]
+        if isinstance(overrides, dict) and "ambient_rgb" in overrides:
+            try:
+                ambient = tuple(float(channel) for channel in state.get("ambient_rgb", ()))
+            except (TypeError, ValueError):
+                ambient = ()
+            if len(ambient) == 3 and all(math.isfinite(channel) for channel in ambient):
+                ambient = tuple(max(0.0, min(1.0, channel)) for channel in ambient)
+                green_cap = max(ambient[0], ambient[2]) * 1.18 + 0.02
+                ambient = (ambient[0], min(ambient[1], green_cap), ambient[2])
+                state["ambient_rgb"] = ambient
+                state["base_tint"] = ambient
+                state["shadow_tint"] = tuple(max(0.0, min(1.0, channel * 0.85)) for channel in ambient)
+        if v2_profile is not None:
+            if not isinstance(overrides, dict) or "hardware_tier" not in overrides:
+                state["hardware_tier"] = 3
+            if not isinstance(overrides, dict) or "takeover_mode" not in overrides:
+                state["takeover_mode"] = 3
+            if not isinstance(overrides, dict) or "sun_azimuth" not in overrides:
+                state["sun_azimuth"] = state["sun_angle_deg"]
         return state
 
     def apply_diablo4_lookdev_preview(self, preset_dict) -> Dict[str, object]:
@@ -843,14 +1204,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         mapping with ``preset``/``biome`` plus field overrides.  A copy of the
         normalized state is returned for headless callers and HUD consumers.
         """
-        if isinstance(preset_dict, str):
+        if isinstance(preset_dict, (int, float)) and not isinstance(preset_dict, bool):
+            name, overrides = preset_dict, None
+        elif isinstance(preset_dict, str):
             name, overrides = preset_dict, None
         elif isinstance(preset_dict, dict):
             name = preset_dict.get("preset", preset_dict.get("biome", "vanilla_2002"))
             overrides = preset_dict
         else:
             name, overrides = "vanilla_2002", None
-        self._diablo4_lookdev_state = self._build_diablo4_lookdev_state(str(name), overrides)
+        self._diablo4_lookdev_state = self._build_diablo4_lookdev_state(name, overrides)
         try:
             self._mesh_dirty = True
         except (AttributeError, RuntimeError):
@@ -870,9 +1233,30 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             state = self._build_diablo4_lookdev_state("vanilla_2002")
         return dict(state)
 
-    def set_diablo4_biome(self, biome: str, **overrides) -> Dict[str, object]:
-        """Select a biome profile while keeping the existing LookDev API intact."""
+    def set_diablo4_biome(self, biome: Union[int, str], **overrides) -> Dict[str, object]:
+        """Select a named preset or one of the v2.0 integer biome previews."""
         return self.apply_diablo4_lookdev_preview({"preset": biome, **overrides})
+
+    def set_diablo4_v2_biome(self, biome_index: int, **overrides) -> Dict[str, object]:
+        """Select a v2.0 biome by its stable 0..4 preview index."""
+        index = self._coerce_diablo4_v2_biome_index(biome_index)
+        if index is None:
+            try:
+                index = max(0, min(len(DIABLO4_V2_BIOMES) - 1, int(biome_index)))
+            except (TypeError, ValueError, OverflowError):
+                index = 0
+        return self.apply_diablo4_lookdev_preview({"biome_index": index, **overrides})
+
+    def get_diablo4_v2_biome_state(self) -> Dict[str, object]:
+        """Return the active v2.0 biome index and presentation status."""
+        look = self.get_diablo4_lookdev_state()
+        return {
+            "biome_index": int(look.get("biome_index", -1)),
+            "biome_label": str(look.get("biome_label", "")),
+            "version": str(look.get("v2_version", "")),
+            "mode": str(look.get("preview_mode", "")),
+            "active": bool(look.get("v2_preview", False)),
+        }
 
     def set_diablo4_split_compare(self, enabled: bool, position: float = 0.5) -> None:
         """Enable the 2002/2026 split preview without assuming a GL surface."""
@@ -1113,16 +1497,28 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             # Oblique cool-blue sun direction gives the LookDev preview a
             # readable diagonal shadow cue while preserving the legacy path.
             if shadow > 0.0:
-                az = math.radians(float(look.get("sun_azimuth", DIABLO4_LIGHT_AZIMUTH_DEG)))
+                az = math.radians(float(look.get("sun_angle_deg", look.get("sun_azimuth", DIABLO4_LIGHT_AZIMUTH_DEG))))
                 el = math.radians(float(look.get("sun_elevation", DIABLO4_LIGHT_ELEVATION_DEG)))
                 sun = (-math.cos(az) * math.cos(el), -math.sin(az) * math.cos(el), max(0.32, math.sin(el) - shadow * 0.08), 0.0)
                 amb = (amb[0] * (1.0 - 0.24 * shadow), amb[1] * (1.0 - 0.20 * shadow), amb[2] * (1.0 - 0.12 * shadow), 1.0)
                 diff = (min(1.0, diff[0] * (1.0 + 0.10 * shadow)), min(1.0, diff[1] * (1.0 + 0.10 * shadow)), min(1.0, diff[2] * (1.0 + 0.12 * shadow)), 1.0)
-            fog_density = max(0.0, min(1.0, float(look.get("height_fog_density", 0.0))))
+                shadow_tint = tuple(float(v) for v in look.get("shadow_tint", (0.22, 0.34, 0.62)))
+                brazier_fill = tuple(float(v) for v in look.get("brazier_fill", (1.0, 0.42, 0.14)))
+                cool_mix = max(0.0, min(1.0, float(look.get("shadow_coolness", 0.0))))
+                amb = tuple(max(0.0, min(1.0, amb[i] * (1.0 - 0.12 * cool_mix) + shadow_tint[i] * 0.12 * cool_mix + brazier_fill[i] * 0.025)) for i in range(3)) + (1.0,)
+                diff = tuple(max(0.0, min(1.0, diff[i] + brazier_fill[i] * 0.035)) for i in range(3)) + (1.0,)
+            fog_density = max(0.0, min(0.32, float(look.get("height_fog_density", 0.0))))
             if fog_density > 0.0:
                 fog_c = (0.055, 0.075, 0.12, 1.0)
                 f0 = min(f0, 1200.0 + (1.0 - fog_density) * 900.0)
                 f1 = min(f1, max(f0 + 600.0, 9000.0 - fog_density * 15000.0))
+            # Keep renderer-owned fog neutral and below clipping.  Warcraft's
+            # map fog can be saturated green or nearly white, which otherwise
+            # mixes with the LookDev grade and washes out the terrain.
+            fog_rgb = [max(0.0, min(0.62, float(channel))) for channel in fog_c[:3]]
+            green_cap = max(fog_rgb[0], fog_rgb[2]) * 1.18 + 0.02
+            fog_rgb[1] = min(fog_rgb[1], green_cap)
+            fog_c = (*fog_rgb, 1.0)
         return clear_c, amb, diff, sun, fog_c, f0, f1
 
     def _apply_diablo4_pbr_colors(
@@ -1176,7 +1572,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             mid_w = np.clip(1.0 - low_w - high_w, 0.0, 1.0)
             roughness = np.clip(low_w * rough_layers[0] + mid_w * rough_layers[1] + high_w * rough_layers[2], 0.0, 1.0)
 
-            az = math.radians(float(look.get("sun_azimuth", DIABLO4_LIGHT_AZIMUTH_DEG)))
+            az = math.radians(float(look.get("sun_angle_deg", look.get("sun_azimuth", DIABLO4_LIGHT_AZIMUTH_DEG))))
             el = math.radians(float(look.get("sun_elevation", DIABLO4_LIGHT_ELEVATION_DEG)))
             sun = np.array((-math.cos(az) * math.cos(el), -math.sin(az) * math.cos(el), math.sin(el)), dtype=np.float32)
             ndotl = np.clip(np.sum(safe_normals * sun, axis=-1), 0.0, 1.0)
@@ -1186,10 +1582,24 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             shadow = np.clip((0.50 - ndotl) * 1.5, 0.0, 1.0) * coolness
             cool_tint = np.stack((1.0 - 0.08 * shadow, 1.0 - 0.02 * shadow, 1.0 + 0.12 * shadow), axis=-1)
             result = np.asarray(colors, dtype=np.float32) * profile_tint * shade[..., None] * cool_tint
-            specular_value = float(look.get("wet_stone_specular", 0.0))
+            degreen_value = float(look.get("wet_moss_degreen_strength", 0.0))
+            degreen = max(0.0, min(1.0, degreen_value)) if math.isfinite(degreen_value) else 0.0
+            if degreen > 0.0:
+                luminance = (
+                    result[..., 0] * 0.299 + result[..., 1] * 0.587 + result[..., 2] * 0.114
+                )
+                neutral = np.stack((luminance * 0.86, luminance, luminance * 0.94), axis=-1)
+                result = result * (1.0 - 0.55 * degreen) + neutral * (0.55 * degreen)
+                green_cap = np.maximum(result[..., 0], result[..., 2]) * 1.18 + 0.02
+                result[..., 1] = np.minimum(result[..., 1], green_cap)
+            specular_value = float(look.get("ground_wetness_specular", look.get("wet_stone_specular", 0.0)))
             wet_stone_specular = max(0.0, min(2.0, specular_value)) if math.isfinite(specular_value) else 0.0
             specular = wetness * (1.0 - roughness) * wet_stone_specular
             result += specular[..., None] * np.array((0.20, 0.30, 0.42), dtype=np.float32)
+            # Apply the palette guard after wet highlights as well.  Raw tile
+            # texels can be saturated green even when the preset tint is safe.
+            green_cap = np.maximum(result[..., 0], result[..., 2]) * 1.18 + 0.02
+            result[..., 1] = np.minimum(result[..., 1], green_cap)
             return np.ascontiguousarray(np.clip(result, 0.0, 1.0), dtype=np.float32)
         except (TypeError, ValueError, FloatingPointError):
             return colors
@@ -2534,6 +2944,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             + (float(z[y0 + 1, x0]) * (1 - fx) + float(z[y0 + 1, x0 + 1]) * fx) * fy
         )
 
+    def _safe_fov_radians(self) -> float:
+        """Return a finite camera FOV suitable for projection math."""
+        try:
+            fov = float(self.cam.fov_y_deg)
+            if not math.isfinite(fov):
+                raise ValueError
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            fov = 55.0
+        return math.radians(max(5.0, min(170.0, fov)))
+
     def project_world(self, wx: float, wy: float, wz: float) -> Optional[Tuple[float, float, float]]:
         vw = max(1, self.width())
         vh = max(1, self.height())
@@ -2544,7 +2964,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return None
         cx = float(np.dot(rel, right))
         cy = float(np.dot(rel, up))
-        f = (vh * 0.5) / math.tan(math.radians(self.cam.fov_y_deg) * 0.5)
+        f = (vh * 0.5) / math.tan(self._safe_fov_radians() * 0.5)
         sx = vw * 0.5 + (cx / cz) * f
         sy = vh * 0.5 - (cy / cz) * f
         return (sx, sy, cz)
@@ -2558,7 +2978,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         cz = rel @ np.asarray(forward, dtype=np.float32)
         cx = rel @ np.asarray(right, dtype=np.float32)
         cy = rel @ np.asarray(up, dtype=np.float32)
-        f = np.float32((vh * 0.5) / math.tan(math.radians(self.cam.fov_y_deg) * 0.5))
+        f = np.float32((vh * 0.5) / math.tan(self._safe_fov_radians() * 0.5))
         safe_cz = np.where(cz > 1.0, cz, np.float32(1.0))
         sx = np.float32(vw * 0.5) + (cx / safe_cz) * f
         sy = np.float32(vh * 0.5) - (cy / safe_cz) * f
@@ -2569,7 +2989,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         vw = max(1, self.width())
         vh = max(1, self.height())
         eye, forward, right, up = self.cam.basis()
-        f = (vh * 0.5) / math.tan(math.radians(self.cam.fov_y_deg) * 0.5)
+        f = (vh * 0.5) / math.tan(self._safe_fov_radians() * 0.5)
         ndc_x = (sx - vw * 0.5) / f
         ndc_y = (vh * 0.5 - sy) / f
         ray = forward + right * float(ndc_x) + up * float(ndc_y)
@@ -2621,6 +3041,139 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         return (gx, gy)
 
     # ── OpenGL 生命周期与 GPU 渲染 ───────────────────────────────────────────
+    def _init_diablo4_terrain_shader(self) -> None:
+        """Create the optional GLSL terrain pass in a compatibility context."""
+        previous_program = int(getattr(self, "_terrain_shader_program", 0) or 0)
+        if previous_program > 0:
+            try:
+                GL.glUseProgram(0)
+                GL.glDeleteProgram(previous_program)
+            except Exception:
+                pass
+        self._terrain_shader_ready = False
+        self._terrain_shader_program = 0
+        self._terrain_shader_uniforms = {}
+        required = ("glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glLinkProgram", "glUseProgram")
+        if not all(getattr(GL, name, None) for name in required):
+            return
+        vertex_shader = fragment_shader = program = 0
+        try:
+            vertex_shader = int(GL.glCreateShader(GL.GL_VERTEX_SHADER))
+            fragment_shader = int(GL.glCreateShader(GL.GL_FRAGMENT_SHADER))
+            GL.glShaderSource(vertex_shader, _DIABLO4_TERRAIN_VERTEX_SHADER)
+            GL.glShaderSource(fragment_shader, _DIABLO4_TERRAIN_FRAGMENT_SHADER)
+            GL.glCompileShader(vertex_shader)
+            GL.glCompileShader(fragment_shader)
+            if not bool(GL.glGetShaderiv(vertex_shader, GL.GL_COMPILE_STATUS)) or not bool(GL.glGetShaderiv(fragment_shader, GL.GL_COMPILE_STATUS)):
+                raise RuntimeError("Diablo4 terrain shader compilation failed")
+            program = int(GL.glCreateProgram())
+            GL.glAttachShader(program, vertex_shader)
+            GL.glAttachShader(program, fragment_shader)
+            GL.glLinkProgram(program)
+            if not bool(GL.glGetProgramiv(program, GL.GL_LINK_STATUS)):
+                raise RuntimeError("Diablo4 terrain shader link failed")
+            GL.glDeleteShader(vertex_shader)
+            GL.glDeleteShader(fragment_shader)
+            vertex_shader = fragment_shader = 0
+            names = (
+                "u_terrain_texture", "u_sun_dir", "u_shadow_tint", "u_brazier_fill",
+                "u_fog_color", "u_shadow_strength", "u_wetness_specular", "u_fog_density",
+            )
+            self._terrain_shader_uniforms = {name: int(GL.glGetUniformLocation(program, name)) for name in names}
+            GL.glUseProgram(program)
+            texture_loc = self._terrain_shader_uniforms.get("u_terrain_texture", -1)
+            if texture_loc >= 0:
+                GL.glUniform1i(texture_loc, 0)
+            GL.glUseProgram(0)
+            self._terrain_shader_program = program
+            self._terrain_shader_ready = True
+        except Exception:
+            try:
+                if program:
+                    GL.glDeleteProgram(program)
+                if vertex_shader:
+                    GL.glDeleteShader(vertex_shader)
+                if fragment_shader:
+                    GL.glDeleteShader(fragment_shader)
+                GL.glUseProgram(0)
+            except Exception:
+                pass
+            self._terrain_shader_program = 0
+            self._terrain_shader_uniforms = {}
+
+    def _update_diablo4_terrain_shader_uniforms(self) -> None:
+        look = getattr(self, "_diablo4_lookdev_state", None)
+        if not isinstance(look, dict):
+            return
+        try:
+            _clear, _amb, _diff, sun_dir, fog_color, _fog_start, _fog_end = self._current_lighting_params()
+            uniforms = self._terrain_shader_uniforms
+            sun_loc = uniforms.get("u_sun_dir", -1)
+            if sun_loc >= 0:
+                GL.glUniform4f(sun_loc, *sun_dir[:4])
+            for name, fallback in (("u_shadow_tint", (0.22, 0.34, 0.62)), ("u_brazier_fill", (1.0, 0.42, 0.14))):
+                raw = look.get(name[2:], fallback)
+                values = tuple(float(v) for v in raw)
+                loc = uniforms.get(name, -1)
+                if loc >= 0 and len(values) == 3:
+                    GL.glUniform3f(loc, *values)
+            fog_loc = uniforms.get("u_fog_color", -1)
+            if fog_loc >= 0:
+                GL.glUniform4f(fog_loc, *fog_color[:4])
+            for name, value in (
+                ("u_shadow_strength", float(look.get("csm_shadow_strength", 0.0))),
+                ("u_wetness_specular", float(look.get("ground_wetness_specular", look.get("wet_stone_specular", 0.0)))),
+                ("u_fog_density", float(look.get("height_fog_density", 0.0)) * 0.22),
+            ):
+                loc = uniforms.get(name, -1)
+                if loc >= 0:
+                    GL.glUniform1f(loc, max(0.0, value))
+        except Exception:
+            pass
+
+    def _draw_terrain_pass_with_diablo4_shader(self, amb_c, diff_c) -> None:
+        look = getattr(self, "_diablo4_lookdev_state", None)
+        active = (
+            bool(getattr(self, "_terrain_shader_ready", False))
+            and int(getattr(self, "_terrain_shader_program", 0)) > 0
+            and isinstance(look, dict)
+            and bool(look.get("v2_preview", False))
+            and bool(getattr(self, "_terr_batches", None) or getattr(self, "_terr_overlay_batches", None))
+        )
+        if not active:
+            self._draw_terrain_passes(amb_c, diff_c)
+            return
+        try:
+            GL.glUseProgram(self._terrain_shader_program)
+            self._update_diablo4_terrain_shader_uniforms()
+        except Exception:
+            self._terrain_shader_ready = False
+            try:
+                GL.glUseProgram(0)
+            except Exception:
+                pass
+            self._draw_terrain_passes(amb_c, diff_c)
+            return
+        fixed_fog_enabled = False
+        try:
+            fixed_fog_enabled = bool(GL.glIsEnabled(GL.GL_FOG))
+        except Exception:
+            fixed_fog_enabled = True
+        try:
+            # The GLSL pass applies its own bounded fog term.  Disable the
+            # fixed-function fog while it draws to avoid double fogging.
+            GL.glDisable(GL.GL_FOG)
+            self._draw_terrain_passes(amb_c, diff_c)
+        finally:
+            try:
+                if fixed_fog_enabled:
+                    GL.glEnable(GL.GL_FOG)
+                else:
+                    GL.glDisable(GL.GL_FOG)
+                GL.glUseProgram(0)
+            except Exception:
+                pass
+
     def initializeGL(self) -> None:
         self._vbo_supported = bool(
             getattr(GL, "glGenBuffers", None)
@@ -2645,6 +3198,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         GL.glLightModelfv(GL.GL_LIGHT_MODEL_AMBIENT, (0.0, 0.0, 0.0, 1.0))
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.12, 0.19, 0.28, 1.0))
         GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.43, 0.62, 0.84, 1.0))
+        self._init_diablo4_terrain_shader()
 
     def resizeGL(self, w: int, h: int) -> None:
         try:
@@ -2675,7 +3229,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         vw = max(1, self.width())
         vh = max(1, self.height())
         aspect = vw / float(vh)
-        fov_rad = math.radians(self.cam.fov_y_deg)
+        fov_rad = self._safe_fov_radians()
         f = 1.0 / math.tan(fov_rad * 0.5)
         z_near, z_far = 16.0, 28000.0
         proj = np.array(
@@ -3053,11 +3607,11 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _draw_terrain_compare_passes(self, amb_c, diff_c) -> None:
         """Render the terrain base twice under a guarded left/right scissor."""
         if not bool(getattr(self, "_split_compare_enabled", False)):
-            self._draw_terrain_passes(amb_c, diff_c)
+            self._draw_terrain_pass_with_diablo4_shader(amb_c, diff_c)
             return
         scissor = getattr(GL, "GL_SCISSOR_TEST", None)
         if scissor is None:
-            self._draw_terrain_passes(amb_c, diff_c)
+            self._draw_terrain_pass_with_diablo4_shader(amb_c, diff_c)
             return
         try:
             dpr = float(self.devicePixelRatioF())
@@ -3073,30 +3627,44 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             split = 0.5
         split = max(0.0, min(1.0, split))
         if width < 2:
-            self._draw_terrain_passes(amb_c, diff_c)
+            self._draw_terrain_pass_with_diablo4_shader(amb_c, diff_c)
             return
         split_px = max(1, min(width - 1, int(round(width * split))))
         saved_state = getattr(self, "_diablo4_lookdev_state", None)
+        right_fog = self._current_lighting_params()[4:7]
+
+        def apply_compare_fog(fog_params) -> None:
+            fog_color, fog_start, fog_end = fog_params
+            GL.glFogfv(GL.GL_FOG_COLOR, fog_color)
+            GL.glFogf(GL.GL_FOG_START, fog_start)
+            GL.glFogf(GL.GL_FOG_END, fog_end)
+            custom_fog = self._current_fog_params()
+            GL.glFogi(GL.GL_FOG_MODE, custom_fog[3] if custom_fog else GL.GL_LINEAR)
+            if custom_fog:
+                GL.glFogf(GL.GL_FOG_DENSITY, custom_fog[4])
         try:
             GL.glEnable(scissor)
             GL.glScissor(0, 0, split_px, height)
             self._diablo4_lookdev_state = self._build_diablo4_lookdev_state("vanilla_2002")
-            _clear, left_amb, left_diff, _sun, _fog, _f0, _f1 = self._current_lighting_params()
+            _clear, left_amb, left_diff, _sun, left_fog, left_f0, left_f1 = self._current_lighting_params()
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, left_amb)
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, left_diff)
-            self._draw_terrain_passes(left_amb, left_diff)
+            apply_compare_fog((left_fog, left_f0, left_f1))
+            self._draw_terrain_pass_with_diablo4_shader(left_amb, left_diff)
             GL.glScissor(split_px, 0, width - split_px, height)
             if isinstance(saved_state, dict):
                 self._diablo4_lookdev_state = saved_state
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
-            self._draw_terrain_passes(amb_c, diff_c)
+            apply_compare_fog(right_fog)
+            self._draw_terrain_pass_with_diablo4_shader(amb_c, diff_c)
         finally:
             if isinstance(saved_state, dict):
                 self._diablo4_lookdev_state = saved_state
             try:
                 GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
                 GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
+                apply_compare_fog(right_fog)
                 GL.glDisable(scissor)
             except Exception:
                 pass
@@ -3271,6 +3839,13 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             if self._vbo_supported:
                 GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
             # 1c. 魔兽原版 4x4/格 高精度软阴影贴图叠加（仅叠在地表，双线性平滑过渡，绝不压黑悬崖石壁）
+            # Shadow, grid, WPM, and water passes use fixed-function state.
+            # Keep the v2 shader scoped to textured terrain batches only.
+            if bool(getattr(self, "_terrain_shader_ready", False)):
+                try:
+                    GL.glUseProgram(0)
+                except Exception:
+                    pass
             if self._shadow_overlay_batch is not None:
                 if self._shadow_img_rgba is not None:
                     sw, sh, sbytes = self._shadow_img_rgba
@@ -5099,6 +5674,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         if not bool(getattr(self, "_split_compare_enabled", False)):
             return False
         try:
+            if self.width() <= 260 or self.height() <= 100:
+                return False
+            if not self._minimap_rect.isEmpty() and self._minimap_rect.contains(pos):
+                return False
             return float(pos.y()) >= float(self.height()) - 42.0 and 12.0 <= float(pos.x()) <= float(self.width()) - 12.0
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return False

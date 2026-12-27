@@ -102,6 +102,7 @@ from ..ai_terrain import (
     synthesize_road_network,
 )
 from ..config import StudioConfig
+from ..core.render_preset_library import export_x64_biome_config
 from .terrain_dialogs import BiomeRenderSettingsDialog, V060BiomeRenderControls
 
 _CANVAS_SIZE = 600.0
@@ -153,6 +154,183 @@ DIABLO4_BIOME_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "lookdev": {"preset": "vanilla_2002", "hardware_tier": 1},
     },
 }
+
+# Stable v2.0 brush catalog for the renderer_x64 workflow.  This catalog is
+# intentionally separate from the legacy named presets above.  The integer
+# index is the wire-compatible identity used by terrain_gl.py and the x64
+# render-preset library, while the brush block remains useful to offline
+# terrain compilers that do not load a GPU preview widget.
+DIABLO4_V2_BIOME_BRUSH_TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "fractured_peaks": {
+        "biome_index": 0,
+        "label": "破碎群峰雪岩",
+        "theme": "northrend_glacier",
+        "weather_id": "SNhs",
+        "terrain_style": "ridged",
+        "relief_amplitude": 188.0,
+        "forest_density": 0.12,
+        "fog_density": 0.20,
+        "water_reflection": 54.0,
+        "water_absorption": 0.22,
+        "pbr_strength": 82.0,
+        "lookdev": {"preset": "fractured_peaks", "biome_index": 0, "hardware_tier": 3},
+        "brush": {
+            "base_tile": "Nsnw",
+            "detail_tile": "Nrck",
+            "cliff_tile": "Ncgb",
+            "accent": "snow_rock",
+            "tags": ["snow", "rock", "ridge"],
+        },
+    },
+    "scosglen_moss": {
+        "biome_index": 1,
+        "label": "索格伦湿泥暗苔",
+        "theme": "lordaeron_meadow",
+        "weather_id": "RLhr",
+        "terrain_style": "archipelago",
+        "relief_amplitude": 92.0,
+        "forest_density": 0.48,
+        "fog_density": 0.18,
+        "water_reflection": 44.0,
+        "water_absorption": 0.42,
+        "pbr_strength": 78.0,
+        "lookdev": {"preset": "scosglen_moss", "biome_index": 1, "hardware_tier": 2},
+        "brush": {
+            "base_tile": "Lgrs",
+            "detail_tile": "Ldrt",
+            "cliff_tile": "Lrok",
+            "accent": "wet_mud_moss",
+            "tags": ["wet", "mud", "moss"],
+        },
+    },
+    "dark_cathedral": {
+        "biome_index": 2,
+        "label": "暗黑大教堂石砖",
+        "theme": "dungeon_volcano",
+        "weather_id": "FDgh",
+        "terrain_style": "terraced",
+        "relief_amplitude": 38.0,
+        "forest_density": 0.0,
+        "fog_density": 0.14,
+        "water_reflection": 28.0,
+        "water_absorption": 0.30,
+        "pbr_strength": 92.0,
+        "lookdev": {"preset": "dark_cathedral", "biome_index": 2, "hardware_tier": 2},
+        "brush": {
+            "base_tile": "Ydrt",
+            "detail_tile": "Ybtl",
+            "cliff_tile": "Yrtl",
+            "accent": "cathedral_stone",
+            "tags": ["stone", "brick", "cathedral"],
+        },
+    },
+    "dry_steppes_scorch": {
+        "biome_index": 3,
+        "label": "干草原焦土",
+        "theme": "barrens_canyon",
+        "weather_id": "MEds",
+        "terrain_style": "ridged",
+        "relief_amplitude": 116.0,
+        "forest_density": 0.06,
+        "fog_density": 0.08,
+        "water_reflection": 18.0,
+        "water_absorption": 0.18,
+        "pbr_strength": 74.0,
+        "lookdev": {"preset": "dry_steppes_scorch", "biome_index": 3, "hardware_tier": 3},
+        "brush": {
+            "base_tile": "Bdrt",
+            "detail_tile": "Bdsd",
+            "cliff_tile": "Bcbl",
+            "accent": "scorched_earth",
+            "tags": ["dry", "scorch", "ruins"],
+        },
+    },
+    "dark_sanctum_py0001": {
+        "biome_index": 4,
+        "label": "暗黑圣域防线",
+        "theme": "felwood_corruption",
+        "weather_id": "FDgh",
+        "terrain_style": "terraced",
+        "relief_amplitude": 72.0,
+        "forest_density": 0.18,
+        "fog_density": 0.16,
+        "water_reflection": 24.0,
+        "water_absorption": 0.26,
+        "pbr_strength": 88.0,
+        "lookdev": {"preset": "dark_sanctum_py0001", "biome_index": 4, "hardware_tier": 3},
+        "brush": {
+            "base_tile": "Cdrt",
+            "detail_tile": "Cave",
+            "cliff_tile": "Cvin",
+            "accent": "sanctum_fortification",
+            "tags": ["sanctum", "fortification", "defense"],
+        },
+    },
+}
+
+# Short aliases are kept for callers that describe these as terrain brushes.
+DIABLO4_V2_TERRAIN_BRUSH_TEMPLATES = DIABLO4_V2_BIOME_BRUSH_TEMPLATES
+DIABLO4_V2_BIOME_TEMPLATES = DIABLO4_V2_BIOME_BRUSH_TEMPLATES
+
+
+def _resolve_diablo4_v2_biome_key(biome: Any) -> str:
+    if isinstance(biome, bool):
+        raise TypeError("biome must be a v2.0 biome key or integer index")
+    if isinstance(biome, int):
+        for key, spec in DIABLO4_V2_BIOME_BRUSH_TEMPLATES.items():
+            if int(spec["biome_index"]) == biome:
+                return key
+        raise KeyError(biome)
+    key = str(biome or "").strip().lower()
+    aliases = {
+        "fractured_peaks_snow_rock": "fractured_peaks",
+        "scosglen_wet_mud_moss": "scosglen_moss",
+        "dark_cathedral_stone_brick": "dark_cathedral",
+        "dry_steppes": "dry_steppes_scorch",
+        "dark_sanctum": "dark_sanctum_py0001",
+        "dark_sanctum_fortress": "dark_sanctum_py0001",
+    }
+    key = aliases.get(key, key)
+    if key not in DIABLO4_V2_BIOME_BRUSH_TEMPLATES:
+        raise KeyError(biome)
+    return key
+
+
+def export_diablo4_biome_metadata(biome: Any) -> Dict[str, Any]:
+    """Return detached, JSON-safe metadata for one Diablo IV v2.0 brush.
+
+    Display labels and brush hints stay in the metadata envelope.  The nested
+    ``renderer_x64`` block contains only the numeric fields consumed by the
+    x64 renderer and is sourced from the canonical preset library.
+    """
+    key = _resolve_diablo4_v2_biome_key(biome)
+    spec = DIABLO4_V2_BIOME_BRUSH_TEMPLATES[key]
+    index = int(spec["biome_index"])
+    metadata = {
+        "version": "2.0",
+        "key": key,
+        "biome_key": key,
+        "biome_index": index,
+        "label": str(spec["label"]),
+        "theme": str(spec["theme"]),
+        "weather_id": str(spec["weather_id"]),
+        "terrain_style": str(spec["terrain_style"]),
+        "terrain": {
+            field: copy.deepcopy(spec[field])
+            for field in (
+                "theme", "weather_id", "terrain_style", "relief_amplitude",
+                "forest_density", "fog_density", "water_reflection",
+                "water_absorption", "pbr_strength",
+            )
+        },
+        "lookdev": copy.deepcopy(spec["lookdev"]),
+        "brush": copy.deepcopy(spec["brush"]),
+        "renderer_x64": export_x64_biome_config(index),
+    }
+    # Validate the public payload once so callers can safely persist it with
+    # json.dumps(..., allow_nan=False), then return another detached copy.
+    json.dumps(metadata, ensure_ascii=False, allow_nan=False)
+    return copy.deepcopy(metadata)
 
 
 def _pil_to_qpixmap(im) -> QPixmap:
@@ -932,6 +1110,17 @@ class QtAITerrainDesignerPage(QWidget):
         d4_row.addWidget(self.btn_diablo4_biome)
         ll.addLayout(d4_row)
 
+        d4_v2_row = QHBoxLayout()
+        self.cmb_diablo4_v2_biome = QComboBox()
+        for biome_key, biome_spec in DIABLO4_V2_BIOME_BRUSH_TEMPLATES.items():
+            self.cmb_diablo4_v2_biome.addItem(str(biome_spec["label"]), biome_key)
+        self.btn_diablo4_v2_biome = QPushButton("应用 v2.0 刷子")
+        self.btn_diablo4_v2_biome.setToolTip("应用五套 Diablo IV v2.0 地形刷子，并保留可导出的 renderer_x64 生物群系元数据")
+        self.btn_diablo4_v2_biome.clicked.connect(lambda: self.apply_diablo4_v2_biome_template())
+        d4_v2_row.addWidget(self.cmb_diablo4_v2_biome, 1)
+        d4_v2_row.addWidget(self.btn_diablo4_v2_biome)
+        ll.addLayout(d4_v2_row)
+
         chk_row1 = QHBoxLayout()
         self.chk_border = QCheckBox("环山边界")
         self.chk_ramps = QCheckBox("自动坡道")
@@ -1321,7 +1510,16 @@ class QtAITerrainDesignerPage(QWidget):
 
     def _load_file(self, path: Path) -> None:
         try:
+            raw_doc = json.loads(path.read_text(encoding="utf-8"))
             self._doc = load_terrain_design_file(path)
+            # The shared terrain schema predates the v2.0 renderer envelope and
+            # intentionally strips unknown top-level keys. Reattach the
+            # additive Diablo metadata after normalization so round-trips keep
+            # the selected brush available to the page and preview bridge.
+            if isinstance(raw_doc, dict):
+                for key in ("diablo4_biome", "diablo4_biome_index", "diablo4_lookdev", "diablo4_biome_metadata", "diablo4_v2_biome", "render_v060_biome"):
+                    if key in raw_doc:
+                        self._doc[key] = copy.deepcopy(raw_doc[key])
             self._current_file = path
             self._undo_stack.clear()
             self._redo_stack.clear()
@@ -1447,7 +1645,31 @@ class QtAITerrainDesignerPage(QWidget):
             self._current_file = self._designs_dir / f"{did}.terrain.json"
         self._suppress_watcher = True
         try:
+            preserved_metadata = {
+                key: copy.deepcopy(self._doc[key])
+                for key in (
+                    "diablo4_biome",
+                    "diablo4_biome_index",
+                    "diablo4_lookdev",
+                    "diablo4_biome_metadata",
+                    "diablo4_v2_biome",
+                    "render_v060_biome",
+                )
+                if key in self._doc
+            }
+            try:
+                json.dumps(preserved_metadata, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                preserved_metadata = {}
             self._doc = save_terrain_design_file(self._current_file, self._doc)
+            if preserved_metadata:
+                self._doc.update(copy.deepcopy(preserved_metadata))
+                persisted = json.loads(self._current_file.read_text(encoding="utf-8"))
+                persisted.update(copy.deepcopy(preserved_metadata))
+                self._current_file.write_text(
+                    json.dumps(persisted, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                    encoding="utf-8",
+                )
         finally:
             QTimer.singleShot(200, lambda: setattr(self, "_suppress_watcher", False))
         self._set_dirty(False)
@@ -1700,7 +1922,14 @@ class QtAITerrainDesignerPage(QWidget):
         # the normalized geometry while carrying the render contract forward
         # to the 3D preview callback.
         if isinstance(getattr(compiled, "doc", None), dict):
-            for key in ("render_v060_biome", "diablo4_biome", "diablo4_lookdev"):
+            for key in (
+                "render_v060_biome",
+                "diablo4_biome",
+                "diablo4_lookdev",
+                "diablo4_biome_index",
+                "diablo4_biome_metadata",
+                "diablo4_v2_biome",
+            ):
                 if key in self._doc:
                     compiled.doc[key] = copy.deepcopy(self._doc[key])
         self._last_compiled = compiled
@@ -1999,6 +2228,14 @@ class QtAITerrainDesignerPage(QWidget):
         """导出包含生物群系、太阳方向和水体参数的完整 v0.6.0 设置。"""
         return self.v060_biome_controls.export_v060_terrain_render_config()
 
+    def export_diablo4_biome_metadata(self, biome: Any = None) -> Dict[str, Any]:
+        """Export detached v2.0 brush metadata for the selected biome."""
+        selected = biome if biome is not None else self.cmb_diablo4_v2_biome.currentData()
+        return export_diablo4_biome_metadata(selected)
+
+    def export_diablo4_v2_biome_metadata(self, biome: Any = None) -> Dict[str, Any]:
+        return self.export_diablo4_biome_metadata(biome)
+
     def apply_diablo4_biome_template(self, biome_key: Optional[str] = None) -> bool:
         """Apply a complete Diablo IV biome template with one undo checkpoint."""
         key = str(biome_key or self.cmb_diablo4_biome.currentData() or "vanilla_2002").strip().lower()
@@ -2016,6 +2253,9 @@ class QtAITerrainDesignerPage(QWidget):
         self._doc["theme"] = str(spec["theme"])
         self._doc["diablo4_biome"] = key
         self._doc["diablo4_lookdev"] = copy.deepcopy(spec.get("lookdev", {"preset": key}))
+        self._doc.pop("diablo4_biome_index", None)
+        self._doc.pop("diablo4_biome_metadata", None)
+        self._doc.pop("diablo4_v2_biome", None)
         macro["terrain_style"] = str(spec["terrain_style"])
         macro["relief_amplitude"] = float(spec["relief_amplitude"])
         macro["ambient_forest_density"] = float(spec["forest_density"])
@@ -2051,6 +2291,68 @@ class QtAITerrainDesignerPage(QWidget):
 
     def apply_diablo4_biome(self, biome_key: Optional[str] = None) -> bool:
         return self.apply_diablo4_biome_template(biome_key)
+
+    def apply_diablo4_v2_biome_template(self, biome: Any = None) -> bool:
+        """Apply one of the five stable Diablo IV v2.0 terrain brushes."""
+        selected = biome if biome is not None else self.cmb_diablo4_v2_biome.currentData()
+        try:
+            key = _resolve_diablo4_v2_biome_key(selected)
+        except (KeyError, TypeError, ValueError):
+            return False
+        spec = DIABLO4_V2_BIOME_BRUSH_TEMPLATES[key]
+        metadata = export_diablo4_biome_metadata(key)
+        before = copy.deepcopy(self._doc)
+        self._push_undo()
+        if not self._undo_stack or self._undo_stack[-1] != before:
+            return False
+
+        macro = self._doc.setdefault("macro", {})
+        atmosphere = self._doc.setdefault("atmosphere", {})
+        rules = self._doc.setdefault("rules", {})
+        self._doc["theme"] = str(spec["theme"])
+        self._doc["diablo4_biome"] = key
+        self._doc["diablo4_biome_index"] = int(metadata["biome_index"])
+        self._doc["diablo4_biome_metadata"] = copy.deepcopy(metadata)
+        self._doc["diablo4_v2_biome"] = copy.deepcopy(metadata)
+        self._doc["diablo4_lookdev"] = copy.deepcopy(spec["lookdev"])
+        macro["terrain_style"] = str(spec["terrain_style"])
+        macro["relief_amplitude"] = float(spec["relief_amplitude"])
+        macro["ambient_forest_density"] = float(spec["forest_density"])
+        rules["sync_theme_tileset"] = True
+        atmosphere["weather_id"] = str(spec["weather_id"])
+        atmosphere["height_fog_density"] = float(spec["fog_density"])
+
+        shadow_defaults = {
+            "fractured_peaks": 90.0,
+            "scosglen_moss": 95.0,
+            "dark_cathedral": 88.0,
+            "dry_steppes_scorch": 84.0,
+            "dark_sanctum_py0001": 90.0,
+        }
+        render_config = copy.deepcopy(self._v060_render_config)
+        render_config.update({
+            "biome": str(spec["theme"]),
+            "csm_shadow_strength": shadow_defaults.get(key, 72.0),
+            "water_reflection": float(spec["water_reflection"]),
+            "water_depth_absorption": float(spec["water_absorption"]),
+            "volumetric_light": max(0.0, min(100.0, float(spec["fog_density"]) * 100.0)),
+            "pbr_strength": float(spec["pbr_strength"]),
+            "sun_elevation": 42.0,
+            "sun_azimuth": 35.0,
+            "height_fog_density": float(spec["fog_density"]),
+            "texture_profile": key,
+        })
+        self._v060_render_config = render_config
+        self._doc["render_v060_biome"] = copy.deepcopy(render_config)
+        self._set_dirty(True)
+        self._sync_all_ui()
+        self.recompile_preview()
+        self.lbl_status.setText(f"已应用 Diablo IV v2.0 地形刷子：{spec['label']}")
+        self._log("OK", f"[AI terrain designer] Diablo4 v2.0 biome brush applied: {key}")
+        return True
+
+    def apply_diablo4_v2_biome(self, biome: Any = None) -> bool:
+        return self.apply_diablo4_v2_biome_template(biome)
 
     def _on_v060_render_changed(self, config: Dict[str, Any]) -> None:
         if self._rebuilding:
@@ -2106,6 +2408,13 @@ class QtAITerrainDesignerPage(QWidget):
             idx_d4 = self.cmb_diablo4_biome.findData(biome_key)
             if idx_d4 >= 0:
                 self.cmb_diablo4_biome.setCurrentIndex(idx_d4)
+            v2_meta = self._doc.get("diablo4_v2_biome", self._doc.get("diablo4_biome_metadata", {}))
+            v2_key = v2_meta.get("biome_key") if isinstance(v2_meta, dict) else ""
+            if not v2_key and biome_key in DIABLO4_V2_BIOME_BRUSH_TEMPLATES:
+                v2_key = biome_key
+            idx_v2 = self.cmb_diablo4_v2_biome.findData(v2_key)
+            if idx_v2 >= 0:
+                self.cmb_diablo4_v2_biome.setCurrentIndex(idx_v2)
             self._rebuild_outline()
             self._rebuild_inspector()
         finally:
@@ -2566,6 +2875,10 @@ class QtAITerrainDesignerPage(QWidget):
         try:
             raw = json.loads(self.json_edit.toPlainText())
             norm = normalize_terrain_design(raw)
+            if isinstance(raw, dict):
+                for key in ("diablo4_biome", "diablo4_biome_index", "diablo4_lookdev", "diablo4_biome_metadata", "diablo4_v2_biome", "render_v060_biome"):
+                    if key in raw:
+                        norm[key] = copy.deepcopy(raw[key])
         except Exception as exc:
             QMessageBox.warning(self, "JSON 语法错误", f"解析声明式地形 JSON 失败：\n{exc}")
             return False

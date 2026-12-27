@@ -80,6 +80,7 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
     preset_names = DIABLO4_PRESET_NAMES
     biome_presets = render_preset_library.BIOME_PRESETS
     biome_preset_names = render_preset_library.BIOME_PRESET_NAMES
+    x64_biome_presets = getattr(render_preset_library, "X64_BIOME_PRESETS", {})
 
     def __init__(
         self,
@@ -98,6 +99,8 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         elif len(args) == 1:
             if bridge is _UNSET and parent is None:
                 bridge = args[0]
+            elif bridge is _UNSET:
+                bridge = args[0]
             elif parent is None:
                 parent = args[0]
             else:
@@ -105,14 +108,14 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         if bridge is _UNSET:
             bridge = None
         super().__init__(bridge=bridge, parent=parent)
-        self._selected_preset_id = DIABLO4_PRESET_NAMES[0]
+        self._selected_preset_id = DIABLO4_PRESET_NAMES[0] if DIABLO4_PRESET_NAMES else ""
         self.preset_combo = None
         self.diablo4_preset_combo = None
         self.preset_buttons: dict[str, Any] = {}
         self._build_diablo4_controls()
 
     def _build_diablo4_controls(self) -> None:
-        if QGroupBox is None:
+        if QGroupBox is None or self.preset_combo is not None:
             return
         group = QGroupBox("Diablo 4 cinematic presets", self)
         group_layout = QVBoxLayout(group)
@@ -120,7 +123,7 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         row.addWidget(QLabel("Preset", group))
         combo = QComboBox(group)
         for preset_id in DIABLO4_PRESET_NAMES:
-            combo.addItem(_PRESET_LABELS[preset_id], preset_id)
+            combo.addItem(_PRESET_LABELS.get(preset_id, preset_id), preset_id)
         combo.currentIndexChanged.connect(self._on_preset_index_changed)
         row.addWidget(combo, 1)
         apply_button = QPushButton("Apply", group)
@@ -129,9 +132,11 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         group_layout.addLayout(row)
         shortcuts = QHBoxLayout()
         for preset_id in DIABLO4_PRESET_NAMES:
-            button = QPushButton(_PRESET_LABELS[preset_id].split(" · ", 1)[-1], group)
-            button.setToolTip(_PRESET_LABELS[preset_id])
-            button.clicked.connect(lambda _checked=False, pid=preset_id: self.apply_preset(pid))
+            label = _PRESET_LABELS.get(preset_id, preset_id)
+            button = QPushButton(label, group)
+            button.setToolTip(label)
+            button.setProperty("preset_id", preset_id)
+            button.clicked.connect(self._on_shortcut_clicked)
             shortcuts.addWidget(button)
             self.preset_buttons[preset_id] = button
         group_layout.addLayout(shortcuts)
@@ -143,6 +148,12 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         else:
             group.setParent(self)
 
+    def _on_shortcut_clicked(self, _checked: bool = False) -> None:
+        button = self.sender()
+        preset_id = button.property("preset_id") if button is not None else None
+        if isinstance(preset_id, str):
+            self.apply_preset(preset_id)
+
     def _on_preset_index_changed(self, index: int) -> None:
         if self.preset_combo is not None and index >= 0:
             value = self.preset_combo.itemData(index)
@@ -153,13 +164,24 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         return self.apply_preset(self._selected_preset_id)
 
     def apply_preset(self, preset_id: str, *, dispatch: bool = True) -> dict[str, Any]:
+        if isinstance(preset_id, int) and not isinstance(preset_id, bool):
+            return self.apply_x64_biome_preset(preset_id, dispatch=dispatch)
+        aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+        if isinstance(preset_id, str) and isinstance(aliases, Mapping):
+            preset_id = aliases.get(preset_id, preset_id)
         if preset_id in BIOME_MOODS:
             return self.apply_biome_preset(preset_id, dispatch=dispatch)
         if preset_id not in DIABLO4_PRESETS:
             raise KeyError(preset_id)
         config = _config_from_preset(preset_id)
         for card in getattr(self, "biome_cards", {}).values():
-            card.setChecked(False)
+            block_signals = getattr(card, "blockSignals", None)
+            previous_blocked = block_signals(True) if callable(block_signals) else None
+            try:
+                card.setChecked(False)
+            finally:
+                if callable(block_signals):
+                    block_signals(bool(previous_blocked))
         result = self._apply_config(config, dispatch=dispatch)
         self._selected_preset_id = preset_id
         if self.preset_combo is not None:
@@ -177,18 +199,39 @@ class QtSceneLookdevPanel(QtModernLookdevPanel):
         return super().apply_biome_preset(preset_id, dispatch=dispatch)
 
     export_map_render_config = QtModernLookdevPanel.export_map_render_config
+    export_x64_lookdev_preset = QtModernLookdevPanel.export_x64_lookdev_preset
+    export_x64_lookdev_preset_to_directory = QtModernLookdevPanel.export_x64_lookdev_preset_to_directory
+    apply_x64_biome_preset = QtModernLookdevPanel.apply_x64_biome_preset
 
     load_preset = apply_preset
     apply_diablo4_preset = apply_preset
 
     def load_config(self, cfg: Mapping[str, Any]) -> dict[str, Any]:
+        if isinstance(cfg, Mapping) and (
+            "x64_lookdev" in cfg or "x64_config" in cfg or
+            cfg.get("takeover_mode") == 3 or "sun_elevation_deg" in cfg
+        ):
+            return super().load_config(cfg)
         if isinstance(cfg, Mapping) and "preset_id" in cfg:
             preset_id = cfg["preset_id"]
             if not isinstance(preset_id, str):
                 return super().load_config(cfg)
+            aliases = getattr(render_preset_library, "BIOME_PRESET_ALIASES", {})
+            if isinstance(aliases, Mapping):
+                preset_id = aliases.get(preset_id, preset_id)
             merged = _config_from_preset(preset_id)
             merged.update({key: copy.deepcopy(value) for key, value in cfg.items() if key != "preset_id"})
-            return super().load_config(merged)
+            result = super().load_config(merged)
+            self._selected_preset_id = preset_id
+            if self.preset_combo is not None:
+                index = self.preset_combo.findData(preset_id)
+                if index >= 0 and self.preset_combo.currentIndex() != index:
+                    self.preset_combo.blockSignals(True)
+                    try:
+                        self.preset_combo.setCurrentIndex(index)
+                    finally:
+                        self.preset_combo.blockSignals(False)
+            return result
         return super().load_config(cfg)
 
 
