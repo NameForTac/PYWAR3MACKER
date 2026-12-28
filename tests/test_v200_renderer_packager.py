@@ -359,6 +359,103 @@ class V200RendererPackagerTests(unittest.TestCase):
         self.assertEqual(parsed["quality_tier"], 3)
         self.assertTrue(parsed["standalone"])
 
+    def test_stage_deduplicates_engine_against_sibling_sdk_bin_and_verifies(self) -> None:
+        engine_bytes = b"canonical 32-bit mmr_engine.dll payload"
+        (self.root / "out" / "mmr_engine.dll").write_bytes(engine_bytes)
+        sibling_bin = self.destination / "bin" / "mmr_engine.dll"
+        sibling_bin.parent.mkdir(parents=True, exist_ok=True)
+        sibling_bin.write_bytes(engine_bytes)
+        for index in range(3, 58):
+            (self.root / "assets" / "pbr_pack" / f"texture_{index:02d}.png").write_bytes(
+                f"texture fixture {index}".encode("ascii")
+            )
+        for index in range(3, 11):
+            (self.root / "assets" / "glb_pack" / f"asset_{index:02d}.glb").write_bytes(
+                f"glb fixture {index}".encode("ascii")
+            )
+
+        sdk_root, staged = self._stage()
+        self.assertTrue(staged["ok"])
+        self.assertTrue(staged["shared_engine"])
+        self.assertEqual(staged["engine_count"], 1)
+        self.assertEqual(staged["artifact_count"], 80)
+        self.assertFalse((sdk_root / "mmr_engine.dll").exists())
+        self.assertNotIn("mmr_engine.dll", staged["files"])
+
+        report = verify_x64_renderer_sdk(sdk_root, require_full_sdk=True)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["engine_count"], 1)
+        self.assertEqual(report["artifact_count"], 80)
+
+        sibling_bin.write_bytes(b"tampered engine payload")
+        tampered = verify_x64_renderer_sdk(sdk_root, require_full_sdk=True)
+        self.assertFalse(tampered["ok"])
+        self.assertIn("mmr_engine.dll", tampered["corrupted"])
+        self.assertEqual(tampered["missing"], [])
+
+        sibling_bin.unlink()
+        missing = verify_x64_renderer_sdk(sdk_root, require_full_sdk=True)
+        self.assertFalse(missing["ok"])
+        self.assertIn("mmr_engine.dll", missing["missing"])
+
+    def test_stage_deduplicates_w27_pbr_terrain_and_rewrites_override_paths(self) -> None:
+        albedo_bytes = b"canonical scorched earth albedo png"
+        (self.root / "assets" / "pbr_pack" / "blood_abyss_scorched_earth_albedo.png").write_bytes(albedo_bytes)
+        w27_dir = self.root / "assets" / "glb_pack" / "w27_pbr_terrain"
+        w27_dir.mkdir(parents=True)
+        (w27_dir / "ash_albedo.png").write_bytes(albedo_bytes)
+        (w27_dir / "blood_abyss_scorched_earth_albedo.png").write_bytes(albedo_bytes)
+        (w27_dir / "unique_custom_overlay.png").write_bytes(b"unique non-duplicate terrain overlay")
+        override = {
+            "version": 2,
+            "units": {},
+            "doodads": {},
+            "terrain_tiles": {
+                "Ldrt": {
+                    "albedo": "w27_pbr_terrain/ash_albedo.png",
+                    "normal": "w27_pbr_terrain/unique_custom_overlay.png",
+                }
+            },
+            "biomes": {},
+        }
+        (self.root / "assets" / "glb_pack" / "asset_override.json").write_text(
+            json.dumps(override), encoding="utf-8"
+        )
+
+        sdk_root, staged = self._stage()
+        self.assertTrue(staged["ok"])
+        self.assertEqual(staged["deduplicated_terrain_textures"], 2)
+        self.assertFalse((sdk_root / "assets" / "glb_pack" / "w27_pbr_terrain" / "ash_albedo.png").exists())
+        self.assertFalse(
+            (sdk_root / "assets" / "glb_pack" / "w27_pbr_terrain" / "blood_abyss_scorched_earth_albedo.png").exists()
+        )
+        self.assertTrue(
+            (sdk_root / "assets" / "glb_pack" / "w27_pbr_terrain" / "unique_custom_overlay.png").is_file()
+        )
+
+        staged_override_path = sdk_root / "assets" / "glb_pack" / "asset_override.json"
+        staged_override = json.loads(staged_override_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            staged_override["terrain_tiles"]["Ldrt"]["albedo"],
+            "pbr_pack/blood_abyss_scorched_earth_albedo.png",
+        )
+        self.assertEqual(
+            staged_override["terrain_tiles"]["Ldrt"]["normal"],
+            "w27_pbr_terrain/unique_custom_overlay.png",
+        )
+
+        model = bridge.AssetOverrideModel.from_file(
+            staged_override_path,
+            asset_root=sdk_root / "assets" / "glb_pack",
+        )
+        self.assertTrue(
+            model.resolve_asset_path("pbr_pack/blood_abyss_scorched_earth_albedo.png").is_file()
+        )
+        self.assertTrue(
+            model.resolve_asset_path("w27_pbr_terrain/ash_albedo.png").is_file()
+        )
+        self.assertTrue(verify_x64_renderer_sdk(sdk_root)["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

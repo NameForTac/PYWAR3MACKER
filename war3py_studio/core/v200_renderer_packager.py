@@ -59,6 +59,8 @@ LEGACY_SDK_ARTIFACT_COUNT = 82
 FULL_SDK_ARTIFACT_COUNTS = frozenset((EXPECTED_SDK_ARTIFACT_COUNT, LEGACY_SDK_ARTIFACT_COUNT))
 FULL_PBR_TEXTURE_COUNTS = frozenset((EXPECTED_PBR_TEXTURE_COUNT, LEGACY_PBR_TEXTURE_COUNT))
 FULL_GLB_COUNTS = frozenset((EXPECTED_GLB_COUNT, LEGACY_GLB_COUNT))
+_TERRAIN_PATH_FIELDS = frozenset(("albedo", "normal", "orm", "height_wetness"))
+_SHARED_ENGINE_LOCATION_SDK_BIN = "sdk_bin"
 
 
 def _has_parent_component(value: str) -> bool:
@@ -224,8 +226,57 @@ def _validate_pbr_manifest(path: Path) -> None:
         raise ValueError("pbr_pack_manifest.json root must be an object")
 
 
-def _build_copy_plan(renderer_root: Path, include_pbr_pack: bool, include_glb_pack: bool) -> list[tuple[Path, str]]:
+def _find_sibling_sdk_engine(destination_root: Path) -> tuple[Path, str, int] | None:
+    """Return canonical ``<sdk_root>/bin/mmr_engine.dll`` metadata when present."""
+
+    bin_dir = destination_root / "bin"
+    candidate = bin_dir / "mmr_engine.dll"
+    if bin_dir.is_symlink() or candidate.is_symlink():
+        return None
+    try:
+        resolved = _confined_path(destination_root, "bin/mmr_engine.dll", "sibling SDK engine")
+    except ValueError:
+        return None
+    if not resolved.is_file():
+        return None
+    try:
+        size = resolved.stat().st_size
+        if size <= 0 or size > MAX_STAGED_FILE_BYTES:
+            return None
+        digest, actual_size = _sha256_and_size(resolved)
+    except OSError:
+        return None
+    if actual_size <= 0 or actual_size > MAX_STAGED_FILE_BYTES:
+        return None
+    return resolved, digest, actual_size
+
+
+def _rewrite_override_terrain_paths(value: Any, rewrites: dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        rewritten: dict[str, Any] = {}
+        for key, item in value.items():
+            if key in _TERRAIN_PATH_FIELDS and isinstance(item, str):
+                normalized = item.replace("\\", "/")
+                rewritten[key] = rewrites.get(normalized, item)
+            else:
+                rewritten[key] = _rewrite_override_terrain_paths(item, rewrites)
+        return rewritten
+    if isinstance(value, list):
+        return [_rewrite_override_terrain_paths(item, rewrites) for item in value]
+    return value
+
+
+def _build_copy_plan(
+    renderer_root: Path,
+    include_pbr_pack: bool,
+    include_glb_pack: bool,
+    *,
+    destination_root: Path | None = None,
+    deduplicate_sdk: bool = True,
+) -> tuple[list[tuple[Path, str]], dict[str, Any] | None, dict[str, str]]:
     plan: dict[str, Path] = {}
+    shared_engine: dict[str, Any] | None = None
+    override_path_rewrites: dict[str, str] = {}
 
     def add(source: Path, relative: str) -> None:
         normalised = _normalise_relative(relative, "staged file")
@@ -239,6 +290,7 @@ def _build_copy_plan(renderer_root: Path, include_pbr_pack: bool, include_glb_pa
     if executable.exists() or executable.is_symlink():
         add(_safe_source_file(renderer_root, "out/mmr_renderer_64.exe"), "mmr_renderer_64.exe")
 
+    engine_source: Path | None = None
     engine_candidates = (
         renderer_root / "out" / "mmr_engine.dll",
         renderer_root / "mmr_engine.dll",
@@ -255,12 +307,60 @@ def _build_copy_plan(renderer_root: Path, include_pbr_pack: bool, include_glb_pa
                 )
             except FileNotFoundError:
                 continue
-            add(engine_source, "mmr_engine.dll")
             break
+
+    sibling_engine = (
+        _find_sibling_sdk_engine(destination_root)
+        if deduplicate_sdk and destination_root is not None
+        else None
+    )
+    if engine_source is not None:
+        if sibling_engine is not None:
+            source_digest, source_size = _sha256_and_size(engine_source)
+            if source_digest == sibling_engine[1] and source_size == sibling_engine[2]:
+                shared_engine = {
+                    "location": _SHARED_ENGINE_LOCATION_SDK_BIN,
+                    "sha256": sibling_engine[1],
+                    "size_bytes": sibling_engine[2],
+                }
+            else:
+                add(engine_source, "mmr_engine.dll")
+        else:
+            add(engine_source, "mmr_engine.dll")
+    elif sibling_engine is not None:
+        shared_engine = {
+            "location": _SHARED_ENGINE_LOCATION_SDK_BIN,
+            "sha256": sibling_engine[1],
+            "size_bytes": sibling_engine[2],
+        }
 
     shader_dir = _safe_source_dir(renderer_root, "shaders")
     for shader_name in REQUIRED_SHADERS:
         add(_safe_source_file(renderer_root, f"shaders/{shader_name}"), f"shaders/{shader_name}")
+
+    pbr_png_by_hash: dict[str, list[str]] = {}
+    need_pbr_hash_index = False
+    if include_pbr_pack and include_glb_pack and deduplicate_sdk:
+        terrain_probe = renderer_root / "assets" / "glb_pack" / "w27_pbr_terrain"
+        need_pbr_hash_index = terrain_probe.is_dir() and not terrain_probe.is_symlink()
+
+    if include_pbr_pack:
+        pbr_dir = _safe_source_dir(renderer_root, "assets/pbr_pack")
+        pbr_manifest = _safe_source_file(renderer_root, "assets/pbr_pack/pbr_pack_manifest.json")
+        _validate_pbr_manifest(pbr_manifest)
+        add(pbr_manifest, "assets/pbr_pack/pbr_pack_manifest.json")
+        pbr_count = 0
+        for candidate in sorted(pbr_dir.iterdir(), key=lambda item: item.name):
+            if candidate.suffix.lower() == ".png":
+                relative = f"assets/pbr_pack/{candidate.name}"
+                source_file = _safe_source_file(renderer_root, relative)
+                add(source_file, relative)
+                if need_pbr_hash_index:
+                    digest, _ = _sha256_and_size(source_file)
+                    pbr_png_by_hash.setdefault(digest, []).append(candidate.name)
+                pbr_count += 1
+        if pbr_count == 0:
+            raise FileNotFoundError("assets/pbr_pack contains no PNG assets")
 
     if include_glb_pack:
         glb_dir = _safe_source_dir(renderer_root, "assets/glb_pack")
@@ -278,25 +378,25 @@ def _build_copy_plan(renderer_root: Path, include_pbr_pack: bool, include_glb_pa
             for candidate in sorted(terrain_sub.iterdir(), key=lambda item: item.name):
                 if candidate.is_file() and candidate.suffix.lower() == ".png":
                     relative = f"assets/glb_pack/w27_pbr_terrain/{candidate.name}"
-                    add(_safe_source_file(renderer_root, relative), relative)
+                    source_file = _safe_source_file(renderer_root, relative)
+                    if pbr_png_by_hash:
+                        digest, _ = _sha256_and_size(source_file)
+                        matches = pbr_png_by_hash.get(digest)
+                        if matches:
+                            canonical = candidate.name if candidate.name in matches else matches[0]
+                            override_path_rewrites[f"w27_pbr_terrain/{candidate.name}"] = (
+                                f"pbr_pack/{canonical}"
+                            )
+                            continue
+                    add(source_file, relative)
         if glb_count == 0:
             raise FileNotFoundError("assets/glb_pack contains no GLB assets")
 
-    if include_pbr_pack:
-        pbr_dir = _safe_source_dir(renderer_root, "assets/pbr_pack")
-        pbr_manifest = _safe_source_file(renderer_root, "assets/pbr_pack/pbr_pack_manifest.json")
-        _validate_pbr_manifest(pbr_manifest)
-        add(pbr_manifest, "assets/pbr_pack/pbr_pack_manifest.json")
-        pbr_count = 0
-        for candidate in sorted(pbr_dir.iterdir(), key=lambda item: item.name):
-            if candidate.suffix.lower() == ".png":
-                relative = f"assets/pbr_pack/{candidate.name}"
-                add(_safe_source_file(renderer_root, relative), relative)
-                pbr_count += 1
-        if pbr_count == 0:
-            raise FileNotFoundError("assets/pbr_pack contains no PNG assets")
-
-    return [(plan[relative], relative) for relative in sorted(plan)]
+    return (
+        [(plan[relative], relative) for relative in sorted(plan)],
+        shared_engine,
+        override_path_rewrites,
+    )
 
 
 def _clean_sdk_directory(sdk_x64_dir: Path) -> None:
@@ -343,17 +443,29 @@ def stage_x64_renderer_sdk(
     sdk_dest_root: Path,
     include_pbr_pack: bool = True,
     include_glb_pack: bool = True,
+    *,
+    deduplicate_sdk: bool = True,
 ) -> dict[str, Any]:
     """Copy the v2.0 renderer inputs and write an integrity manifest.
 
     The optional executable is included only when ``out/mmr_renderer_64.exe``
     exists.  Shader and enabled asset-pack inputs are required and must be
-    non-empty regular files after symlink resolution.
+    non-empty regular files after symlink resolution.  When
+    ``deduplicate_sdk`` is enabled (the default), identical copies of
+    ``../bin/mmr_engine.dll`` and ``assets/glb_pack/w27_pbr_terrain/*.png``
+    that already exist in ``assets/pbr_pack/`` are omitted instead of stored
+    multiple times.
     """
 
     source_root = _source_root(renderer_root)
     destination_root = _destination_root(sdk_dest_root)
-    plan = _build_copy_plan(source_root, include_pbr_pack, include_glb_pack)
+    plan, shared_engine, override_path_rewrites = _build_copy_plan(
+        source_root,
+        include_pbr_pack,
+        include_glb_pack,
+        destination_root=destination_root,
+        deduplicate_sdk=deduplicate_sdk,
+    )
     final_sdk_dir = destination_root / "x64_renderer"
     if final_sdk_dir.is_symlink() or (final_sdk_dir.exists() and not final_sdk_dir.is_dir()):
         raise ValueError(f"SDK destination is not a normal directory: {final_sdk_dir}")
@@ -366,7 +478,17 @@ def stage_x64_renderer_sdk(
         for source, relative in plan:
             destination = _confined_path(sdk_x64_dir, relative, "SDK destination file")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
+            if relative == "assets/glb_pack/asset_override.json" and override_path_rewrites:
+                rewritten_doc = _rewrite_override_terrain_paths(
+                    _load_json_document(source),
+                    override_path_rewrites,
+                )
+                with destination.open("w", encoding="utf-8", newline="\n") as stream:
+                    json.dump(rewritten_doc, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                    stream.write("\n")
+                _validate_asset_override(destination)
+            else:
+                shutil.copyfile(source, destination)
             digest, size = _sha256_and_size(destination)
             if size <= 0 or size > MAX_STAGED_FILE_BYTES:
                 raise ValueError(f"copied file is outside the safe size range: {relative}")
@@ -374,7 +496,9 @@ def stage_x64_renderer_sdk(
 
         total_bytes = sum(int(entry["size_bytes"]) for entry in entries)
         renderer_count = sum(entry["path"] == "mmr_renderer_64.exe" for entry in entries)
-        engine_count = sum(entry["path"] == "mmr_engine.dll" for entry in entries)
+        engine_count = sum(entry["path"] == "mmr_engine.dll" for entry in entries) + (
+            1 if shared_engine is not None else 0
+        )
         shader_count = sum(entry["path"].startswith("shaders/") for entry in entries)
         pbr_texture_count = sum(
             entry["path"].startswith("assets/pbr_pack/") and entry["path"].lower().endswith(".png")
@@ -385,23 +509,27 @@ def stage_x64_renderer_sdk(
             for entry in entries
         )
         artifact_count = renderer_count + engine_count + shader_count + pbr_texture_count + glb_asset_count
+        components_doc: dict[str, Any] = {
+            "renderer": renderer_count == EXPECTED_RENDERER_COUNT,
+            "engine": engine_count == EXPECTED_ENGINE_COUNT,
+            "shaders": shader_count,
+            "pbr_pack": bool(include_pbr_pack),
+            "glb_pack": bool(include_glb_pack),
+            "pbr_texture_count": pbr_texture_count,
+            "glb_asset_count": glb_asset_count,
+            "artifact_count": artifact_count,
+        }
         manifest_document: dict[str, Any] = {
             "version": SDK_VERSION,
             "file_count": len(entries),
             "total_bytes": total_bytes,
             "artifact_count": artifact_count,
-            "components": {
-                "renderer": renderer_count == EXPECTED_RENDERER_COUNT,
-                "engine": engine_count == EXPECTED_ENGINE_COUNT,
-                "shaders": shader_count,
-                "pbr_pack": bool(include_pbr_pack),
-                "glb_pack": bool(include_glb_pack),
-                "pbr_texture_count": pbr_texture_count,
-                "glb_asset_count": glb_asset_count,
-                "artifact_count": artifact_count,
-            },
+            "components": components_doc,
             "files": entries,
         }
+        if shared_engine is not None:
+            components_doc["engine_shared_with_sdk_bin"] = True
+            manifest_document["shared_engine"] = dict(shared_engine)
         manifest_path = sdk_x64_dir / MANIFEST_NAME
         _atomic_write_manifest(manifest_path, manifest_document)
         backup_dir = transaction_root / "previous_x64_renderer"
@@ -431,6 +559,8 @@ def stage_x64_renderer_sdk(
         "total_bytes": total_bytes,
         "shader_count": shader_count,
         "engine_count": engine_count,
+        "shared_engine": shared_engine is not None,
+        "deduplicated_terrain_textures": len(override_path_rewrites),
         "renderer_count": renderer_count,
         "pbr_file_count": pbr_texture_count,
         "glb_file_count": glb_asset_count,
@@ -688,6 +818,53 @@ def verify_x64_renderer_sdk(
     ):
         _add_unique(corrupted, "assets/pbr_pack")
 
+    shared_engine_valid = False
+    raw_shared_engine = document.get("shared_engine") if isinstance(document, dict) else None
+    if raw_shared_engine is not None:
+        if (
+            not isinstance(raw_shared_engine, dict)
+            or raw_shared_engine.get("location") != _SHARED_ENGINE_LOCATION_SDK_BIN
+            or "mmr_engine.dll" in manifest_paths
+        ):
+            _add_unique(corrupted, MANIFEST_NAME)
+        else:
+            expected_shared_digest = raw_shared_engine.get("sha256")
+            expected_shared_size = raw_shared_engine.get("size_bytes")
+            if (
+                not isinstance(expected_shared_digest, str)
+                or len(expected_shared_digest) != 64
+                or any(ch not in "0123456789abcdefABCDEF" for ch in expected_shared_digest)
+                or isinstance(expected_shared_size, bool)
+                or not isinstance(expected_shared_size, int)
+                or expected_shared_size <= 0
+                or expected_shared_size > MAX_STAGED_FILE_BYTES
+            ):
+                _add_unique(corrupted, MANIFEST_NAME)
+            else:
+                shared_engine_valid = True
+                sibling_bin_dir = root.parent / "bin"
+                sibling_engine = sibling_bin_dir / "mmr_engine.dll"
+                if sibling_bin_dir.is_symlink() or sibling_engine.is_symlink():
+                    _add_unique(corrupted, "mmr_engine.dll")
+                elif not sibling_engine.is_file():
+                    _add_unique(missing, "mmr_engine.dll")
+                else:
+                    try:
+                        resolved_sibling = _confined_path(
+                            root.parent, "bin/mmr_engine.dll", "shared SDK engine"
+                        )
+                        actual_digest, actual_size = _sha256_and_size(resolved_sibling)
+                    except (OSError, ValueError):
+                        _add_unique(corrupted, "mmr_engine.dll")
+                    else:
+                        if (
+                            actual_size != expected_shared_size
+                            or actual_digest != expected_shared_digest.lower()
+                        ):
+                            _add_unique(corrupted, "mmr_engine.dll")
+                        else:
+                            engine_count = 1
+
     pbr_texture_count = sum(
         path.startswith("assets/pbr_pack/") and path.lower().endswith(".png")
         for path in valid_paths
@@ -699,6 +876,7 @@ def verify_x64_renderer_sdk(
     manifest_artifact_count = (
         sum(path == "mmr_renderer_64.exe" for path in manifest_paths)
         + sum(path == "mmr_engine.dll" for path in manifest_paths)
+        + (1 if shared_engine_valid else 0)
         + sum(path.startswith("shaders/") for path in manifest_paths)
         + sum(path.startswith("assets/pbr_pack/") and path.lower().endswith(".png") for path in manifest_paths)
         + sum(path.startswith("assets/glb_pack/") and path.lower().endswith(".glb") for path in manifest_paths)
@@ -720,7 +898,10 @@ def verify_x64_renderer_sdk(
             ("mmr_engine.dll", engine_count, EXPECTED_ENGINE_COUNT),
         ):
             if count != expected:
-                if relative not in manifest_paths:
+                if relative == "mmr_engine.dll" and shared_engine_valid:
+                    if relative not in missing and relative not in corrupted:
+                        _add_unique(missing, relative)
+                elif relative not in manifest_paths:
                     _add_unique(missing, relative)
                 else:
                     try:
@@ -807,6 +988,11 @@ def _main(argv: list[str] | None = None) -> int:
     actions.add_argument("--verify", metavar="SDK_X64_DIR")
     parser.add_argument("--no-pbr-pack", action="store_true", help="omit assets/pbr_pack")
     parser.add_argument("--no-glb-pack", action="store_true", help="omit assets/glb_pack")
+    parser.add_argument(
+        "--no-deduplicate",
+        action="store_true",
+        help="keep duplicate mmr_engine.dll and w27_pbr_terrain copies instead of deduplicating",
+    )
     parser.add_argument("--require-full-sdk", action="store_true", help="require the complete 82-artifact SDK")
     args = parser.parse_args(argv)
     try:
@@ -816,6 +1002,7 @@ def _main(argv: list[str] | None = None) -> int:
                 Path(args.stage[1]),
                 include_pbr_pack=not args.no_pbr_pack,
                 include_glb_pack=not args.no_glb_pack,
+                deduplicate_sdk=not args.no_deduplicate,
             )
             exit_code = 0
         else:

@@ -161,6 +161,65 @@ def _confine_asset_path(value: Any, asset_root: Path) -> str:
     return relative.as_posix()
 
 
+_LEGACY_TERRAIN_ALIAS_TO_PBR_STEM = {
+    "ash": "blood_abyss_scorched_earth",
+    "moss": "scosglen_wet_moss_mud",
+    "snow": "fractured_peaks_snow_rock",
+    "blood": "dark_cathedral_obsidian_brick",
+}
+
+
+def resolve_override_asset_path(
+    value: Any,
+    asset_root: os.PathLike[str] | str,
+    *,
+    assets_dir: os.PathLike[str] | str | None = None,
+) -> Path:
+    """Resolve an override asset path confined to ``asset_root`` or sibling ``assets/pbr_pack``."""
+
+    root = Path(asset_root).expanduser().resolve()
+    normalized = _confine_asset_path(value, root)
+    parts = normalized.split("/")
+    direct = (root / Path(*parts)).resolve()
+    direct.relative_to(root)
+    if direct.is_file():
+        return direct
+
+    shared_assets = (
+        Path(assets_dir).expanduser().resolve()
+        if assets_dir is not None
+        else (root.parent if root.name.lower() == "glb_pack" else root)
+    )
+    if parts[0].lower() in {"pbr_pack", "glb_pack"}:
+        shared_candidate = (shared_assets / Path(*parts)).resolve()
+        try:
+            shared_candidate.relative_to(shared_assets)
+        except ValueError as exc:
+            raise ValueError("asset path escapes the configured assets root") from exc
+        return shared_candidate
+
+    if len(parts) == 2 and parts[0].lower() == "w27_pbr_terrain":
+        pbr_root = (shared_assets / "pbr_pack").resolve()
+        if pbr_root.is_dir():
+            filename = parts[1]
+            candidates = [filename]
+            for alias, canonical_stem in _LEGACY_TERRAIN_ALIAS_TO_PBR_STEM.items():
+                prefix = f"{alias}_"
+                if filename.lower().startswith(prefix):
+                    candidates.append(f"{canonical_stem}_{filename[len(prefix):]}")
+                    break
+            for candidate_name in candidates:
+                resolved = (pbr_root / candidate_name).resolve()
+                try:
+                    resolved.relative_to(pbr_root)
+                except ValueError:
+                    continue
+                if resolved.is_file():
+                    return resolved
+
+    return direct
+
+
 class AssetOverrideModel:
     """Validated in-memory representation of ``asset_override.json`` v2."""
 
@@ -362,6 +421,14 @@ class AssetOverrideModel:
         for category in categories or self.CATEGORIES:
             for key, value in self.data.get(category, {}).items():
                 yield category, key, value
+
+    def resolve_asset_path(
+        self,
+        value: Any,
+        *,
+        assets_dir: os.PathLike[str] | str | None = None,
+    ) -> Path:
+        return resolve_override_asset_path(value, self.asset_root, assets_dir=assets_dir)
 
 
 class RendererX64Controller:
@@ -987,5 +1054,5 @@ def render_standalone_preview(
 __all__ = [
     "AssetOverrideModel", "RendererX64Controller", "RAWCODE_RE", "SCHEMA_VERSION",
     "OVERRIDE_CATEGORIES", "DIAGNOSTIC_VIEWS", "TELEMETRY_GPU_PASS_FIELDS",
-    "validate_rawcode", "render_standalone_preview",
+    "validate_rawcode", "resolve_override_asset_path", "render_standalone_preview",
 ]

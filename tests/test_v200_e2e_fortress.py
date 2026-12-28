@@ -109,7 +109,15 @@ def _named_paths(value: object, names: set[str]):
             yield from _named_paths(child, names)
 
 
-def _assert_confined_asset_path(testcase: unittest.TestCase, raw: object, root: Path) -> Path:
+def _assert_confined_asset_path(
+    testcase: unittest.TestCase,
+    raw: object,
+    root: Path,
+    *,
+    assets_root: Path | None = None,
+) -> Path:
+    from war3py_studio.core.renderer_x64_bridge import resolve_override_asset_path
+
     testcase.assertIsInstance(raw, str)
     value = str(raw)
     testcase.assertTrue(value)
@@ -119,11 +127,17 @@ def _assert_confined_asset_path(testcase: unittest.TestCase, raw: object, root: 
     testcase.assertFalse(PureWindowsPath(value).drive)
     parts = tuple(part for part in re.split(r"[\\/]", value) if part)
     testcase.assertNotIn("..", parts)
-    target = (root / Path(*parts)).resolve()
-    try:
-        target.relative_to(root.resolve())
-    except ValueError:
-        testcase.fail(f"asset path escapes its root: {value}")
+    if assets_root is not None:
+        try:
+            target = resolve_override_asset_path(value, root, assets_dir=assets_root)
+        except ValueError as exc:
+            testcase.fail(f"asset path escapes its root: {value} ({exc})")
+    else:
+        target = (root / Path(*parts)).resolve()
+        try:
+            target.relative_to(root.resolve())
+        except ValueError:
+            testcase.fail(f"asset path escapes its root: {value}")
     testcase.assertTrue(target.is_file(), f"missing referenced asset: {value}")
     testcase.assertGreater(target.stat().st_size, 0, f"empty referenced asset: {value}")
     return target
@@ -194,16 +208,19 @@ class V200E2EAssetFortressTests(unittest.TestCase):
                 self.assertIn("glb_path", entry)
                 self.assertIsInstance(entry.get("cast_shadow", entry.get("static_shadow_caster", True)), bool)
 
+        assets_root = renderer_root / "assets"
         terrain_tiles = document["terrain_tiles"]
         self.assertGreaterEqual(len(terrain_tiles), 4)
         for entry in terrain_tiles.values():
             self.assertIsInstance(entry, dict)
             for field in ("albedo", "normal", "orm", "height_wetness"):
                 self.assertIn(field, entry)
-                target = _assert_confined_asset_path(self, entry[field], glb_root)
+                target = _assert_confined_asset_path(
+                    self, entry[field], glb_root, assets_root=assets_root
+                )
                 self.assertEqual(target.suffix.lower(), ".png")
         for raw_path in _named_paths(document, {"albedo", "normal", "orm", "height_wetness"}):
-            _assert_confined_asset_path(self, raw_path, glb_root)
+            _assert_confined_asset_path(self, raw_path, glb_root, assets_root=assets_root)
 
     def test_real_pbr_manifest_has_twelve_materials_and_forty_eight_hashed_textures(self):
         renderer_root = _renderer_root()
@@ -281,8 +298,9 @@ class V200E2EAssetFortressTests(unittest.TestCase):
             self.assertEqual(target.suffix.lower(), ".glb")
             self.assertIsInstance(entry.get("cast_shadow"), bool)
 
+        assets_root = renderer_root / "assets"
         for raw_path in _named_paths(document, {"glb_path", "albedo", "normal", "orm", "height_wetness", "hero_glb", "boss_glb"}):
-            _assert_confined_asset_path(self, raw_path, glb_root)
+            _assert_confined_asset_path(self, raw_path, glb_root, assets_root=assets_root)
 
 
 class V200E2EPackagerFortressTests(unittest.TestCase):
@@ -523,7 +541,7 @@ class V200E2EBridgeFortressTests(unittest.TestCase):
                 self.assertTrue((glb_root / entry["glb_path"]).is_file())
         for entry in model.data["terrain_tiles"].values():
             for field in ("albedo", "normal", "orm", "height_wetness"):
-                self.assertTrue((glb_root / entry[field]).is_file())
+                self.assertTrue(model.resolve_asset_path(entry[field]).is_file())
 
         controller = RendererX64Controller(
             renderer_path=renderer_root / "out" / "mmr_renderer_64.exe",
