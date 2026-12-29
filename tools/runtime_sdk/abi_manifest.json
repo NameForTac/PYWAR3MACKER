@@ -3,7 +3,7 @@
   "sdk_version": "0.8.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2026-12-29T09:50:16Z",
+  "generated_at_utc": "2026-12-29T11:06:49Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -63,24 +63,27 @@
     "u3d_render_engine_u2",
     "u3d_render_engine_u25_aot",
     "u3d_render_engine_u3",
-    "u3d_render_engine_u4"
+    "u3d_render_engine_u4",
+    "dx11_host_aot_37",
+    "loading_screen_prewarm",
+    "u3d_gpu_instancing"
   ],
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "d4ae097a654cb96d7be43d4c7c052fdcc16f7a1b80ea3dc7ba7317d97d78c91b",
-      "size_bytes": 6070864,
+      "sha256": "3819911a714a3c5b5451058c12718244fe4d1900b4a99156a27c4a5b36a6940c",
+      "size_bytes": 6455888,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6070864
+      "size": 6455888
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "d4ae097a654cb96d7be43d4c7c052fdcc16f7a1b80ea3dc7ba7317d97d78c91b",
-      "size_bytes": 6070864,
+      "sha256": "3819911a714a3c5b5451058c12718244fe4d1900b4a99156a27c4a5b36a6940c",
+      "size_bytes": 6455888,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6070864
+      "size": 6455888
     },
     {
       "path": "bin/callback",
