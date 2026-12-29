@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QSlider,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -217,6 +218,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         # 工具与笔刷状态
         self._tool = "tex"
+        self._d4_slice = 0
+        self._d4_brush_mode = "replace"
+        self._d4_feather = 0.55
         self._brush_radius = 2
         self._brush_shape = "circle"        # "circle" | "square" | "diamond" | "soft" | "spray"
         self._brush_strength = 0.75         # 0.25 | 0.50 | 0.75 | 1.00
@@ -437,6 +441,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         bb_r1.addWidget(self.cmb_strength)
         bb_r1.addWidget(_vsep())
         mid_lay.addWidget(self._brush_bar)
+        self.chk_d4_glb = QCheckBox("实验高模(.glb)")
+        self.chk_d4_glb.setStyleSheet("QCheckBox { font-size: 11px; spacing: 2px; }")
+        self.chk_d4_glb.hide()
+        self.chk_d4_glb.clicked.connect(self._toggle_d4_glb)
+        mid_lay.addWidget(self.chk_d4_glb)
 
         # 视口叠加与着色区（网格与吸附顺序/名称严格 1:1 对齐）
         self.cmb_grid = QComboBox()
@@ -659,6 +668,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         tool_groups = [
             [
                 ("tex", "🖌\n纹理", "地表纹理绘制 (快捷键 1)"),
+                ("d4_splat", "D4\n地貌", "D4 地貌笔刷"),
                 ("cliff", "⛰\n悬崖", "悬崖抬升/降低/平齐 (快捷键 2)"),
                 ("height", "📈\n起伏", "地形高度隆起/凹陷/平滑/坡道/梯田 (快捷键 3)"),
                 ("water", "💧\n水面", "浅水/深水/清除水面 (快捷键 4)"),
@@ -695,6 +705,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 b.clicked.connect(lambda _=False, key=k: self._set_tool(key))
                 trl.addWidget(b)
                 self._tool_btns[k] = b
+        self._tool_btns["d4_splat"].hide()
         trl.addStretch(1)
         body.addWidget(tool_rail)
 
@@ -953,11 +964,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _update_brush_bar_visibility(self) -> None:
         if hasattr(self, "_brush_bar"):
-            active = self._tool in ("tex", "cliff", "height", "water", "flags", "pathing") or (
+            active = self._tool in ("tex", "d4_splat", "cliff", "height", "water", "flags", "pathing") or (
                 self._tool == "place_doodad" and self._doodad_place_mode in ("brush", "erase")
             )
             # 保持固定占位防工具栏横向抖动，非笔刷工具时置灰禁用
             self._brush_bar.setEnabled(active)
+            self.cmb_shape.setEnabled(self._tool != "d4_splat")
 
     def _set_doodad_place_mode(self, mode: str) -> None:
         self._doodad_place_mode = mode or "single"
@@ -1069,11 +1081,92 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             elif item.layout() is not None:
                 self._clear_layout(item.layout())
 
+    def _toggle_d4_glb(self, checked):
+        store = self.gl_view._d4_glb_overrides
+        if store is not None:
+            store.set_enabled(checked)
+            self._sync_glb_checkbox()
+            self.gl_view.update()
+            self._set_dirty(True, parts={"d4_glb"})
+            self._schedule_autosync()
+
+    def _sync_glb_checkbox(self):
+        store = self.gl_view._d4_glb_overrides
+        self.chk_d4_glb.setVisible(store is not None)
+        if store is not None:
+            self.chk_d4_glb.setChecked(store.enabled)
+            count = len(store.overrides) if store.enabled else 0
+            self.chk_d4_glb.setText(f"实验高模(.glb: {count})")
+            self.chk_d4_glb.setToolTip("\n".join(e.name_zh or e.match for e in store.overrides))
+
+    def _sync_d4_tool(self):
+        self._sync_glb_checkbox()
+        bundle = self.gl_view._d4_splat_bundle
+        self._tool_btns["d4_splat"].setVisible(bundle is not None)
+        if self._tool == "d4_splat":
+            self._set_tool("d4_splat" if bundle else "tex")
+
+    def _smooth_d4_boundaries(self):
+        bundle = self.gl_view._d4_splat_bundle
+        if bundle is None:
+            return
+        before = bundle.splat.copy()
+        if bundle.smooth_all_transitions():
+            self._push_undo(include_terrain=False, include_units=False, include_regions=False,
+                            include_doodads=False, splat=before)
+            self._set_dirty(True, parts={"d4_splat"})
+            self.gl_view.refresh_d4_splat_gl()
+            self._schedule_autosync()
+
     def _rebuild_tool_options(self) -> None:
         self._clear_layout(self.tool_opt_lay)
         lay = self.tool_opt_lay
 
-        if self._tool == "tex":
+        if self._tool == "d4_splat":
+            bundle = self.gl_view._d4_splat_bundle
+            if bundle is None:
+                return
+            lay.addWidget(QLabel("D4 地貌笔刷"))
+            selector = QComboBox()
+            for entry in bundle.biomes:
+                if entry.slice not in bundle.cliff_slices.values():
+                    selector.addItem(f"{entry.slice:02d} {entry.name_zh}", entry.slice)
+            selector.setCurrentIndex(max(0, selector.findData(self._d4_slice)))
+            selector.setEnabled(selector.count() > 0)
+            self._d4_slice = selector.currentData()
+            selector.currentIndexChanged.connect(lambda _: setattr(self, "_d4_slice", selector.currentData()))
+            lay.addWidget(selector)
+            mode = QComboBox()
+            for label, key in (("主地貌覆盖", "replace"), ("拼接羽化", "blend"), ("湿润水洼", "wetness")):
+                mode.addItem(label, key)
+            mode.setCurrentIndex(mode.findData(self._d4_brush_mode))
+
+            def change_mode():
+                self._d4_brush_mode = mode.currentData()
+                selector.setEnabled(selector.count() > 0 and self._d4_brush_mode == "replace")
+
+            change_mode()
+            mode.currentIndexChanged.connect(change_mode)
+            lay.addWidget(mode)
+            feather = QSlider(Qt.Orientation.Horizontal)
+            feather.setRange(5, 100)
+            feather.setValue(round(self._d4_feather * 100))
+            caption = QLabel()
+
+            def update_feather(value):
+                self._d4_feather = value / 100.0
+                caption.setText(f"羽化强度 {value}%")
+
+            update_feather(feather.value())
+            feather.valueChanged.connect(update_feather)
+            lay.addWidget(caption)
+            lay.addWidget(feather)
+            lay.addWidget(QLabel("水洼模式下按住 Shift 可涂干"))
+            smooth = QPushButton("平滑拼接边界")
+            smooth.setToolTip("柔化全图地貌交界，保留湿润度，可撤销")
+            smooth.clicked.connect(self._smooth_d4_boundaries)
+            lay.addWidget(smooth)
+        elif self._tool == "tex":
             th = QHBoxLayout()
             lbl = QLabel("地表纹理")
             lbl.setObjectName("SectionTitle")
@@ -2167,6 +2260,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             files.append(cfg.project_path / ".war3py_object_folders.json")
         if cfg.project_dir and cfg.map_name:
             map_dir = cfg.map_lni_dir / "map"
+            for base in (cfg.project_path / "assets", cfg.map_lni_dir / "resource"):
+                files.extend(base / "d4_pbr" / name for name in (
+                    "d4_biomes.json", "d4_world_splat.png", "d4_glb_overrides.json"))
             for fname in (
                 "war3map.w3e",
                 "war3map.w3i",
@@ -2190,7 +2286,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         dirs: List[str] = []
         if not (cfg.project_dir and cfg.map_name):
             return snap, dirs
-        asset_exts = {".mdx", ".mdl", ".blp", ".tga", ".png", ".jpg", ".jpeg", ".dds"}
+        asset_exts = {".mdx", ".mdl", ".blp", ".tga", ".png", ".jpg", ".jpeg", ".dds", ".glb"}
         roots = [
             cfg.project_path / "assets",
             cfg.project_path / "src" / "assets",
@@ -2317,6 +2413,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 self._asset_snapshot = cur_assets
                 asset_changed = bool(changed_assets)
                 if asset_changed:
+                    if any("d4_pbr" in Path(p).parts and p.lower().endswith(".dds") for p in changed_assets):
+                        self.gl_view._release_d4_textures()
                     include_terrain_tex = any(
                         any(tag in p.lower() for tag in ("terrainart", "cliff", "water"))
                         for p in changed_assets
@@ -2419,6 +2517,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._doodads = []
             self._regions = []
             self.gl_view.set_scene(None, [], [], {}, {}, self._asset_loader)
+            self._sync_d4_tool()
             self.gl_view.set_doodads([], {})
             self._refresh_unit_tree()
             self._set_dirty(False)
@@ -2467,6 +2566,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.gl_view.set_scene(
             self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader
         )
+        self._sync_d4_tool()
         self.gl_view.set_doodads(self._doodads, self._doodad_meta_map, reset_pose_cache=True)
         self.gl_view._remove_generated_wpm_overrides()
         data = self.gl_view._load_w3i_data(self._w3e)
@@ -2493,6 +2593,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _apply_terrain_brush(self, gx_f: float, gy_f: float) -> bool:
         if self._w3e is None:
             return False
+        if self._tool == "d4_splat":
+            bundle = self.gl_view._d4_splat_bundle
+            if bundle is None or (self._d4_brush_mode == "replace" and self._d4_slice is None):
+                return False
+            wx, wy = self._w3e.grid_to_world(gx_f, gy_f)
+            strength = self._brush_strength
+            if self._d4_brush_mode == "wetness" and QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier:
+                strength = -strength
+            return bundle.paint_biome(wx, wy, self._brush_radius * 128.0, self._d4_slice,
+                                      strength, mode=self._d4_brush_mode, feather=self._d4_feather)
         if self._tool == "tex":
             if not self._w3e.ground_tiles:
                 return False
@@ -3346,6 +3456,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _on_left_down(self, gx: float, gy: float) -> None:
         if self._w3e is None:
             return
+        if self._tool == "d4_splat":
+            self._last_stroke_grid = None
+            self._on_left_drag(gx, gy)
+            return
         if self._tool == "terrain_copy":
             if self._tcopy_paste_mode and self._tcopy_patch is not None:
                 self._paste_terrain_at(gx, gy)
@@ -3547,6 +3661,21 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _on_left_drag(self, gx: float, gy: float) -> None:
         if self._w3e is None:
+            return
+        if self._tool == "d4_splat":
+            bundle = self.gl_view._d4_splat_bundle
+            if bundle is None:
+                return
+            before = None if self._stroke_pushed else bundle.splat.copy()
+            changed = self._apply_stroke_segment(self._last_stroke_grid or (gx, gy), (gx, gy))
+            self._last_stroke_grid = (gx, gy)
+            if changed:
+                if before is not None:
+                    self._push_undo(include_terrain=False, include_units=False, include_regions=False,
+                                    include_doodads=False, splat=before)
+                    self._stroke_pushed = True
+                self._set_dirty(True, parts={"d4_splat"})
+                self.gl_view.refresh_d4_splat_gl()
             return
         if self._tool == "terrain_copy" and self._tcopy_drag_start is not None:
             gxc = max(0.0, min(self._w3e.grid_w - 1.0, gx))
@@ -4779,6 +4908,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         include_units: bool = True,
         include_regions: bool = True,
         include_doodads: bool = True,
+        splat=None,
     ) -> None:
         if self._w3e is None:
             return
@@ -4788,6 +4918,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._clone_regions(self._regions) if include_regions else None,
             self._clone_doodads(self._doodads) if include_doodads else None,
         )
+        if splat is not None:
+            entry += (splat,)
         self._undo_stack.append(entry)
         if len(self._undo_stack) > 30:
             self._undo_stack.pop(0)
@@ -4795,6 +4927,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _apply_history_entry(self, entry: Tuple, target_opposite_stack: List) -> None:
         assert self._w3e is not None
+        if len(entry) == 5:
+            bundle = self.gl_view._d4_splat_bundle
+            if bundle is not None and bundle.splat.shape == entry[4].shape:
+                target_opposite_stack.append((None, None, None, None, bundle.splat))
+                bundle.splat = entry[4]
+                bundle.dirty = True
+                self.gl_view.refresh_d4_splat_gl()
+                self._set_dirty(True, parts={"d4_splat"})
+                self._schedule_autosync()
+            return
         snap, units, regions, doodads = entry
         opp_entry = (
             self._w3e.snapshot() if snap is not None else None,
@@ -4953,6 +5095,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         parts = set(self._dirty_parts) if (silent and self._dirty_parts) else {"terrain", "wpm", "units", "doodads", "regions", "folders"}
         if parts & {"units", "doodads"}:
             parts.add("wpm")
+        bundle = self.gl_view._d4_splat_bundle
+        if bundle is not None and bundle.dirty:
+            bundle.save()
+        overrides = self.gl_view._d4_glb_overrides
+        if overrides is not None and overrides.dirty:
+            overrides.save()
         if "terrain" in parts:
             block_ov, walk_clr = self.gl_view._get_obj_wpm_overlay()
             save_w3e(lni_dir / "map" / "war3map.w3e", self._w3e, also_update_wpm=True,
@@ -5373,8 +5521,10 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._units = copy.deepcopy(list(compiled.units))
         self._regions = copy.deepcopy(list(compiled.regions))
         self.gl_view.set_scene(
-            self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader
+            self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader,
+            preserve_splat=True,
         )
+        self._sync_d4_tool()
         self.gl_view.set_doodads(self._doodads, self._doodad_meta_map, reset_pose_cache=True)
         self.gl_view.mark_terrain_dirty(rebuild_minimap=True)
         self._refresh_unit_tree()

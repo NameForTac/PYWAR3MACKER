@@ -76,11 +76,31 @@ def launch_detached(
     cmd: List[str],
     cwd: Optional[Path] = None,
     on_log: LogCallback = _default_log,
+    env: Optional[dict[str, str]] = None,
 ) -> None:
     """非阻塞启动 GUI 工具（YDWE / 魔兽3）。"""
     on_log("CMD", " ".join(f'"{c}"' if " " in c else c for c in cmd))
-    subprocess.Popen(cmd, cwd=str(cwd) if cwd else None)
+    subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, env=env)
     on_log("OK", "已启动外部程序。")
+
+
+def _build_war3_launch_env(cfg: StudioConfig) -> dict[str, str]:
+    """为魔兽 1.27a / KKWE 子进程自动注入 MMR_PYTHON_DLL 与 MMR_PYTHON_HOME，保证自研 mmr_engine.dll 稳定加载内置 32 位 Python 3.14。"""
+    env = os.environ.copy()
+    py32_candidates = [
+        Path(cfg.python32_dir) if getattr(cfg, "python32_dir", "") else None,
+        cfg.tools_path / "python314-32",
+        Path(__file__).resolve().parents[1] / "tools" / "python314-32",
+    ]
+    for cand in py32_candidates:
+        if cand is None:
+            continue
+        dll = cand / "python314.dll"
+        if dll.is_file():
+            env["MMR_PYTHON_DLL"] = str(dll.resolve())
+            env["MMR_PYTHON_HOME"] = str(cand.resolve())
+            break
+    return env
 
 
 def _is_ascii_no_space(path_str: str) -> bool:
@@ -215,6 +235,7 @@ def _run_w2l_to_w3x(
     on_log: LogCallback = _default_log,
 ) -> int:
     """执行 w2l obj/slk：先输出到纯英文临时文件再覆盖回目标路径，规避 StormLib 中文路径写入静默失败。"""
+    _ensure_d4_imports(src_lni)
     tmp_dir = Path(tempfile.mkdtemp(prefix="w2l_out_"))
     tmp_w3x = tmp_dir / "output_map.w3x"
     try:
@@ -309,6 +330,7 @@ def _run_w3pack_pack(
     """调用高速 Rust 内核 w3pack.exe 打包 1.27a .w3x（原生中文路径 + BLAKE3 增量缓存，自动适配 --cache-dir/--cache）。"""
     from .object_editor.store import migrate_lni_table_to_json
 
+    _ensure_d4_imports(src_dir)
     if not (src_dir / "objects").is_dir() and (src_dir / "table").is_dir():
         migrated = migrate_lni_table_to_json(src_dir)
         if migrated > 0:
@@ -384,6 +406,7 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         if not cfg.map_lni_dir.is_dir():
             on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
             return 1
+        _stage_d4_assets(cfg)
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
             on_log("INFO", "开始 w3pack 增量打包 [dev]（1.27a，兼容 YDWE/KKWE）...")
@@ -404,6 +427,7 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         if not cfg.map_lni_dir.is_dir():
             on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
             return 1
+        _stage_d4_assets(cfg)
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
             on_log("INFO", "开始 w3pack 高压缩精简打包 [release]（1.27a）...")
@@ -768,13 +792,14 @@ def launch_staged_map_multiplayer_with_kkwe(
     use_opengl = os.environ.get("WAR3PY_MP_RENDERER", "").strip().lower() != "d3d9"
     gfx_flags = ["-opengl"] if use_opengl else []
 
+    launch_env = _build_war3_launch_env(cfg)
     host_cmd = [str(kkwe_launcher), "-launchwar3", f"-host {n} {rel_map}", *gfx_flags]
     on_log("INFO", f"正在通过 KKWE 启动本机 {n} 人联机测试（主机 -host {n} {rel_map} + {n - 1} 个 -join，图形={'OpenGL' if use_opengl else 'D3D9'}）...")
-    launch_detached(host_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+    launch_detached(host_cmd, cwd=kkwe_launcher.parent, on_log=on_log, env=launch_env)
 
     join_cmd = [str(kkwe_launcher), "-launchwar3", "-join", *gfx_flags]
     for _ in range(1, n):
-        launch_detached(join_cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+        launch_detached(join_cmd, cwd=kkwe_launcher.parent, on_log=on_log, env=launch_env)
 
     on_log("OK", f"本机 {n} 人测试全部拉起完成，客户端将自动进入局域网加入房主房间并开局。")
     return True
@@ -1105,14 +1130,15 @@ def smart_run_map(
     if war3_str and Path(war3_str).is_dir():
         _sync_war3_registry_install_path(Path(war3_str), on_log=on_log)
 
+    launch_env = _build_war3_launch_env(cfg)
     if has_kkwe:
         cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
-        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log, env=launch_env)
     else:
         assert standalone_war3_exe is not None
         on_log("INFO", f"未检测到 KKWE，已自动回退独立 1.27a 启动单人测试: {standalone_war3_exe}")
         cmd = [str(standalone_war3_exe), "-window", "-loadfile", str(staged_map)]
-        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log)
+        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log, env=launch_env)
     return True
 
 
@@ -1870,7 +1896,11 @@ def run_sync_assets(cfg: StudioConfig, on_log: LogCallback = _default_log) -> in
 
     py_exe = _resolve_script_python(cfg)
     on_log("INFO", f"开始同步美术资源 (assets/ -> dist/maps/{cfg.map_name}/resource/)...")
-    return run_process_stream([py_exe, str(script), cfg.map_name], cwd=cfg.project_path, on_log=on_log)
+    rc = run_process_stream([py_exe, str(script), cfg.map_name], cwd=cfg.project_path, on_log=on_log)
+    if rc == 0:
+        _stage_d4_assets(cfg)
+        _ensure_d4_imports(cfg.map_lni_dir)
+    return rc
 
 
 def sync_map_meta(cfg: StudioConfig, meta: ProjectMeta, on_log: LogCallback = _default_log) -> bool:
@@ -2431,13 +2461,47 @@ def _write_imp_ini_entries(imp_ini: Path, items: List[str]) -> None:
     imp_ini.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _stage_d4_assets(cfg: StudioConfig) -> None:
+    """Direct OBJ/SLK conversions may bypass the project's sync script."""
+    source = cfg.project_path / "assets" / "d4_pbr"
+    if not any((source / name).is_file() for name in ("d4_biomes.json", "d4_glb_overrides.json")):
+        return
+    destination = cfg.map_lni_dir / "resource" / "d4_pbr"
+    for path in source.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".dds", ".png", ".json", ".glb"}:
+            continue
+        target = destination / path.relative_to(source)
+        if target.is_file():
+            a, b = path.stat(), target.stat()
+            if a.st_size == b.st_size and a.st_mtime_ns == b.st_mtime_ns:
+                continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+
+
+def _ensure_d4_imports(lni: Path) -> None:
+    """Restore resource-only imports after sync scripts regenerate imp.ini."""
+    root = lni / "resource"
+    entries = sorted(path.relative_to(root).as_posix().replace("/", "\\")
+                     for path in (root / "d4_pbr").rglob("*")
+                     if path.is_file() and path.suffix.lower() in {".dds", ".png", ".json", ".glb"})
+    if not entries:
+        return
+    imp = lni / "table" / "imp.ini"
+    if imp.is_file():
+        _ensure_imp_entries(imp, entries)
+    else:
+        imp.parent.mkdir(parents=True, exist_ok=True)
+        _write_imp_ini_entries(imp, entries)
+
+
 def _ensure_imp_entries(imp_ini: Path, entries: List[str]) -> bool:
     """确保 imp.ini 导入表中包含指定文件项（大小写不敏感去重并规范化 Lua 表尾逗号）。"""
     if not imp_ini.is_file():
         return False
     txt = imp_ini.read_text(encoding="utf-8", errors="ignore")
     existing = _parse_imp_ini_entries(txt)
-    existing_low = {e.lower() for e in existing}
+    existing_low = {e.replace("/", "\\").lower() for e in existing}
     changed = False
     for entry in entries:
         if entry.lower() not in existing_low:
@@ -2498,15 +2562,16 @@ def launch_w3x_with_kkwe(
     if war3_str and Path(war3_str).is_dir():
         _sync_war3_registry_install_path(Path(war3_str), on_log=on_log)
 
+    launch_env = _build_war3_launch_env(cfg)
     if has_kkwe:
         on_log("INFO", f"正在使用 KKWE 启动正式发布版地图进入魔兽验货: {w3x_path.name}")
         cmd = [str(kkwe_launcher), "-launchwar3", "-loadfile", str(staged_map)]
-        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log)
+        launch_detached(cmd, cwd=kkwe_launcher.parent, on_log=on_log, env=launch_env)
     else:
         assert standalone_war3_exe is not None
         on_log("INFO", f"未检测到 KKWE，正在使用独立 1.27a 启动正式发布版地图验货: {w3x_path.name}")
         cmd = [str(standalone_war3_exe), "-window", "-loadfile", str(staged_map)]
-        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log)
+        launch_detached(cmd, cwd=standalone_war3_exe.parent, on_log=on_log, env=launch_env)
     return True
 
 
