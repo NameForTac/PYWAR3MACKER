@@ -3,7 +3,7 @@
   "sdk_version": "0.8.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2026-12-29T09:24:50Z",
+  "generated_at_utc": "2026-12-29T09:50:16Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -62,24 +62,25 @@
     "u3d_render_engine_u1",
     "u3d_render_engine_u2",
     "u3d_render_engine_u25_aot",
-    "u3d_render_engine_u3"
+    "u3d_render_engine_u3",
+    "u3d_render_engine_u4"
   ],
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "e8ad379104f7ac6153a906abaadec6d52be5deef2fd88d53a796f45c97dfa926",
-      "size_bytes": 5952736,
+      "sha256": "d4ae097a654cb96d7be43d4c7c052fdcc16f7a1b80ea3dc7ba7317d97d78c91b",
+      "size_bytes": 6070864,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 5952736
+      "size": 6070864
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "e8ad379104f7ac6153a906abaadec6d52be5deef2fd88d53a796f45c97dfa926",
-      "size_bytes": 5952736,
+      "sha256": "d4ae097a654cb96d7be43d4c7c052fdcc16f7a1b80ea3dc7ba7317d97d78c91b",
+      "size_bytes": 6070864,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 5952736
+      "size": 6070864
     },
     {
       "path": "bin/callback",
@@ -7248,6 +7249,70 @@
       "jass_return": "integer",
       "parameters": [],
       "doc": "MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_particle_set_json",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_particle_emit",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_particle_clear",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_trail_set_json",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_trail_clear",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_terrain_set_layer_json",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_load_scene_json",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_re_unload_scene",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
       "calling_convention": "cdecl"
     }
   ]
