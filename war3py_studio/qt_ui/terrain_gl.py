@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import ctypes
+from copy import deepcopy
 import logging
 import math
 import os
@@ -846,6 +847,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self._re_scene_gizmos: Optional[dict] = None
         fmt = QSurfaceFormat()
         fmt.setDepthBufferSize(24)
         fmt.setSamples(4)
@@ -3573,7 +3575,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 d = self._doodads[i]
                 if d.type_id in lamps and f"doodad:{d.creation_id if d.creation_id > 0 else i+1}" not in self._hidden_scene_keys:
                     add(*xyz[i], (1.18, 0.56, 0.18), 460, 95)
-        nearest = sorted(candidates)[:16]
+        preview = []
+        for light in (self._re_scene_gizmos or {}).get("lights", ()):
+            pos = light["position"]
+            preview.append((math.dist(pos, target), (*pos, light["range"]),
+                            (*light["color"], light["intensity"])))
+        nearest = (sorted(preview) + sorted(candidates))[:16]
         self._d4_lights = (np.asarray([p for _, p, _ in nearest], np.float32),
                            np.asarray([c for _, _, c in nearest], np.float32))
 
@@ -4305,6 +4312,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._draw_regions_gl()
             self._draw_terrain_selection_gl()
             self._draw_brush_ring_gl()
+            self._draw_re_scene_gizmos_gl()
             self._draw_weather_particles()
         finally:
             GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
@@ -6183,6 +6191,127 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glEnd()
 
         GL.glDepthMask(GL.GL_TRUE)
+
+    def set_re_scene_gizmos(self, gizmo_state: Optional[dict]) -> None:
+        # Normalize once, outside paintGL. Ignore malformed editor input.
+        state = deepcopy(gizmo_state)
+
+        def number(value):
+            value = float(value)
+            if not math.isfinite(value) or abs(value) > 1e12:
+                raise ValueError
+            return value
+
+        def vector(value):
+            return tuple(number(value[i]) for i in range(3))
+
+        if state:
+            selected = state.get("selected") or {}
+            for key in ("volumes", "lights", "game_objects"):
+                clean = []
+                for item in state.get(key, state.get("objects", []) if key == "game_objects" else []) or ():
+                    if not isinstance(item, dict) or not item.get("enabled", True) or not item.get("active", True):
+                        continue
+                    try:
+                        item["position"] = vector(item.get("position", item.get("pos", item.get("center"))))
+                        section = "game_objects" if key == "lights" else key
+                        item.setdefault("selected", selected.get("section") == section and
+                                        selected.get("id") == item.get("id"))
+                        if key == "lights":
+                            if str(item.get("type", "point")).lower() not in ("point", "spot"):
+                                continue
+                            item["range"] = number(item.get("range", item.get("radius", 256)))
+                            item["color"] = vector(item.get("color", (1, 1, 1)))
+                            item["intensity"] = number(item.get("intensity", 1))
+                            if min(item["range"], item["intensity"]) <= 0:
+                                continue
+                        elif key == "volumes":
+                            item["shape"] = str(item.get("shape", "global")).lower()
+                            if item["shape"] not in ("box", "sphere"):
+                                continue
+                            if "half_extents" not in item:
+                                item["half_extents"] = tuple(v*.5 for v in vector(item.get("size", (256,)*3)))
+                            item["half_extents"] = vector(item["half_extents"])
+                            item["radius"] = max(0, number(item.get("radius", 128)))
+                            item["blend_distance"] = max(0, number(item.get("blend_distance", 0)))
+                        clean.append(item)
+                    except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                        continue
+                state[key] = clean
+        self._re_scene_gizmos = state
+        self.update()
+
+    def _draw_re_scene_gizmos_gl(self) -> None:
+        state = self._re_scene_gizmos
+        if not state:
+            return
+
+        def lines(points, mode=GL.GL_LINES):
+            GL.glBegin(mode)
+            try:
+                for point in points:
+                    GL.glVertex3f(*point)
+            finally:
+                GL.glEnd()
+
+        def ring(pos, radius, axis=2):
+            points = []
+            for i in range(48):
+                angle = math.tau * i / 48
+                point = list(pos)
+                point[(axis+1) % 3] += radius * math.cos(angle)
+                point[(axis+2) % 3] += radius * math.sin(angle)
+                points.append(point)
+            lines(points, GL.GL_LINE_LOOP)
+
+        def box(pos, half, margin):
+            corners = [tuple(pos[i] + (1 if mask & (1 << i) else -1) * (abs(half[i])+margin)
+                             for i in range(3)) for mask in range(8)]
+            lines(corners[index] for mask in range(8) for bit in (1, 2, 4)
+                  if not mask & bit for index in (mask, mask | bit))
+
+        program = int(GL.glGetIntegerv(GL.GL_CURRENT_PROGRAM))
+        GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
+        try:
+            GL.glUseProgram(0)
+            for cap in (GL.GL_LIGHTING, GL.GL_TEXTURE_2D, GL.GL_DEPTH_TEST, GL.GL_FOG):
+                GL.glDisable(cap)
+            GL.glDepthMask(GL.GL_FALSE)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            gold = (1, .72, .18)
+            for group in ("volumes", "lights", "game_objects"):
+                for item in state[group]:
+                    pos = item["position"]
+                    selected = item.get("selected", False)
+                    GL.glLineWidth(2.5 if selected else 1.25)
+                    if group == "volumes":
+                        color = gold if selected else (.18, .9, 1)
+                        for margin in dict.fromkeys((0, item["blend_distance"])):
+                            GL.glColor4f(*color, .28 if margin else .86)
+                            if item["shape"] == "box":
+                                box(pos, item["half_extents"], margin)
+                            else:
+                                for axis in range(3):
+                                    ring(pos, item["radius"] + margin, axis)
+                        continue
+                    light = group == "lights"
+                    GL.glColor4f(*gold, .95 if selected else .58)
+                    if light:
+                        ring(pos, item["range"])
+                    else:
+                        x, y, z = pos
+                        lines([(x+16,y,z), (x,y+16,z), (x-16,y,z), (x,y-16,z)], GL.GL_LINE_LOOP)
+                    for axis, color in enumerate(((1,.25,.22), (.3,1,.4), (.28,.58,1))):
+                        if not light:
+                            GL.glColor4f(*color, .95)
+                        start, end = list(pos), list(pos)
+                        start[axis] -= 28 if light else 0
+                        end[axis] += 28 if light else 70
+                        lines([start, end])
+        finally:
+            GL.glPopAttrib()
+            GL.glUseProgram(program)
 
     def _draw_brush_ring_gl(self) -> None:
         if self._w3e is None:

@@ -59,6 +59,7 @@ class StudioBridgeClient:
         self._telemetry_lock = threading.Lock()
         self._v060_telemetry: Dict[str, Any] = {}
         self._v20_telemetry64: Dict[str, int] = {}
+        self._re_stats: dict = {}
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
         self._gen = 0
@@ -253,6 +254,120 @@ class StudioBridgeClient:
         else:
             return False
         return self.send(message)
+
+    def _send_re(self, command: str, **fields) -> bool:
+        for key, value in fields.items():
+            if key.endswith("_id") or key == "scene_key":
+                if not isinstance(value, str) or not value.strip() or len(value) > 256:
+                    return False
+            elif value is None:
+                continue
+            elif key in ("active", "enabled"):
+                if type(value) is not bool:
+                    return False
+            elif key in ("priority", "index"):
+                if type(value) is not int or not -(2**31) <= value < 2**31:
+                    return False
+            elif key == "weight":
+                if not self._re_number(value):
+                    return False
+            elif key in ("pos", "rot_euler_deg", "scale"):
+                if not self._re_vector(value, 3):
+                    return False
+            elif key in ("base_dir", "mmrs_path", "mmrs_b64"):
+                limit = _MAX_LINE_BYTES if key == "mmrs_b64" else 32767
+                if not isinstance(value, str) or len(value) > limit:
+                    return False
+            elif not isinstance(value, dict):
+                return False
+            elif key in ("floats", "colors", "vec4s"):
+                if len(value) > _MAX_RENDER_PARAMS:
+                    return False
+                for name, param in value.items():
+                    if not isinstance(name, str) or not name:
+                        return False
+                    if key == "floats":
+                        if not self._re_number(param):
+                            return False
+                    elif not self._re_vector(param, 4):
+                        return False
+        msg = {"type": command, **{k: v for k, v in fields.items() if v is not None}}
+        # Bound nested patches before handing them to the transport.
+        try:
+            remaining = _MAX_LINE_BYTES - 1
+            for part in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(msg):
+                remaining -= len(part.encode("utf-8"))
+                if remaining < 0:
+                    return False
+            return self.send(msg)
+        except (ValueError, TypeError, OverflowError, RuntimeError):
+            return False
+
+    @staticmethod
+    def _re_number(value) -> bool:
+        return type(value) in (int, float) and -3.4028235e38 <= value <= 3.4028235e38
+
+    @classmethod
+    def _re_vector(cls, value, size) -> bool:
+        return (isinstance(value, (tuple, list)) and len(value) == size
+                and all(cls._re_number(x) for x in value))
+
+    def send_re_scene_apply(self, scene_dict: dict, scene_key: str = "studio_live", base_dir: str = "") -> bool:
+        return isinstance(scene_dict, dict) and isinstance(base_dir, str) and self._send_re(
+            "re_scene_apply", scene_key=scene_key, base_dir=base_dir, scene=scene_dict)
+
+    def send_re_scene_unload(self, scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_scene_unload", scene_key=scene_key)
+
+    def send_re_shader_hot_reload(self, shader_id: str, mmrs_path: str = "", mmrs_b64: str = "",
+                                  scene_key: str = "studio_live") -> bool:
+        if not isinstance(mmrs_path, str) or not isinstance(mmrs_b64, str) or not (mmrs_path or mmrs_b64):
+            return False
+        return self._send_re("re_shader_hot_reload", shader_id=shader_id, scene_key=scene_key,
+                             mmrs_path=mmrs_path, mmrs_b64=mmrs_b64)
+
+    def send_re_material_update(self, material_id: str, *, floats=None, colors=None, vec4s=None,
+                                state=None, scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_material_update", material_id=material_id, scene_key=scene_key,
+                             floats=floats, colors=colors, vec4s=vec4s, state=state)
+
+    def send_re_volume_update(self, volume_id: str, *, bounds=None, profile=None, weight=None,
+                              enabled=None, scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_volume_update", volume_id=volume_id, scene_key=scene_key,
+                             bounds=bounds, profile=profile, weight=weight, enabled=enabled)
+
+    def send_re_transform_update(self, object_id: str, *, pos=None, rot_euler_deg=None,
+                                 scale=None, active=None, scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_transform_update", object_id=object_id, scene_key=scene_key,
+                             pos=pos, rot_euler_deg=rot_euler_deg, scale=scale, active=active)
+
+    def send_re_light_update(self, object_id: str, light_dict: dict, scene_key: str = "studio_live") -> bool:
+        return isinstance(light_dict, dict) and self._send_re(
+            "re_light_update", object_id=object_id, scene_key=scene_key, light=light_dict)
+
+    def send_re_vfx_update(self, object_id: str, *, particle=None, trail=None,
+                           scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_vfx_update", object_id=object_id, scene_key=scene_key,
+                             particle=particle, trail=trail)
+
+    def send_re_feature_update(self, feature_id: str, *, enabled=None, priority=None,
+                               scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_feature_update", feature_id=feature_id, scene_key=scene_key,
+                             enabled=enabled, priority=priority)
+
+    def send_re_terrain_layer_update(self, index: int, layer_dict: dict) -> bool:
+        return (type(index) is int and index >= 0 and isinstance(layer_dict, dict)
+                and self._send_re("re_terrain_layer_update", index=index, layer=layer_dict))
+
+    def request_re_stats(self) -> bool:
+        return self._send_re("re_stats_request")
+
+    def request_re_snapshot(self, scene_key: str = "studio_live") -> bool:
+        return self._send_re("re_snapshot_request", scene_key=scene_key)
+
+    def get_re_stats(self) -> dict:
+        with self._telemetry_lock:
+            return self._re_stats.copy()
 
     def send_render_param(self, key: str, value: Any) -> bool:
         if not isinstance(key, str) or not key or len(key) > 64:
@@ -467,6 +582,9 @@ class StudioBridgeClient:
                 pass
 
     def _dispatch_msg(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "re_stats" and isinstance(msg.get("stats"), dict):
+            with self._telemetry_lock:
+                self._re_stats = msg["stats"].copy()
         telemetry: Any = None
         for field in ("v060_telemetry", "telemetry", "data"):
             candidate = msg.get(field)

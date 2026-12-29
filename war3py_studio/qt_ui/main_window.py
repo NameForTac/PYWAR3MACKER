@@ -103,11 +103,12 @@ class War3PyMainWindow(QMainWindow):
             ("workbench", "🏠  项目工作台"),
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
+            ("render_engine", "🎬 渲染引擎"),
             ("ui_designer", "🎨  UI 设计器"),
             ("code_structure", "🗂  代码结构"),
         ]
         if is_ai_terrain_enabled():
-            nav_items.insert(3, ("ai_terrain", "🧠  AI 地形设计器"))
+            nav_items.insert(4, ("ai_terrain", "🧠  AI 地形设计器"))
         if is_blueprint_enabled():
             nav_items.insert(len(nav_items) - 1, ("blueprint", "🔌  蓝图编辑器"))
         for key, text in nav_items:
@@ -217,6 +218,17 @@ class War3PyMainWindow(QMainWindow):
                 on_request_lni=lambda: self.workbench.convert_map("lni"),
             )
             page.reload(force=True)
+            if "render_engine" in self._pages:
+                page.gl_view.set_re_scene_gizmos(self._pages["render_engine"].get_gizmo_snapshot())
+        elif key == "render_engine":
+            from .scene_editor_page import QtRenderEnginePage
+
+            def sync_gizmos(snap):
+                if "terrain" in self._pages:
+                    self._pages["terrain"].gl_view.set_re_scene_gizmos(snap)
+
+            page = QtRenderEnginePage(lambda: self.cfg, self.workbench.log, sync_gizmos)
+            page.open_terrain.connect(lambda: self.switch_page("terrain"))
         elif key == "ai_terrain" and is_ai_terrain_enabled():
             from .ai_terrain_page import QtAITerrainDesignerPage
 
@@ -270,6 +282,8 @@ class War3PyMainWindow(QMainWindow):
         self.backdrop.set_page(key)
 
     def _on_project_changed(self) -> None:
+        if "render_engine" in self._pages:
+            self._pages["render_engine"].reload(force=True)
         if "objects" in self._pages:
             self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
         if "terrain" in self._pages:
@@ -405,7 +419,9 @@ class War3PyMainWindow(QMainWindow):
             self._shortcuts.append(sc)
 
     def _sc_save(self) -> None:
-        if self._active_page == "objects" and "objects" in self._pages:
+        if self._active_page == "render_engine":
+            self._pages["render_engine"].save_scene()
+        elif self._active_page == "objects" and "objects" in self._pages:
             self._pages["objects"].save_all()  # type: ignore[attr-defined]
         elif self._active_page == "terrain" and "terrain" in self._pages:
             self._pages["terrain"].save_all(silent=False)  # type: ignore[attr-defined]
@@ -417,11 +433,11 @@ class War3PyMainWindow(QMainWindow):
             self._pages["blueprint"].save_now()  # type: ignore[attr-defined]
 
     def _sc_undo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].undo()  # type: ignore[attr-defined]
 
     def _sc_redo(self) -> None:
-        if self._active_page in ("objects", "terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("objects", "terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].redo()  # type: ignore[attr-defined]
 
     def _sc_global_search(self) -> None:
@@ -429,10 +445,15 @@ class War3PyMainWindow(QMainWindow):
         self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
 
     def _sc_delete(self) -> None:
-        if self._active_page in ("terrain", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
+        if self._active_page in ("terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
 
     def closeEvent(self, event) -> None:
+        if "render_engine" in self._pages:
+            if not self._pages["render_engine"].confirm_leave():
+                event.ignore()
+                return
+            self._pages["render_engine"].shutdown()
         timer = getattr(self, "_ext_poll_timer", None)
         if timer is not None:
             timer.stop()

@@ -1,0 +1,1210 @@
+"""Render scene workbench. The document owns serialization and history."""
+import base64
+import json
+import math
+from copy import deepcopy
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal, QTimer, QPointF, QRectF, QSignalBlocker
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QIntValidator
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QSplitter, QTabWidget,
+    QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QScrollArea, QFrame, QLabel,
+    QPushButton, QLineEdit, QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox,
+    QSlider, QMenu, QFileDialog, QColorDialog, QMessageBox, QInputDialog,
+    QSizePolicy, QApplication, QToolButton,
+)
+from war3py_studio.core.bridge_client import StudioBridgeClient
+from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
+
+
+def button(title, action=None):
+    widget = QPushButton(title)
+    if action:
+        widget.clicked.connect(lambda: action())
+    return widget
+
+
+def row(*widgets):
+    layout = QHBoxLayout()
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(5)
+    for widget in widgets:
+        layout.addWidget(widget)
+    return layout
+
+
+def panel():
+    widget = QFrame()
+    widget.setObjectName("Panel")
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(8, 8, 8, 8)
+    layout.setSpacing(6)
+    return widget, layout
+
+
+def combo(items=(), editable=False):
+    widget = QComboBox()
+    widget.setEditable(editable)
+    widget.setMinimumContentsLength(3)
+    widget.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    widget.addItems([str(i) for i in items])
+    return widget
+
+
+def xy(point):
+    return QPointF(float(point[0]), -float(point[1]))
+
+
+class SceneGizmoCanvas(QWidget):
+    picked = Signal(str, str)
+    moved = Signal(str, str, float, float, bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.state = {}
+        self.zoom = .45
+        self.origin = QPointF()
+        self.drag = self.pan = None
+        self.setMinimumSize(180, 160)
+
+    def set_state(self, state):
+        self.state = state
+        self.update()
+
+    def nodes(self):
+        for group in ("volumes", "game_objects", "lights"):
+            for node in self.state.get(group, ()):
+                if group == "volumes" and str(node.get("shape")).lower() == "global":
+                    continue
+                if group == "lights" and str(node.get("type","point")).lower() not in ("point","spot"):
+                    continue
+                pos = node.get("center", node.get("position", node.get("pos")))
+                try:
+                    p = xy(pos)
+                    if math.isfinite(p.x()) and math.isfinite(p.y()):
+                        yield group, node, p
+                except (IndexError, KeyError, ValueError, TypeError, OverflowError):
+                    continue
+
+    def screen(self, point):
+        return (point-self.origin)*self.zoom + QPointF(self.rect().center())
+
+    def extent(self, node):
+        try:
+            pad = float(node.get("blend_distance", 0))
+            r = float(node.get("radius", node.get("range", 0)))
+            half = node.get("half_extents") if str(node.get("shape")).lower() == "box" else None
+            x, y = half[:2] if half else (r, r)
+            return tuple(min(1e9, max(0, float(n))) for n in (x, y, pad))
+        except (TypeError, ValueError, OverflowError):
+            return 0, 0, 0
+
+    def fit(self, selected=False):
+        bounds = QRectF()
+        for _, node, point in self.nodes():
+            if selected and not node.get("selected"):
+                continue
+            x, y, pad = self.extent(node)
+            x, y = max(32, x+pad), max(32, y+pad)
+            bounds |= QRectF(point.x()-x, point.y()-y, 2*x, 2*y)
+        if not bounds.isEmpty():
+            self.origin = bounds.center()
+            if not selected:
+                self.zoom = max(.00001, min(8, .8*self.width()/bounds.width(), .8*self.height()/bounds.height()))
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#101622"))
+        zero = self.screen(QPointF())
+        step = 2**math.ceil(math.log2(45/self.zoom))
+        spacing = step*self.zoom
+        p.setPen(QColor("#212C3D"))
+        for x in range(int(self.width()/spacing)+1):
+            u = round(zero.x()%spacing + x*spacing)
+            p.drawLine(u, 0, u, self.height())
+        for y in range(int(self.height()/spacing)+1):
+            v = round(zero.y()%spacing + y*spacing)
+            p.drawLine(0, v, self.width(), v)
+        p.setPen(QColor("#88484E"))
+        p.drawLine(QPointF(0,zero.y()), QPointF(self.width(),zero.y()))
+        p.setPen(QColor("#327363"))
+        p.drawLine(QPointF(zero.x(),0), QPointF(zero.x(),self.height()))
+        p.setRenderHint(QPainter.Antialiasing)
+        for group, node, point in self.nodes():
+            c = self.screen(point)
+            selected = node.get("selected")
+            color = QColor("#FFBA55" if selected else {
+                "volumes":"#51D6E7", "game_objects":"#9AB9FF", "lights":"#FFE68B"}[group])
+            p.setOpacity(1 if node.get("enabled", True) and node.get("active", True) else .35)
+            x, y, pad = self.extent(node)
+            for margin in dict.fromkeys((pad, 0)):
+                w, h = (x+margin)*self.zoom, (y+margin)*self.zoom
+                p.setPen(QPen(color, 2 if selected else 1, Qt.DashLine if margin else Qt.SolidLine))
+                fill = QColor(color)
+                fill.setAlpha(9 if margin else 23)
+                p.setBrush(fill)
+                if str(node.get("shape")).lower() == "box":
+                    p.drawRect(QRectF(c.x()-w, c.y()-h, 2*w, 2*h))
+                elif w:
+                    p.drawEllipse(c, w, h)
+            p.setBrush(color)
+            if group == "lights":
+                p.drawEllipse(c, 4, 4)
+            else:
+                p.drawPolygon(QPolygonF([c+QPointF(dx,dy) for dx,dy in [(0,-7),(7,0),(0,7),(-7,0)]]))
+            if group != "lights" and node.get("id"):
+                p.drawText(c+QPointF(11,-8), str(node.get("name") or node.get("id","")))
+        p.setOpacity(1)
+        p.setPen(QColor("#92ABC8"))
+        p.drawText(12, 22, f"TOP   XY    /    GRID  {step:g}    /    {self.zoom:.2f}×")
+        p.drawText(12, self.height()-12, "左键拖动节点   ·   中键 / 右键平移   ·   滚轮缩放")
+
+    def wheelEvent(self, event):
+        delta = event.position()-QPointF(self.rect().center())
+        before = delta/self.zoom
+        self.zoom = min(32, max(.00001, self.zoom*1.2**max(-8,min(8,event.angleDelta().y()/120))))
+        self.origin += before-delta/self.zoom
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() in (Qt.MiddleButton, Qt.RightButton):
+            self.pan = event.position()
+        elif event.button() == Qt.LeftButton:
+            best = 14
+            self.drag = None
+            for group, node, point in self.nodes():
+                delta = self.screen(point)-event.position()
+                distance = math.hypot(delta.x(), delta.y())
+                if distance <= best:
+                    best = distance
+                    section = "game_objects" if group == "lights" else group
+                    self.drag = (section, str(node.get("object_id") or node.get("id")), point, event.position())
+            if self.drag:
+                self.first = True
+                self.picked.emit(*self.drag[:2])
+
+    def mouseMoveEvent(self, event):
+        if self.pan is not None:
+            self.origin -= (event.position()-self.pan)/self.zoom
+            self.pan = event.position()
+            self.update()
+        elif self.drag:
+            section, key, pos, start = self.drag
+            point = pos + (event.position()-start)/self.zoom
+            self.moved.emit(section, key, point.x(), -point.y(), self.first)
+            self.first = False
+
+    def mouseReleaseEvent(self, event):
+        self.drag = self.pan = None
+
+
+STYLE = """
+QFrame#Panel, QTabWidget::pane, QScrollArea {
+ background:#141925; border:1px solid rgba(148,163,184,0.22); border-radius:6px;
+}
+QWidget#RenderWorkbench QWidget {color:#DEE7F5; font-size:12px;}
+QWidget#RenderWorkbench QLabel, QWidget#RenderWorkbench QCheckBox {background:transparent;border:none;}
+QWidget#RenderWorkbench QLabel#Title {color:#90B9FF;font-weight:700;padding:4px;}
+QWidget#RenderWorkbench QTreeWidget, QWidget#RenderWorkbench QTableWidget,
+QWidget#RenderWorkbench QPlainTextEdit {background:#10141F;border:0;selection-background-color:#304E77;}
+QTreeWidget::item {height:27px;}
+QWidget#RenderWorkbench QPushButton, QWidget#RenderWorkbench QToolButton, QTabBar::tab {
+ background:#222E43;color:#CBD5E1;border:1px solid #34435B;border-radius:4px;padding:5px 8px;min-height:16px;
+}
+QWidget#RenderWorkbench QPushButton[menu-indicator], QWidget#RenderWorkbench QPushButton::menu-indicator {
+ subcontrol-origin:padding; subcontrol-position:right center; right:4px;
+}
+QWidget#RenderWorkbench QPushButton:hover, QTabBar::tab:hover {background:#2A3B56;color:#F8FAFC;}
+QWidget#RenderWorkbench QPushButton:hover, QTabBar::tab:selected {background:#305383;color:white;}
+QWidget#RenderWorkbench QPushButton:disabled {color:#788399;}
+QWidget#RenderWorkbench QLineEdit, QWidget#RenderWorkbench QComboBox,
+QWidget#RenderWorkbench QAbstractSpinBox {background:#101622;border:1px solid #34435B;
+ border-radius:4px; min-height:24px; padding:0 3px;}
+QWidget#RenderWorkbench QAbstractSpinBox QLineEdit {border:none;min-height:0;padding:0;}
+QSplitter::handle {background:#181E2C;}
+QWidget#RenderWorkbench QMenu, QWidget#RenderWorkbench QComboBox QAbstractItemView {
+ background:#181E2C; color:#DEE7F5; selection-background-color:#305383;
+}
+QWidget#RenderWorkbench QHeaderView::section {background:#26324A; padding:5px; border:0;}
+QWidget#RenderWorkbench QSlider::groove:horizontal {background:#354766;height:4px;}
+QWidget#RenderWorkbench QSlider::handle:horizontal {
+ background:#84B5FF; width:12px; margin:-4px 0; border-radius:6px;
+}
+"""
+
+
+GROUPS = {
+    "volumes":"🌐  Volumes", "game_objects":"💡  GameObjects & Lights",
+    "render_features":"✨  RenderFeatures", "materials":"🎨  Materials",
+    "shaders":"⚡  Shaders", "cameras":"📷  Cameras", "render_textures":"▣  Render Textures",
+    "terrain_layers":"🏔  Terrain Layers", "meshes":"◇  Meshes", "textures":"▧  Textures",
+}
+
+
+class QtRenderEnginePage(QWidget):
+    open_terrain = Signal()
+
+    def __init__(self, get_cfg, on_log=None, on_gizmos_changed=None, parent=None):
+        super().__init__(parent)
+        from war3py_studio.core.render_scene_doc import (
+            RenderSceneDocument, ShaderCookService, MmrsReflection, ShaderCookResult,
+            parse_mmrs02_file, scan_project_assets, SECTION_KEYS, BUILTIN_SHADERS,
+            BUILTIN_PRIMITIVES, BUILTIN_SHADER_PROPERTIES, BUILTIN_HLSL_TEMPLATES,
+            BLEND_MODES, CULL_MODES, Z_TESTS, INJECTION_POINTS, FEATURE_MODES,
+            VOLUME_SHAPES, LIGHT_TYPES, PARTICLE_SHAPES)
+        self.Document = RenderSceneDocument
+        self.parse_ref = parse_mmrs02_file
+        self.scan = scan_project_assets
+        self.sections = [s for s in GROUPS if s in SECTION_KEYS]
+        self.builtin = BUILTIN_SHADER_PROPERTIES
+        self.shaders = BUILTIN_SHADERS
+        self.primitives = BUILTIN_PRIMITIVES
+        self.enums = dict(blend=BLEND_MODES, blend_mode=BLEND_MODES, cull=CULL_MODES, cull_mode=CULL_MODES,
+                          z_test=Z_TESTS, ztest=Z_TESTS, injection=INJECTION_POINTS, injection_point=INJECTION_POINTS,
+                          mode=FEATURE_MODES, shape=VOLUME_SHAPES, type=LIGHT_TYPES, particle_shape=PARTICLE_SHAPES,
+                          format=("rgba8", "rgba16f", "r11g11b10f"))
+        self.cfg, self.log, self.notify = get_cfg, on_log or (lambda *_: None), on_gizmos_changed
+        self.client = self.doc = self.ide = None
+        self.selection = ("", "")
+        self.pending = {}
+        self.refs = {}
+        self.texture_paths = []
+        self.debounce = QTimer(self, singleShot=True, interval=50)
+        self.debounce.timeout.connect(self.flush)
+        self.timer = QTimer(self, interval=1000)
+        self.timer.timeout.connect(self.poll)
+        self.setObjectName("RenderWorkbench")
+        self.setStyleSheet(STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6,6,6,6)
+        top, bar = panel()
+        layout.addWidget(top)
+        self.files = combo()
+        self.files.activated.connect(self.load_file)
+        self.dirty = QLabel()
+        self.new = button("新建场景")
+        menu = QMenu(self.new)
+        for label, preset in zip(("空场景","暗黑 PBR","二次元 Cel","仙侠水墨"),
+                                 ("empty","dark_gothic","anime_cel","xianxia_jade")):
+            menu.addAction(label, lambda checked=False,k=preset: self.new_scene(k))
+        self.new.setMenu(menu)
+        self.back = button("撤销", self.undo)
+        self.forward = button("重做", self.redo)
+        header = row(QLabel("SCENE"), self.files, self.dirty, self.new, button("保存 (Ctrl+S)", self.save_scene),
+                     self.back, self.forward, button("校验", self.validate))
+        header.setStretch(1, 1)
+        header.addWidget(button("刷新资产", self.refresh_assets))
+        bar.addLayout(header)
+        self.host = QLineEdit("127.0.0.1")
+        self.host.setFixedWidth(96)
+        self.port = QLineEdit("15679")
+        self.port.setValidator(QIntValidator(1,65535,self))
+        self.port.setFixedWidth(53)
+        self.connect_btn = button("连接魔兽", self.toggle_link)
+        self.status = QLabel("● 离线")
+        self.auto = QCheckBox("自动热同步 (50ms)")
+        self.auto.setChecked(True)
+        self.auto.toggled.connect(self.cancel_pending)
+        self.stats = QLabel()
+        self.stats.setWordWrap(True)
+        self.stats.setObjectName("Title")
+        live = row(self.host,self.port,self.connect_btn,self.status,self.auto,
+                   button("推送全场景", self.push), button("卸载预览",self.unload),self.stats)
+        live.setStretch(7,1)
+        bar.addLayout(live)
+        self.show_stats({})
+        split = QSplitter()
+        split.setChildrenCollapsible(False)
+        layout.addWidget(split,1)
+        left, tree_layout = panel()
+        split.addWidget(left)
+        title = QLabel("HIERARCHY    /    场景层级")
+        title.setObjectName("Title")
+        tree_layout.addWidget(title)
+        self.search = QLineEdit(placeholderText="搜索名称或 ID…")
+        self.search.textChanged.connect(self.filter)
+        tree_layout.addWidget(self.search)
+        self.tree = QTreeWidget(headerHidden=True)
+        self.tree.setIndentation(13)
+        self.tree.currentItemChanged.connect(self.tree_changed)
+        tree_layout.addWidget(self.tree,1)
+        add = button("+ 添加节点")
+        menu = QMenu(add)
+        for section in self.sections:
+            menu.addAction(GROUPS[section], lambda checked=False,s=section: self.mutate("add_item",s))
+        add.setMenu(menu)
+        tree_layout.addLayout(row(add, button("复制",self.duplicate), button("删除",self.delete_selected)))
+        tree_layout.addWidget(button("◉  切换显隐", self.toggle_visible))
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.context)
+        self.tabs = QTabWidget()
+        self.tabs.setMinimumWidth(250)
+        self.tabs.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Expanding)
+        split.addWidget(self.tabs)
+        viewport, view = panel()
+        self.canvas = SceneGizmoCanvas()
+        self.canvas.picked.connect(self.select)
+        self.canvas.moved.connect(self.move_node)
+        view.addWidget(self.canvas,1)
+        view.addLayout(row(button("定位选中",lambda:self.canvas.fit(True)),
+                           button("适配全部",self.canvas.fit),button("同步到 3D 地形",self.sync)))
+        self.tabs.addTab(viewport,"🎯 场景 Gizmo")
+        source, code = panel()
+        self.json = QPlainTextEdit()
+        code.addWidget(self.json,1)
+        code.addLayout(row(button("校验",self.check_json),button("格式化",self.format_json),
+                           button("应用回文档",self.apply_json)))
+        self.tabs.addTab(source,"📄 Scene JSON")
+        self.tabs.currentChanged.connect(self.tab_changed)
+        right, inspector = panel()
+        split.addWidget(right)
+        self.heading = QLabel("INSPECTOR")
+        self.heading.setObjectName("Title")
+        self.heading.setWordWrap(True)
+        inspector.addWidget(self.heading)
+        self.scroll = QScrollArea(widgetResizable=True)
+        inspector.addWidget(self.scroll)
+        split.setSizes([260,780,360])
+        split.setStretchFactor(1,1)
+        self.link_state.connect(self.state_changed, Qt.QueuedConnection)
+        self.reload(True)
+
+    def warn(self, message):
+        self.log("ERROR", str(message))
+        QMessageBox.warning(self, "Render Engine", str(message))
+
+    def reload(self, force=False):
+        cfg = self.cfg()
+        root = Path(cfg.project_path or ".").resolve()
+        if self.doc and not force and root == self.root:
+            self.refresh_files()
+            return
+        if self.doc and not self.confirm_leave():
+            return
+        self.shutdown()
+        self.root = root
+        self.texture_paths.clear()
+        self.folder = root/"resource"/"scenes"
+        if self.ide:
+            self.tabs.removeTab(1)
+            self.ide.deleteLater()
+        self.ide = ShaderMaterialEditorWidget(cfg.tools_path, root)
+        self.ide.sig_log.connect(self.log)
+        self.ide.sig_shader_cooked.connect(self.cooked)
+        self.tabs.insertTab(1,self.ide,"⚡ HLSL IDE & AOT")
+        self.doc = self.Document.from_preset("empty")
+        self.saved_json = self.doc.to_json_str()
+        self.refresh_files()
+        if self.files.count():
+            self.load_file(0, initial=True)
+        else:
+            self.reset_doc(self.doc)
+
+    def refresh_assets(self):
+        self.refresh_files()
+        try:
+            assets = self.scan(getattr(self.cfg(), "map_lni_dir", None), self.root)
+            self.texture_paths = [str(path) for path in assets.get("textures", ())]
+            self.inspect_item()
+        except Exception as exc:
+            self.warn(exc)
+
+    def refresh_files(self):
+        self.files.clear()
+        for path in sorted(self.folder.glob("*.scene.json")):
+            self.files.addItem(path.name, str(path))
+        if self.doc.file_path and self.files.findData(str(self.doc.file_path)) < 0:
+            self.files.addItem(Path(self.doc.file_path).name,str(self.doc.file_path))
+        self.files.setCurrentIndex(self.files.findData(str(self.doc.file_path)))
+        self.files.setPlaceholderText("未保存场景")
+
+    def confirm_leave(self):
+        if self.ide and not self.ide.confirm_leave():
+            return False
+        return self.confirm_scene()
+
+    def is_dirty(self):
+        return self.doc.to_json_str() != self.saved_json
+
+    def confirm_scene(self):
+        if self.ide.thread_job:
+            self.warn("等待当前编译完成后再切换场景")
+            return False
+        if self.json.document().isModified():
+            if QMessageBox.question(self,"Scene JSON","放弃未应用的 JSON 修改？") != QMessageBox.Yes:
+                return False
+        if not self.doc or not self.is_dirty():
+            return True
+        choice = QMessageBox.question(self,"场景","保存修改？",QMessageBox.Save|QMessageBox.Discard|QMessageBox.Cancel)
+        return choice == QMessageBox.Discard or (choice == QMessageBox.Save and self.save_scene())
+
+    def load_file(self, index, initial=False):
+        path = self.files.itemData(index)
+        if not initial and not self.confirm_scene():
+            self.refresh_files()
+            return
+        try:
+            doc = self.Document.from_file(Path(path))
+        except Exception as exc:
+            self.warn(exc)
+            self.refresh_files()
+            if not initial:
+                return
+            doc = self.doc
+        self.reset_doc(doc)
+
+    def new_scene(self, key):
+        if self.confirm_scene():
+            self.reset_doc(self.Document.from_preset(key))
+
+    def load_scene_file(self, path):
+        self.reset_doc(self.Document.from_file(path))
+        return True
+
+    def select_item(self, section, key):
+        self.select(section, key)
+
+    def reset_doc(self, doc):
+        self.cancel_pending()
+        self.doc = doc
+        self.saved_json = doc.to_json_str() if doc.file_path else self.Document.from_preset('empty').to_json_str()
+        self.refs.clear()
+        self.selection = ("","")
+        self.json.setPlainText(doc.to_json_str())
+        self.refresh_files()
+        self.refresh()
+        self.canvas.fit()
+
+    def save_scene(self):
+        path = self.doc.file_path
+        if not path:
+            path = QFileDialog.getSaveFileName(self,"保存场景",str(self.folder/"New.scene.json"),
+                                               "Scene (*.scene.json)")[0]
+            if not path:
+                return False
+            if not path.endswith(".scene.json"):
+                path += ".scene.json"
+        try:
+            Path(path).parent.mkdir(parents=True,exist_ok=True)
+            self.doc.save(Path(path))
+            self.saved_json = self.doc.to_json_str()
+            self.refresh_files()
+            self.changed()
+            return True
+        except Exception as exc:
+            self.warn(exc)
+            return False
+
+    def validate(self, doc=None):
+        problems = (doc or self.doc).validate()
+        QMessageBox.information(self,"场景校验","\n".join(problems) or "校验通过")
+
+    def tab_changed(self, index):
+        if index == 2 and self.doc and not self.json.document().isModified():
+            self.json.setPlainText(self.doc.to_json_str())
+
+    def parsed(self):
+        doc = self.Document.from_preset("empty")
+        try:
+            ok, error = doc.load_json_str(self.json.toPlainText())
+            if not ok:
+                raise ValueError(error)
+            json.dumps(doc.data, allow_nan=False)
+            for section in self.sections:
+                ids = [item["id"] for item in doc.list_items(section)]
+                if any(not isinstance(i,str) or not i for i in ids) or len(set(ids)) != len(ids):
+                    raise ValueError(f"{section} 含空 ID 或重复 ID")
+            doc.build_gizmo_snapshot()
+        except Exception as exc:
+            self.warn(exc)
+            return None
+        return doc
+
+    def check_json(self):
+        doc = self.parsed()
+        if doc:
+            self.validate(doc)
+
+    def format_json(self):
+        doc = self.parsed()
+        if doc:
+            self.json.setPlainText(doc.to_json_str())
+            self.json.document().setModified(True)
+
+    def apply_json(self):
+        doc = self.parsed()
+        if doc:
+            problems = doc.validate()
+            if problems and QMessageBox.question(self, "校验提示", "\n".join(problems)+"\n仍要应用？") != QMessageBox.Yes:
+                return
+            self.doc.push_undo()
+            self.doc.data = doc.data
+            self.json.setPlainText(self.doc.to_json_str())
+            self.refresh(True)
+
+    def get_gizmo_snapshot(self):
+        snap = deepcopy(self.doc.build_gizmo_snapshot(*self.selection))
+        snap["game_objects"] = list(snap.get("game_objects",snap.get("objects",[])))
+        object_ids = {o.get("id") for o in snap["game_objects"]}
+        for light in snap.get("lights", ()):
+            if light.get("id") not in object_ids:
+                snap["game_objects"].append({k:light[k] for k in ("id","pos","position","active") if k in light})
+        for group in ("volumes","game_objects","lights"):
+            for item in snap.get(group,()):
+                section = "game_objects" if group == "lights" else group
+                key = item.get("object_id",item.get("id"))
+                obj = self.doc.find_item(section,key) or {}
+                item["selected"] = (section,key) == self.selection
+                item["name"] = obj.get("name") or key
+                if group == "volumes":
+                    bounds = obj.get("bounds",{})
+                    item["blend_distance"] = bounds.get("blend_distance",obj.get("blend_distance",0))
+                    size = item.get("size", [512]*3)
+                    if isinstance(size,list) and all(isinstance(v,(float,int)) for v in size):
+                        item["half_extents"] = bounds.get("half_extents",[v*.5 for v in size])
+                if group == "lights":
+                    item["active"] = obj.get("active",True)
+        return snap
+
+    def sync(self):
+        self.changed()
+        self.open_terrain.emit()
+
+    def changed(self):
+        self.dirty.setText("✦ *" if self.is_dirty() else "✓")
+        self.back.setEnabled(self.doc.can_undo())
+        self.forward.setEnabled(self.doc.can_redo())
+        snapshot = self.get_gizmo_snapshot()
+        self.canvas.set_state(snapshot)
+        if self.notify:
+            self.notify(snapshot)
+        self.tab_changed(self.tabs.currentIndex())
+
+    def current(self):
+        return self.doc.find_item(*self.selection) if self.selection[0] else None
+
+    def refresh(self, push=False):
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
+            self.nodes = {}
+            for section in self.sections:
+                root = QTreeWidgetItem(self.tree,[GROUPS[section]])
+                root.setForeground(0,QColor("#91B6F8"))
+                root.setExpanded(True)
+                items = self.doc.list_items(section)
+                parents = {}
+                for item in items:
+                    key = item.get("id", "")
+                    if not key:
+                        continue
+                    node = QTreeWidgetItem(root,[self.node_label(item)])
+                    node.setData(0,Qt.UserRole,(section,key))
+                    node.setToolTip(0,key)
+                    self.nodes[section,key] = node
+                    if section == "game_objects":
+                        parents[key] = item.get("parent","")
+                for key, parent in parents.items():
+                    if not parent or parent not in parents or self.cycle(key,parent,parents):
+                        continue
+                    node = self.nodes[section,key]
+                    root.removeChild(node)
+                    target = self.nodes[section,parent]
+                    target.addChild(node)
+                    target.setExpanded(True)
+        self.filter()
+        target = self.ide.target
+        old = target.currentText()
+        target.clear()
+        target.addItems(self.ids("shaders"))
+        target.setCurrentText(old)
+        self.select(*(self.selection if self.selection in self.nodes else ("","")))
+        if push:
+            self.queue("all")
+
+    @staticmethod
+    def cycle(key,parent,parents):
+        visited = {key}
+        while parent:
+            if parent in visited:
+                return True
+            visited.add(parent)
+            parent = parents.get(parent)
+        return False
+
+    @staticmethod
+    def node_label(item):
+        enabled = item.get("active",item.get("enabled",True))
+        return ("●  " if enabled else "○  ")+(item.get("name") or item["id"])
+
+    def filter(self):
+        query = self.search.text().strip().casefold()
+        for key,node in self.nodes.items():
+            node.setHidden(query not in (node.text(0)+key[1]).casefold())
+        if query:
+            for node in self.nodes.values():
+                if not node.isHidden():
+                    parent = node.parent()
+                    while parent:
+                        parent.setHidden(False)
+                        parent.setExpanded(True)
+                        parent = parent.parent()
+
+    def tree_changed(self, node, previous):
+        self.select(*((node.data(0,Qt.UserRole) if node else None) or ("","")))
+
+    def select(self, section, key):
+        self.selection = section,key
+        if self.selection in self.nodes:
+            with QSignalBlocker(self.tree):
+                node = self.nodes[self.selection]
+                if node.isHidden():
+                    self.search.clear()
+                self.tree.setCurrentItem(node)
+                self.tree.scrollToItem(node)
+        if section == "shaders":
+            self.ide.target.setCurrentText(key)
+        self.inspect_item()
+        self.changed()
+
+    def context(self,point):
+        menu = QMenu(self)
+        menu.addAction("复制",self.duplicate)
+        menu.addAction("显隐",self.toggle_visible)
+        menu.addAction("删除",self.delete_selected)
+        menu.exec(self.tree.viewport().mapToGlobal(point))
+
+    def mutate(self, method, *args):
+        try:
+            result = getattr(self.doc,method)(*args)
+            if result and method in ("duplicate_item","add_item"):
+                self.selection = args[0],field(result,"id",result)
+            self.refresh(True)
+        except Exception as exc:
+            self.warn(exc)
+
+    def duplicate(self):
+        if self.current():
+            self.mutate("duplicate_item",*self.selection)
+
+    def delete_selected(self):
+        if self.current() and not isinstance(QApplication.focusWidget(),(QLineEdit,QPlainTextEdit)):
+            self.mutate("delete_item",*self.selection)
+
+    def undo(self):
+        editor = QApplication.focusWidget()
+        if editor in (self.json,self.ide.editor) and editor.document().isUndoAvailable():
+            editor.undo()
+        elif self.doc.can_undo():
+            self.mutate("undo")
+
+    def redo(self):
+        editor = QApplication.focusWidget()
+        if editor in (self.json,self.ide.editor) and editor.document().isRedoAvailable():
+            editor.redo()
+        elif self.doc.can_redo():
+            self.mutate("redo")
+
+    def toggle_visible(self):
+        item = self.current()
+        if item:
+            key = "active" if self.selection[0]=="game_objects" else "enabled"
+            self.edit((key,),not item.get(key,True))
+            self.inspect_item()
+
+    def move_node(self,section,key,x,y,first):
+        if self.selection != (section,key) or not self.current():
+            return
+        path = ("bounds","center") if section=="volumes" else ("transform","pos")
+        pos = list(self.current().get(path[0],{}).get(path[1],[0,0,0]))
+        pos[:2] = [round(x,3),round(y,3)]
+        self.edit(path,pos,first)
+        for spin,value in zip(self.vectors.get(path,()),pos):
+            with QSignalBlocker(spin):
+                spin.setValue(value)
+
+    def edit(self,path,value,record=True):
+        item = self.current()
+        if not item:
+            return
+        existing = item
+        for key in path:
+            if not isinstance(existing,dict) or key not in existing:
+                break
+            existing = existing[key]
+        else:
+            if existing == value:
+                return
+        patch = {}
+        target = patch
+        for key in path[:-1]:
+            target[key] = deepcopy(item.get(key) or {})
+            target = item = target[key]
+        target[path[-1]] = value
+        if path[0] in ("light","particle","trail","mesh_renderer","animator") and path[0] not in self.current():
+            patch[path[0]] = {**deepcopy(self.defaults[path[0]]), "enabled":True, **patch[path[0]]}
+            QTimer.singleShot(0,self.inspect_item)
+        self.doc.update_item(*self.selection,patch,record_undo=record)
+        self.nodes[self.selection].setText(0,self.node_label(self.current()))
+        self.changed()
+        self.queue(path[0])
+        if path == ("shader",):
+            QTimer.singleShot(0,self.inspect_item)
+
+    def ids(self,section):
+        return [i["id"] for i in self.doc.list_items(section)]
+
+    def cooked(self,key,path,blob,ref):
+        if not key or not self.doc.find_item("shaders",key):
+            self.log("WARN","未绑定 Shader ID，已生成 "+path)
+            return
+        file = Path(path).resolve()
+        asset = file.relative_to(self.root).as_posix() if file.is_relative_to(self.root) else str(file)
+        self.doc.update_item("shaders",key,{"path":asset})
+        self.refs[asset] = ref
+        self.inspect_item()
+        self.changed()
+        if self.connected:
+            self.send("shader_hot_reload",key,mmrs_path=asset,mmrs_b64=base64.b64encode(blob).decode("ascii"))
+
+    link_state = Signal(object,bool)
+
+    def toggle_link(self):
+        if self.client:
+            self.disconnect_link()
+            return
+        if not self.port.hasAcceptableInput():
+            self.warn("端口范围 1–65535")
+            return
+        client = self.client = StudioBridgeClient(self.host.text().strip(),int(self.port.text()))
+        self.status.setText("● 连接中")
+        self.connect_btn.setText("断开")
+        client.add_state_listener(lambda ok:self.link_state.emit(client,ok))
+        client.connect_async(on_fail=lambda _:self.link_state.emit(client,False))
+
+    def state_changed(self,client,ok):
+        if client is not self.client:
+            return
+        if not ok:
+            self.disconnect_link()
+            self.log("WARN","Live Link 已断开或连接失败")
+            return
+        self.connected = True
+        self.status.setText("🟢 在线")
+        client.request_re_snapshot()
+        self.timer.start()
+        self.poll()
+
+    def disconnect_link(self):
+        self.timer.stop()
+        self.cancel_pending()
+        self.connected = False
+        client,self.client = self.client,None
+        if client:
+            client.close()
+        self.status.setText("● 离线")
+        self.connect_btn.setText("连接魔兽")
+        self.show_stats({})
+
+    def poll(self):
+        if self.connected:
+            try:
+                self.client.request_re_stats()
+                self.show_stats(self.client.get_re_stats() or {})
+            except Exception as exc:
+                self.log("ERROR",str(exc))
+                self.disconnect_link()
+
+    def show_stats(self,stats):
+        flat = {}
+        if isinstance(stats, dict):
+            flat.update(stats)
+            dx11 = stats.get("dx11")
+            if isinstance(dx11, dict):
+                flat.update(dx11)
+        normalized = {str(k).lower().replace("_",""):v for k,v in flat.items()}
+        fps = normalized.get("livefps", normalized.get("fps", "—"))
+        ren = normalized.get("rendermsavg", normalized.get("renderms", "—"))
+        draws = normalized.get("draws", normalized.get("drawcalls"))
+        if draws is None and any(k in normalized for k in ("scenedraws", "unitdraws", "doodaddraws")):
+            draws = int(normalized.get("scenedraws", 0) or 0) + int(normalized.get("unitdraws", 0) or 0) + int(normalized.get("doodaddraws", 0) or 0)
+        if draws is None:
+            draws = "—"
+        inst = normalized.get("instancedbatches", normalized.get("instanced", normalized.get("instanceddraws", "—")))
+        vram = normalized.get("vrammb")
+        if vram is None and "worldvrambytes" in normalized:
+            vram = round(float(normalized["worldvrambytes"]) / (1024.0 * 1024.0), 1)
+        if vram is None:
+            vram = "—"
+        d3dc = normalized.get("shadercompiles", normalized.get("d3dcompile", normalized.get("d3dcompilecount", "—")))
+        pw = normalized.get("prewarmdone", normalized.get("prewarm", normalized.get("prewarmstatus", "—")))
+        parts = []
+        for label, value in (("FPS", fps), ("Render ms", ren), ("Draws", draws),
+                             ("Instanced", inst), ("VRAM MB", vram),
+                             ("D3DCompile", d3dc), ("Prewarm", pw)):
+            if isinstance(value, float):
+                value = round(value, 2)
+            parts.append(f"{label}={value}")
+        self.stats.setText("   ".join(parts))
+
+    def send(self,operation,*args,**kwargs):
+        if not self.connected:
+            self.status.setText("● 请先连接")
+            return
+        try:
+            if not getattr(self.client,"send_re_"+operation)(*args,**kwargs):
+                raise RuntimeError(operation+" 发送失败")
+        except Exception as exc:
+            self.log("ERROR",str(exc))
+            self.status.setText("● 发送失败")
+
+    def cancel_pending(self):
+        self.pending.clear()
+        self.debounce.stop()
+
+    def push(self):
+        self.cancel_pending()
+        self.send("scene_apply",self.doc.data,base_dir=str(self.root))
+
+    def unload(self):
+        self.cancel_pending()
+        self.send("scene_unload")
+
+    def queue(self,key):
+        if self.connected and self.auto.isChecked():
+            self.pending.setdefault(self.selection,set()).add(key)
+            if self.canvas.drag is None or not self.debounce.isActive():
+                self.debounce.start()
+
+    def flush(self):
+        pending,self.pending = self.pending,{}
+        simple = {
+            "materials":("material",{"floats","colors","vec4s","state"}),
+            "render_features":("feature",{"enabled","priority"}),
+        }
+        vol_bound_keys = {"bounds","global","shape","center","half_extents","radius","blend_distance","priority"}
+        for (section,key),keys in pending.items():
+            if "all" in keys:
+                return self.push()
+            item = self.doc.find_item(section,key)
+            if not item:
+                return self.push()
+            if section == "volumes" and keys <= (vol_bound_keys | {"profile","weight","enabled"}):
+                kw = {}
+                if keys & vol_bound_keys:
+                    b = dict(item.get("bounds", {})) if isinstance(item.get("bounds"), dict) else {}
+                    for bk in ("global","shape","center","half_extents","radius","blend_distance","priority"):
+                        if bk in item:
+                            b[bk] = item[bk]
+                    kw["bounds"] = b
+                if "profile" in keys and isinstance(item.get("profile"), dict):
+                    kw["profile"] = item["profile"]
+                if "weight" in keys:
+                    kw["weight"] = item["weight"]
+                if "enabled" in keys:
+                    kw["enabled"] = item["enabled"]
+                self.send("volume_update", key, **kw)
+            elif section in simple and keys <= simple[section][1]:
+                self.send(simple[section][0]+"_update",key,**{k:item[k] for k in keys})
+            elif section=="terrain_layers":
+                self.send("terrain_layer_update",item["index"],item)
+            elif section=="game_objects" and keys <= {"active","transform","light","particle","trail"}:
+                if keys & {"transform","active"}:
+                    trans = item.get("transform",{})
+                    self.send("transform_update",key,active=item.get("active",True),
+                              **{k:trans[k] for k in ("pos","rot_euler_deg","scale") if k in trans})
+                if "light" in keys:
+                    self.send("light_update",key,item["light"])
+                if keys & {"particle","trail"}:
+                    self.send("vfx_update",key,particle=item.get("particle"),trail=item.get("trail"))
+            else:
+                return self.push()
+
+    def shutdown(self):
+        self.disconnect_link()
+        if self.ide:
+            self.ide.shutdown()
+
+    def closeEvent(self,event):
+        self.shutdown()
+        super().closeEvent(event)
+
+    def group(self,title,expanded=True):
+        toggle = QToolButton(text=title,checkable=True,checked=expanded)
+        toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        toggle.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
+        self.fields.addWidget(toggle)
+        area = QWidget()
+        form = QFormLayout(area)
+        form.setContentsMargins(3,5,3,8)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.fields.addWidget(area)
+
+        def expand(show):
+            toggle.setArrowType(Qt.DownArrow if show else Qt.RightArrow)
+            area.setVisible(show)
+        toggle.toggled.connect(expand)
+        expand(expanded)
+        return form
+
+    def inspect_item(self):
+        container = QWidget()
+        container.setStyleSheet("background-color:#181E2C")
+        self.fields = QVBoxLayout(container)
+        self.fields.setContentsMargins(4,4,4,4)
+        self.vectors = {}
+        old = self.scroll.takeWidget()
+        if old:
+            old.deleteLater()
+        self.scroll.setWidget(container)
+        section,key = self.selection
+        item = self.current()
+        self.heading.setText("INSPECTOR   /   "+(key or "选择场景节点"))
+        if not item:
+            return
+        white = [1.,1.,1.,1.]
+        zero = [0.,0.,0.]
+        schema = {
+            "game_objects":dict(active=True,name="",layer=0,parent="",bone_socket="",
+                mesh="",material="",
+                transform=dict(pos=zero,rot_euler_deg=zero,scale=[1.,1.,1.]),
+                light=dict(enabled=False,type="point",color=white[:3],intensity=1.5,range=480.,
+                           spot_inner_deg=18.,spot_outer_deg=42.),
+                particle=dict(enabled=False,looping=True,shape="sphere",shape_radius=64.,max_particles=128,
+                              rate_over_time=32.,lifetime_min=0.8,lifetime_max=1.8,speed_min=20.,speed_max=60.,
+                              size_start=20.,size_end=4.,color_start=white,color_end=[1.,1.,1.,0.],
+                              gravity=zero,drag=0.1,soft_fade_dist=24.,material=""),
+                trail=dict(enabled=False,emitting=True,time_sec=1.0,width_start=28.,width_end=2.,
+                           min_vertex_distance=6.,color_start=white,color_end=[1.,1.,1.,0.],material=""),
+                animator=dict(enabled=False,speed_mult=1.,crossfade_sec=.2,forced_state="")),
+            "volumes":dict(name="",enabled=True,**{"global":True},shape="global",priority=10,weight=1.,
+                center=zero,half_extents=[512.,512.,256.],radius=512.,blend_distance=160.,
+                profile=dict(main_light_color=[1.15,0.96,0.82],main_light_intensity=1.35,
+                             sky_ambient=[0.12,0.16,0.24],ground_ambient=[0.07,0.05,0.04],
+                             fog_color=[0.10,0.12,0.18],fog_density=0.0,fog_start=600.,fog_end=4200.,
+                             exposure=1.1,bloom_threshold=0.78,bloom_intensity=0.55,
+                             vignette_intensity=0.32,gtao_strength=0.65,mist_density=0.25,
+                             color_tint=[1.,1.,1.],saturation=1.,contrast=1.,
+                             rain_intensity=0.,snow_intensity=0.,ember_intensity=0.,wind_strength=0.2)),
+            "materials":dict(shader="MMR/Lit",state=dict(blend_mode="opaque",cull_mode="back",
+                             z_test="less_equal",z_write=True,render_queue=2000)),
+            "render_features":dict(enabled=True,injection="BeforePostProcess",mode="FullscreenBlit",priority=100,
+                                   layer_mask=4294967295,material=""),
+            "terrain_layers":dict(index=0,inv_scale=1.,pom_depth=0.02,wet_mul=1.,
+                                  emissive_mode=0.,tint=[1.,1.,1.],ridge_contrast=1.,reset=False),
+            "shaders":dict(builtin="",path=""),"textures":dict(path="",flags=0),
+            "meshes":dict(primitive="",glb=""),"render_textures":dict(width=512,height=512,format="rgba8",has_depth=True),
+            "cameras":dict(enabled=True,eye=[0.,-10200.,1200.],target=[0.,-9344.,80.],up=[0.,0.,1.],
+                           fov_y_deg=55.,near_z=16.,far_z=18000.,target_rt="",culling_mask=4294967295,priority=10),
+        }
+        self.defaults = schema[section]
+        self.options = dict(self.enums,shader=[*self.shaders,*self.ids("shaders")],
+                            mesh=["",*self.primitives,*self.ids("meshes")],primitive=["",*self.primitives],
+                            material=["",*self.ids("materials")],target_rt=["",*self.ids("render_textures")],
+                            builtin=["",*self.shaders],
+                            texture=["",*self.ids("textures"),*self.texture_paths])
+        parents = {o["id"]:o.get("parent") for o in self.doc.list_items("game_objects")}
+        self.options["parent"] = [""]+[p for p in parents if not self.cycle(key,p,parents)]
+        self.build_fields((),self.defaults,item)
+        if section == "materials":
+            self.material_fields(item)
+        if section == "shaders":
+            self.fields.addWidget(button("⚡ 在 HLSL IDE 中打开",self.open_shader))
+        self.fields.addStretch()
+
+    def open_shader(self):
+        self.tabs.setCurrentWidget(self.ide)
+        path = self.current().get("path")
+        self.ide.open_file(self.root/path if path else None)
+
+    def build_fields(self,path,defaults,actual):
+        section = self.selection[0]
+        title = path[-1].replace("_"," ").title() if path else GROUPS[section]
+        if path == ("profile",):
+            title = "URP Override"
+        form = self.group(title,not path or path[0] != "profile" or len(path)==1)
+        groups = []
+        for key,value in {**defaults,**actual}.items():
+            if not path and (key=="id" or section=="materials" and key in ("colors","floats","vec4s","textures")):
+                continue
+            sub = path+(key,)
+            if isinstance(value,dict) and len(path)<6:
+                base = defaults.get(key,{})
+                base = dict(base) if isinstance(base,dict) else {}
+                if key in actual and "enabled" in base:
+                    base["enabled"] = True
+                groups.append((sub,base,value))
+            else:
+                self.control(form,sub,value)
+        for args in groups:
+            self.build_fields(*args)
+
+    def material_fields(self,item):
+        shader = item.get("shader","")
+        asset = (self.doc.find_item("shaders",shader) or {}).get("path") or ""
+        if asset.lower().endswith(".hlsl"):
+            asset = str(Path(asset).with_suffix(".mmrs")).replace("\\","/")
+        ref = self.refs.get(asset)
+        if not ref and asset.lower().endswith(".mmrs"):
+            try:
+                ref = self.parse_ref(self.root/asset)
+                self.refs[asset] = ref
+            except Exception as exc:
+                self.log("WARN",str(exc))
+        form = self.group("MMRS02  ·  Properties" if ref else "Shader  ·  Properties")
+        params = {}
+        for name,kind,value,_ in properties(ref or self.builtin.get(shader,{})):
+            group = {"texture":"textures","color":"colors","vec4":"vec4s","float4":"vec4s"}.get(kind,"floats")
+            limits = None
+            if group=="floats" and isinstance(value,(tuple,list)):
+                if len(value)==3:
+                    limits = value[1:]
+                value = value[0] if value else 0.
+            if group=="vec4s" and name in item.get("colors",{}):
+                group = "colors"
+            params[group,name] = value,limits
+        for group in ("floats","colors","textures","vec4s"):
+            for name,value in item.get(group,{}).items():
+                params[group,name] = value,params.get((group,name),(None,None))[1]
+        for path,(value,limits) in params.items():
+            self.control(form,path,value,limits)
+        form.addRow(button("+ 添加自定义属性",self.custom))
+
+    def custom(self):
+        group,ok = QInputDialog.getItem(self,"属性","类型",["floats","colors","vec4s","textures"],0,False)
+        if not ok:
+            return
+        name,ok = QInputDialog.getText(self,"属性","参数名")
+        if ok and name.strip() and name not in self.current().get(group,{}):
+            self.edit((group,name),{"floats":0.,"textures":"","colors":[1.]*4,"vec4s":[0.]*4}[group])
+            self.inspect_item()
+
+    def control(self,form,path,value,limits=None):
+        key = path[-1]
+        label = key if key.startswith("_") else key.replace("_"," ").title()
+        if path==("bounds","size") and isinstance(value,list) and len(value)==3 and all(isinstance(v,(float,int)) for v in value):
+            label = "Half Extents"
+            value = [v/2 for v in value]
+        selection = self.selection
+        owner = self.fields.parentWidget()
+
+        def commit(v):
+            if selection==self.selection and owner is self.scroll.widget():
+                self.edit(path,v)
+
+        choices = self.options.get(key) if isinstance(value,str) else None
+        if path==("particle","shape"):
+            choices = self.enums["particle_shape"]
+        if path[0]=="textures":
+            choices = self.options["texture"]
+        if choices is not None:
+            widget = combo(choices, path[0]=="textures" or key=="texture")
+            if widget.findText(str(value))<0:
+                widget.addItem(str(value))
+            widget.setCurrentText(str(value))
+            widget.textActivated.connect(commit)
+            if widget.isEditable():
+                widget.lineEdit().editingFinished.connect(
+                    lambda: commit(widget.currentText()) if widget.lineEdit().isModified() else None)
+        elif isinstance(value,bool):
+            widget = QCheckBox(checked=value)
+            widget.toggled.connect(commit)
+        elif isinstance(value,(tuple,list)) and 2<=len(value)<=4 and all(isinstance(v,(int,float)) for v in value):
+            spins = [self.number(v) for v in value]
+            for spin,axis in zip(spins,"RGBA" if "color" in key.lower() or path[0]=="colors" else "XYZW"):
+                spin.setToolTip(axis)
+            self.vectors[path] = spins
+            widget = row(*spins)
+            color = "color" in key.lower() or path[0]=="colors" or key=="tint"
+            def update():
+                values = [s.value() for s in spins]
+                if color:
+                    tint = QColor.fromRgbF(*[max(0,min(1,v)) for v in values[:3]])
+                    picker.setStyleSheet(f"QPushButton {{background:{tint.name()};border:1px solid #91a6bd;}}")
+                if label=="Half Extents":
+                    values = [v*2 for v in values]
+                return values
+            if color and len(spins)>=3:
+                picker = button("")
+                picker.setFixedWidth(26)
+                picker.setToolTip("选择 RGB · 数值可输入 HDR")
+                widget.addWidget(picker)
+                def choose():
+                    rgb = [s.value() for s in spins[:3]]
+                    gain = max(1.,*rgb)
+                    chosen = QColorDialog.getColor(QColor.fromRgbF(*[max(0,v/gain) for v in rgb]),self)
+                    if chosen.isValid():
+                        for spin,v in zip(spins,chosen.getRgbF()[:3]):
+                            with QSignalBlocker(spin):
+                                spin.setValue(v*gain)
+                        commit(update())
+                picker.clicked.connect(choose)
+                update()
+            else:
+                color = False
+            for spin in spins:
+                spin.valueChanged.connect(lambda _:commit(update()))
+        elif isinstance(value,(int,float)) and key!="layer_mask":
+            integer = isinstance(value,int) and path[0]!="floats" and key not in ("range","radius","weight","intensity")
+            spin = self.number(value,integer)
+            if key=="index" and self.selection[0]=="terrain_layers":
+                spin.setRange(0,15)
+            if key=="weight":
+                limits = (0.,1.)
+                spin.setRange(0,1)
+            if path[0]=="floats" and not limits:
+                limits = min(0,value),max(1,value)
+            widget = spin
+            if limits and limits[1]>limits[0]:
+                lo,hi = limits
+                slider = QSlider(Qt.Horizontal)
+                slider.setRange(0,1000)
+                def sync(v):
+                    with QSignalBlocker(slider):
+                        slider.setValue(round(max(0,min(1,(v-lo)/(hi-lo)))*1000))
+                sync(value)
+                spin.valueChanged.connect(sync)
+                slider.valueChanged.connect(lambda n:spin.setValue(lo+(hi-lo)*n/1000))
+                widget = row(slider,spin)
+            spin.valueChanged.connect(commit)
+        else:
+            text = value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)
+            line = QLineEdit(text)
+            def finish():
+                if not line.isModified():
+                    return
+                try:
+                    v = line.text() if isinstance(value,str) else json.loads(line.text())
+                    if key=="layer_mask" and (type(v)!=int or not 0<=v<=0xffffffff):
+                        raise ValueError("Layer Mask 需要 32 位无符号整数")
+                    line.setModified(False)
+                    commit(v)
+                except ValueError as exc:
+                    self.warn(exc)
+            line.editingFinished.connect(finish)
+            widget = line
+            if key=="path":
+                def browse():
+                    filename = QFileDialog.getOpenFileName(self,"选择资源",str(self.root/"resource"))[0]
+                    if filename:
+                        file = Path(filename)
+                        line.setText(file.relative_to(self.root).as_posix() if file.is_relative_to(self.root) else filename)
+                        commit(line.text())
+                widget = row(line,button("…",browse))
+        form.addRow(label,widget)
+
+    @staticmethod
+    def number(value,integer=False):
+        spin = QSpinBox() if integer else QDoubleSpinBox()
+        if not integer:
+            spin.setDecimals(4)
+            spin.setSingleStep(.05)
+        spin.setRange(-1000000000,1000000000)
+        spin.setValue(value)
+        spin.setButtonSymbols(QSpinBox.NoButtons)
+        spin.setMinimumWidth(45)
+        spin.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
+        spin.setKeyboardTracking(False)
+        return spin

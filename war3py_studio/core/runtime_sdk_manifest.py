@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 # ABI v1's published surface remains 352 exports.  This constant is metadata for
@@ -272,3 +272,28 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
 
 def has_capability(manifest: RuntimeSdkManifest, capability: str) -> bool:
     return capability in manifest.capabilities
+
+
+def _render_sdk_file(relative: str, tools_dir: Optional[Path]) -> Optional[Path]:
+    root = Path(__file__).resolve().parents[2]
+    roots = [root / "tools", root / "release_app/War3PyStudio_Portable/tools"]
+    if tools_dir is not None:
+        roots.insert(0, Path(tools_dir))
+    for base in roots:
+        path = base / "runtime_sdk" / relative
+        if path.is_file():
+            return path.resolve()
+    return None
+
+
+def resolve_shader_cook_exe(tools_dir: Optional[Path] = None) -> Optional[Path]:
+    return _render_sdk_file("bin/mmr_shader_cook.exe", tools_dir)
+
+
+def resolve_render_sdk_paths(tools_dir: Optional[Path] = None) -> dict[str, Optional[Path]]:
+    return {
+        "python": _render_sdk_file("sdk/python/mmr_render.py", tools_dir),
+        "lua": _render_sdk_file("sdk/lua/mmr_render.lua", tools_dir),
+        "shader_cook": resolve_shader_cook_exe(tools_dir),
+        "engine_dll": _render_sdk_file("bin/mmr_engine.dll", tools_dir),
+    }

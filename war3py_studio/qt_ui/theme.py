@@ -637,6 +637,7 @@ class BackdropContainer(QWidget):
             "workbench": "bg_catgirl.png",
             "objects": "bg_catgirl_objects.png",
             "terrain": "bg_catgirl_terrain.png",
+            "render_engine": "bg_catgirl_terrain.png",
         }
         p = resolve_asset_file(default_map.get(self._page_key, "bg_catgirl.png"))
         if p is None:
