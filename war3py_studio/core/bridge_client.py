@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import math
 import queue
@@ -63,6 +64,39 @@ def clean_unit_fx(data):
 
 
 _MAX_LINE_BYTES = 1024 * 1024  # 1 MiB safety cap per NDJSON line
+
+
+def _preview_text(value, limit):
+    return (isinstance(value, str) and 0 < len(value) <= limit and value.strip() != ""
+            and value.isprintable() and len(value.encode("utf-8")) <= limit)
+
+
+def _frame_size(width, height):
+    return all(type(n) is int and 1 <= n <= 4096 for n in (width, height))
+
+
+def _bounded_document(doc):
+    """Limit nesting and work before schema validation or copying untrusted input."""
+    budget = _MAX_LINE_BYTES
+
+    def visit(value, depth):
+        nonlocal budget
+        budget -= 8
+        if depth > 16 or budget < 0:
+            return False
+        if isinstance(value, dict):
+            return len(value) <= 4096 and all(isinstance(k, str) and visit(k, depth+1)
+                                               and visit(v, depth+1) for k, v in value.items())
+        if isinstance(value, list):
+            return len(value) <= 16384 and all(visit(v, depth+1) for v in value)
+        if isinstance(value, str):
+            budget -= len(value)
+            return budget >= 0
+        return value is None or type(value) is bool or StudioBridgeClient._re_number(value)
+
+    return isinstance(doc, dict) and visit(doc, 0)
+
+
 _MAX_RENDER_PARAMS = 256
 _V060_RENDER_RANGES = {
     "csm_shadow_strength": (0.0, 100.0),
@@ -114,6 +148,7 @@ class StudioBridgeClient:
         self._v060_telemetry: Dict[str, Any] = {}
         self._v20_telemetry64: Dict[str, int] = {}
         self._re_stats: dict = {}
+        self._dx11_frame: Optional[dict] = None
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
         self._gen = 0
@@ -346,6 +381,9 @@ class StudioBridgeClient:
                     elif not self._re_vector(param, 4):
                         return False
         msg = {"type": command, **{k: v for k, v in fields.items() if v is not None}}
+        return self._send_bounded(msg)
+
+    def _send_bounded(self, msg: dict) -> bool:
         # Bound nested patches before handing them to the transport.
         try:
             remaining = _MAX_LINE_BYTES - 1
@@ -433,6 +471,58 @@ class StudioBridgeClient:
     def send_re_terrain_layer_update(self, index: int, layer_dict: dict) -> bool:
         return (type(index) is int and index >= 0 and isinstance(layer_dict, dict)
                 and self._send_re("re_terrain_layer_update", index=index, layer=layer_dict))
+
+    def send_re_unit_timeline_reload(self, unit_code: str, timeline: dict) -> bool:
+        from .unit_timeline_doc import UnitTimelineDocument
+        if not _preview_text(unit_code, 64) or not _bounded_document(timeline):
+            return False
+        if timeline.get("unit_code", unit_code) != unit_code:
+            return False
+        if UnitTimelineDocument.from_dict({"unit_code": unit_code, **timeline}).validate():
+            return False
+        return self._send_bounded(dict(type="re_unit_timeline_reload", unit_code=unit_code, timeline=timeline))
+
+    def send_re_unit_timeline_preview(self, unit_code: str, sequence: str = "Attack 1",
+                                      time_ms: float = 0.0, attack_mode_idx: int = -1,
+                                      target_dist: float = 460.0) -> bool:
+        if not (_preview_text(unit_code, 64) and _preview_text(sequence, 256)
+                and self._re_number(time_ms) and 0 <= time_ms <= 0xffffffff
+                and type(attack_mode_idx) is int and -1 <= attack_mode_idx < 16384
+                and self._re_number(target_dist) and 0 <= target_dist <= 1e6):
+            return False
+        return self._send_bounded(dict(type="re_unit_timeline_preview", unit_code=unit_code,
+                                       sequence=sequence, time_ms=float(time_ms),
+                                       attack_mode_idx=attack_mode_idx, target_dist=float(target_dist)))
+
+    def send_re_mmrfx_reload(self, tag: str, mmrfx_doc: dict, *, replay: bool = True,
+                             pos: Optional[list] = None) -> bool:
+        from .mmrfx_composer import normalize
+        if not (_preview_text(tag, 63) and type(replay) is bool and _bounded_document(mmrfx_doc)):
+            return False
+        layers = mmrfx_doc.get("layers")
+        if not isinstance(layers, list) or not 1 <= len(layers) <= 32:
+            return False
+        try:
+            clean = normalize(mmrfx_doc)
+        except ValueError:
+            return False
+        if any(layer["type"] not in ("emitter", "ribbon", "ring", "beam", "chain", "chain_lightning", "mesh", "mesh_fx")
+               for layer in clean["layers"]):
+            return False
+        msg = dict(type="re_mmrfx_reload", tag=tag, doc=mmrfx_doc, replay=replay)
+        if pos is not None:
+            if not self._re_vector(pos, 3):
+                return False
+            msg["pos"] = list(pos)
+        return self._send_bounded(msg)
+
+    def request_re_dx11_preview_frame(self, width: int = 640, height: int = 420) -> bool:
+        return _frame_size(width, height) and self._send_bounded(
+            dict(type="re_dx11_preview_capture", width=width, height=height))
+
+    def get_dx11_preview_frame(self) -> Optional[dict]:
+        with self._telemetry_lock:
+            return self._dx11_frame.copy() if self._dx11_frame else None
 
     def request_re_stats(self) -> bool:
         return self._send_re("re_stats_request")
@@ -657,6 +747,18 @@ class StudioBridgeClient:
                 pass
 
     def _dispatch_msg(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "re_dx11_preview_frame":
+            png, ts = msg.get("png_b64"), msg.get("ts_ms")
+            if not (_frame_size(msg.get("width"), msg.get("height"))
+                    and isinstance(png, str) and 0 < len(png) < _MAX_LINE_BYTES
+                    and self._re_number(ts) and ts >= 0):
+                return
+            try:
+                base64.b64decode(png, validate=True)
+            except ValueError:
+                return
+            with self._telemetry_lock:
+                self._dx11_frame = {k: msg[k] for k in ("type", "png_b64", "width", "height", "ts_ms")}
         if msg.get("type") == "re_stats" and isinstance(msg.get("stats"), dict):
             with self._telemetry_lock:
                 self._re_stats = msg["stats"].copy()

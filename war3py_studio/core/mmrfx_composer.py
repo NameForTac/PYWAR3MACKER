@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
 
 MMRFX_SCHEMA_VERSION = 2
+MMRFX_MESH_SHAPES = ("", "crescent_arc", "shockwave_cone", "dome", "vortex_funnel", "pillar", "icicle")
 MMRFX_MAX_ASSET_BYTES = 4 * 1024 * 1024
 
 _BLEND_MODES = {"additive", "alpha", "multiply", "premultiplied", "alpha_additive"}
@@ -487,6 +488,9 @@ class MMRFXComposer:
 
     def export_mmrfx_v2(self, **kwargs: Any) -> bytes:
         return export_mmrfx_v2(self.document, **kwargs)
+
+    def export_runtime_mmrfx_v3(self, *, tag: str = "") -> dict:
+        return export_runtime_mmrfx_v3(self.document, tag=tag)
 
     def export_x64_vfx_event_json(self, **kwargs: Any) -> bytes:
         return export_x64_vfx_event_json(self.document, **kwargs)
@@ -1044,6 +1048,10 @@ def build_mmrfx_v2_doc(
     lights: Sequence[dict] = (),
     meta: Optional[dict] = None,
     timeline: Optional[Mapping[str, Any] | MMRFXTimeline] = None,
+    version: int = 2,
+    tag: str = "",
+    ground_decal=None,
+    dynamic_light=None,
 ) -> Dict[str, Any]:
     """Build a canonical MMRFX v2 document from typed track collections."""
     layers: list[dict[str, Any]] = []
@@ -1061,6 +1069,13 @@ def build_mmrfx_v2_doc(
         "textures": [],
         "layers": layers,
     }
+    if type(version) is not int or version not in (2, 3):
+        raise ValueError("Unsupported MMRFX version")
+    if version == 3 or tag:
+        doc.update(version=version, tag=tag or name)
+    for key, value in (("ground_decal", ground_decal), ("dynamic_light", dynamic_light)):
+        if value is not None:
+            doc[key] = _sanitize_json_value(value)
     if distortions:
         doc["distortions"] = [dict(item) for item in distortions]
     if sub_emitters:
@@ -1087,6 +1102,73 @@ def build_mmrfx_v2_doc(
                     textures.append({"path": candidate})
     doc["textures"] = textures
     return doc
+
+
+def _format_version(doc, default=None):
+    schema = doc.get("schema_version", default)
+    version = doc.get("version", schema)
+    # Legacy blueprints put the authoring release in the runtime version slot.
+    if version == VFX_V2_VERSION and schema == 2:
+        version = 2
+    if "schema_version" in doc and (type(schema) is not int or schema not in (2, 3)):
+        return None
+    return version if type(version) is int and version in (2, 3) else None
+
+
+def normalize(doc: Mapping[str, Any]) -> dict:
+    """Copy v2 authoring or v2/v3 runtime data without stripping layer extensions."""
+    version = _format_version(doc, 2)
+    if version is None:
+        raise ValueError("Unsupported MMRFX version")
+    layers = doc.get("layers")
+    if not isinstance(layers, (list, tuple)) or not all(isinstance(layer, Mapping) for layer in layers):
+        raise ValueError("Expected MMRFX layer objects")
+    result = _sanitize_json_value(doc)
+    result["version"] = version
+    result.setdefault("name", result.get("tag") or "untitled_vfx")
+    result.setdefault("duration", 1.0)
+    for layer in result["layers"]:
+        layer.setdefault("type", "emitter")
+        if layer.get("mesh_shape", "") not in MMRFX_MESH_SHAPES:
+            raise ValueError("Unsupported mesh_shape")
+    return result
+
+
+def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
+    """Translate authoring aliases to the v3 wire format, keeping authored VFX extensions."""
+    result = normalize(doc)
+    result.pop("schema_version", None)
+    result.pop("vfx_version", None)
+    tag = tag or result.get("tag") or result["name"]
+    if not isinstance(tag, str) or not tag.strip() or len(tag.encode("utf-8")) >= 64:
+        raise ValueError("Invalid VFX tag")
+    result.update(version=3, tag=tag)
+    if not 1 <= len(result["layers"]) <= 32:
+        raise ValueError("Expected 1 to 32 layers")
+    for layer in result["layers"]:
+        if layer["type"] not in (*_TRACK_TYPES, "chain", "chain_lightning"):
+            raise ValueError("Unknown VFX layer type")
+        layer.setdefault("polar", layer.pop("polar_uv", False))
+        layer.setdefault("colors", [layer.get("color_start", layer.get("color_core", layer.get("color", "#FFFFFFFF"))),
+                                    layer.get("color_end", layer.get("color_glow", "#FFFFFF00"))])
+        width = layer.pop("dissolve_edge_width", 0.)
+        layer["dissolve_width"] = _clamp_number(layer.get("dissolve_width", width), 0., .35)
+        layer.setdefault("dissolve_color", layer.pop("dissolve_edge_color", "#FFFFFFFF"))
+        layer.setdefault("blackbody", False)
+        layer.setdefault("lit_smoke", False)
+        layer.setdefault("soft_depth", True)
+        layer.setdefault("mesh_shape", "")
+        layer.setdefault("heat_distortion", layer.get("distortion_strength", 0.))
+        for key, alias in (("soft_range", "soft_depth_fade_range"), ("curl_strength", "curl_turbulence"),
+                           ("bounce_enable", "ground_bounce")):
+            if alias in layer:
+                layer.setdefault(key, layer[alias])
+        for key in ("speed", "rot_speed"):
+            if type(layer.get(key)) in (int, float):
+                layer[key] = [layer[key], layer[key]]
+    if len(json.dumps(result, allow_nan=False, ensure_ascii=False).encode("utf-8")) > MMRFX_MAX_ASSET_BYTES:
+        raise ValueError("MMRFX asset too large")
+    return result
 
 
 def _walk_numbers(value: Any, path: str, errors: list[str]) -> None:
@@ -1388,8 +1470,8 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
         json.dumps(doc, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError, OverflowError):
         errors.append("document contains a non-JSON value")
-    if doc.get("schema_version") != MMRFX_SCHEMA_VERSION:
-        errors.append("schema_version must be 2")
+    if _format_version(doc) is None:
+        errors.append("Expected MMRFX version 2 or 3")
     if not isinstance(doc.get("name"), str) or not doc.get("name"):
         errors.append("name must be a non-empty string")
     duration = doc.get("duration")
@@ -1409,6 +1491,8 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             errors.append(f"layers[{index}] must be an object")
             continue
         kind = layer.get("type")
+        if layer.get("mesh_shape", "") not in MMRFX_MESH_SHAPES:
+            errors.append(f"layers[{index}] has unsupported mesh_shape")
         if kind not in _TRACK_TYPES:
             errors.append(f"layers[{index}] has unsupported type")
         elif kind in counts:
@@ -1630,6 +1714,9 @@ def write_builtin_ultimate_assets(out_dir: Union[str, Path]) -> List[Path]:
 
 
 __all__ = [
+    "MMRFX_MESH_SHAPES",
+    "normalize",
+    "export_runtime_mmrfx_v3",
     "MMRFX_SCHEMA_VERSION",
     "MMRFX_MAX_ASSET_BYTES",
     "VFX_V2_VERSION",

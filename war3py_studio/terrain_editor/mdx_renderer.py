@@ -56,6 +56,19 @@ class MdxNode:
     kgtr: Optional[MdxTrack] = None
     kgrt: Optional[MdxTrack] = None
     kgsc: Optional[MdxTrack] = None
+    name: str = ""
+    kind: str = "bone"
+
+
+@dataclass
+class MdxAttachment:
+    name: str
+    obj_id: int
+    parent_id: int
+    flags: int
+    pivot: np.ndarray
+    attachment_id: int
+    path: str
 
 
 @dataclass
@@ -467,6 +480,7 @@ class MdxTexturedModel:
     lights: List[MdxLight] = field(default_factory=list)
     emitters2: List[MdxParticleEmitter2] = field(default_factory=list)
     ribbons: List[MdxRibbonEmitter] = field(default_factory=list)
+    attachments: Tuple[MdxAttachment, ...] = ()
 
     def __post_init__(self) -> None:
         if self.sequences is None:
@@ -479,6 +493,78 @@ class MdxTexturedModel:
             self.node_order = []
         if self.geoas is None:
             self.geoas = {}
+        for attachment in self.attachments:
+            node = self.nodes.setdefault(attachment.obj_id, MdxNode(
+                attachment.obj_id, attachment.parent_id, attachment.pivot, attachment.flags))
+            node.name, node.kind = attachment.name, "attachment"
+        if self.attachments:
+            self.node_order = _topo_sort_nodes(self.nodes)
+
+    def list_sequences(self) -> list[dict]:
+        return [dict(index=i, name=s.name, start_ms=s.start_ms, end_ms=s.end_ms,
+                     duration_ms=max(1, s.end_ms - s.start_ms)) for i, s in enumerate(self.sequences)]
+
+    def list_sockets(self) -> list[dict]:
+        result = []
+        names = set()
+        for node in sorted(self.nodes.values(), key=lambda n: n.kind != "attachment"):
+            if node.kind not in ("attachment", "bone", "helper"):
+                continue
+            name = node.name or f"{node.kind} {node.obj_id}"
+            if name in names:
+                name += f" #{node.obj_id}"
+            names.add(name)
+            result.append(dict(name=name, obj_id=node.obj_id, parent_id=node.parent_id,
+                               kind=node.kind, pivot=tuple(map(float, node.pivot))))
+        for i, (name, z) in enumerate((("Origin", 0.), ("Chest", .6), ("Head", .9), ("Overhead", 1.1)), 1):
+            if name not in names:
+                result.append(dict(name=name, obj_id=-i, parent_id=-1, kind="synthetic",
+                                   pivot=(0., 0., z * self.height)))
+        return result
+
+    def evaluate_sequence_pose(self, seq_index: int = 0, time_ms: float = 0.0, *,
+                               cam_right=(1, 0, 0), cam_up=(0, 0, 1), cam_fwd=(0, -1, 0)) -> dict:
+        if not math.isfinite(time_ms):
+            raise ValueError("Non-finite frame time")
+        seq = self.sequences[seq_index] if self.sequences else MdxSequence("", 0, 1)
+        duration = max(1, seq.end_ms - seq.start_ms)
+        elapsed = min(float(duration), max(0., time_ms))
+        frame = seq.start_ms + elapsed
+        timing = (frame, seq.start_ms, seq.start_ms + duration, self.global_seqs, elapsed)
+        entries, world = self._pose_at(timing, cam_fwd, cam_right, cam_up)
+        geosets, lows, highs = [], [], []
+        for geo, verts, norms, alpha, _ in entries:
+            if len(verts):
+                lows.append(verts.min(axis=0))
+                highs.append(verts.max(axis=0))
+            # The renderer already expands indexed triangles during skinning.
+            faces = np.arange(len(verts) // 3 * 3, dtype=np.int32).reshape(-1, 3)
+            geosets.append(dict(verts=verts, norms=norms, uvs=geo.uvs, faces=faces,
+                                texture_path=geo.tex_path, alpha=alpha, filter_mode=geo.filter_mode))
+        bones, sockets = {}, {}
+        for socket in self.list_sockets():
+            oid, name, kind = socket["obj_id"], socket["name"], socket["kind"]
+            matrix = world.get(oid, _IDENT_M4)
+            pos = tuple(map(float, matrix[:3, :3] @ socket["pivot"] + matrix[:3, 3]))
+            axis = matrix[:3, 0]
+            length = np.linalg.norm(axis)
+            forward = tuple(map(float, axis / length)) if length > 1e-8 else (1., 0., 0.)
+            if kind == "synthetic" and name in sockets:
+                continue
+            sockets[name] = dict(pos=pos, forward=forward, obj_id=oid, kind=kind)
+            # War3 model names commonly append " Ref" to the editor's socket names.
+            if kind == "attachment" and name.lower().endswith(" ref"):
+                sockets.setdefault(name[:-4].strip().title(), sockets[name].copy())
+            if kind != "synthetic":
+                bones[oid] = dict(name=name, parent_id=socket["parent_id"], pos=pos, kind=kind)
+        segments = [(bones[b["parent_id"]]["pos"], b["pos"]) for b in bones.values()
+                    if b["parent_id"] in bones]
+        if not lows:
+            lows = highs = [b["pos"] for b in bones.values()] or [(0., 0., 0.)]
+        bounds = (tuple(map(float, np.min(lows, axis=0))), tuple(map(float, np.max(highs, axis=0))))
+        return dict(seq_name=seq.name, time_ms=elapsed, global_ms=frame, duration_ms=duration,
+                    norm_p=elapsed / duration, geosets=geosets, bones=bones,
+                    bone_segments=segments, sockets=sockets, bounds=bounds)
 
     def has_animation(self) -> bool:
         return bool(
@@ -531,7 +617,9 @@ class MdxTexturedModel:
         Dict[int, np.ndarray],
     ]:
         """Evaluate skinned geometry, GEOA opacity/RGB and all world transforms."""
-        timing = self._timing(time_ms, alternate)
+        return self._pose_at(self._timing(time_ms, alternate), cam_forward, cam_right, cam_up)
+
+    def _pose_at(self, timing, cam_forward, cam_right, cam_up):
         camera = None
         if cam_forward is not None and cam_right is not None and cam_up is not None:
             camera = np.column_stack((-np.asarray(cam_forward), cam_right, cam_up)).astype(np.float32)
@@ -597,7 +685,9 @@ def _parse_node(block: bytes, pivts: np.ndarray) -> MdxNode:
     oid, parent, flags = struct.unpack_from("<IiI", block, 84)
     pivot = pivts[oid].copy() if oid < len(pivts) else _IDENT_T.copy()
     tracks = _tracks(block, 96, {b"KGTR": 3, b"KGRT": 4, b"KGSC": 3})
-    return MdxNode(oid, parent, pivot, flags, tracks.get(b"KGTR"), tracks.get(b"KGRT"), tracks.get(b"KGSC"))
+    name = block[4:84].split(b"\0", 1)[0].decode("utf-8", "replace")
+    return MdxNode(oid, parent, pivot, flags, tracks.get(b"KGTR"), tracks.get(b"KGRT"),
+                   tracks.get(b"KGSC"), name, "embedded")
 
 
 def _parse_mdx_nodes_chunk(chunk: bytes, is_bone: bool, pivts: np.ndarray, nodes_out: Dict[int, MdxNode]) -> None:
@@ -607,6 +697,7 @@ def _parse_mdx_nodes_chunk(chunk: bytes, is_bone: bool, pivts: np.ndarray, nodes
         if size < 96 or pos + size > len(chunk):
             break
         node = _parse_node(chunk[pos : pos + size], pivts)
+        node.kind = "bone" if is_bone else "helper"
         nodes_out[node.obj_id] = node
         pos += size + (8 if is_bone else 0)
 
@@ -660,8 +751,8 @@ def _parse_emitters2(
     dims = {tag: 1 for tag in (b"KP2S", b"KP2R", b"KP2L", b"KP2G", b"KP2E", b"KP2N", b"KP2W", b"KP2V")}
     for oid, data in _embedded_nodes(chunk, 171, pivts, nodes):
         speed, var, lat, gravity, life, rate, length, width, mode, rows, cols = struct.unpack_from("<8f3I", data)
-        # Head/tail mode, tail length and time precede the three BGR segments.
-        colors = tuple(struct.unpack_from("<3f", data, i)[::-1] for i in (56, 68, 80))
+        # Head/tail mode, tail length and time precede the three RGB segments (MDX v800 PRE2 is RGB, unlike LITE/RIBB).
+        colors = tuple(struct.unpack_from("<3f", data, i) for i in (56, 68, 80))
         # The three alpha bytes have no padding. Four UV interval triples follow the scales.
         alphas = tuple(a / 255.0 for a in data[92:95])
         scales = struct.unpack_from("<3f", data, 95)
@@ -723,7 +814,7 @@ def _mdx_textures(
     return texs
 
 
-def _parse_skeleton(chunks: Dict[bytes, bytes]) -> Tuple[
+def _parse_skeleton(chunks: Dict[bytes, bytes], attachments: Optional[List[MdxAttachment]] = None) -> Tuple[
     List[MdxSequence], List[int], Dict[int, MdxNode], np.ndarray,
 ]:
     # 3. GLBS（全局序列时长）
@@ -755,6 +846,13 @@ def _parse_skeleton(chunks: Dict[bytes, bytes]) -> Tuple[
         _parse_mdx_nodes_chunk(chunks[b"BONE"], True, pivts, nodes)
     if b"HELP" in chunks:
         _parse_mdx_nodes_chunk(chunks[b"HELP"], False, pivts, nodes)
+    for oid, body in _embedded_nodes(chunks.get(b"ATCH", b""), 264, pivts, nodes):
+        node = nodes[oid]
+        node.kind = "attachment"
+        if attachments is not None:
+            path = body[:260].split(b"\0", 1)[0].decode("utf-8", "replace")
+            attachments.append(MdxAttachment(node.name, oid, node.parent_id, node.flags,
+                                             node.pivot.copy(), struct.unpack_from("<I", body, 260)[0], path))
     return sequences, global_seqs, nodes, pivts
 
 
@@ -840,7 +938,8 @@ def _parse_mdx_textured(
     chunks = _mdx_chunks(raw)
     texs = _mdx_textures(chunks, replaceable_tex)
     mtls = _parse_materials(chunks.get(b"MTLS", b""), texs)
-    sequences, global_seqs, nodes, pivts = _parse_skeleton(chunks)
+    attachments: List[MdxAttachment] = []
+    sequences, global_seqs, nodes, pivts = _parse_skeleton(chunks, attachments)
     lights = _parse_lights(chunks.get(b"LITE", b""), pivts, nodes)
     emitters2 = _parse_emitters2(chunks.get(b"PRE2", b""), pivts, nodes, texs)
     ribbons = _parse_ribbons(chunks.get(b"RIBB", b""), pivts, nodes, mtls, texs)
@@ -974,7 +1073,7 @@ def _parse_mdx_textured(
             except Exception:
                 continue
 
-    if not (geos_out or lights or emitters2 or ribbons):
+    if not (geos_out or lights or emitters2 or ribbons or attachments):
         return None
 
     stand_seq = _pick_stand_sequence(sequences, alternate=False)
@@ -994,6 +1093,7 @@ def _parse_mdx_textured(
         lights=lights,
         emitters2=emitters2,
         ribbons=ribbons,
+        attachments=tuple(attachments),
     )
 
     # 用 Stand 首帧实际可见蒙皮网格计算包围半径与高度（避开尸体/变身未隐藏顶点的干扰）

@@ -104,11 +104,12 @@ class War3PyMainWindow(QMainWindow):
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
             ("render_engine", "🎬 渲染引擎"),
+            ("unit_timeline", "🎬  动作与特效工作台"),
             ("ui_designer", "🎨  UI 设计器"),
             ("code_structure", "🗂  代码结构"),
         ]
         if is_ai_terrain_enabled():
-            nav_items.insert(4, ("ai_terrain", "🧠  AI 地形设计器"))
+            nav_items.insert(5, ("ai_terrain", "🧠  AI 地形设计器"))
         if is_blueprint_enabled():
             nav_items.insert(len(nav_items) - 1, ("blueprint", "🔌  蓝图编辑器"))
         for key, text in nav_items:
@@ -220,6 +221,10 @@ class War3PyMainWindow(QMainWindow):
             page.reload(force=True)
             if "render_engine" in self._pages:
                 page.gl_view.set_re_scene_gizmos(self._pages["render_engine"].get_gizmo_snapshot())
+        elif key == "unit_timeline":
+            from .unit_timeline_workbench import QtUnitTimelineWorkbenchPage
+
+            page = QtUnitTimelineWorkbenchPage(lambda: self.cfg, self.workbench.log)
         elif key == "render_engine":
             from .scene_editor_page import QtRenderEnginePage
 
@@ -282,6 +287,8 @@ class War3PyMainWindow(QMainWindow):
         self.backdrop.set_page(key)
 
     def _on_project_changed(self) -> None:
+        if "unit_timeline" in self._pages:
+            self._pages["unit_timeline"].reload(force=True)
         if "render_engine" in self._pages:
             self._pages["render_engine"].reload(force=True)
         if "objects" in self._pages:
@@ -419,6 +426,9 @@ class War3PyMainWindow(QMainWindow):
             self._shortcuts.append(sc)
 
     def _sc_save(self) -> None:
+        if self._active_page == "unit_timeline":
+            self._pages["unit_timeline"].save_now()
+            return
         if self._active_page == "render_engine":
             self._pages["render_engine"].save_scene()
         elif self._active_page == "objects" and "objects" in self._pages:
@@ -433,10 +443,16 @@ class War3PyMainWindow(QMainWindow):
             self._pages["blueprint"].save_now()  # type: ignore[attr-defined]
 
     def _sc_undo(self) -> None:
+        if self._active_page == "unit_timeline":
+            self._pages["unit_timeline"].undo()
+            return
         if self._active_page in ("objects", "terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].undo()  # type: ignore[attr-defined]
 
     def _sc_redo(self) -> None:
+        if self._active_page == "unit_timeline":
+            self._pages["unit_timeline"].redo()
+            return
         if self._active_page in ("objects", "terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].redo()  # type: ignore[attr-defined]
 
@@ -445,15 +461,24 @@ class War3PyMainWindow(QMainWindow):
         self._pages["objects"].open_global_search()  # type: ignore[attr-defined]
 
     def _sc_delete(self) -> None:
+        if self._active_page == "unit_timeline":
+            self._pages["unit_timeline"].delete_selected()
+            return
         if self._active_page in ("terrain", "render_engine", "ai_terrain", "ui_designer", "blueprint") and self._active_page in self._pages:
             self._pages[self._active_page].delete_selected()  # type: ignore[attr-defined]
 
     def closeEvent(self, event) -> None:
+        timeline = self._pages.get("unit_timeline")
+        if timeline is not None and not timeline.confirm_leave():
+            event.ignore()
+            return
         if "render_engine" in self._pages:
             if not self._pages["render_engine"].confirm_leave():
                 event.ignore()
                 return
             self._pages["render_engine"].shutdown()
+        if timeline is not None:
+            timeline.shutdown()
         timer = getattr(self, "_ext_poll_timer", None)
         if timer is not None:
             timer.stop()
