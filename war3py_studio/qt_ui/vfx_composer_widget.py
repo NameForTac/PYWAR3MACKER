@@ -16,13 +16,16 @@ import math
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer, Slot
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QPolygonF
 from PySide6.QtCore import QIODevice, QSaveFile
 from PySide6.QtGui import (QGuiApplication, QMatrix4x4, QPixmap, QRadialGradient, QSurfaceFormat,
                            QVector3D, QVector4D)
 from PySide6.QtWidgets import QColorDialog, QLineEdit, QScrollArea, QStackedWidget, QTabBar, QSizePolicy
-from ..core.mmrfx_composer import MMRFX_MESH_SHAPES, export_runtime_mmrfx_v3, normalize
+from ..core.mmrfx_composer import (
+    MMRFX_MAX_LAYERS, MMRFX_MESH_SHAPES, canonical_mesh_shape,
+    export_runtime_mmrfx_v3, layer_color_stops, normalize,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -100,21 +103,6 @@ def _curve_points(points: Any, fallback: Sequence[Sequence[float]]) -> list[list
     return result[:4]
 
 
-def _sanitize_value(value: Any) -> Any:
-    """Make nested document numbers finite while preserving JSON structure."""
-    if isinstance(value, bool) or value is None or isinstance(value, str):
-        return value
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return _finite(value)
-    if isinstance(value, Mapping):
-        return {str(key): _sanitize_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_sanitize_value(item) for item in value]
-    return str(value)
-
-
 def _color(value: Any, fallback: str) -> str:
     if isinstance(value, str):
         candidate = _rgba(value)
@@ -132,10 +120,16 @@ def _color(value: Any, fallback: str) -> str:
 
 def _colors(stops: Any) -> list[str]:
     result = []
+    if isinstance(stops, str):
+        stops = [stops]
+    if not stops:
+        return list(DEFAULT_COLORS)
     if isinstance(stops, (list, tuple)):
+        if len(stops) in (3, 4) and all(isinstance(v, (int, float)) for v in stops):
+            stops = [stops]
         result = [_color(value, DEFAULT_COLORS[index]) for index, value in enumerate(stops[:4])]
     while len(result) < 4:
-        result.append(DEFAULT_COLORS[len(result)])
+        result.append(result[-1] if result else DEFAULT_COLORS[0])
     return result[:4]
 
 
@@ -155,6 +149,8 @@ def _default_layer(layer_type: str = "emitter") -> dict[str, Any]:
         common.update({"mode": "beam", "width": 8.0, "speed": 20.0, "noise_turbulence": 0.0})
     elif layer_type == "ring":
         common.update({"inner_radius": [2.0, 12.0], "outer_radius": [8.0, 24.0], "segments": 24, "polar_uv": True, "distortion_strength": 0.0})
+    elif layer_type == "mesh":
+        common.update(render_mode="mesh", mesh_shape="dome_shock")
     else:
         common.update({"distortion_strength": 0.5, "noise_turbulence": 0.25, "soft_range": 16.0})
     return common
@@ -499,6 +495,8 @@ def _vec(value, default=(0, 0, 0)):
 
 
 def _tint(value):
+    if isinstance(value, (tuple, list)) and len(value) in (3, 4):
+        return tuple(_finite(v, 0., 0., 1.) for v in value) + (1.,) * (4-len(value))
     return _rgba(_color(value, "#FFFFFFFF")).getRgbF()
 
 
@@ -540,7 +538,7 @@ class _Scene:
                 power = _finite(item.get("intensity"), 1, 0, 20)
                 self.glow(QVector3D(0, 0, .2), radius, _tint(item.get("color", "#FFB658FF")),
                           min(.8, power*.15), ground=True)
-        for index, layer in enumerate(self.doc.get("layers", [])[:64]):
+        for index, layer in enumerate(self.doc.get("layers", [])[:MMRFX_MAX_LAYERS]):
             if isinstance(layer, dict) and layer.get("enabled", True):
                 self.layer(layer, index)
         self.surfaces.sort(key=lambda item: item[0])
@@ -570,7 +568,10 @@ class _Scene:
         p = age/duration
         base = _vec(layer.get("offset"))
         colors = layer.get("colors") or self.doc.get("color_stops")
-        palette = list(map(_tint, colors[:16])) if isinstance(colors, list) and colors else [_tint("#FFBE60FF")]
+        if isinstance(colors, str) or (isinstance(colors, (list, tuple)) and colors and
+                                       isinstance(colors[0], (int, float))):
+            colors = [colors]
+        palette = [_tint(c) for c in colors] if isinstance(colors, (list, tuple)) and colors else [_tint("#FFFFFFFF")]
         hdr = _finite(layer.get("hdr_intensity"), 1, .1, 12)
 
         def shade(t):
@@ -578,20 +579,19 @@ class _Scene:
             i = int(x)
             c = _mix(palette[i], palette[min(i+1, len(palette)-1)], x-i)
             if layer.get("blackbody"):
-                cold = palette[min(1, len(palette)-1)]
-                edge = (.44, .04, .82) if cold[2] > cold[0] > cold[1] else (
-                    (.03, .4, 1.) if cold[2] > cold[0] else (1., .12, .01))
-                c = (*_mix((1., .98, .83), edge, min(1., t*1.7)), c[3])
+                # Modulate the authored gradient as the particle cools.
+                heat = _mix((1., 1., .94), (1., .24, .045), min(1., t*1.5))
+                c = (*(channel*gain for channel, gain in zip(c, heat)), c[3])
             return (*[1-math.exp(-1.6*hdr*v) for v in c[:3]], c[3])
 
         color = shade(p)
         shape = layer.get("mesh_shape")
         kind = layer.get("type")
-        if shape:
-            self.mesh(layer, shape, base, p, color)
+        if shape or kind in ("mesh", "mesh_fx"):
+            self.mesh(layer, canonical_mesh_shape(shape), base, p, color)
         elif kind in ("ring", "distortion"):
-            r = _range_value(layer.get("outer_radius"), p, 12+82*p)
-            inner = _range_value(layer.get("inner_radius"), p, r*.93)
+            r = _range_value(layer.get("outer_r", layer.get("outer_radius")), p, 12+82*p)
+            inner = _range_value(layer.get("inner_r", layer.get("inner_radius")), p, r*.93)
             self.ring(base, max(0, inner), r, color, .8)
             self.ring(base, r*.94, r*1.1, color, .25)
         elif kind in ("ribbon", "beam", "chain", "chain_lightning"):
@@ -633,17 +633,23 @@ class _Scene:
                     continue
                 a = birth*2.4 + index + t*(1+curl*.12)
                 speed = _range_value(layer.get("speed"), 1-seed, 60)
-                dist = (2+seed*6) + elapsed*speed*.5
-                pos = base + _vec(layer.get("dir"), (0, 0, 1))*float(speed*elapsed)
+                radius = max(.3, _range_value(layer.get("size"), t, 9)*(.25+_sample(size_curve, t)))
+                if i < burst:
+                    radius *= min(1., .32 + 2*t)
+                    dist = (4 + radius*2.5)*math.sqrt(seed) + speed*elapsed*(.65+.35*seed)
+                else:
+                    dist = 2 + seed*6 + elapsed*speed*.5
+                pos = base + _vec(layer.get("dir"), (0, 0, 1))*float(speed*elapsed*(.15+.45*seed if i < burst else 1.))
                 pos += QVector3D(dist*math.cos(a), dist*math.sin(a),
                                  2 + curl*.2*math.sin(a*2) + _finite(layer.get("gravity"))*elapsed**2*.5)
-                radius = max(.3, _range_value(layer.get("size"), t, 9)*(.25+_sample(size_curve, t)))
-                alpha = _sample(alpha_curve, t) if t else .75
+                alpha = _sample(alpha_curve, t)*(1-t)
+                if i < burst:
+                    alpha = max(alpha, .45*max(0., 1-6*t)) / max(1., math.sqrt(burst/12))
                 if layer.get("soft_depth", True):
                     alpha *= min(1., max(0., (pos.z()+radius)/(2*radius)))
                 c = shade(t)
                 if smoke:
-                    c = _mix(c, (.19, .22, .29, .6), .7)
+                    c = (*[v*.65 for v in c[:3]], c[3])
                 self.glow(pos, radius*(3 if smoke else 1.8), c, alpha, smoke=smoke)
                 if not smoke:
                     self.glow(pos, radius*.6, c, alpha)
@@ -654,28 +660,32 @@ class _Scene:
         vertical = _range_value(uv_scroll, 1, 0.)*self.time
         heat = _finite(layer.get("heat_distortion"), 0, 0, 1)
         edge = _finite(layer.get("dissolve_width", layer.get("dissolve_edge_width")), .1, 0, .35)
-        glow = _tint(layer.get("dissolve_color", "#FFE48AFF"))
+        glow = _tint(layer.get("dissolve_color", color))
 
         def vertex(u, v):
             a = math.tau*u
             if shape == "crescent_arc":
                 a = (u-.5)*3.8 + p*3
                 r, z = 58+22*v*math.sin(math.pi*u), 18+20*u+5*v
-            elif shape == "shockwave_cone":
-                r, z = (10+78*p)*(.4+.6*v), 42*(1-v)
-            elif shape == "dome":
-                r, z = 65*math.cos(v*math.pi/2), 65*math.sin(v*math.pi/2)
-            elif shape == "vortex_funnel":
+            elif shape == "plane_decal":
+                return base + QVector3D((u-.5)*130, (v-.5)*130, .2)
+            elif shape == "torus_ring":
+                angle = math.tau*v
+                r, z = 54+9*math.cos(angle), 10+9*math.sin(angle)
+            elif shape == "dome_shock":
+                radius = 20+65*p
+                r, z = radius*math.cos(v*math.pi/2), radius*math.sin(v*math.pi/2)
+            elif shape == "vortex_cone":
                 a += v*4+p*6
                 r, z = 8+48*v*v, 100*v
-            elif shape == "icicle":
-                r, z = 17*(1-v), 108*v
-            else:
+            elif shape == "pillar_beam":
                 r, z = 23, 95*v
+            else:
+                raise ValueError("Unsupported mesh shape")
             r += heat*3*math.sin(5*a+v*12+p*17)
             return base + QVector3D(r*math.cos(a), r*math.sin(a), z)
 
-        n = 6 if shape == "icicle" else 36
+        n = 36
         rows = [[vertex(i/n, j/10) for i in range(n+1)] for j in range(11)]
         for j in range(10):
             for i in range(n):
@@ -709,7 +719,7 @@ class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
         self.program = self.buffer = self.vao = None
 
     def initializeGL(self):
-        self.context().aboutToBeDestroyed.connect(self.cleanup)
+        self.context().aboutToBeDestroyed.connect(self.cleanup, Qt.ConnectionType.UniqueConnection)
         try:
             self.program = QOpenGLShaderProgram(self)
             vs = """#version 330 core
@@ -742,11 +752,14 @@ void main(){
                 raise RuntimeError(self.program.log())
             self.vao = QOpenGLVertexArrayObject(self)
             self.buffer = QOpenGLBuffer()
+            self._capacity = 0
+            self.buffer.setUsagePattern(QOpenGLBuffer.UsagePattern.DynamicDraw)
             if not self.vao.create() or not self.buffer.create():
                 raise RuntimeError("OpenGL buffer unavailable")
         except Exception as exc:
             self.canvas.fallback(str(exc))
 
+    @Slot()
     def cleanup(self):
         if self.context() and self.program:
             self.makeCurrent()
@@ -773,7 +786,8 @@ void main(){
         gl.glClearColor(.025, .033, .052, 1.)
         gl.glClear(0x4100)
         gl.glEnable(0x0BE2)  # GL_BLEND
-        gl.glBlendFunc(0x0302, 0x0303)
+        # Preserve the opaque background for Qt's premultiplied framebuffer.
+        gl.glBlendFuncSeparate(0x0302, 0x0303, 1, 0x0303)
         data = array("f")
         for start, end, color in scene.grid:
             for v in (start, end):
@@ -788,7 +802,12 @@ void main(){
         self.vao.bind()
         self.buffer.bind()
         try:
-            self.buffer.allocate(data.tobytes(), len(data)*4)
+            size = len(data)*data.itemsize
+            if size > self._capacity:
+                capacity = max(size, self._capacity*2)
+                self.buffer.allocate(capacity)
+                self._capacity = capacity
+            self.buffer.write(0, data.tobytes(), size)  # QOpenGLBuffer wraps glBufferSubData
             for i, offset, count in ((0, 0, 3), (1, 12, 4), (2, 28, 3)):
                 self.program.enableAttributeArray(i)
                 self.program.setAttributeBuffer(i, 0x1406, offset, count, 40)
@@ -1265,29 +1284,25 @@ class QtVfxComposerWidget(QWidget):
         result["loop"] = bool(result.get("loop", False))
         result["textures"] = copy.deepcopy(result.get("textures", [])) if isinstance(result.get("textures", []), list) else []
         layers = result.get("layers", [])
-        if len(layers) > 64:
-            raise ValueError("Too many layers")
         result["layers"] = []
         if isinstance(layers, list):
-            for layer in layers[:64]:
+            for layer in layers:
                 if isinstance(layer, Mapping):
-                    normalized = _sanitize_value(copy.deepcopy(dict(layer)))
+                    normalized = dict(layer)
                     normalized["type"] = str(normalized.get("type", "emitter")).lower()
                     if normalized["type"] == "distortions":
                         normalized["type"] = "distortion"
                     if normalized.pop("distortion_only", False):
                         normalized["type"] = "distortion"
-                    if normalized["type"] == "mesh":
-                        normalized.update(type="emitter", mesh_shape=normalized.get("mesh_shape") or "crescent_arc")
                     if normalized["type"] not in (*LAYER_TO_TRACK, "chain", "chain_lightning"):
                         raise ValueError("Unsupported layer")
+                    if "colors" not in normalized and not result.get("color_stops"):
+                        normalized["colors"] = layer_color_stops(normalized)
+                    if result["version"] == 3:
+                        result["layers"].append(normalized)
+                        continue
                     if "polar" in normalized:
-                        normalized["polar_uv"] = normalized.pop("polar")
-                    flip = normalized.get("flipbook")
-                    if isinstance(flip, list) and len(flip) >= 2:
-                        normalized["flipbook"] = dict(cols=flip[0], rows=flip[1])
-                        if len(flip) > 2:
-                            normalized["flipbook"]["fps"] = flip[2]
+                        normalized["polar_uv"] = normalized["polar"]
                     normalized.setdefault("dissolve_width", normalized.get("dissolve_edge_width", 0.))
                     normalized.setdefault("dissolve_color", normalized.get("dissolve_edge_color", "#FFFFFFFF"))
                     normalized.setdefault("heat_distortion", normalized.get("distortion_strength", 0.))
@@ -1397,10 +1412,12 @@ class QtVfxComposerWidget(QWidget):
             self._rebuild_parameter_editor()
 
     def add_track(self, track_type: str = "Emitters") -> int:
+        if len(self._document["layers"]) >= MMRFX_MAX_LAYERS:
+            return -1
         track_type = track_type if track_type in TRACK_TO_LAYER else "Emitters"
         layer = _default_layer(TRACK_TO_LAYER[track_type])
         if track_type == "Meshes":
-            layer = dict(_default_layer(), render_mode="mesh", mesh_shape="crescent_arc", uv_scroll=[.6, 0.])
+            layer = dict(layer, uv_scroll=[.6, 0.])
         self._document["layers"].append(layer)
         index = len(self._document["layers"]) - 1
         self._current_layer_index = index
@@ -1482,7 +1499,7 @@ class QtVfxComposerWidget(QWidget):
         self.parameter_form.addRow("Blend mode", blend)
         self._parameter_widgets["blend"] = blend
         polar = QCheckBox("Polar UV")
-        polar.setChecked(bool(layer.get("polar_uv", False)))
+        polar.setChecked(bool(layer.get("polar", layer.get("polar_uv", False))))
         polar.toggled.connect(lambda value: self._set_layer_value("polar_uv", value))
         self.parameter_form.addRow(polar)
         self._parameter_widgets["polar_uv"] = polar
@@ -1495,6 +1512,8 @@ class QtVfxComposerWidget(QWidget):
             widget = QSpinBox()
             widget.setRange(1, 64)
             flipbook = layer.get("flipbook", {})
+            if isinstance(flipbook, list) and len(flipbook) >= 2:
+                flipbook = dict(cols=flipbook[0], rows=flipbook[1])
             widget.setValue(_clamp_int(flipbook.get(field, 1) if isinstance(flipbook, Mapping) else 1, 1, 1, 64))
             widget.valueChanged.connect(lambda value, name=field: self._set_flipbook(name, value))
             self.parameter_form.addRow(f"Flipbook {field}", widget)
@@ -1606,8 +1625,8 @@ class QtVfxComposerWidget(QWidget):
         layer = self._document["layers"][self._current_layer_index]
         previous = _track(layer)
         layer.update(mesh_shape=value, render_mode="mesh" if value else "billboard")
+        layer["type"] = "mesh" if value else "emitter"
         if value:
-            layer["type"] = "emitter"
             layer.pop("mode", None)
         self._emit_changed()
         if _track(layer) != previous:
@@ -1622,9 +1641,12 @@ class QtVfxComposerWidget(QWidget):
         if self._building_editor or not (0 <= self._current_layer_index < len(self._document.get("layers", []))):
             return
         layer = self._document["layers"][self._current_layer_index]
-        flipbook = dict(layer.get("flipbook", {})) if isinstance(layer.get("flipbook"), Mapping) else {"rows": 1, "cols": 1}
-        flipbook[field] = _clamp_int(value, 1, 1, 64)
-        layer["flipbook"] = flipbook
+        flipbook = layer.get("flipbook")
+        value = _clamp_int(value, 1, 1, 64)
+        if isinstance(flipbook, list) and len(flipbook) >= 2:
+            flipbook[int(field == "rows")] = value
+        else:
+            layer["flipbook"] = {**(flipbook if isinstance(flipbook, dict) else {"rows": 1, "cols": 1}), field: value}
         self._emit_changed()
 
     def _set_layer_value(self, field: str, value: Any) -> None:
@@ -1639,6 +1661,8 @@ class QtVfxComposerWidget(QWidget):
             return
         elif isinstance(value, bool):
             layer[field] = value
+            if field == "polar_uv" and "polar" in layer:
+                layer["polar"] = value
         elif isinstance(value, (int, float)):
             high = 12.0 if field == "hdr_intensity" else 1_000_000.0
             layer[field] = _finite(value, 0.0, 0.0, high)
@@ -1699,7 +1723,7 @@ class QtVfxComposerWidget(QWidget):
         if not isinstance(raw_layers, list) or not raw_layers:
             errors.append("layers must be non-empty")
             raw_layers = []
-        elif len(raw_layers) > 32:
+        elif len(raw_layers) > MMRFX_MAX_LAYERS:
             errors.append("Runtime v3 supports at most 32 layers")
         for index, layer in enumerate(raw_layers):
             if not isinstance(layer, Mapping) or layer.get("type") not in LAYER_TO_TRACK:
@@ -1827,7 +1851,7 @@ class QtVfxComposerWidget(QWidget):
                 layer.update(type="ring", distortion_only=True)
             layer.setdefault("colors", doc["color_stops"])
             flip = layer.get("flipbook")
-            if isinstance(flip, dict):
+            if isinstance(flip, dict) and doc.get("version") != 3:
                 layer["flipbook"] = [flip["cols"], flip["rows"]]
                 if "fps" in flip:
                     layer["flipbook"].append(flip["fps"])
@@ -1891,9 +1915,11 @@ class QtVfxComposerWidget(QWidget):
                 return
             data = frame.get("png_b64")
             key = (frame.get("ts_ms"), data, self.dx_frame.size())
-            if not isinstance(data, str) or len(data) > 1024*1024 or key == self._frame_key:
+            if not isinstance(data, str) or len(data) > 4*1024*1024 or key == self._frame_key:
                 return
-            raw = base64.b64decode(data, validate=True)
+            raw = frame.get("png_bytes")
+            if not isinstance(raw, bytes):
+                raw = base64.b64decode(data, validate=True)
             if raw[:8] != b"\x89PNG\r\n\x1a\n" or len(raw) < 24:
                 return
             w, h = struct.unpack_from(">II", raw, 16)

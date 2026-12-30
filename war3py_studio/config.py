@@ -43,32 +43,74 @@ def detect_default_project(workspace: Path) -> Path:
 
 
 def detect_war3_dir() -> str:
-    """从 Windows 注册表自动探测 YDWEConfig 配置的魔兽争霸3 安装目录。"""
+    """自动探测魔兽争霸3 安装目录：优先环境变量/注册表，其次扫描常见绿色版盘符路径。"""
+    def _is_valid_war3_dir(p: Path) -> bool:
+        try:
+            return p.is_dir() and (
+                (p / "war3.exe").is_file()
+                or (p / "War3.mpq").is_file()
+                or (p / "War3x.mpq").is_file()
+                or (p / "Maps").is_dir()
+                or (p / "Map").is_dir()
+            )
+        except OSError:
+            return False
+
+    for env_key in ("WAR3_DIR", "WAR3PY_WAR3_DIR", "WARCRAFT3_DIR"):
+        raw_env = os.environ.get(env_key, "").strip().strip('"')
+        if raw_env:
+            p_env = Path(raw_env)
+            if _is_valid_war3_dir(p_env):
+                return str(p_env)
+
     if sys.platform != "win32":
         return ""
     try:
         import winreg
     except Exception:
-        return ""
+        winreg = None  # type: ignore[assignment]
 
-    keys = [
-        (winreg.HKEY_CURRENT_USER, r"Software\Blizzard Entertainment\Warcraft III"),
-        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Blizzard Entertainment\Warcraft III"),
-        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Blizzard Entertainment\Warcraft III"),
-    ]
-    for hive, subkey in keys:
-        try:
-            with winreg.OpenKey(hive, subkey) as k:
-                for val_name in ("InstallPath", "InstallPathX"):
-                    try:
-                        raw, _ = winreg.QueryValueEx(k, val_name)
-                        p = Path(str(raw).strip())
-                        if p.is_dir() and ((p / "war3.exe").is_file() or (p / "Maps").is_dir() or (p / "Map").is_dir()):
-                            return str(p)
-                    except OSError:
-                        continue
-        except OSError:
-            continue
+    if winreg is not None:
+        keys = [
+            (winreg.HKEY_CURRENT_USER, r"Software\Blizzard Entertainment\Warcraft III"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Blizzard Entertainment\Warcraft III"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Blizzard Entertainment\Warcraft III"),
+        ]
+        for hive, subkey in keys:
+            try:
+                with winreg.OpenKey(hive, subkey) as k:
+                    for val_name in ("InstallPath", "InstallPathX"):
+                        try:
+                            raw, _ = winreg.QueryValueEx(k, val_name)
+                            p = Path(str(raw).strip())
+                            if _is_valid_war3_dir(p):
+                                return str(p)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+    # 常见绿色版目录回退探测（仅检查浅层 1~2 级已知目录名，毫秒级完成）
+    portable_hints = (
+        Path(r"G:\War3_1.27a\Warcraft III Frozen Throne 1.27a publish"),
+        Path(r"G:\War3_1.27a"),
+        Path(r"D:\Warcraft III"),
+        Path(r"E:\Warcraft III"),
+        Path(r"F:\Warcraft III"),
+        Path(r"G:\Warcraft III"),
+        Path(r"C:\Warcraft III"),
+        Path(r"C:\Program Files (x86)\Warcraft III"),
+    )
+    for cand in portable_hints:
+        if _is_valid_war3_dir(cand):
+            return str(cand)
+        if cand.is_dir():
+            try:
+                for sub in cand.iterdir():
+                    if sub.is_dir() and (sub / "War3x.mpq").is_file():
+                        return str(sub)
+            except OSError:
+                continue
     return ""
 
 

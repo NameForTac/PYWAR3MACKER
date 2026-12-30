@@ -1,6 +1,6 @@
 {
     "version": "1.7.0",
     "app": "PY作图小助手",
-    "exe_sha256": "b72cad6fb9a5fc8a76e599b9ea68fdad018ed25208e4a87acd789a709bd8210c",
+    "exe_sha256": "2892abc7217ed7c57162efcf6700d60d25817f11249de595c6832a7f1af58179",
     "changelog": "PY作图小助手 v1.7.0：全面集成自研 32 位 mmr_engine.dll（352 导出 / 5 档全硬件兼容 / OpenGL2 兜底）与 64 位独立 D3D11 SM5.0《暗黑 4》延迟渲染器 mmr_renderer_64.exe（4-MRT G-Buffer、真侧壁三平面去拉伸、顶面锚定 POM 立体地表、寻路安全型 3D 光测悬崖岩壁、中性冬日天空 IBL 与 3000K 提灯暖光）；Studio 新增 6 套暗黑 4 群系 LookDev 预设、.mmrfx v2 时间轴特效编辑器、GLB/FBX LOD 与 VAT 烘焙流水线、10-Pass GPU 性能分析器、64 位资产覆盖编辑器与联机不同步诊断器。"
 }

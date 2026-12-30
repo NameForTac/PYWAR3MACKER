@@ -64,6 +64,7 @@ def clean_unit_fx(data):
 
 
 _MAX_LINE_BYTES = 1024 * 1024  # 1 MiB safety cap per NDJSON line
+_MAX_FRAME_LINE_BYTES = 4 * 1024 * 1024
 
 
 def _preview_text(value, limit):
@@ -283,8 +284,10 @@ class StudioBridgeClient:
         threading.Thread(target=_worker, daemon=True).start()
 
     def close(self) -> None:
-        self._stop.set()
         with self._lock:
+            self._stop.set()
+            thread = self._thread
+            self._wake_locked()
             self._gen += 1
             self._wake_close_requested = True
             cur_gen = self._gen
@@ -299,35 +302,37 @@ class StudioBridgeClient:
                 sock.close()
             except OSError:
                 pass
-        try:
-            self._wake_w.send(b"w")
-        except OSError:
-            pass
         self._set_state(False, cur_gen)
-        thread = self._thread
         if thread and thread is not threading.current_thread():
             thread.join(timeout=0.2)
         with self._lock:
             if self._thread is thread and thread and not thread.is_alive():
                 self._thread = None
-            if thread is None or not thread.is_alive():
+            if self._gen == cur_gen and (thread is None or not thread.is_alive()):
                 self._close_wake_pair_locked()
+
+    def _wake_locked(self):
+        try:
+            self._wake_w.send(b"w")
+        except OSError:
+            pass
 
     disconnect = close
 
     def send(self, payload: Dict[str, Any]) -> bool:
         with self._lock:
+            generation = self._gen
             if not self.connected:
                 return False
         try:
             raw = (json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
             if len(raw) > _MAX_LINE_BYTES:
                 return False
-            self._out.put_nowait(raw)
-            try:
-                self._wake_w.send(b"w")
-            except OSError:
-                pass
+            with self._lock:
+                if generation != self._gen or not self.connected or self._stop.is_set():
+                    return False
+                self._out.put_nowait(raw)
+                self._wake_locked()
             return True
         except (queue.Full, TypeError, ValueError, UnicodeError):
             return False
@@ -478,9 +483,10 @@ class StudioBridgeClient:
             return False
         if timeline.get("unit_code", unit_code) != unit_code:
             return False
-        if UnitTimelineDocument.from_dict({"unit_code": unit_code, **timeline}).validate():
+        clean = UnitTimelineDocument.from_dict({"unit_code": unit_code, **timeline})
+        if clean.validate():
             return False
-        return self._send_bounded(dict(type="re_unit_timeline_reload", unit_code=unit_code, timeline=timeline))
+        return self._send_bounded(dict(type="re_unit_timeline_reload", unit_code=unit_code, timeline=clean.to_dict()))
 
     def send_re_unit_timeline_preview(self, unit_code: str, sequence: str = "Attack 1",
                                       time_ms: float = 0.0, attack_mode_idx: int = -1,
@@ -496,11 +502,11 @@ class StudioBridgeClient:
 
     def send_re_mmrfx_reload(self, tag: str, mmrfx_doc: dict, *, replay: bool = True,
                              pos: Optional[list] = None) -> bool:
-        from .mmrfx_composer import normalize
+        from .mmrfx_composer import MMRFX_MAX_LAYERS, normalize
         if not (_preview_text(tag, 63) and type(replay) is bool and _bounded_document(mmrfx_doc)):
             return False
         layers = mmrfx_doc.get("layers")
-        if not isinstance(layers, list) or not 1 <= len(layers) <= 32:
+        if not isinstance(layers, list) or not 1 <= len(layers) <= MMRFX_MAX_LAYERS:
             return False
         try:
             clean = normalize(mmrfx_doc)
@@ -509,7 +515,7 @@ class StudioBridgeClient:
         if any(layer["type"] not in ("emitter", "ribbon", "ring", "beam", "chain", "chain_lightning", "mesh", "mesh_fx")
                for layer in clean["layers"]):
             return False
-        msg = dict(type="re_mmrfx_reload", tag=tag, doc=mmrfx_doc, replay=replay)
+        msg = dict(type="re_mmrfx_reload", tag=tag, doc=clean, replay=replay)
         if pos is not None:
             if not self._re_vector(pos, 3):
                 return False
@@ -548,17 +554,10 @@ class StudioBridgeClient:
         with self._param_lock:
             if key not in self._params and len(self._params) >= _MAX_RENDER_PARAMS:
                 return False
-            had_prev = key in self._params
-            prev_val = self._params.get(key)
+            if not self.send({"type": "render_param_set", "key": key, "value": fval}):
+                return False
             self._params[key] = fval
-        ok = self.send({"type": "render_param_set", "key": key, "value": fval})
-        if not ok:
-            with self._param_lock:
-                if had_prev and prev_val is not None:
-                    self._params[key] = prev_val
-                else:
-                    self._params.pop(key, None)
-        return ok
+            return True
 
     def send_render_params_batch(self, params: Dict[str, float]) -> bool:
         if not isinstance(params, dict) or not params or len(params) > _MAX_RENDER_PARAMS:
@@ -577,17 +576,10 @@ class StudioBridgeClient:
         with self._param_lock:
             if len(set(self._params) | set(clean)) > _MAX_RENDER_PARAMS:
                 return False
-            prev_snapshot = {k: self._params[k] for k in clean if k in self._params}
+            if not self.send({"type": "render_param_set_batch", "params": clean}):
+                return False
             self._params.update(clean)
-        if self.send({"type": "render_param_set_batch", "params": clean}):
             return True
-        with self._param_lock:
-            for key in clean:
-                if key in prev_snapshot:
-                    self._params[key] = prev_snapshot[key]
-                else:
-                    self._params.pop(key, None)
-        return False
 
     def push_v060_render_knobs(self, knobs: dict) -> bool:
         """Validate and push the v0.6.0 live render knob block.
@@ -625,18 +617,11 @@ class StudioBridgeClient:
         with self._param_lock:
             if len(set(self._params) | set(numeric_clean)) > _MAX_RENDER_PARAMS:
                 return False
-            previous = {key: self._params[key] for key in numeric_clean if key in self._params}
+            payload = {"type": "render_param_set_batch", "version": "0.6.0", "params": clean}
+            if not self.send(payload):
+                return False
             self._params.update(numeric_clean)
-        payload = {"type": "render_param_set_batch", "version": "0.6.0", "params": clean}
-        if self.send(payload):
             return True
-        with self._param_lock:
-            for key in numeric_clean:
-                if key in previous:
-                    self._params[key] = previous[key]
-                else:
-                    self._params.pop(key, None)
-        return False
 
     @staticmethod
     def _safe_v060_bool(value: Any) -> bool:
@@ -718,19 +703,12 @@ class StudioBridgeClient:
 
     def destroy(self) -> None:
         self.close()
-        for ws in (self._wake_r, self._wake_w):
-            try:
-                ws.close()
-            except OSError:
-                pass
 
     def __del__(self) -> None:
-        for ws in (getattr(self, "_wake_r", None), getattr(self, "_wake_w", None)):
-            if ws is not None:
-                try:
-                    ws.close()
-                except Exception:
-                    pass
+        lock = getattr(self, "_lock", None)
+        if lock is not None and hasattr(self, "_wake_w"):
+            with lock:
+                self._close_wake_pair_locked()
 
     def _set_state(self, state: bool, expected_gen: Optional[int] = None) -> None:
         with self._lock:
@@ -750,15 +728,16 @@ class StudioBridgeClient:
         if msg.get("type") == "re_dx11_preview_frame":
             png, ts = msg.get("png_b64"), msg.get("ts_ms")
             if not (_frame_size(msg.get("width"), msg.get("height"))
-                    and isinstance(png, str) and 0 < len(png) < _MAX_LINE_BYTES
+                    and isinstance(png, str) and 0 < len(png) < _MAX_FRAME_LINE_BYTES
                     and self._re_number(ts) and ts >= 0):
                 return
             try:
-                base64.b64decode(png, validate=True)
+                raw = base64.b64decode(png, validate=True)
             except ValueError:
                 return
             with self._telemetry_lock:
                 self._dx11_frame = {k: msg[k] for k in ("type", "png_b64", "width", "height", "ts_ms")}
+                self._dx11_frame["png_bytes"] = raw
         if msg.get("type") == "re_stats" and isinstance(msg.get("stats"), dict):
             with self._telemetry_lock:
                 self._re_stats = msg["stats"].copy()
@@ -799,7 +778,7 @@ class StudioBridgeClient:
                 pass
 
     def _io_loop(self, my_gen: int) -> None:
-        buf = b""
+        buf = bytearray()
         send_buf = bytearray()
         while not self._stop.is_set():
             with self._lock:
@@ -843,25 +822,30 @@ class StudioBridgeClient:
                         break
                 if not rlist:
                     continue
-                chunk = sock.recv(8192)
+                chunk = sock.recv(65536)
                 if not chunk:
                     break
-                buf += chunk
-                if len(buf) > _MAX_LINE_BYTES and b"\n" not in buf:
-                    break
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    if len(line) > _MAX_LINE_BYTES:
+                start = 0
+                while True:
+                    end = chunk.find(b"\n", start)
+                    if end < 0:
+                        buf.extend(chunk[start:])
+                        break
+                    buf.extend(chunk[start:end])
+                    start = end + 1
+                    line, buf = buf, bytearray()
+                    if len(line) > _MAX_FRAME_LINE_BYTES:
                         continue
                     try:
-                        msg = json.loads(
-                            line.decode("utf-8", "replace"),
-                            parse_constant=_reject_nonfinite_json_constant,
-                        )
-                    except Exception:
+                        msg = json.loads(line.decode("utf-8", "replace"),
+                                         parse_constant=_reject_nonfinite_json_constant)
+                    except (ValueError, RecursionError):
                         continue
-                    if isinstance(msg, dict):
+                    if isinstance(msg, dict) and (len(line) <= _MAX_LINE_BYTES or
+                                                  msg.get("type") == "re_dx11_preview_frame"):
                         self._dispatch_msg(msg)
+                if len(buf) > _MAX_FRAME_LINE_BYTES:
+                    break
             except (socket.timeout, BlockingIOError):
                 continue
             except (OSError, ValueError):
@@ -870,7 +854,8 @@ class StudioBridgeClient:
             sock = self._sock if self._gen == my_gen else None
             if sock is not None:
                 self._sock = None
-            self._clear_out_queue()
+            if self._thread is threading.current_thread():
+                self._clear_out_queue()
             if self._wake_close_requested and self._thread is threading.current_thread():
                 self._close_wake_pair_locked()
                 self._thread = None

@@ -17,7 +17,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 
 
 MMRFX_SCHEMA_VERSION = 2
-MMRFX_MESH_SHAPES = ("", "crescent_arc", "shockwave_cone", "dome", "vortex_funnel", "pillar", "icicle")
+MMRFX_MAX_LAYERS = 32
+MMRFX_MESH_SHAPES = ("", "crescent_arc", "dome_shock", "torus_ring", "vortex_cone", "pillar_beam", "plane_decal")
+_MESH_ALIASES = {"shockwave_cone": "dome_shock", "dome": "dome_shock",
+                 "vortex_funnel": "vortex_cone", "pillar": "pillar_beam", "icicle": "pillar_beam"}
 MMRFX_MAX_ASSET_BYTES = 4 * 1024 * 1024
 
 _BLEND_MODES = {"additive", "alpha", "multiply", "premultiplied", "alpha_additive"}
@@ -1115,6 +1118,16 @@ def _format_version(doc, default=None):
     return version if type(version) is int and version in (2, 3) else None
 
 
+def canonical_mesh_shape(shape: Any) -> str:
+    if shape is None or shape == "":
+        return "dome_shock"
+    if isinstance(shape, str):
+        shape = _MESH_ALIASES.get(shape, shape)
+        if shape in MMRFX_MESH_SHAPES:
+            return shape
+    raise ValueError("Unsupported mesh_shape")
+
+
 def normalize(doc: Mapping[str, Any]) -> dict:
     """Copy v2 authoring or v2/v3 runtime data without stripping layer extensions."""
     version = _format_version(doc, 2)
@@ -1123,15 +1136,25 @@ def normalize(doc: Mapping[str, Any]) -> dict:
     layers = doc.get("layers")
     if not isinstance(layers, (list, tuple)) or not all(isinstance(layer, Mapping) for layer in layers):
         raise ValueError("Expected MMRFX layer objects")
+    if len(layers) > MMRFX_MAX_LAYERS:
+        raise ValueError("Too many layers")
     result = _sanitize_json_value(doc)
     result["version"] = version
     result.setdefault("name", result.get("tag") or "untitled_vfx")
     result.setdefault("duration", 1.0)
     for layer in result["layers"]:
         layer.setdefault("type", "emitter")
-        if layer.get("mesh_shape", "") not in MMRFX_MESH_SHAPES:
-            raise ValueError("Unsupported mesh_shape")
+        if layer["type"] in ("mesh", "mesh_fx"):
+            layer["type"] = "mesh"
+            layer["mesh_shape"] = canonical_mesh_shape(layer.get("mesh_shape"))
+        elif "mesh_shape" in layer and layer["mesh_shape"] != "":
+            layer["mesh_shape"] = canonical_mesh_shape(layer["mesh_shape"])
     return result
+
+
+def layer_color_stops(layer: Mapping[str, Any]) -> list:
+    return [layer.get("color_start", layer.get("color_core", layer.get("color", "#FFFFFFFF"))),
+            layer.get("color_end", layer.get("color_glow", "#FFFFFF00"))]
 
 
 def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
@@ -1143,28 +1166,30 @@ def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
     if not isinstance(tag, str) or not tag.strip() or len(tag.encode("utf-8")) >= 64:
         raise ValueError("Invalid VFX tag")
     result.update(version=3, tag=tag)
-    if not 1 <= len(result["layers"]) <= 32:
+    if not 1 <= len(result["layers"]) <= MMRFX_MAX_LAYERS:
         raise ValueError("Expected 1 to 32 layers")
     for layer in result["layers"]:
-        if layer["type"] not in (*_TRACK_TYPES, "chain", "chain_lightning"):
+        if layer["type"] not in (*_TRACK_TYPES, "mesh", "chain", "chain_lightning"):
             raise ValueError("Unknown VFX layer type")
         layer.setdefault("polar", layer.pop("polar_uv", False))
-        layer.setdefault("colors", [layer.get("color_start", layer.get("color_core", layer.get("color", "#FFFFFFFF"))),
-                                    layer.get("color_end", layer.get("color_glow", "#FFFFFF00"))])
+        layer.setdefault("colors", layer_color_stops(layer))
         width = layer.pop("dissolve_edge_width", 0.)
-        layer["dissolve_width"] = _clamp_number(layer.get("dissolve_width", width), 0., .35)
+        layer.setdefault("dissolve_width", _clamp_number(width, 0., .35))
         layer.setdefault("dissolve_color", layer.pop("dissolve_edge_color", "#FFFFFFFF"))
         layer.setdefault("blackbody", False)
         layer.setdefault("lit_smoke", False)
         layer.setdefault("soft_depth", True)
-        layer.setdefault("mesh_shape", "")
+        if layer["type"] == "mesh":
+            layer["mesh_shape"] = canonical_mesh_shape(layer.get("mesh_shape"))
+        elif layer.get("mesh_shape", "") == "":
+            layer.pop("mesh_shape", None)
         layer.setdefault("heat_distortion", layer.get("distortion_strength", 0.))
         for key, alias in (("soft_range", "soft_depth_fade_range"), ("curl_strength", "curl_turbulence"),
                            ("bounce_enable", "ground_bounce")):
             if alias in layer:
                 layer.setdefault(key, layer[alias])
         for key in ("speed", "rot_speed"):
-            if type(layer.get(key)) in (int, float):
+            if _format_version(doc) != 3 and type(layer.get(key)) in (int, float):
                 layer[key] = [layer[key], layer[key]]
     if len(json.dumps(result, allow_nan=False, ensure_ascii=False).encode("utf-8")) > MMRFX_MAX_ASSET_BYTES:
         raise ValueError("MMRFX asset too large")
@@ -1486,14 +1511,16 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
     if not isinstance(layers, list) or not layers:
         errors.append("layers must be a non-empty array")
         layers = []
+    if len(layers) > MMRFX_MAX_LAYERS:
+        errors.append("Too many layers")
     for index, layer in enumerate(layers):
         if not isinstance(layer, Mapping):
             errors.append(f"layers[{index}] must be an object")
             continue
         kind = layer.get("type")
-        if layer.get("mesh_shape", "") not in MMRFX_MESH_SHAPES:
+        if layer.get("mesh_shape", "") not in (*MMRFX_MESH_SHAPES, *_MESH_ALIASES):
             errors.append(f"layers[{index}] has unsupported mesh_shape")
-        if kind not in _TRACK_TYPES:
+        if kind not in (*_TRACK_TYPES, 'mesh', 'mesh_fx'):
             errors.append(f"layers[{index}] has unsupported type")
         elif kind in counts:
             counts[kind] += 1
@@ -1714,6 +1741,7 @@ def write_builtin_ultimate_assets(out_dir: Union[str, Path]) -> List[Path]:
 
 
 __all__ = [
+    "MMRFX_MAX_LAYERS",
     "MMRFX_MESH_SHAPES",
     "normalize",
     "export_runtime_mmrfx_v3",

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QSize, Signal, QSignalBlocker
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QSize, Signal, Slot, QSignalBlocker
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QPixmap, QRadialGradient
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QFileDialog, QDialog, QPlainTextEdit, QMessageBox, QButtonGroup, QSizePolicy, QFrame,
 )
 
+from ..config import detect_war3_dir
 from ..core.bridge_client import StudioBridgeClient
 from ..core.unit_timeline_doc import (
     ATTACK_MODE_PRESETS, QUICK_SOCKETS, TIMELINE_TRACKS, UNIT_SHADER_FX_MODES,
@@ -259,7 +260,7 @@ class _Scene:
         self.zoom = min(10, max(.15, self.zoom*1.15**(e.angleDelta().y()/120)))
         self.update()
 
-    def draw(self, p, native):
+    def _view_transform(self):
         w, h = self.width(), self.height()
         page = self.page
         yaw, pitch = map(math.radians, (self.yaw, self.pitch))
@@ -267,31 +268,28 @@ class _Scene:
         reach = max((v["pos"][0] for v in page.preview.get("bounce_nodes", [])), default=0)
         scale = self.zoom*min(w/max(840, page.distance*1.65, reach*1.55), h/540)
         center = QPointF(w*.34, h*.58)+self.pan
+        return w, h, c, s, a, b, scale, center
+
+    def draw(self, p, native, *, pre_rendered_pose=None):
+        w, h, c, s, a, b, scale, center = self._view_transform()
+        page = self.page
         def project(v):
             x, y, z = v
             return center+QPointF(scale*(c*x-s*y), -scale*(a*(s*x+c*y)+b*z))
 
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#0e121b"))
-        if self.flags["网格"]:
-            for i in range(-500, 1001, 50):
-                p.setPen(QColor("#374761" if i%250 == 0 else "#202939"))
-                p.drawLine(project((i,-500,0)), project((i,500,0)))
-                if i <= 500:
-                    p.drawLine(project((-500,i,0)), project((1000,i,0)))
-        pose = page.pose()
+        if not native:
+            p.fillRect(self.rect(), QColor("#0e121b"))
+            if self.flags["网格"]:
+                for i in range(-500, 1001, 50):
+                    p.setPen(QColor("#374761" if i%250 == 0 else "#202939"))
+                    p.drawLine(project((i,-500,0)), project((i,500,0)))
+                    if i <= 500:
+                        p.drawLine(project((-500,i,0)), project((1000,i,0)))
+        pose = pre_rendered_pose if native else page.pose()
         factor = page.scale
         def world(v):
             return tuple(float(k)*factor for k in v)
-        if native and pose:
-            p.beginNativePainting()
-            try:
-                self.mesh(pose, center, scale*factor)
-            except Exception as exc:
-                page.status.setText(str(exc))
-                pose = None
-            finally:
-                p.endNativePainting()
         if pose:
             pins = {k: world(v["pos"]) for k, v in pose["sockets"].items()}
             segments3 = [(world(u), world(v)) for u, v in pose["bone_segments"]]
@@ -432,98 +430,273 @@ class _Scene:
 class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
     def __init__(self, page):
         super().__init__()
+        self.setAutoFillBackground(False)
         self.setup(page)
         self.textures = {}
+        self._hud_tex = 0
+        self._hud_tex_size = (0, 0)
 
     def initializeGL(self):
-        self.context().aboutToBeDestroyed.connect(self.release_textures)
+        self.textures.clear()
+        self._hud_tex = 0
+        self._hud_tex_size = (0, 0)
+        context = self.context()
+        if context is not None:
+            context.aboutToBeDestroyed.connect(self.cleanup, Qt.UniqueConnection)
+
+    @Slot()
+    def cleanup(self):
+        self.release_textures()
 
     def release_textures(self):
-        if self.textures and self.isValid():
+        ids = [tid for tid in self.textures.values() if tid]
+        if self._hud_tex:
+            ids.append(self._hud_tex)
+            self._hud_tex = 0
+            self._hud_tex_size = (0, 0)
+        self.textures.clear()
+        if ids and self.isValid():
             self.makeCurrent()
             try:
-                GL.glDeleteTextures(list(self.textures.values()))
+                GL.glDeleteTextures(ids)
             finally:
                 self.doneCurrent()
-        self.textures.clear()
 
-    def mesh(self, pose, center, scale):
-        program = int(GL.glGetIntegerv(GL.GL_CURRENT_PROGRAM))
-        GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
-        GL.glPushClientAttrib(GL.GL_CLIENT_VERTEX_ARRAY_BIT)
-        GL.glMatrixMode(GL.GL_PROJECTION)
+    def _draw_gl_grid(self, center, scale):
+        if not self.flags["网格"]:
+            return
+        GL.glDisable(GL.GL_TEXTURE_2D)
+        GL.glDisable(GL.GL_ALPHA_TEST)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glDepthMask(False)
         GL.glPushMatrix()
         GL.glLoadIdentity()
-        GL.glOrtho(0, self.width(), self.height(), 0, -1e6, 1e6)
+        GL.glTranslatef(center.x(), center.y(), 0.0)
+        GL.glScalef(scale, -scale, scale)
+        GL.glRotatef(self.pitch - 90.0, 1.0, 0.0, 0.0)
+        GL.glRotatef(self.yaw, 0.0, 0.0, 1.0)
+        GL.glLineWidth(1.0)
+        GL.glBegin(GL.GL_LINES)
+        for i in range(-500, 1001, 50):
+            if i % 250 == 0:
+                GL.glColor4f(0.24, 0.31, 0.42, 0.85)
+            else:
+                GL.glColor4f(0.14, 0.18, 0.25, 0.65)
+            GL.glVertex3f(float(i), -500.0, 0.0)
+            GL.glVertex3f(float(i), 500.0, 0.0)
+            if i <= 500:
+                GL.glVertex3f(-500.0, float(i), 0.0)
+                GL.glVertex3f(1000.0, float(i), 0.0)
+        GL.glEnd()
+        GL.glPopMatrix()
+        GL.glDepthMask(True)
+
+    def mesh(self, pose, center, scale):
+        GL.glUseProgram(0)
+        if hasattr(GL, "glBindVertexArray"):
+            try:
+                GL.glBindVertexArray(0)
+            except Exception:
+                pass
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glLoadIdentity()
+        GL.glOrtho(0, max(1, self.width()), max(1, self.height()), 0, -1e6, 1e6)
         GL.glMatrixMode(GL.GL_MODELVIEW)
-        GL.glPushMatrix()
+        GL.glLoadIdentity()
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glDepthFunc(GL.GL_LEQUAL)
+        GL.glDisable(GL.GL_CULL_FACE)
+        self._draw_gl_grid(center, scale / max(self.page.scale, 1e-4))
+        if not pose:
+            return
+
+        GL.glLoadIdentity()
+        GL.glTranslatef(center.x(), center.y(), 0.0)
+        GL.glScalef(scale, -scale, scale)
+        GL.glRotatef(self.pitch - 90.0, 1.0, 0.0, 0.0)
+        GL.glRotatef(self.yaw, 0.0, 0.0, 1.0)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glClientActiveTexture(GL.GL_TEXTURE0)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
+        GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
+        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+        GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+        wire = bool(self.flags["线框"])
+        GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE if wire else GL.GL_FILL)
+
+        # Render opaque & alpha-test geosets first, then blended/additive geosets
+        ordered = sorted(
+            pose["geosets"],
+            key=lambda g: (1 if int(g.get("filter_mode", 0)) >= 2 else 0),
+        )
         try:
-            GL.glUseProgram(0)
-            GL.glLoadIdentity()
-            GL.glTranslatef(center.x(), center.y(), 0)
-            GL.glScalef(scale, -scale, scale)
-            GL.glRotatef(self.pitch-90, 1, 0, 0)
-            GL.glRotatef(self.yaw, 0, 0, 1)
-            GL.glDepthMask(True)
-            GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
-            GL.glEnable(GL.GL_DEPTH_TEST)
-            GL.glDisable(GL.GL_CULL_FACE)
-            GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glActiveTexture(GL.GL_TEXTURE0)
-            GL.glClientActiveTexture(GL.GL_TEXTURE0)
-            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-            GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
-            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glEnableClientState(GL.GL_COLOR_ARRAY)
-            GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-            if self.flags["线框"]:
-                GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE)
-            for part in pose["geosets"]:
+            for part in ordered:
+                if part.get("is_team_glow"):
+                    continue
+                alpha = float(part.get("alpha", 1.0))
+                if alpha < 0.02:
+                    continue
+                fmode = int(part.get("filter_mode", 0))
+                path = part.get("texture_path") or ""
+                if path and path not in self.textures:
+                    self.textures[path] = 0
+                    try:
+                        img = self.page.loader.load_blp(path)
+                    except Exception as exc:
+                        self.page._emit_log("WARN", f"{path}: {exc}")
+                        img = None
+                    if img is not None:
+                        rgba = img.convert("RGBA")
+                        tid = int(GL.glGenTextures(1))
+                        GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
+                        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_REPEAT)
+                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_REPEAT)
+                        GL.glTexImage2D(
+                            GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, rgba.width, rgba.height, 0,
+                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, rgba.tobytes(),
+                        )
+                        self.textures[path] = tid
+                tex_id = self.textures.get(path, 0)
+                # Skip untextured translucent/additive hero-glow or FX billboard planes
+                if fmode >= 2 and not tex_id:
+                    continue
+
                 faces = np.ascontiguousarray(part["faces"], dtype=np.uint32)
                 verts = np.ascontiguousarray(part["verts"], dtype=np.float32)
                 if not faces.size or faces.max() >= len(verts):
                     continue
                 uv = np.ascontiguousarray(part["uvs"], dtype=np.float32)
                 normals = np.asarray(part["norms"])
-                if uv.shape != (len(verts),2) or normals.shape != verts.shape:
+                if uv.shape != (len(verts), 2) or normals.shape != verts.shape:
                     continue
-                light = np.clip(normals @ [.3,-.6,.74], 0, 1)
-                colors = np.empty((len(verts),4), np.float32)
-                colors[:,:3] = [.33,.4,.55]+light[:,None]*[.72,.62,.51]
-                colors[:,3] = part["alpha"]
-                path = part["texture_path"]
-                if path and path not in self.textures:
-                    img = self.page.loader.load_blp(path)
-                    if img is not None:
-                        self.textures[path] = int(GL.glGenTextures(1))
-                        GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[path])
-                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
-                        GL.glTexImage2D(GL.GL_TEXTURE_2D,0,GL.GL_RGBA,*img.size,0,GL.GL_RGBA,
-                                        GL.GL_UNSIGNED_BYTE,img.convert("RGBA").tobytes())
-                if path in self.textures:
+                light = np.clip(normals @ [0.30, -0.60, 0.74], 0.0, 1.0)
+                colors = np.empty((len(verts), 4), np.float32)
+                if part.get("is_team_color") and not tex_id:
+                    colors[:, :3] = [0.42, 0.10, 0.10] + light[:, None] * [0.55, 0.14, 0.12]
+                elif fmode in (3, 4):
+                    colors[:, :3] = 1.0
+                else:
+                    colors[:, :3] = [0.38, 0.42, 0.50] + light[:, None] * [0.68, 0.62, 0.56]
+                colors[:, 3] = alpha
+
+                if fmode == 0:
+                    GL.glDisable(GL.GL_ALPHA_TEST)
+                    GL.glDisable(GL.GL_BLEND)
+                    GL.glDepthMask(True)
+                elif fmode == 1:
+                    GL.glEnable(GL.GL_ALPHA_TEST)
+                    GL.glAlphaFunc(GL.GL_GREATER, 0.35)
+                    GL.glDisable(GL.GL_BLEND)
+                    GL.glDepthMask(True)
+                elif fmode in (3, 4):
+                    GL.glDisable(GL.GL_ALPHA_TEST)
+                    GL.glEnable(GL.GL_BLEND)
+                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE)
+                    GL.glDepthMask(False)
+                elif fmode == 5:
+                    GL.glDisable(GL.GL_ALPHA_TEST)
+                    GL.glEnable(GL.GL_BLEND)
+                    GL.glBlendFunc(GL.GL_ZERO, GL.GL_SRC_COLOR)
+                    GL.glDepthMask(False)
+                else:
+                    GL.glDisable(GL.GL_ALPHA_TEST)
+                    GL.glEnable(GL.GL_BLEND)
+                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+                    GL.glDepthMask(False)
+
+                if tex_id:
                     GL.glEnable(GL.GL_TEXTURE_2D)
-                    GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[path])
+                    GL.glBindTexture(GL.GL_TEXTURE_2D, tex_id)
                 else:
                     GL.glDisable(GL.GL_TEXTURE_2D)
-                GL.glVertexPointer(3,GL.GL_FLOAT,0,verts)
-                GL.glColorPointer(4,GL.GL_FLOAT,0,colors)
-                GL.glTexCoordPointer(2,GL.GL_FLOAT,0,uv)
-                GL.glDrawElements(GL.GL_TRIANGLES,faces.size,GL.GL_UNSIGNED_INT,faces)
-        finally:
-            GL.glPopMatrix()
-            GL.glMatrixMode(GL.GL_PROJECTION)
-            GL.glPopMatrix()
-            GL.glPopClientAttrib()
-            GL.glPopAttrib()
-            GL.glUseProgram(program)
 
-    def paintGL(self):
-        p = QPainter(self)
+                GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
+                GL.glColorPointer(4, GL.GL_FLOAT, 0, colors)
+                GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uv)
+                GL.glDrawElements(GL.GL_TRIANGLES, faces.size, GL.GL_UNSIGNED_INT, faces)
+        finally:
+            GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
+            GL.glDisable(GL.GL_TEXTURE_2D)
+            GL.glDisable(GL.GL_ALPHA_TEST)
+            GL.glDisable(GL.GL_DEPTH_TEST)
+            GL.glDepthMask(True)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+            GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+
+    def _draw_hud_overlay_gl(self, w, h, pose):
+        from PySide6.QtGui import QImage
+        iw, ih = max(1, int(w)), max(1, int(h))
+        img = QImage(iw, ih, QImage.Format_RGBA8888)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
         try:
-            self.draw(p, True)
+            self.draw(p, True, pre_rendered_pose=pose)
         finally:
             p.end()
+        raw = bytes(img.constBits())
+        if not self._hud_tex:
+            self._hud_tex = int(GL.glGenTextures(1))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._hud_tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        if self._hud_tex_size != (iw, ih):
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, iw, ih, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, raw)
+            self._hud_tex_size = (iw, ih)
+        else:
+            GL.glTexSubImage2D(GL.GL_TEXTURE_2D, 0, 0, 0, iw, ih, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, raw)
+
+        GL.glUseProgram(0)
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glLoadIdentity()
+        GL.glOrtho(0, iw, ih, 0, -1, 1)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glLoadIdentity()
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDisable(GL.GL_ALPHA_TEST)
+        GL.glDisable(GL.GL_CULL_FACE)
+        GL.glDepthMask(False)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        GL.glEnable(GL.GL_TEXTURE_2D)
+        GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
+        GL.glColor4f(1.0, 1.0, 1.0, 1.0)
+        GL.glBegin(GL.GL_QUADS)
+        GL.glTexCoord2f(0.0, 0.0); GL.glVertex2f(0.0, 0.0)
+        GL.glTexCoord2f(1.0, 0.0); GL.glVertex2f(float(iw), 0.0)
+        GL.glTexCoord2f(1.0, 1.0); GL.glVertex2f(float(iw), float(ih))
+        GL.glTexCoord2f(0.0, 1.0); GL.glVertex2f(0.0, float(ih))
+        GL.glEnd()
+        GL.glDisable(GL.GL_TEXTURE_2D)
+        GL.glDepthMask(True)
+
+    def paintGL(self):
+        w, h, _c, _s, _a, _b, scale, center = self._view_transform()
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        GL.glViewport(0, 0, max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        GL.glDisable(GL.GL_SCISSOR_TEST)
+        GL.glDisable(GL.GL_STENCIL_TEST)
+        GL.glDepthMask(True)
+        GL.glClearColor(0.055, 0.071, 0.106, 1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+
+        pose = self.page.pose()
+        try:
+            self.mesh(pose, center, scale * self.page.scale)
+        except Exception as exc:
+            self.page.status.setText(str(exc))
+            pose = None
+        self._draw_hud_overlay_gl(w, h, pose)
 
 
 class _OfflineViewport(_Scene, QWidget):
@@ -544,6 +717,9 @@ class Dx11LivePreviewPane(QWidget):
         super().__init__()
         self.page = page
         self.last = None
+        self._capture_inflight = False
+        self._capture_started = 0.
+        self._capture_baseline = None
         self.canvas = label("等待连接 War3 · 15679")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -555,7 +731,13 @@ class Dx11LivePreviewPane(QWidget):
 
     def request(self):
         if self.page.bridge.connected:
-            self.page.bridge.request_re_dx11_preview_frame(800, 520)
+            now = time.monotonic()
+            if self._capture_inflight and now - self._capture_started < 2.5:
+                return
+            frame = self.page.bridge.get_dx11_preview_frame() or {}
+            self._capture_baseline = frame.get("png_b64")
+            self._capture_started = now
+            self._capture_inflight = self.page.bridge.request_re_dx11_preview_frame(800, 520) is not False
         else:
             self.page.status.setText("请先连接 War3 · 15679")
 
@@ -572,12 +754,18 @@ class Dx11LivePreviewPane(QWidget):
     def poll(self):
         if not self.page.bridge.connected:
             self.last = None
+            self._capture_inflight = False
+            self._capture_baseline = None
             self.canvas.setText("等待连接 War3 · 15679")
             return
-        if self.auto.isChecked():
-            self.request()
         frame = self.page.bridge.get_dx11_preview_frame() or {}
         data = frame.get("png_b64")
+        if self._capture_inflight and (
+            (data and data != self._capture_baseline) or time.monotonic() - self._capture_started >= 2.5
+        ):
+            self._capture_inflight = False
+        if self.auto.isChecked():
+            self.request()
         if not data:
             self.canvas.setText("已连接 · 请刷新 DX11 帧")
         elif data != self.last or self.size() != getattr(self, "last_size", None):
@@ -597,7 +785,10 @@ class Dx11LivePreviewPane(QWidget):
 class QtUnitTimelineWorkbenchPage(QWidget):
     def __init__(self, get_cfg, on_log=None, bridge=None, parent=None):
         super().__init__(parent)
-        self.get_cfg, self.log = get_cfg, on_log or (lambda msg: None)
+        self.get_cfg, self._on_log = get_cfg, on_log
+        self._pose_key = self._pose_value = None
+        self._asset_paths = None
+        self._closed = False
         self.bridge = bridge if bridge is not None else StudioBridgeClient()
         self.owns_bridge = bridge is None
         self.loader = War3AssetLoader()
@@ -710,13 +901,39 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         box.addWidget(self.status)
 
+    def _emit_log(self, level, msg):
+        if self._on_log is not None:
+            self._on_log(level, msg)
+
     def reload(self, force=False):
+        cfg = self.get_cfg()
+        root = getattr(cfg, "project_dir", None) or getattr(cfg, "project_path", None)
+        self.set_asset_paths(getattr(cfg, "war3_dir", None), getattr(cfg, "map_lni_dir", None),
+                             root, force=True)
+
+    def set_asset_paths(self, war3_dir, map_lni_dir, project_dir, *, force=False):
+        root = Path(project_dir).resolve() if project_dir else None
+        if not war3_dir:
+            try:
+                war3_dir = detect_war3_dir()
+            except OSError as exc:
+                self._emit_log("WARN", str(exc))
+        war3 = Path(war3_dir) if war3_dir else None
+        lni = Path(map_lni_dir) if map_lni_dir else None
+        if root and not lni:
+            tables = sorted((root / "dist" / "maps").glob("*/table/unit.ini"))
+            lni = next((p.parent.parent for p in tables if p.is_file()), None)
+        paths = (war3, lni, root)
+        if not force and paths == self._asset_paths:
+            return
         if self.docs and not self.confirm_leave():
             return
         self.play(False)
-        cfg = self.get_cfg()
-        root = getattr(cfg, "project_dir", getattr(cfg, "project_path", None))
-        self.root = Path(root).resolve() if root else None
+        self.root = root
+        self._asset_paths = None
+        self._pose_key = self._pose_value = None
+        if isinstance(self.viewport, UnitTimelineGLViewport):
+            self.viewport.release_textures()
         self.assets = self.root/"assets" if self.root else None
         self.path_info.setText(str(self.root or "尚未选择项目"))
         self.path_info.setToolTip(self.path_info.text())
@@ -732,13 +949,14 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self.bones.clear()
         self.preview = {}
         self.status.setText("请在项目工作台选择地图，或先放置单位")
-        if self.root:
-            lni = getattr(cfg,"map_lni_dir",None)
-            try:
+        try:
+            if self.root:
                 self.catalog = {u["unit_code"]:u for u in scan_map_units_catalog(self.root,lni)}
-                self.loader.configure(getattr(cfg,"war3_dir",None), lni, self.root)
-            except Exception as exc:
-                self.status.setText(str(exc))
+            self.loader.configure(war3, lni, root)
+            self._asset_paths = paths
+        except Exception as exc:
+            self.status.setText(str(exc))
+            self._emit_log("WARN", str(exc))
         for code in self.catalog:
             item = QListWidgetItem(self.units)
             item.setData(Qt.UserRole,code)
@@ -790,6 +1008,7 @@ class QtUnitTimelineWorkbenchPage(QWidget):
 
     def load_unit(self, code):
         self.play(False)
+        self._pose_key = self._pose_value = None
         self.selected = self.mode_id = ""
         self.doc = self.model = None
         self.code = code
@@ -822,7 +1041,7 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             if self.model:
                 sequences, sockets = self.model.list_sequences(), self.model.list_sockets()
         except Exception as exc:
-            self.log(str(exc))
+            self._emit_log("WARN", str(exc))
             self.model = None
         self.status.setText(path if self.model else "离线线框预览 · 未找到可用的 MDX / MPQ")
         self.sequences = list(sequences)
@@ -863,7 +1082,11 @@ class QtUnitTimelineWorkbenchPage(QWidget):
     def pose(self):
         if self.model and self.seq_index >= 0:
             try:
-                return self.model.evaluate_sequence_pose(self.seq_index,self.time_ms)
+                key = (id(self.model), self.seq_index, int(round(self.time_ms)))
+                if key != self._pose_key:
+                    self._pose_value = self.model.evaluate_sequence_pose(self.seq_index, self.time_ms)
+                    self._pose_key = key
+                return self._pose_value
             except Exception as exc:
                 self.status.setText(f"姿态不可用 · {exc}")
                 self.model = None
@@ -939,13 +1162,17 @@ class QtUnitTimelineWorkbenchPage(QWidget):
     def toggle(self, k, value):
         self.viewport.flags[k] = value
         if k=="攻击范围" and hasattr(self,"range_check"):
-            self.range_check.setChecked(value)
+            for control in (self.toggles[k], self.range_check):
+                with QSignalBlocker(control):
+                    control.setChecked(value)
         self.viewport.update()
 
     def set_viewport_mode(self, mode):
         if isinstance(mode,str):
             mode = {"1a":0,"opengl":0,"1b":1,"dx11":1,"ab":2,"split":2}[mode.lower()]
-        self.view_group.button(mode).setChecked(True)
+        target = self.view_group.button(mode)
+        with QSignalBlocker(target):
+            target.setChecked(True)
         self.viewport.setVisible(mode!=1)
         self.dx11.setVisible(mode!=0)
         if mode==2:
@@ -1121,7 +1348,8 @@ class QtUnitTimelineWorkbenchPage(QWidget):
     def attack_editor(self):
         w, box = column()
         self.replace_panel(self.attack_scroll,w)
-        self.range_check = check("3D 范围预览",self.viewport.flags["攻击范围"],self.toggles["攻击范围"].setChecked)
+        self.range_check = check("3D 范围预览", self.viewport.flags["攻击范围"],
+                                 lambda value: self.toggle("攻击范围", value))
         distance = QSlider(Qt.Horizontal)
         distance.setRange(100,1400)
         distance.setValue(self.distance)
@@ -1300,7 +1528,9 @@ class QtUnitTimelineWorkbenchPage(QWidget):
                 index = 0
         if not index:
             self.composer_action("pause")
-        self.workspace_group.button(index).setChecked(True)
+        target = self.workspace_group.button(index)
+        with QSignalBlocker(target):
+            target.setChecked(True)
         self.stack.setCurrentIndex(index)
 
     def composer_action(self,name):
@@ -1366,7 +1596,8 @@ class QtUnitTimelineWorkbenchPage(QWidget):
 
     def showEvent(self,event):
         super().showEvent(event)
-        self.poller.start()
+        if not self._closed:
+            self.poller.start()
 
     def hideEvent(self,event):
         self.clock.stop()
@@ -1376,13 +1607,17 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         super().hideEvent(event)
 
     def shutdown(self):
+        if self._closed:
+            return
+        self._closed = True
         self.play(False)
         self.poller.stop()
+        self._pose_key = self._pose_value = None
         self.composer_action("shutdown")
         if self.composer:
             self.composer.close()
-            for timer in self.composer.findChildren(QTimer):
-                timer.stop()
+        for timer in self.findChildren(QTimer):
+            timer.stop()
         if isinstance(self.viewport,UnitTimelineGLViewport):
             self.viewport.release_textures()
         if self.owns_bridge:

@@ -12,6 +12,7 @@ import math
 import struct
 import zlib
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -188,6 +189,14 @@ class MdxTexturedGeoset:
     no_depth_test: bool = False
     no_depth_set: bool = False
     layers: List[MdxMaterialLayer] = field(default_factory=list)
+
+    _faces: Optional[np.ndarray] = field(default=None, init=False, repr=False, compare=False)
+
+    def triangle_faces(self, count):
+        if self._faces is None or len(self._faces) != count // 3:
+            self._faces = np.arange(count // 3 * 3, dtype=np.int32).reshape(-1, 3)
+            self._faces.setflags(write=False)
+        return self._faces
 
 
 def _parse_mdx_track(buf: bytes, pos: int, dim: int) -> Tuple[Optional[MdxTrack], int]:
@@ -505,12 +514,16 @@ class MdxTexturedModel:
                      duration_ms=max(1, s.end_ms - s.start_ms)) for i, s in enumerate(self.sequences)]
 
     def list_sockets(self) -> list[dict]:
+        return [entry.copy() for entry in self._sockets]
+
+    @cached_property
+    def _sockets(self):
         result = []
         names = set()
         for node in sorted(self.nodes.values(), key=lambda n: n.kind != "attachment"):
             if node.kind not in ("attachment", "bone", "helper"):
                 continue
-            name = node.name or f"{node.kind} {node.obj_id}"
+            name = (node.name or "").strip() or f"{node.kind} {node.obj_id}"
             if name in names:
                 name += f" #{node.obj_id}"
             names.add(name)
@@ -531,18 +544,19 @@ class MdxTexturedModel:
         elapsed = min(float(duration), max(0., time_ms))
         frame = seq.start_ms + elapsed
         timing = (frame, seq.start_ms, seq.start_ms + duration, self.global_seqs, elapsed)
-        entries, world = self._pose_at(timing, cam_fwd, cam_right, cam_up)
+        positions = []
+        entries, world = self._pose_at(timing, cam_fwd, cam_right, cam_up, positions)
         geosets, lows, highs = [], [], []
-        for geo, verts, norms, alpha, _ in entries:
-            if len(verts):
-                lows.append(verts.min(axis=0))
-                highs.append(verts.max(axis=0))
-            # The renderer already expands indexed triangles during skinning.
-            faces = np.arange(len(verts) // 3 * 3, dtype=np.int32).reshape(-1, 3)
+        for (geo, verts, norms, alpha, _), points in zip(entries, positions):
+            if len(points):
+                lows.append(points.min(axis=0))
+                highs.append(points.max(axis=0))
+            faces = geo.triangle_faces(len(verts))
             geosets.append(dict(verts=verts, norms=norms, uvs=geo.uvs, faces=faces,
-                                texture_path=geo.tex_path, alpha=alpha, filter_mode=geo.filter_mode))
+                                texture_path=geo.tex_path, alpha=alpha, filter_mode=geo.filter_mode,
+                                is_team_glow=geo.is_team_glow, is_team_color=geo.is_team_color))
         bones, sockets = {}, {}
-        for socket in self.list_sockets():
+        for socket in self._sockets:
             oid, name, kind = socket["obj_id"], socket["name"], socket["kind"]
             matrix = world.get(oid, _IDENT_M4)
             pos = tuple(map(float, matrix[:3, :3] @ socket["pivot"] + matrix[:3, 3]))
@@ -619,7 +633,7 @@ class MdxTexturedModel:
         """Evaluate skinned geometry, GEOA opacity/RGB and all world transforms."""
         return self._pose_at(self._timing(time_ms, alternate), cam_forward, cam_right, cam_up)
 
-    def _pose_at(self, timing, cam_forward, cam_right, cam_up):
+    def _pose_at(self, timing, cam_forward, cam_right, cam_up, positions=None):
         camera = None
         if cam_forward is not None and cam_right is not None and cam_up is not None:
             camera = np.column_stack((-np.asarray(cam_forward), cam_right, cam_up)).astype(np.float32)
@@ -646,6 +660,8 @@ class MdxTexturedModel:
                 or geo.gndx is None
                 or not geo.matrix_groups
             ):
+                if positions is not None:
+                    positions.append(geo.bind_verts if geo.bind_verts is not None else geo.verts)
                 out.append((geo, geo.verts, geo.norms, alpha, tint))
                 continue
 
@@ -665,6 +681,8 @@ class MdxTexturedModel:
             g_idx = np.clip(geo.gndx, 0, ng - 1)
             m_v = grp_mats[g_idx]  # (V, 4, 4)
             v_p = np.einsum("vij,vj->vi", m_v[:, :3, :3], geo.bind_verts) + m_v[:, :3, 3]
+            if positions is not None:
+                positions.append(v_p)
             n_p = np.einsum("vij,vj->vi", m_v[:, :3, :3], geo.bind_norms)
             n_len = np.linalg.norm(n_p, axis=1, keepdims=True)
             n_p = n_p / np.maximum(1e-5, n_len)
@@ -685,7 +703,7 @@ def _parse_node(block: bytes, pivts: np.ndarray) -> MdxNode:
     oid, parent, flags = struct.unpack_from("<IiI", block, 84)
     pivot = pivts[oid].copy() if oid < len(pivts) else _IDENT_T.copy()
     tracks = _tracks(block, 96, {b"KGTR": 3, b"KGRT": 4, b"KGSC": 3})
-    name = block[4:84].split(b"\0", 1)[0].decode("utf-8", "replace")
+    name = block[4:84].split(b"\0", 1)[0].decode("utf-8", "replace").strip()
     return MdxNode(oid, parent, pivot, flags, tracks.get(b"KGTR"), tracks.get(b"KGRT"),
                    tracks.get(b"KGSC"), name, "embedded")
 
@@ -1097,8 +1115,13 @@ def _parse_mdx_textured(
     )
 
     # 用 Stand 首帧实际可见蒙皮网格计算包围半径与高度（避开尸体/变身未隐藏顶点的干扰）
-    posed = mdl.evaluate_pose(0.0, alternate=False)
-    v_bounds = [vp for (_g, vp, _np, _a) in posed if len(vp) > 0]
+    positions = []
+    if mdl.nodes and (mdl.stand_seq is not None or mdl.stand_alt_seq is not None):
+        posed, _ = mdl._pose_at(mdl._timing(0., False), None, None, None, positions)
+    else:
+        posed = []
+        positions = [g.bind_verts if g.bind_verts is not None else g.verts for g in mdl.geosets]
+    v_bounds = [vp for vp in positions if len(vp)]
     if v_bounds:
         v_all = np.concatenate(v_bounds, axis=0)
         rad = float(np.percentile(np.hypot(v_all[:, 0], v_all[:, 1]), 92))
@@ -1106,7 +1129,7 @@ def _parse_mdx_textured(
         mdl.radius = max(24.0, min(180.0, rad))
         mdl.height = max(40.0, min(260.0, h_max))
         # 同时把默认 verts/norms 更新为 Stand 首帧姿势
-        for g, vp, nrm_p, _a in posed:
+        for g, vp, nrm_p, _a, _tint in posed:
             g.verts = vp
             g.norms = nrm_p
     return mdl
@@ -1283,8 +1306,10 @@ class War3AssetLoader:
         self._unit_anim_props: Optional[Dict[str, str]] = None
         self._doodad_catalog: Optional[Dict[str, Dict[str, str]]] = None
 
-    def configure(self, war3_dir: str | Path | None, map_lni_dir: Path | None, project_dir: Path | None) -> None:
+    def configure(self, war3_dir: str | Path | None, map_lni_dir: str | Path | None, project_dir: str | Path | None) -> None:
         wdir = Path(war3_dir) if war3_dir else None
+        map_lni_dir = Path(map_lni_dir) if map_lni_dir else None
+        project_dir = Path(project_dir) if project_dir else None
         if wdir != self._war3_dir:
             self._war3_dir = wdir
             self._mpqs = []
@@ -1384,6 +1409,11 @@ class War3AssetLoader:
             r = rows[y]
             out.append({hdr.get(k, str(k)): v for k, v in r.items()})
         return out
+
+    def unit_model_paths(self) -> Dict[str, str]:
+        return {row["unitUIID"].strip(): row["file"].strip()
+                for row in self._parse_slk_rows(r"Units\UnitUI.slk")
+                if row.get("unitUIID") and row.get("file")}
 
     def get_terrain_slk(self) -> Dict[str, str]:
         """解析 TerrainArt\\Terrain.slk -> {tileID: 'dir\\file.blp'}（支持全部 100+ 原版地表）。"""

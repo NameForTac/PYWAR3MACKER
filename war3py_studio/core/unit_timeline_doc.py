@@ -56,6 +56,18 @@ _ENUMS = dict(track=TIMELINE_TRACKS, unit_pbr_fx=UNIT_SHADER_FX_MODES,
               damage_basis=("base", "final"), category=_CATEGORIES)
 
 
+def _finite(value, default, low=-3.4e38, high=3.4e38):
+    try:
+        number = float(value) if not isinstance(value, bool) else default
+    except (ValueError, TypeError, OverflowError):
+        return default
+    return max(low, min(high, number)) if math.isfinite(number) else default
+
+
+def _category(code):
+    return "boss" if str(code).strip().lower().startswith("b") else "player"
+
+
 def _number(v, lo=-3.4e38, hi=3.4e38):
     return type(v) in (int, float) and lo <= v <= hi
 
@@ -105,25 +117,47 @@ class UnitTimelineDocument:
         self._undo, self._redo = [], []
 
     @classmethod
-    def new_for_unit(cls, unit_code, name="", category="player", model_path="", scale=1.0):
+    def new_for_unit(cls, unit_code, name="", category=None, model_path="", scale=1.0):
         return cls(dict(schema_version=UNIT_TIMELINE_SCHEMA_VERSION, unit_code=unit_code,
-                        name=name, category=category, model_path=model_path, scale=scale,
+                        name=name, category=category or _category(unit_code), model_path=model_path, scale=scale,
                         markers=[], attack_modes=[]))
 
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict):
             raise ValueError("Expected a timeline object")
-        doc = cls.new_for_unit("")
+        doc = cls.new_for_unit(data.get("unit_code", ""))
         doc.data.update(deepcopy(data))
+        doc.data["scale"] = _finite(doc.data.get("scale"), 1., .000001)
         for group in ("markers", "attack_modes"):
             rows = doc.data[group]
             if not isinstance(rows, list):
+                if rows is None:
+                    doc.data[group] = []
                 continue
+            used = {r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
             for i, row in enumerate(rows):
                 if isinstance(row, dict):
                     base = _MARKER if group == "markers" else ATTACK_MODE_PRESETS.get(str(row.get("kind")), {})
-                    rows[i] = {**deepcopy(base), "id": f"{group}_{i+1}", **row}
+                    supplied_id = row.get("id")
+                    row = rows[i] = {**deepcopy(base), **row}
+                    if not isinstance(supplied_id, str) or not supplied_id.strip():
+                        ident = f"{group}_{i+1}"
+                        while ident in used:
+                            ident += "_"
+                        row["id"] = ident
+                        used.add(ident)
+                    numeric = base or next(iter(ATTACK_MODE_PRESETS.values()))
+                    for key, default in numeric.items():
+                        if key in row and type(default) in (int, float):
+                            bounds = _RANGES.get(key, (.000001, 3.4e38) if key == "scale" else (-3.4e38, 3.4e38))
+                            row[key] = type(default)(_finite(row[key], default, *bounds))
+                    if group == "markers":
+                        xyz = row["offset_xyz"]
+                        row["offset_xyz"] = [_finite(v, 0.) for v in xyz] if isinstance(xyz, list) and len(xyz) == 3 else [0.] * 3
+                    elif "custom_ratios" in row:
+                        ratios = row["custom_ratios"]
+                        row["custom_ratios"] = [_finite(v, 0., 0., 5.) for v in ratios] if isinstance(ratios, list) else []
         return doc
 
     @classmethod
@@ -363,11 +397,41 @@ def _read_json(path):
         return None
 
 
-def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None) -> list[dict]:
+def _installed_war3_dir():
+    if os.environ.get("WAR3_DIR"):
+        return os.environ["WAR3_DIR"]
+    if os.name == "nt":
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, r"Software\Blizzard Entertainment\Warcraft III",
+                                    0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as key:
+                    path, _ = winreg.QueryValueEx(key, "InstallPath")
+                    if isinstance(path, str) and path:
+                        return path
+            except OSError:
+                continue
+    return None
+
+
+def _native_models(root, map_dir, war3_dir):
+    """Read only the unit UI table when the LNI inherits native models."""
+    try:
+        from ..terrain_editor.mdx_renderer import War3AssetLoader
+        loader = War3AssetLoader()
+        loader.configure(war3_dir or _installed_war3_dir(), map_dir, root)
+        return loader.unit_model_paths()
+    except (ImportError, OSError, ValueError):
+        return {}
+
+
+def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None, *, war3_dir=None) -> list[dict]:
     """Merge by rawcode, giving timeline metadata precedence over table and placement data."""
     root = Path(project_dir or ".")
     folder = Path(timelines_dir) if timelines_dir else root / "assets" / "timelines"
     records = {}
+    explicit_categories = set()
+    parents = {}
 
     def merge(code, data, path=None):
         if not isinstance(code, str) or not code.strip() or not isinstance(data, dict):
@@ -386,7 +450,10 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None) ->
                     break
         if fields.get("category") in _CATEGORIES:
             row["category"] = fields["category"]
-        elif "boss" in row["name"].lower() or "首领" in row["name"]:
+            explicit_categories.add(code)
+        elif code in explicit_categories:
+            pass
+        elif _category(code) == "boss" or "boss" in row["name"].lower() or "首领" in row["name"]:
             row["category"] = "boss"
         elif fields.get("hostile") in (1, "1", True) or fields.get("race") == "creeps":
             row["category"] = "enemy"
@@ -414,7 +481,11 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None) ->
     parser = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",),
                                        comment_prefixes=(";", "#", "//"), allow_no_value=True)
     try:
-        parser.read(Path(map_lni_dir or root) / "table" / "unit.ini", encoding="utf-8-sig")
+        table = Path(map_lni_dir or root) / "table" / "unit.ini"
+        if not map_lni_dir or not table.is_file():
+            candidates = (p for p in (root / "dist" / "maps").glob("*/table/unit.ini") if p.is_file())
+            table = max(candidates, key=lambda p: (p.stat().st_mtime_ns, str(p)), default=table)
+        parser.read(table, encoding="utf-8-sig")
         for section in parser.sections():
             fields = {}
             for key, value in parser.items(section):
@@ -423,7 +494,10 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None) ->
                         fields[key] = json.loads(value)
                     except (ValueError, RecursionError):
                         fields[key] = value.strip('"')
-            merge(section.strip('"'), fields)
+            code = section.strip('"').strip()
+            if isinstance(fields.get("_parent"), str):
+                parents[code] = fields["_parent"].strip()
+            merge(code, fields)
     except (configparser.Error, OSError, ValueError):
         pass
     try:
@@ -433,4 +507,15 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None) ->
                 merge(data.get("unit_code", path.name.removesuffix(".unit_timeline.json")), data, path)
     except OSError:
         pass
+    native = None
+    for code, row in records.items():
+        visited = set()
+        while not row["model_path"] and code in parents and code not in visited:
+            visited.add(code)
+            code = parents[code]
+            row["model_path"] = records.get(code, {}).get("model_path", "")
+        if visited and not row["model_path"]:
+            if native is None:
+                native = _native_models(root, table.parent.parent, war3_dir)
+            row["model_path"] = native.get(code, "")
     return sorted(records.values(), key=lambda row: row["unit_code"])

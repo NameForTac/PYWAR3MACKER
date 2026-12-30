@@ -396,6 +396,9 @@ class War3PyMainWindow(QMainWindow):
             tp: QtTerrainEditorPage = self._pages["terrain"]  # type: ignore[assignment]
             tp._asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
             tp.gl_view.update()
+        timeline = self._pages.get("unit_timeline")
+        if timeline is not None:
+            timeline.set_asset_paths(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
         if "ui_designer" in self._pages:
             self._pages["ui_designer"].reload(force=True)  # type: ignore[attr-defined]
 
@@ -479,6 +482,10 @@ class War3PyMainWindow(QMainWindow):
             self._pages["render_engine"].shutdown()
         if timeline is not None:
             timeline.shutdown()
+        composer = self._pages.get("vfx_composer")
+        shutdown = getattr(composer, "shutdown", None) or getattr(composer, "cleanup", None)
+        if callable(shutdown):
+            shutdown()
         timer = getattr(self, "_ext_poll_timer", None)
         if timer is not None:
             timer.stop()

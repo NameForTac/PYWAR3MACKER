@@ -393,4 +393,5 @@ class ShaderMaterialEditorWidget(QWidget):
     def shutdown(self):
         self.closed = True
         if self.thread_job:
+            self.thread_job.quit()
             self.thread_job.wait()

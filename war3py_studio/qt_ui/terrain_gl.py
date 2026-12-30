@@ -24,7 +24,7 @@ if os.environ.get("WAR3PY_GL_DEBUG", "").strip() != "1":
     OpenGL.ERROR_CHECKING = False
 from OpenGL import GL
 from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QSurfaceFormat, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -1462,6 +1462,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 except (AttributeError, RuntimeError):
                     pass
 
+    @Slot()
     def cleanup(self) -> None:
         """Release GL resources while a context is available, idempotently."""
         if getattr(self, "_cleaned_up", False):
@@ -4061,6 +4062,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 pass
 
     def initializeGL(self) -> None:
+        self._cleaned_up = False
+        context = self.context()
+        if context is not None:
+            context.aboutToBeDestroyed.connect(self.cleanup, Qt.UniqueConnection)
+        self._water_shader_program = None
+        self._water_shader_uniforms = {}
+        self._terrain_shader_program = self._glb_shader_program = 0
+        self._terrain_shader_ready = self._glb_shader_ready = False
+        self._terrain_shader_uniforms = {}
+        self._glb_shader_uniforms = {}
         self._d4_glb_cache.clear()
         self._vbo_supported = bool(
             getattr(GL, "glGenBuffers", None)

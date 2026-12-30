@@ -73,26 +73,27 @@
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "b78913f547e5f1b8e617b69b719720dd6d063497e4a83b6cbb4f018be2d0997e",
-      "size_bytes": 6779984,
+      "sha256": "33c1ea6d55b1226d3e8b44ebba908c9a99984a47afb4ede9384190c6af1d79e1",
+      "size_bytes": 6784080,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6779984
+      "size": 6784080
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "b78913f547e5f1b8e617b69b719720dd6d063497e4a83b6cbb4f018be2d0997e",
-      "size_bytes": 6779984,
+      "sha256": "33c1ea6d55b1226d3e8b44ebba908c9a99984a47afb4ede9384190c6af1d79e1",
+      "size_bytes": 6784080,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6779984
+      "size": 6784080
     },
     {
       "path": "bin/callback",
       "sha256": "f7b701f54c1a23ecea30956fc49f9c7ccc772b2682c9d6f43ddebca7963daa10",
       "size_bytes": 19914,
       "signer": "",
-      "timestamped": false
+      "timestamped": false,
+      "size": 19914
     }
   ],
   "exports": [
