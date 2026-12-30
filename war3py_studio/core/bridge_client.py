@@ -8,6 +8,60 @@ import socket
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
+from .render_scene_doc import (INDICATOR_SHAPES, TELEGRAPH_SHAPES, UNIT_SHADER_FX_MODES,
+                               INDICATOR_STYLES, TELEGRAPH_STYLES, bounded_number, clean_ground_theme)
+
+
+def _vector(value, size, low, high):
+    if not isinstance(value, (list, tuple)) or len(value) != size:
+        raise ValueError("Invalid preview vector")
+    return [bounded_number(v, low, high) for v in value]
+
+
+def clean_indicator_preview(data):
+    keys = {"enabled", "mode", "shape", "center", "dir_deg", "radius", "width",
+            "angle_deg", "progress", "color", "style"}
+    if not isinstance(data, dict) or not data.keys() <= keys:
+        raise ValueError("Invalid preview fields")
+    mode = data.get("mode")
+    if mode == "indicator":
+        shapes, styles = INDICATOR_SHAPES, INDICATOR_STYLES
+    elif mode == "telegraph":
+        shapes, styles = TELEGRAPH_SHAPES, TELEGRAPH_STYLES
+    else:
+        raise ValueError("Invalid preview mode")
+    style = data.get("style", styles[0])
+    enabled = data.get("enabled", True)
+    if data.get("shape") not in shapes or style not in styles or type(enabled) is not bool:
+        raise ValueError("Invalid preview shape, style or enabled flag")
+    return dict(mode=mode, shape=data["shape"], enabled=enabled, style=style,
+                center=_vector(data.get("center"), 2, -3.4028234e38, 3.4028234e38),
+                dir_deg=bounded_number(data.get("dir_deg", 0), 0, 360),
+                radius=bounded_number(data.get("radius"), 16, 4096),
+                width=bounded_number(data.get("width"), 16, 2048),
+                angle_deg=bounded_number(data.get("angle_deg"), 10, 360),
+                progress=bounded_number(data.get("progress"), 0, 1),
+                color=_vector(data.get("color"), 4, 0, 2))
+
+
+def clean_unit_fx(data):
+    keys = {"effect", "effect_id", "target", "intensity", "duration", "dissolve_progress", "color"}
+    if not isinstance(data, dict) or not data.keys() <= keys:
+        raise ValueError("Invalid effect fields")
+    effect = data.get("effect")
+    target = data.get("target", "hero")
+    if effect not in UNIT_SHADER_FX_MODES or target not in ("hero", "selected"):
+        raise ValueError("Invalid effect or target")
+    effect_id = UNIT_SHADER_FX_MODES.index(effect) - 1
+    if "effect_id" in data and (type(data["effect_id"]) is not int or data["effect_id"] != effect_id):
+        raise ValueError("Invalid effect ID")
+    return dict(effect=effect, effect_id=effect_id, target=target,
+                intensity=bounded_number(data.get("intensity"), 0, 2.5),
+                duration=bounded_number(data.get("duration"), 0.05, 60),
+                dissolve_progress=bounded_number(data.get("dissolve_progress"), 0, 1),
+                color=_vector(data.get("color"), 4, 0, 2))
+
+
 _MAX_LINE_BYTES = 1024 * 1024  # 1 MiB safety cap per NDJSON line
 _MAX_RENDER_PARAMS = 256
 _V060_RENDER_RANGES = {
@@ -330,6 +384,27 @@ class StudioBridgeClient:
                                 state=None, scene_key: str = "studio_live") -> bool:
         return self._send_re("re_material_update", material_id=material_id, scene_key=scene_key,
                              floats=floats, colors=colors, vec4s=vec4s, state=state)
+
+    def send_re_ground_theme_update(self, theme: dict, scene_key: str = "studio_live") -> bool:
+        try:
+            clean = clean_ground_theme(theme)
+        except ValueError:
+            return False
+        return self._send_re("re_ground_theme_update", scene_key=scene_key, theme=clean)
+
+    def send_re_indicator_preview(self, preview: dict) -> bool:
+        try:
+            clean = clean_indicator_preview(preview)
+        except ValueError:
+            return False
+        return self._send_re("re_indicator_preview", preview=clean)
+
+    def send_re_unit_shader_fx(self, fx: dict) -> bool:
+        try:
+            clean = clean_unit_fx(fx)
+        except ValueError:
+            return False
+        return self._send_re("re_unit_shader_fx", fx=clean)
 
     def send_re_volume_update(self, volume_id: str, *, bounds=None, profile=None, weight=None,
                               enabled=None, scene_key: str = "studio_live") -> bool:

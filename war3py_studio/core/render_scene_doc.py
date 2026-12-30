@@ -16,6 +16,33 @@ from typing import Optional, Sequence
 
 from .runtime_sdk_manifest import resolve_shader_cook_exe
 
+INDICATOR_SHAPES = ("circle", "ring", "cone", "line", "arrow", "rect", "self_aoe", "dash_end", "point_pair", "cross")
+TELEGRAPH_SHAPES = ("ring", "cone", "line", "arrow", "rect")
+UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "rim_glow", "sheen")
+WEATHER_MODES = ("none", "rain", "snow", "ash")
+INDICATOR_STYLES = ("diablo4_gothic", "sanctuary_gold", "arcane_azure", "blood_ember")
+TELEGRAPH_STYLES = ("boss_hellfire", "void_violet", "frost_abyss")
+DEFAULT_GROUND_THEME = dict(indicator_style="diablo4_gothic", telegraph_style="boss_hellfire",
+                            indicator_opacity=0.90, telegraph_opacity=0.95, ring_glow_scale=1.0)
+
+
+def bounded_number(value, low, high):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ValueError(f"Expected a number in [{low}, {high}]")
+    return float(value)
+
+
+def clean_ground_theme(patch):
+    if not isinstance(patch, dict) or not patch.keys() <= DEFAULT_GROUND_THEME.keys():
+        raise ValueError("Invalid ground theme keys")
+    theme = {**DEFAULT_GROUND_THEME, **patch}
+    if theme["indicator_style"] not in INDICATOR_STYLES or theme["telegraph_style"] not in TELEGRAPH_STYLES:
+        raise ValueError("Invalid ground style")
+    for key in ("indicator_opacity", "telegraph_opacity", "ring_glow_scale"):
+        theme[key] = bounded_number(theme[key], 0, 4 if key == "ring_glow_scale" else 1)
+    return theme
+
+
 SECTION_KEYS = ("shaders", "textures", "render_textures", "materials", "meshes",
                 "volumes", "render_features", "cameras", "terrain_layers", "game_objects")
 BUILTIN_SHADERS = ("MMR/Lit", "MMR/SimpleLit", "MMR/ToonLit", "MMR/Unlit",
@@ -231,8 +258,8 @@ class ShaderCookService:
                 if force:
                     args.append("--force")
                 for directory in include_dirs:
-                    args.extend(["--include-dir", str(Path(directory).resolve())])
-                    break
+                    if Path(directory).is_dir():
+                        args.extend(["--include-dir", str(Path(directory).resolve())])
                 proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
                                       errors="replace", timeout=timeout_sec, shell=False,
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -387,7 +414,10 @@ def _defaults(section, kind):
             radius=512.0, blend_distance=160.0,
             profile=dict(main_light_color=[1.15, 0.96, 0.82], main_light_intensity=1.35,
                          sky_ambient=[0.12, 0.16, 0.24], ground_ambient=[0.07, 0.05, 0.04],
-                         fog_color=[0.10, 0.12, 0.18], fog_density=0.0, fog_start=600.0, fog_end=4200.0,
+                         fog_color=[0.032, 0.042, 0.058], fog_density=0.0, fog_start=900.0, fog_end=4200.0,
+                         fog_height_datum=0.0, fog_height_falloff=0.0028, fog_max_opacity=0.68,
+                         water_clarity=1.0, water_wave_scale=1.0, water_foam_scale=1.0,
+                         weather_mode="none", weather_intensity=0.0,
                          exposure=1.1, bloom_threshold=0.78, bloom_intensity=0.55,
                          vignette_intensity=0.32, gtao_strength=0.65, mist_density=0.25,
                          color_tint=[1.0, 1.0, 1.0], saturation=1.0, contrast=1.0,
@@ -416,6 +446,8 @@ def _decode_scene(text):
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("Scene root must be an object")
+    if "ground_theme" in data:
+        data["ground_theme"] = clean_ground_theme(data["ground_theme"])
     for key in SECTION_KEYS:
         items = data.get(key, [])
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
@@ -486,9 +518,24 @@ class RenderSceneDocument:
                      transform={"pos": [160.0, -9220.0, 220.0], "rot_euler_deg": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]})
         doc.add_item("volumes", "global", id="environment",
                      profile={"main_light_color": light, "main_light_intensity": power,
+                              "weather_mode": "rain" if preset_key == "dark_gothic" else "none",
+                              "weather_intensity": 0.35 if preset_key == "dark_gothic" else 0.0,
                               "exposure": 1.12, "bloom_intensity": power * 0.45})
         doc._undo.clear()
         return doc
+
+    def get_ground_theme(self) -> dict:
+        return clean_ground_theme(self.data.get("ground_theme", {}))
+
+    def set_ground_theme(self, patch: dict, *, record_undo: bool = True) -> dict:
+        current = self.get_ground_theme()
+        clean = clean_ground_theme(patch)
+        theme = {**current, **{key: clean[key] for key in patch}}
+        if theme != self.data.get("ground_theme"):
+            if record_undo:
+                self.push_undo("Ground theme")
+            self.data["ground_theme"] = theme.copy()
+        return theme
 
     def save(self, path=None):
         target = self.file_path if path is None else Path(path)
@@ -688,7 +735,9 @@ class RenderSceneDocument:
                 "shape": shape, "enabled": volume.get("enabled", True),
                 "center": center, "size": size, "half_extents": [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
                 "radius": radius, "blend_distance": blend_dist,
-                "priority": volume.get("priority", 0),
+                "priority": int(volume["priority"]) if type(volume.get("priority")) in (int, float)
+                            and -2**31 <= volume["priority"] < 2**31 else 0,
+                "profile": deepcopy(volume["profile"]) if isinstance(volume.get("profile"), dict) else {},
                 "selected": (selected_section == "volumes" and selected_id == vid),
             })
         for obj in self.list_items("game_objects"):

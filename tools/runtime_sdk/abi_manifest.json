@@ -3,7 +3,7 @@
   "sdk_version": "0.8.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2026-12-29T12:45:29Z",
+  "generated_at_utc": "2026-12-29T15:22:41Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -73,23 +73,23 @@
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "bea80a786a536b2b97ed6fb5f1b4f4f815f2297f6f8511f9c6212232b6cf2828",
-      "size_bytes": 6486096,
+      "sha256": "f98647d527df043daec8974ec23be86d677769996bf4ce0c4194f3a284d0a82a",
+      "size_bytes": 6740560,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6486096
+      "size": 6740560
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "bea80a786a536b2b97ed6fb5f1b4f4f815f2297f6f8511f9c6212232b6cf2828",
-      "size_bytes": 6486096,
+      "sha256": "f98647d527df043daec8974ec23be86d677769996bf4ce0c4194f3a284d0a82a",
+      "size_bytes": 6740560,
       "signer": "CN=MMR",
       "timestamped": true,
-      "size": 6486096
+      "size": 6740560
     },
     {
       "path": "bin/callback",
-      "sha256": "f7b701f54c1a23ecea30956fc49f9c7ccc772b2682c9d6f43ddebca7963daa10",
+      "sha256": "f98647d527df043daec8974ec23be86d677769996bf4ce0c4194f3a284d0a82a",
       "size_bytes": 19914,
       "signer": "",
       "timestamped": false

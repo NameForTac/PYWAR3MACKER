@@ -228,6 +228,7 @@ void main() {
 
 _D4_HEROES = frozenset(f"H{i:03d}" for i in range(1, 16))
 _D4_LIGHT_UNIFORMS = ("u_eye_pos", "u_time", "u_pt_count", "u_pt_pos_rad[0]", "u_pt_col_int[0]")
+_D4_ENV_UNIFORMS = ("u_sun_dir", "u_fog_color", "u_fog_density", "u_fog_start_end", "u_fog_height_params")
 _D4_LIGHTING = """
 uniform vec3 u_eye_pos;
 uniform float u_time;
@@ -236,7 +237,26 @@ uniform vec4 u_pt_pos_rad[16], u_pt_col_int[16];
 const vec3 skyAmb = vec3(0.095,0.125,0.185);
 const vec3 gndAmb = vec3(0.058,0.048,0.046);
 const vec3 sunCol = vec3(1.12,0.96,0.80);
-const vec3 fogColor = vec3(0.025,0.030,0.042);
+uniform vec4 u_sun_dir, u_fog_color;
+uniform float u_fog_density;
+uniform vec2 u_fog_start_end;
+uniform vec3 u_fog_height_params;
+
+vec3 safeDir(vec3 delta){
+    return delta/max(length(delta),0.00001);
+}
+vec3 applyD4HeightFog(vec3 rgb, vec3 pos){
+    float dist = length(u_eye_pos-pos);
+    float d = max(0.0,dist-u_fog_start_end.x);
+    float rangeZ = u_fog_start_end.y-u_fog_start_end.x;
+    float height = 0.30+0.70*exp(-max(0.0,pos.z-u_fog_height_params.x)*u_fog_height_params.y*0.72);
+    float a = min(rangeZ > 1.0 ? clamp(d*height/rangeZ,0.0,1.0)
+                  : 1.0-exp(-d*height*max(u_fog_density,0.0001)),
+                  clamp(u_fog_height_params.z,0.0,0.92));
+    float mu = clamp(dot(safeDir(pos-u_eye_pos),safeDir(u_sun_dir.xyz)),0.0,1.0);
+    vec3 haze = u_fog_color.rgb*(1.0+0.18*pow(mu,4.0));
+    return mix(rgb,haze,a);
+}
 
 vec3 ggx(vec3 n, vec3 v, vec3 l, vec3 color, float rough, float metal) {
     vec3 h = normalize(v+l);
@@ -276,8 +296,56 @@ vec3 lighting(vec3 pos, vec3 n, vec3 v, vec3 color, float rough, float metal, fl
 vec3 finishColor(vec3 x, vec3 pos){
     x = max(x,vec3(0.0));
     vec3 mapped = (x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14);
-    float fog = 1.0-exp(-max(length(u_eye_pos-pos)-900.0,0.0)*0.000095);
-    return mix(pow(clamp(mapped,0.0,1.0),vec3(1.0/2.2)),fogColor,fog);
+    return applyD4HeightFog(pow(clamp(mapped,0.0,1.0),vec3(1.0/2.2)),pos);
+}
+"""
+
+_DIABLO4_WATER_VERTEX_SHADER = """
+#version 120
+varying vec3 v_pos;
+varying vec4 v_water;
+void main(){
+    v_pos = gl_Vertex.xyz;
+    v_water = gl_Color;
+    gl_Position = ftransform();
+}
+"""
+_DIABLO4_WATER_FRAGMENT_SHADER = """
+#version 120
+""" + _D4_LIGHTING + """
+uniform vec3 u_water_params;
+varying vec3 v_pos;
+varying vec4 v_water;
+void main(){
+    vec2 p = v_pos.xy;
+    vec4 phase = vec4(dot(p,vec2(0.018,0.009)),dot(p,vec2(-0.013,0.031)),
+                      dot(p,vec2(0.062,-0.023)),dot(p,vec2(0.047,0.084)))
+                 + u_time*vec4(0.83,-1.17,1.63,-2.12);
+    vec4 wave = cos(phase);
+    vec2 slope = vec2(dot(wave,vec4(0.052,-0.017,0.027,0.011)),
+                      dot(wave,vec4(0.026,0.041,-0.010,0.020)));
+    vec3 n = normalize(vec3(slope*u_water_params.y,1.0));
+    vec3 v = safeDir(u_eye_pos-v_pos), r = reflect(-v,n);
+    float nv = clamp(dot(n,v),0.0,1.0);
+    float fresnel = 0.032+0.968*pow(1.0-nv,5.0);
+    float depth = clamp(v_water.a,0.0,1.0);
+    float absorb = 1.0-exp(-2.4*depth/max(0.1,u_water_params.x));
+    vec3 body = mix(v_water.rgb*vec3(0.24,0.41,0.48),vec3(0.005,0.019,0.036),absorb);
+    vec3 sky = mix(u_fog_color.rgb,skyAmb,smoothstep(0.0,0.75,r.z));
+    sky += vec3(0.52,0.69,1.0)*pow(max(dot(r,normalize(vec3(0.38,-0.4,0.82))),0.0),48.0);
+    vec3 lit = mix(body,sky,fresnel);
+    lit += sunCol*pow(max(dot(r,safeDir(u_sun_dir.xyz)),0.0),168.0)*0.72;
+    for(int i=0;i<16;i++){
+        if(i>=u_pt_count) break;
+        vec3 delta = u_pt_pos_rad[i].xyz-v_pos;
+        float att = max(0.0,1.0-length(delta)/max(u_pt_pos_rad[i].w,0.001));
+        lit += u_pt_col_int[i].rgb*u_pt_col_int[i].w*att*att*
+               pow(max(dot(r,safeDir(delta)),0.0),64.0);
+    }
+    float foam = (1.0-smoothstep(0.16,0.58,depth))*u_water_params.z*
+                 smoothstep(0.2,1.7,wave.x+wave.y+0.6*wave.w);
+    lit += vec3(0.38,0.53,0.59)*foam;
+    gl_FragColor = vec4(finishColor(lit,v_pos),clamp(depth+0.32*fresnel+0.24*foam,0.0,1.0));
 }
 """
 
@@ -300,6 +368,7 @@ _DIABLO4_GLB_FRAGMENT_SHADER = """
 """ + _D4_LIGHTING + """
 uniform sampler2D u_base, u_normal, u_mr;
 uniform vec2 u_factors;
+uniform vec4 u_unit_fx0, u_unit_fx1, u_unit_fx_color;
 varying vec3 v_pos, v_norm;
 varying vec2 v_uv;
 void main(){
@@ -312,7 +381,24 @@ void main(){
     vec3 b = cross(dy,n)*ux.y + cross(n,dx)*uy.y;
     vec3 tn = texture2D(u_normal,v_uv).xyz*2.0-1.0;
     n = normalize(n*tn.z + (t*tn.x+b*tn.y)*inversesqrt(max(max(dot(t,t),dot(b,b)),1e-12)));
-    vec3 lit = lighting(v_pos,n,v,pow(albedo.rgb,vec3(2.2)),clamp(mr.x,0.09,1.0),mr.y,1.0,0.0);
+    vec3 tint = u_unit_fx_color.rgb;
+    float frost = u_unit_fx0.y, stone = u_unit_fx0.z;
+    vec3 base = pow(albedo.rgb,vec3(2.2));
+    base = mix(base,vec3(0.19,0.45,0.77)*tint+0.18*base,frost);
+    base = mix(base,vec3(dot(base,vec3(0.3,0.59,0.11)))*tint,stone);
+    mr = mix(mr,vec2(0.22,0.12),frost);
+    mr = mix(mr,vec2(0.94,0.0),stone);
+    vec3 lit = lighting(v_pos,n,v,base,clamp(mr.x,0.09,1.0),mr.y,1.0,0.0);
+    if(u_unit_fx0.w>0.0 && u_unit_fx1.z>0.0){
+        float noise = fract(sin(dot(floor(v_uv*128.0),vec2(12.9898,78.233)))*43758.5453);
+        float edge = noise-u_unit_fx1.z;
+        if(edge<0.0) discard;
+        lit += tint*3.0*u_unit_fx0.w*(1.0-smoothstep(0.0,0.09,edge));
+    }
+    float rim = pow(1.0-clamp(dot(n,v),0.0,1.0),2.6);
+    float sweep = fract(v_uv.y+0.32*v_uv.x-u_time*0.67);
+    lit += tint*(2.4*u_unit_fx0.x+rim*(1.8*u_unit_fx1.x+0.48*frost)
+                 +u_unit_fx1.y*(1.0-smoothstep(0.0,0.14,abs(sweep-0.5))));
     lit += mix(vec3(0.11,0.2,0.36),vec3(0.32,0.16,0.06),n.x*0.5+0.5)*
         pow(1.0-clamp(dot(n,v),0.0,1.0),3.0);
     gl_FragColor = vec4(finishColor(lit,v_pos),albedo.a*gl_Color.a);
@@ -335,10 +421,8 @@ varying vec3 v_world_pos;
 varying vec3 v_world_norm;
 uniform vec3 u_shadow_tint;
 uniform vec3 u_brazier_fill;
-uniform vec4 u_fog_color;
 uniform float u_shadow_strength;
 uniform float u_wetness_specular;
-uniform float u_fog_density;
 varying vec4 v_color;
 varying vec2 v_uv;
 varying float v_ndotl;
@@ -477,7 +561,8 @@ Surface cliffMaterial(){
     vec3 geom=normalize(v_world_norm);
     float h_frac=clamp(v_color.g,0.0,1.0);
     float lip_prox=clamp(v_color.b,0.0,1.0);
-    Surface cliff=biome(u_d4_cliff_slice,true);
+    float lastSlice=min(63.0,max(0.0,u_d4_atlas_grid.x*u_d4_atlas_grid.y-1.0));
+    Surface cliff=biome(clamp(u_d4_cliff_slice,0.0,lastSlice),true);
     vec2 xy=v_world_pos.xy;
     float weather=fbm(xy*0.004+v_world_pos.z*0.002);
     float streak=field(xy*0.085+v_world_pos.z*0.0015);
@@ -508,6 +593,11 @@ Surface cliffMaterial(){
         float copingW=smoothstep(0.32,0.82,lip_prox+(cliff.height-ground.height)*0.34);
         cliff=combine(ground,cliff,copingW);
     }
+    float crest=smoothstep(0.87,0.99,h_frac)*smoothstep(0.25,0.82,lip_prox);
+    float bevel=crest*(0.42+0.58*weather);
+    cliff.color*=1.0+0.24*bevel-0.09*groove-0.08*foot;
+    cliff.orm.g=mix(cliff.orm.g,0.29,bevel);
+    cliff.glow+=vec3(0.025,0.032,0.041)*bevel;
     return cliff;
 }
 vec3 shadeTerrain(Surface m){
@@ -552,10 +642,7 @@ void main() {
     base += u_brazier_fill * (0.035 + shadow * 0.085);
     float wet_spec = clamp(u_wetness_specular, 0.0, 2.0) * pow(max(v_ndotl, 0.0), 8.0) * 0.12;
     base += vec3(0.20, 0.30, 0.46) * wet_spec * wetness;
-    float fog = clamp(1.0 - exp(-max(u_fog_density, 0.0) * v_eye_depth * 0.00085), 0.0, 0.72);
-    base = mix(base, u_fog_color.rgb, fog);
-    green_cap = max(base.r, base.b) * 1.18 + 0.02;
-    base.g = min(base.g, green_cap);
+    base = applyD4HeightFog(base,v_world_pos);
     gl_FragColor = vec4(clamp(base, 0.0, 1.0), texel.a * v_color.a);
 }
 """
@@ -832,6 +919,164 @@ def _cliff_chunk(cells, layer, ground, fade, normals, downhill, w3e, city, seams
     return tuple(np.concatenate((a, b)) for a, b in zip(base, carved))
 
 
+def _finite(value, default=0.0, low=-1e12, high=1e12):
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, value)) if math.isfinite(value) else default
+
+
+def _rgba(value, default):
+    if not isinstance(value, (tuple, list)) or len(value) not in (3, 4):
+        return default
+    return tuple(_finite(c, default[i], 0.0, 1.0) for i, c in enumerate(
+        tuple(value) + ((1.0,) if len(value) == 3 else ())))
+
+
+_FX_NAMES = ("hit_flash", "frost", "petrify", "dissolve", "rim_glow", "sheen")
+_BOSS_SHAPES = ("ring", "cone", "line", "arrow", "rect")
+_PLAYER_SHAPES = _BOSS_SHAPES + ("circle", "self_aoe", "dash_end", "point_pair", "cross")
+
+
+def _unit_preview(raw):
+    if not isinstance(raw, dict):
+        return None
+    effect = raw.get("effect")
+    return dict(effect=effect if effect in _FX_NAMES else "none",
+                intensity=_finite(raw.get("intensity"), 1.0, 0.0, 1.0),
+                dissolve_progress=_finite(raw.get("dissolve_progress"), 0.0, 0.0, 1.0),
+                color=_rgba(raw.get("color"), (1.0, 1.0, 1.0, 1.0)))
+
+
+def _ground_preview(raw):
+    if not isinstance(raw, dict):
+        return None
+    boss = raw.get("mode") == "telegraph"
+    shape = raw.get("shape")
+    center = raw.get("center")
+    if not isinstance(center, (list, tuple)) or len(center) < 2:
+        center = (0, 0)
+    default = (1.0, 0.23, 0.06, 0.9) if boss else (0.27, 0.85, 1.0, 0.9)
+    return dict(enabled=raw.get("enabled", True) in (True, 1),
+                mode="telegraph" if boss else "indicator",
+                shape=shape if shape in (_BOSS_SHAPES if boss else _PLAYER_SHAPES)
+                else ("ring" if boss else "circle"),
+                center=(_finite(center[0]), _finite(center[1])),
+                dir_deg=_finite(raw.get("dir_deg")) % 360.0,
+                radius=_finite(raw.get("radius"), 380.0, 32.0, 3200.0),
+                width=_finite(raw.get("width"), 160.0, 24.0, 1600.0),
+                angle_deg=_finite(raw.get("angle_deg"), 60.0, 10.0, 360.0),
+                progress=_finite(raw.get("progress"), 0.65, 0.0, 1.0),
+                color=_rgba(raw.get("color"), default),
+                style=raw.get("style") if isinstance(raw.get("style"), str) else "")
+
+
+def build_ground_preview_geometry(preview: dict, sample_z_fn=None) -> dict:
+    """World XYZ. Fills are paired quad strips, outlines and ticks are line strips."""
+    p = _ground_preview(preview)
+    result = dict(outlines=[], fills=[], progress=[], ticks=[])
+    if not p or not p["enabled"]:
+        return result
+    shape, radius, half = p["shape"], p["radius"], p["width"] * 0.5
+    cx, cy = p["center"]
+    angle = math.radians(p["dir_deg"])
+    c, s = math.cos(angle), math.sin(angle)
+    cache = {}
+
+    def point(x, y):
+        key = (x, y)
+        if key not in cache:
+            wx, wy = cx+c*x-s*y, cy+s*x+c*y
+            z = _finite(sample_z_fn(wx, wy)) if sample_z_fn else 0.0
+            cache[key] = (wx, wy, z+14.0)
+        return cache[key]
+
+    def strip(key, left, right):
+        result[key].append([v for pair in zip(left, right) for v in pair])
+
+    def band(offset, inner, outer, arc=360.0):
+        count = max(8, math.ceil(math.radians(arc)*outer/64), math.ceil(arc/5))
+        angles = [math.radians(arc*(i/count-0.5)) for i in range(count+1)]
+        def row(r):
+            line = [point(offset+r*math.cos(t), r*math.sin(t)) for t in angles]
+            if arc == 360.0:
+                line[-1] = line[0]
+            return line
+        def fill(key, end):
+            steps = max(1, math.ceil((end-inner)/96))
+            prev = row(inner)
+            for j in range(1, steps+1):
+                nxt = row(inner+(end-inner)*j/steps)
+                strip(key, prev, nxt)
+                prev = nxt
+        fill("fills", outer)
+        result["outlines"].extend([row(outer), row(inner or outer*0.93)])
+        if arc == 360.0:
+            # Diamond runes sit inside the outer rim, even on thin rings.
+            inset = min(outer*0.08, (outer-inner)*0.85)
+            for i in range(12):
+                t = math.tau*i/12
+                x, y = math.cos(t), math.sin(t)
+                result["ticks"].append([
+                    point(offset+x*(outer-d)-y*w, y*(outer-d)+x*w)
+                    for d, w in ((0, 0), (inset/2, inset/4), (inset, 0),
+                                 (inset/2, -inset/4), (0, 0))])
+        if arc < 360.0:
+            for t in (angles[0], angles[-1]):
+                result["outlines"].append([point(outer*i/32*math.cos(t), outer*i/32*math.sin(t))
+                                           for i in range(33)])
+        if p["mode"] == "telegraph" and p["progress"]:
+            fill("progress", inner+(outer-inner)*p["progress"])
+
+    def bar(start, end, w0, w1, vertical=False, caps=(True, True)):
+        def at(x, y):
+            return point(y, x) if vertical else point(x, y)
+        def edges(stop, scale):
+            steps = max(1, math.ceil((stop-start)/64))
+            xs = [start+(stop-start)*i/steps for i in range(steps+1)]
+            return [[at(x, k*(w0+(w1-w0)*(x-start)/(end-start))) for x in xs]
+                    for k in (-scale, scale)]
+        sides = edges(end, 1.0)
+        strip("fills", *sides)
+        result["outlines"].extend(sides + edges(end, 0.84))
+        for i, cap in zip((0, -1), caps):
+            if cap:
+                result["outlines"].append([sides[0][i], sides[1][i]])
+        stop = min(end, radius*p["progress"])
+        if p["mode"] == "telegraph" and stop > start:
+            strip("progress", *edges(stop, 1.0))
+
+    if shape in ("circle", "self_aoe", "ring", "cone"):
+        inner = max(radius*0.15, radius-2*half) if shape == "ring" else 0.0
+        band(0, inner, radius, p["angle_deg"] if shape == "cone" else 360.0)
+    elif shape in ("dash_end", "point_pair"):
+        size = min(half, radius*0.28)
+        if shape == "point_pair":
+            band(0, size*0.74, size)
+        band(radius, size*0.74, size)
+        bar(size if shape == "point_pair" else 0, radius-size, size*0.12, size*0.12)
+    elif shape == "arrow":
+        neck = radius*0.68
+        bar(0, neck, half, half, caps=(True, False))
+        bar(neck, radius, half*1.85, 0, caps=(False, False))
+        for sign in (-1, 1):
+            result["outlines"].append([point(neck, sign*half), point(neck, sign*half*1.85)])
+    elif shape == "cross":
+        w = min(half, radius*0.7)
+        bar(-radius, radius, w, w)
+        bar(-radius, -w, w, w, True)
+        bar(w, radius, w, w, True)
+    else:
+        bar(0, radius, half, half)
+    if shape in ("cone", "line", "arrow", "dash_end", "point_pair", "cross"):
+        size = min(radius*0.065, half*0.54, radius*math.sin(math.radians(min(90, p["angle_deg"])/2))*0.23)
+        for i in (0.32, 0.50, 0.68):
+            x = i*radius
+            result["ticks"].append([point(x-size, -size), point(x, 0), point(x-size, size)])
+    return result
+
+
 class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     """硬件加速 OpenGL 3D WE 视口。"""
 
@@ -848,6 +1093,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._re_scene_gizmos: Optional[dict] = None
+        self._re_ground_preview = self._re_unit_fx_preview = None
+        self._re_ground_paths = None
+        self._water_shader_program = None
+        self._water_shader_uniforms = {}
+        self._d4_environment = None
+        self._d4_sun = (-0.64, -0.50, 0.58, 0.0)
         fmt = QSurfaceFormat()
         fmt.setDepthBufferSize(24)
         fmt.setSamples(4)
@@ -1092,6 +1343,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = self._N_grid = self._water_grid = None
+        self._re_ground_paths = None
         self._release_all_vbos()
         self._grid_512_verts = None
         self._grid_128_verts = None
@@ -1252,6 +1504,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                     if tid > 0:
                         GL.glDeleteTextures([tid])
                     setattr(self, attr, 0)
+                if self._water_shader_program:
+                    GL.glUseProgram(0)
+                    GL.glDeleteProgram(self._water_shader_program)
                 if self._glb_shader_program:
                     GL.glUseProgram(0)
                     GL.glDeleteProgram(self._glb_shader_program)
@@ -1286,6 +1541,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._terrain_shader_uniforms = {}
             self._terrain_shader_ready = False
         finally:
+            self._water_shader_program = None
+            self._water_shader_uniforms = {}
             self._glb_shader_program = 0
             self._glb_shader_ready = False
             self._glb_shader_uniforms = {}
@@ -1425,6 +1682,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _sync_anim_timer(self) -> None:
         need = (
             (self._water_verts is not None)
+            or self._preview_animating()
             or (self._weather_id not in ("none", "FDwh", "FDbl"))
             or self._has_local_fx()
             or self._has_animated_units()
@@ -1442,7 +1700,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         has_w = self._water_verts is not None
         has_p = self._weather_id not in ("none", "FDwh", "FDbl")
         has_u = self._has_animated_units()
-        if (has_w or has_p or has_u or self._has_local_fx()) and self.isVisible():
+        if (has_w or self._preview_animating() or has_p or has_u or self._has_local_fx()) and self.isVisible():
             if has_w and self._water_anim_tex_ids and (self._anim_tick_count % 2 == 0):
                 self._water_frame_idx = (self._water_frame_idx + 1) % len(self._water_anim_tex_ids)
             if has_p and self._weather_pos is not None:
@@ -2790,6 +3048,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         Z = (gh_arr - 8192.0) * 0.25 + (layer.astype(np.float32) - 2.0) * 128.0 + ramp_mid_lift
         self._Z_grid = Z
+        self._re_ground_paths = None
         self._release_terrain_vbos()
         self._grid_512_verts = None
         self._grid_128_verts = None
@@ -3526,15 +3785,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glDeleteProgram(self._glb_shader_program)
         self._glb_shader_program, self._glb_shader_uniforms = self._compile_d4_shader(
             _DIABLO4_GLB_VERTEX_SHADER, _DIABLO4_GLB_FRAGMENT_SHADER,
-            ("u_view_to_world", "u_base", "u_normal", "u_mr", "u_factors"))
+            ("u_view_to_world", "u_base", "u_normal", "u_mr", "u_factors",
+             "u_unit_fx0", "u_unit_fx1", "u_unit_fx_color") + _D4_ENV_UNIFORMS)
         self._glb_shader_ready = bool(self._glb_shader_program)
 
     def _init_diablo4_terrain_shader(self):
         if self._terrain_shader_program:
             GL.glDeleteProgram(self._terrain_shader_program)
         names = (
-            "u_terrain_texture", "u_sun_dir", "u_shadow_tint", "u_brazier_fill",
-            "u_fog_color", "u_shadow_strength", "u_wetness_specular", "u_fog_density",
+            *_D4_ENV_UNIFORMS, "u_terrain_texture", "u_shadow_tint", "u_brazier_fill",
+            "u_shadow_strength", "u_wetness_specular",
             "u_d4_splat_active", "u_d4_is_cliff", "u_d4_cliff_slice", "u_d4_map_bounds",
             "u_d4_splat_size", "u_d4_atlas_grid", "u_d4_atlas_tile_px", "u_d4_splat_tex", "u_d4_atlas_tex",
             "u_d4_biome_p0[0]", "u_d4_biome_p1[0]", "u_d4_nh_atlas_tex", "u_d4_orm_atlas_tex",
@@ -3584,42 +3844,99 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._d4_lights = (np.asarray([p for _, p, _ in nearest], np.float32),
                            np.asarray([c for _, _, c in nearest], np.float32))
 
+    def resolve_dx11_volume_fog_water(self) -> dict:
+        return TerrainGLWidget._resolve_d4_environment(self)
+
+    def _resolve_d4_environment(self, lighting=None):
+        state = getattr(self, "_re_scene_gizmos", None) or {}
+        volumes = state.get("volumes")
+        if not isinstance(volumes, (tuple, list)):
+            volumes = ()
+        active = max((v for v in volumes if isinstance(v, dict) and v.get("enabled", True)
+                      and v.get("active", True)), key=lambda v: _finite(v.get("priority")), default={})
+        profile = active.get("profile")
+        if not isinstance(profile, dict):
+            profile = {}
+        look = getattr(self, "_diablo4_lookdev_state", None) or {}
+        if not isinstance(look, dict):
+            look = {}
+        try:
+            custom = self._current_fog_params()
+            if lighting is None and not custom:
+                lighting = self._current_lighting_params()
+        except (AttributeError, TypeError, ValueError, OverflowError, IndexError, KeyError):
+            custom = None
+        color, start, end = (custom[:3] if custom else lighting[4:7] if lighting else
+                             ((0.09, 0.12, 0.18, 1.0), 900.0, 4200.0))
+        def param(key, default, low=0.0, high=1e12):
+            fallback = _finite(look.get(key), default, low, high)
+            return _finite(profile.get(key), fallback, low, high)
+        color = _rgba(color, (0.09, 0.12, 0.18, 1.0))
+        density = custom[4] if custom and len(custom) > 4 else _finite(look.get("height_fog_density"), 0.0, 0, 1)*0.22
+        return dict(fog_start=param("fog_start", _finite(start, 900.0, 0)),
+                    fog_end=param("fog_end", _finite(end, 4200.0, 0)),
+                    fog_height_datum=param("fog_height_datum", 0.0, -1e12),
+                    fog_height_falloff=param("fog_height_falloff", 0.0028),
+                    fog_max_opacity=param("fog_max_opacity", 0.68, 0, 0.92),
+                    fog_density=_finite(density, 0.0, 0, 1),
+                    fog_color=_rgba(profile.get("fog_color"), _rgba(look.get("fog_color"), color)),
+                    water_clarity=param("water_clarity", 1.0, 0.1, 4.0),
+                    water_wave_scale=param("water_wave_scale", 1.0, 0, 3),
+                    water_foam_scale=param("water_foam_scale", 1.0, 0, 3))
+
+    @staticmethod
+    def _uniform(u, name, setter, *args):
+        loc = u.get(name, -1)
+        if loc >= 0:
+            setter(loc, *args)
+
     def _upload_d4_lights(self, u):
         eye, forward, right, up = self.cam.basis()
-        GL.glUniform3f(u["u_eye_pos"], *eye)
-        GL.glUniform1f(u["u_time"], self._d4_time)
-        if "u_view_to_world" in u:
+        put = self._uniform
+        put(u, "u_eye_pos", GL.glUniform3f, *eye)
+        put(u, "u_time", GL.glUniform1f, self._d4_time)
+        if u.get("u_view_to_world", -1) >= 0:
             axes = np.array([right, up, -forward], np.float32)
             GL.glUniformMatrix3fv(u["u_view_to_world"], 1, GL.GL_FALSE, axes)
         pos, col = self._d4_lights
-        GL.glUniform1i(u["u_pt_count"], len(pos))
+        put(u, "u_pt_count", GL.glUniform1i, len(pos))
         if len(pos):
-            GL.glUniform4fv(u["u_pt_pos_rad[0]"], len(pos), pos)
-            GL.glUniform4fv(u["u_pt_col_int[0]"], len(pos), col)
+            put(u, "u_pt_pos_rad[0]", GL.glUniform4fv, len(pos), pos)
+            put(u, "u_pt_col_int[0]", GL.glUniform4fv, len(pos), col)
+        env = self._d4_environment or self.resolve_dx11_volume_fog_water()
+        put(u, "u_sun_dir", GL.glUniform4f, *self._d4_sun)
+        put(u, "u_fog_color", GL.glUniform4f, *env["fog_color"])
+        put(u, "u_fog_density", GL.glUniform1f, env["fog_density"])
+        put(u, "u_fog_start_end", GL.glUniform2f, env["fog_start"], env["fog_end"])
+        put(u, "u_fog_height_params", GL.glUniform3f, env["fog_height_datum"],
+            env["fog_height_falloff"], env["fog_max_opacity"])
+        if "u_water_params" in u:
+            put(u, "u_water_params", GL.glUniform3f, env["water_clarity"],
+                env["water_wave_scale"], env["water_foam_scale"])
+        if "u_unit_fx0" in u:
+            fx = self._re_unit_fx_preview or {}
+            color = fx.get("color", (0.0,)*4) if fx.get("effect") in _FX_NAMES else (0.0,)*4
+            weights = [fx["intensity"]*color[3] if fx.get("effect") == name else 0.0 for name in _FX_NAMES]
+            put(u, "u_unit_fx0", GL.glUniform4f, *weights[:4])
+            put(u, "u_unit_fx1", GL.glUniform4f, *weights[4:],
+                fx["dissolve_progress"] if weights[3] else 0.0, 0.0)
+            put(u, "u_unit_fx_color", GL.glUniform4f, *color)
 
     def _update_diablo4_terrain_shader_uniforms(self) -> None:
         look = getattr(self, "_diablo4_lookdev_state", None)
         if not isinstance(look, dict):
             return
         try:
-            _clear, _amb, _diff, sun_dir, fog_color, _fog_start, _fog_end = self._current_lighting_params()
             uniforms = self._terrain_shader_uniforms
-            sun_loc = uniforms.get("u_sun_dir", -1)
-            if sun_loc >= 0:
-                GL.glUniform4f(sun_loc, *sun_dir[:4])
             for name, fallback in (("u_shadow_tint", (0.22, 0.34, 0.62)), ("u_brazier_fill", (1.0, 0.42, 0.14))):
                 raw = look.get(name[2:], fallback)
                 values = tuple(float(v) for v in raw)
                 loc = uniforms.get(name, -1)
                 if loc >= 0 and len(values) == 3:
                     GL.glUniform3f(loc, *values)
-            fog_loc = uniforms.get("u_fog_color", -1)
-            if fog_loc >= 0:
-                GL.glUniform4f(fog_loc, *fog_color[:4])
             for name, value in (
                 ("u_shadow_strength", float(look.get("csm_shadow_strength", 0.0))),
                 ("u_wetness_specular", float(look.get("ground_wetness_specular", look.get("wet_stone_specular", 0.0)))),
-                ("u_fog_density", float(look.get("height_fog_density", 0.0)) * 0.22),
             ):
                 loc = uniforms.get(name, -1)
                 if loc >= 0:
@@ -3643,8 +3960,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     def _ensure_d4_splat_gl_textures(self):
         bundle = self._d4_splat_bundle
         u = self._terrain_shader_uniforms
-        GL.glUniform1f(u["u_d4_splat_active"], 0.0)
-        if bundle is None:
+        self._uniform(u, "u_d4_splat_active", GL.glUniform1f, 0.0)
+        if bundle is None or any(loc < 0 for name, loc in u.items() if name.startswith("u_d4_")):
             return False
         target = GL.GL_TEXTURE_2D
         h, w = bundle.splat.shape[:2]
@@ -3653,6 +3970,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 atlas, nh, orm, grid, scales, tints, modes, wet, ridge = bundle.build_biome_pbr_atlases()
                 params = np.column_stack((scales, modes, wet, np.zeros_like(wet)))
                 x, y, right, top = bundle.map_bounds
+                if right <= x or top <= y or min(grid) <= 0:
+                    return False
                 GL.glUniform4f(u["u_d4_map_bounds"], x, y, 1/(right-x), 1/(top-y))
                 GL.glUniform2f(u["u_d4_splat_size"], w, h)
                 GL.glUniform2f(u["u_d4_atlas_grid"], *grid)
@@ -3712,8 +4031,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glUseProgram(self._terrain_shader_program)
             self._update_diablo4_terrain_shader_uniforms()
             splat_active = self._ensure_d4_splat_gl_textures()
-            if splat_active:
-                self._upload_d4_lights(self._terrain_shader_uniforms)
+            self._upload_d4_lights(self._terrain_shader_uniforms)
         except Exception:
             self._terrain_shader_ready = False
             try:
@@ -4254,12 +4572,16 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return
         _t_paint0 = time.perf_counter()
         self._flush_stale_vbos()
+        previous_program = int(GL.glGetIntegerv(GL.GL_CURRENT_PROGRAM))
         # QPainter 每帧绘制 HUD 会重置 OpenGL 状态（关闭 GL_DEPTH_TEST），必须在每帧开头重新启用 3D 深度、光照与雾效状态
         GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
         try:
-            clear_c, amb_c, diff_c, _sun_dir, fog_c, fog_s, fog_e = self._current_lighting_params()
+            lighting = self._current_lighting_params()
+            clear_c, amb_c, diff_c, sun, fog_c, fog_s, fog_e = lighting
+            self._d4_sun = tuple(_finite(x) for x in sun[:4])
+            self._d4_environment = env = self._resolve_d4_environment(lighting)
             if self._d4_splat_bundle and self._diablo4_lookdev_state.get("v2_preview"):
-                clear_c = fog_c = (0.025, 0.030, 0.042, 1.0)
+                clear_c = env["fog_color"]
             GL.glClearColor(*clear_c[:3], 1.0)
             GL.glDepthMask(GL.GL_TRUE)
             GL.glEnable(GL.GL_DEPTH_TEST)
@@ -4313,10 +4635,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._draw_terrain_selection_gl()
             self._draw_brush_ring_gl()
             self._draw_re_scene_gizmos_gl()
+            self._draw_re_ground_preview_gl()
             self._draw_weather_particles()
         finally:
             GL.glColorMask(GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE, GL.GL_TRUE)
             GL.glPopAttrib()
+            GL.glUseProgram(previous_program)
 
         # 6. Qt 2D HUD 叠加层（相机角标、单位/区域名称标签、右下角交互小地图）
         dt_ms = (time.perf_counter() - _t_paint0) * 1000.0
@@ -4340,11 +4664,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             for tkey, (v_arr, n_arr, uv_arr, c_arr) in self._terr_batches.items():
                 is_cliff = tkey.startswith("__cliff__")
                 if shader_active:
-                    GL.glUniform1f(self._terrain_shader_uniforms["u_d4_is_cliff"], float(is_cliff))
+                    self._uniform(self._terrain_shader_uniforms, "u_d4_is_cliff", GL.glUniform1f, float(is_cliff))
                 if splat_active and is_cliff:
                     cliffs = self._d4_splat_bundle.cliff_slices
-                    index = cliffs.get(tkey.partition(":")[2], cliffs.get("default", 12))
-                    GL.glUniform1f(self._terrain_shader_uniforms["u_d4_cliff_slice"], float(index))
+                    default = _finite(cliffs.get("default"), 12, 0, 63)
+                    index = int(_finite(cliffs.get(tkey.partition(":")[2]), default, 0, 63))
+                    self._uniform(self._terrain_shader_uniforms, "u_d4_cliff_slice", GL.glUniform1f, index)
                 # Fixed-function color material cannot unpack the two metadata channels.
                 fixed_cliff = is_cliff and not shader_active
                 cache_key = tkey + ":fixed" if fixed_cliff else tkey
@@ -4383,7 +4708,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
             # 1b. 16 格四角透明过渡叠加层（按 tileset 优先级升序，带多边形偏移杜绝 Z-Fighting）
             if shader_active:
-                GL.glUniform1f(self._terrain_shader_uniforms["u_d4_is_cliff"], 0.0)
+                self._uniform(self._terrain_shader_uniforms, "u_d4_is_cliff", GL.glUniform1f, 0.0)
             if self._terr_overlay_batches and not splat_active:
                 GL.glEnable(GL.GL_BLEND)
                 GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -4778,14 +5103,28 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         ):
             if not self._water_timer.isActive():
                 self._water_timer.start()
+            previous = int(GL.glGetIntegerv(GL.GL_CURRENT_PROGRAM))
+            GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
+            try:
+                GL.glPushClientAttrib(GL.GL_CLIENT_VERTEX_ARRAY_BIT)
+                try:
+                    GL.glUseProgram(0)
+                    GL.glEnable(GL.GL_BLEND)
+                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+                    self._draw_water_surface(shader_active)
+                finally:
+                    GL.glPopClientAttrib()
+            finally:
+                GL.glPopAttrib()
+                GL.glUseProgram(previous)
+
+    def _draw_water_surface(self, shader_active):
+        if self._water_verts is not None:
             GL.glEnable(GL.GL_LIGHTING)
             w_scale = 0.42 if self._light_preset == "night" else (0.78 if self._light_preset in ("dawn", "dusk") else 1.0)
             look = getattr(self, "_diablo4_lookdev_state", None)
-            if isinstance(look, dict) and int(look.get("takeover_mode", 0)):
-                try:
-                    w_scale *= 0.82 + 0.18 * max(0.0, min(2.0, float(look.get("water_enhance", 0.0))))
-                except (TypeError, ValueError):
-                    pass
+            if isinstance(look, dict) and _finite(look.get("takeover_mode")):
+                w_scale *= 0.82 + 0.18 * _finite(look.get("water_enhance"), 0.0, 0.0, 2.0)
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.36 * w_scale, 0.40 * w_scale, 0.50 * w_scale, 1.0))
             GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.68 * w_scale, 0.72 * w_scale, 0.86 * w_scale, 1.0))
             GL.glNormal3f(0.0, 0.0, 1.0)
@@ -4799,7 +5138,25 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glVertexPointer(3, GL.GL_FLOAT, 0, self._water_verts)
             GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, self._water_uvs)
             GL.glColorPointer(4, GL.GL_FLOAT, 0, self._water_cols)
-            GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(self._water_verts))
+            try:
+                if shader_active:
+                    if self._water_shader_program is None:
+                        self._water_shader_program, self._water_shader_uniforms = self._compile_d4_shader(
+                            _DIABLO4_WATER_VERTEX_SHADER, _DIABLO4_WATER_FRAGMENT_SHADER,
+                            ("u_water_params",) + _D4_ENV_UNIFORMS)
+                    if self._water_shader_program:
+                        try:
+                            GL.glUseProgram(self._water_shader_program)
+                            self._upload_d4_lights(self._water_shader_uniforms)
+                        except Exception:
+                            GL.glUseProgram(0)
+                            GL.glDeleteProgram(self._water_shader_program)
+                            self._water_shader_program = 0
+                            self._water_shader_uniforms = {}
+                            logging.exception("Water uniforms unavailable, using fixed pipeline")
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(self._water_verts))
+            finally:
+                GL.glUseProgram(0)
             # 3b. 魔兽原版岸浪粒子贴图（向量化 NumPy 单次 glDrawArrays 批量渲染，告别 Python glBegin 循环）
             if self._shore_emitters:
                 stid = self._ensure_shore_wave_texture()
@@ -4849,8 +5206,6 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
             GL.glDisable(GL.GL_TEXTURE_2D)
             GL.glDepthMask(GL.GL_TRUE)
-            GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, amb_c)
-            GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, diff_c)
 
     def _get_doodad_textured_model(self, did: str, variation: int = 0) -> Optional[MdxTexturedModel]:
         if self._asset_loader is None or not did:
@@ -5502,7 +5857,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def _setup_dynamic_point_lights(self) -> None:
         self._visible_units = self._collect_visible_units()
-        if self._d4_splat_bundle or (self._d4_glb_overrides and self._d4_glb_overrides.enabled):
+        if (self._d4_splat_bundle or (self._water_verts is not None and self._terrain_shader_ready)
+                or (self._d4_glb_overrides and self._d4_glb_overrides.enabled)):
             self._d4_time = time.perf_counter() - self._anim_t0
             self._collect_d4_lights()
         self._frame_emitters.clear()
@@ -5721,10 +6077,10 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 u = self._glb_shader_uniforms
                 self._upload_d4_lights(u)
                 for unit, name in enumerate(("u_base", "u_normal", "u_mr")):
-                    GL.glUniform1i(u[name], unit)
+                    self._uniform(u, name, GL.glUniform1i, unit)
             for vid, textures, count, offsets, factors in batches:
                 if self._glb_shader_ready:
-                    GL.glUniform2f(u["u_factors"], *factors)
+                    self._uniform(u, "u_factors", GL.glUniform2f, *factors)
                     for unit in (1, 2):
                         GL.glActiveTexture(GL.GL_TEXTURE0 + unit)
                         GL.glBindTexture(GL.GL_TEXTURE_2D, textures[unit])
@@ -6194,7 +6550,12 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def set_re_scene_gizmos(self, gizmo_state: Optional[dict]) -> None:
         # Normalize once, outside paintGL. Ignore malformed editor input.
-        state = deepcopy(gizmo_state)
+        state = deepcopy(gizmo_state) if isinstance(gizmo_state, dict) else None
+        preview = _ground_preview((state or {}).get("ground_preview"))
+        if preview != self._re_ground_preview:
+            self._re_ground_paths = None
+        self._re_ground_preview = preview
+        self._re_unit_fx_preview = _unit_preview((state or {}).get("unit_fx_preview"))
 
         def number(value):
             value = float(value)
@@ -6206,12 +6567,18 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             return tuple(number(value[i]) for i in range(3))
 
         if state:
-            selected = state.get("selected") or {}
+            selected = state.get("selected") if isinstance(state.get("selected"), dict) else {}
             for key in ("volumes", "lights", "game_objects"):
                 clean = []
-                for item in state.get(key, state.get("objects", []) if key == "game_objects" else []) or ():
+                entries = state.get(key, state.get("objects", []) if key == "game_objects" else [])
+                for item in entries if isinstance(entries, (tuple, list)) else ():
                     if not isinstance(item, dict) or not item.get("enabled", True) or not item.get("active", True):
                         continue
+                    if key == "volumes":
+                        item["priority"] = _finite(item.get("priority"))
+                        if str(item.get("shape", "global")).lower() not in ("box", "sphere"):
+                            clean.append(item)
+                            continue
                     try:
                         item["position"] = vector(item.get("position", item.get("pos", item.get("center"))))
                         section = "game_objects" if key == "lights" else key
@@ -6236,10 +6603,67 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                             item["blend_distance"] = max(0, number(item.get("blend_distance", 0)))
                         clean.append(item)
                     except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                        if key == "volumes":
+                            clean.append({"priority": item["priority"], "profile": item.get("profile")})
                         continue
                 state[key] = clean
         self._re_scene_gizmos = state
+        if self._preview_animating():
+            self._sync_anim_timer()
         self.update()
+
+    build_ground_preview_geometry = staticmethod(build_ground_preview_geometry)
+
+    def _preview_animating(self):
+        p = self._re_ground_preview
+        return ((p and p["enabled"] and p["mode"] == "telegraph")
+                or (self._re_unit_fx_preview or {}).get("effect") == "sheen")
+
+    def _draw_re_ground_preview_gl(self):
+        p = self._re_ground_preview
+        if not p or not p["enabled"] or self._w3e is None:
+            return
+
+        def ground(x, y):
+            return self.sample_ground_z(*self._w3e.world_to_grid(x, y))
+
+        if self._re_ground_paths is None:
+            geo = build_ground_preview_geometry(p, ground)
+            self._re_ground_paths = {
+                key: [np.asarray(path, dtype=np.float32) for path in paths]
+                for key, paths in geo.items()
+            }
+        r, g, b, a = p["color"]
+        pulse = 0.5+0.5*math.sin((time.perf_counter()-self._anim_t0)*5.0)
+        previous = int(GL.glGetIntegerv(GL.GL_CURRENT_PROGRAM))
+        GL.glPushAttrib(GL.GL_ALL_ATTRIB_BITS)
+        GL.glPushClientAttrib(GL.GL_CLIENT_VERTEX_ARRAY_BIT)
+        try:
+            GL.glUseProgram(0)
+            if self._vbo_supported:
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+            for array in (GL.GL_COLOR_ARRAY, GL.GL_NORMAL_ARRAY, GL.GL_TEXTURE_COORD_ARRAY):
+                GL.glDisableClientState(array)
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+            for cap in (GL.GL_LIGHTING, GL.GL_TEXTURE_2D, GL.GL_FOG, GL.GL_CULL_FACE, GL.GL_ALPHA_TEST):
+                GL.glDisable(cap)
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glDepthMask(GL.GL_FALSE)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            for key, opacity in (("fills", 0.16), ("progress", 0.28+0.22*pulse),
+                                 ("outlines", 0.88), ("ticks", 1.0)):
+                fill = key in ("fills", "progress")
+                if not fill:
+                    GL.glLineWidth(2.0 if key == "ticks" else 1.5)
+                GL.glColor4f(r, g, b, a*opacity)
+                for path in self._re_ground_paths[key]:
+                    GL.glVertexPointer(3, GL.GL_FLOAT, 0, path)
+                    GL.glDrawArrays(GL.GL_QUAD_STRIP if fill else GL.GL_LINE_STRIP, 0, len(path))
+        finally:
+            GL.glPopClientAttrib()
+            GL.glPopAttrib()
+            GL.glUseProgram(previous)
 
     def _draw_re_scene_gizmos_gl(self) -> None:
         state = self._re_scene_gizmos
@@ -6282,6 +6706,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             gold = (1, .72, .18)
             for group in ("volumes", "lights", "game_objects"):
                 for item in state[group]:
+                    if group == "volumes" and item.get("shape") not in ("box", "sphere"):
+                        continue
                     pos = item["position"]
                     selected = item.get("selected", False)
                     GL.glLineWidth(2.5 if selected else 1.25)

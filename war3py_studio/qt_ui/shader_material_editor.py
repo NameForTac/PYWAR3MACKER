@@ -2,13 +2,27 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, Slot
+from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, Slot, QEventLoop
 from PySide6.QtGui import (QColor, QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextFormat, QShortcut)
 from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QVBoxLayout,
                                QHBoxLayout, QComboBox, QPushButton, QFileDialog,
                                QTabWidget, QSplitter, QTableWidget, QTableWidgetItem,
-                               QAbstractItemView, QMessageBox, QMenu, QLabel)
+                               QAbstractItemView, QMessageBox, QMenu, QLabel, QCheckBox)
+
+
+class _SourceWriter(QThread):
+    def __init__(self, path, source):
+        super().__init__()
+        self.path, self.source = path, source
+        self.error = None
+
+    def run(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(self.source, encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            self.error = exc
 
 
 class HlslSyntaxHighlighter(QSyntaxHighlighter):
@@ -188,6 +202,8 @@ class ShaderMaterialEditorWidget(QWidget):
         self.service = ShaderCookService(tools_dir)
         self.folder = Path(project_dir) / "resource" / "shaders"
         self.path = self.thread_job = None
+        self.shader_id = ""
+        self._saving = False
         self.closed = False
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
@@ -206,6 +222,9 @@ class ShaderMaterialEditorWidget(QWidget):
                     menu.addAction(str(key).replace("_", " ").title().replace("Pbr", "PBR"),
                                    lambda checked=False, s=source: self.replace(s, None))
                 btn.setMenu(menu)
+        self.auto_cook_on_save = QCheckBox("保存即离线编译 .mmrs")
+        self.auto_cook_on_save.setChecked(True)
+        bar.addWidget(self.auto_cook_on_save)
         bar.addWidget(QLabel("Shader ID"))
         bar.addWidget(self.target, 1)
         self.compile_btn = QPushButton("⚡ 离线 AOT 编译 (.mmrs) & 实机热重载 (Ctrl+B)")
@@ -274,20 +293,36 @@ class ShaderMaterialEditorWidget(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Shader", str(exc))
 
-    def save(self):
+    def save(self, *, trigger_auto_cook: bool = True):
+        if self._saving or self.closed:
+            return False
         path = self.path or QFileDialog.getSaveFileName(self, "保存", str(self.folder / "New.hlsl"), "HLSL (*.hlsl)")[0]
         if not path:
             return False
         try:
             path = Path(path).with_suffix(".hlsl")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(self.editor.toPlainText(), encoding="utf-8")
+            # Keep confirm_leave's boolean contract while Qt services queued events.
+            writer = _SourceWriter(path, self.editor.toPlainText())
+            loop = QEventLoop()
+            writer.finished.connect(loop.quit, Qt.QueuedConnection)
+            self._saving = True
+            writer.start()
+            loop.exec(QEventLoop.ExcludeUserInputEvents)
+            if writer.error:
+                raise writer.error
+            if self.closed or writer.source != self.editor.toPlainText():
+                return False
             self.path = path
             self.editor.document().setModified(False)
+            if (trigger_auto_cook and self.auto_cook_on_save.isChecked()
+                    and writer.source.strip() and self.thread_job is None):
+                self.compile()
             return True
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
             return False
+        finally:
+            self._saving = False
 
     def compile(self):
         if self.closed or self.thread_job or not self.editor.toPlainText().strip():

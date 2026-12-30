@@ -12,9 +12,12 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QScrollArea, QFrame, QLabel,
     QPushButton, QLineEdit, QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox,
     QSlider, QMenu, QFileDialog, QColorDialog, QMessageBox, QInputDialog,
-    QSizePolicy, QApplication, QToolButton,
+    QSizePolicy, QApplication, QToolButton, QGroupBox,
 )
-from war3py_studio.core.bridge_client import StudioBridgeClient
+from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
+from war3py_studio.core.render_scene_doc import (
+    INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
+    UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
 
 
@@ -265,6 +268,7 @@ class QtRenderEnginePage(QWidget):
                           z_test=Z_TESTS, ztest=Z_TESTS, injection=INJECTION_POINTS, injection_point=INJECTION_POINTS,
                           mode=FEATURE_MODES, shape=VOLUME_SHAPES, type=LIGHT_TYPES, particle_shape=PARTICLE_SHAPES,
                           format=("rgba8", "rgba16f", "r11g11b10f"))
+        self.enums["weather_mode"] = WEATHER_MODES
         self.cfg, self.log, self.notify = get_cfg, on_log or (lambda *_: None), on_gizmos_changed
         self.client = self.doc = self.ide = None
         self.selection = ("", "")
@@ -357,6 +361,9 @@ class QtRenderEnginePage(QWidget):
         code.addLayout(row(button("校验",self.check_json),button("格式化",self.format_json),
                            button("应用回文档",self.apply_json)))
         self.tabs.addTab(source,"📄 Scene JSON")
+        self._json_tab = source
+        self._ground_preview = self._unit_fx_preview = None
+        self._effects_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         right, inspector = panel()
         split.addWidget(right)
@@ -370,6 +377,187 @@ class QtRenderEnginePage(QWidget):
         split.setStretchFactor(1,1)
         self.link_state.connect(self.state_changed, Qt.QueuedConnection)
         self.reload(True)
+
+    def _effects_tab(self):
+        scroll = QScrollArea(widgetResizable=True)
+        content, layout = panel()
+        scroll.setWidget(content)
+        self.tabs.addTab(scroll, "⚔ 指示器 / 预警 / 单位特效")
+
+        def section(title):
+            box = QGroupBox(title)
+            layout.addWidget(box)
+            form = QFormLayout(box)
+            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+            return form
+
+        def number(value, low, high, step=.05, suffix=""):
+            spin = self.number(value)
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            spin.setSuffix(suffix)
+            spin.setMinimumWidth(108)
+            return spin
+
+        theme = section("地面叠加主题 · Ground Overlay Theme")
+        self._theme_fields = dict(indicator_style=combo(INDICATOR_STYLES),
+                                  telegraph_style=combo(TELEGRAPH_STYLES),
+                                  indicator_opacity=number(.9, 0, 1),
+                                  telegraph_opacity=number(.95, 0, 1),
+                                  ring_glow_scale=number(1, 0, 4))
+        for key, widget in self._theme_fields.items():
+            theme.addRow(key.replace("_", " ").title(), widget)
+            signal = widget.currentTextChanged if isinstance(widget, QComboBox) else widget.valueChanged
+            signal.connect(lambda value, k=key: self._edit_theme(k, value))
+        theme.addRow(button("应用主题到实机", lambda: self.send("ground_theme_update", self.doc.get_ground_theme())))
+
+        ground = section("技能指示器与 Boss 预警测试台 · 10 形态 + 多角度扇形")
+        self._mode = combo(("indicator", "telegraph"))
+        self._shape = combo(INDICATOR_SHAPES)
+        ground.addRow("模式 / 形态", row(self._mode, self._shape))
+        self._angle = QSpinBox(minimum=10, maximum=360, value=90, suffix="°")
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(10, 360)
+        slider.setValue(self._angle.value())
+        slider.valueChanged.connect(self._angle.setValue)
+        self._angle.valueChanged.connect(slider.setValue)
+        ground.addRow("扇形张角", row(slider, self._angle))
+        self._radius = number(512, 16, 4096, 16)
+        self._width = number(128, 16, 2048, 16)
+        self._direction = number(0, 0, 360, 5, "°")
+        self._charge = number(100, 0, 100, 1, "%")
+        self._center = [number(v, -1e9, 1e9, 16) for v in (0, -9344)]
+        ground.addRow("半径 / 宽度", row(self._radius, self._width))
+        ground.addRow("方向 / 蓄力", row(self._direction, self._charge))
+        ground.addRow("中心 X / Y", row(*self._center))
+        self._ground_color = self._color_button([1., .38, .08, .9], self._preview_ground)
+        self._sync_ground = QCheckBox("3D 视口同步预览")
+        ground.addRow(self._ground_color, self._sync_ground)
+        ground.addRow(row(button("▶ 实机推送预览", self._push_ground),
+                          button("✕ 清除预览", self.clear_ground_preview)))
+        self._mode.currentTextChanged.connect(self._change_mode)
+        self._shape.currentTextChanged.connect(self._preview_ground)
+        self._sync_ground.toggled.connect(self._preview_ground)
+        for spin in (self._angle, self._radius, self._width, self._direction, self._charge, *self._center):
+            spin.valueChanged.connect(self._preview_ground)
+
+        unit = section("单位 6 态 PBR 材质特效调试器")
+        self._effect = combo(UNIT_SHADER_FX_MODES)
+        self._target = combo(("hero", "selected"))
+        self._intensity = number(1, 0, 2)
+        self._duration = number(1, .2, 15, .1, " s")
+        self._dissolve = number(0, 0, 1)
+        self._fx_color = self._color_button([1., .85, .5, 1.], self._preview_fx)
+        unit.addRow("特效 / 目标", row(self._effect, self._target))
+        unit.addRow("强度 / 持续时间", row(self._intensity, self._duration))
+        unit.addRow("溶解进度", self._dissolve)
+        unit.addRow("特效色", self._fx_color)
+        unit.addRow(row(button("▶ 实机触发单位特效", lambda: self.send("unit_shader_fx", self._fx_values())),
+                        button("✕ 清除特效", self.clear_unit_fx_preview)))
+        for widget in (self._effect, self._target):
+            widget.currentTextChanged.connect(self._preview_fx)
+        for spin in (self._intensity, self._duration, self._dissolve):
+            spin.valueChanged.connect(self._preview_fx)
+        layout.addStretch()
+
+    def _color_button(self, initial, update):
+        picker = button("RGBA")
+
+        def paint(color):
+            picker.setProperty("rgba", list(color.getRgbF()))
+            picker.setText("RGBA  " + color.name(QColor.HexArgb))
+            picker.setStyleSheet(f"border-left: 22px solid {color.name()};")
+
+        def choose():
+            color = QColorDialog.getColor(QColor.fromRgbF(*picker.property("rgba")), self,
+                                          "RGBA", QColorDialog.ShowAlphaChannel)
+            if color.isValid():
+                paint(color)
+                update()
+
+        paint(QColor.fromRgbF(*initial))
+        picker.clicked.connect(choose)
+        return picker
+
+    def _edit_theme(self, key, value):
+        self.doc.set_ground_theme({key: value})
+        self._sync_theme()
+        self.changed()
+
+    def _sync_theme(self):
+        theme = self.doc.get_ground_theme()
+        for key, widget in self._theme_fields.items():
+            with QSignalBlocker(widget):
+                if isinstance(widget, QComboBox):
+                    widget.setCurrentText(theme[key])
+                else:
+                    widget.setValue(theme[key])
+        if self._ground_preview:
+            self._ground_preview["style"] = theme[self._ground_preview["mode"] + "_style"]
+
+    def _change_mode(self, mode):
+        previous = self._shape.currentText()
+        with QSignalBlocker(self._shape):
+            self._shape.clear()
+            self._shape.addItems(INDICATOR_SHAPES if mode == "indicator" else TELEGRAPH_SHAPES)
+            self._shape.setCurrentText(previous)
+        self._preview_ground()
+
+    def _ground_values(self):
+        mode = self._mode.currentText()
+        return dict(enabled=True, mode=mode, shape=self._shape.currentText(),
+                    center=[s.value() for s in self._center], dir_deg=self._direction.value(),
+                    radius=self._radius.value(), width=self._width.value(), angle_deg=self._angle.value(),
+                    progress=self._charge.value() / 100, color=self._ground_color.property("rgba"),
+                    style=self.doc.get_ground_theme()[mode + "_style"])
+
+    def _preview_ground(self):
+        if self._sync_ground.isChecked():
+            self.set_ground_preview(push=False)
+        elif self._ground_preview:
+            self.clear_ground_preview(push=False)
+
+    def _push_ground(self):
+        self.send("indicator_preview", self._ground_values())
+
+    def set_ground_preview(self, preview=None, *, push=True, **fields):
+        values = self._ground_values()
+        changes = {**({} if preview is None else preview), **fields}
+        if changes.get("mode", values["mode"]) != values["mode"]:
+            values.update(shape="ring", style=self.doc.get_ground_theme().get(str(changes["mode"]) + "_style"))
+        clean = clean_indicator_preview({**values, **changes})
+        self._ground_preview = clean if clean["enabled"] else None
+        with QSignalBlocker(self._sync_ground):
+            self._sync_ground.setChecked(clean["enabled"])
+        self.changed()
+        if push and self.connected:
+            self.send("indicator_preview", clean)
+
+    def clear_ground_preview(self, *, push=True):
+        self.set_ground_preview(self._ground_preview, enabled=False, push=push)
+
+    def _fx_values(self):
+        return dict(effect=self._effect.currentText(), target=self._target.currentText(),
+                    intensity=self._intensity.value(), duration=self._duration.value(),
+                    dissolve_progress=self._dissolve.value(), color=self._fx_color.property("rgba"))
+
+    def _preview_fx(self):
+        self.set_unit_fx_preview(push=False)
+
+    def set_unit_fx_preview(self, fx=None, *, push=True, **fields):
+        clean = clean_unit_fx({**self._fx_values(), **({} if fx is None else fx), **fields})
+        if clean["intensity"] > 2 or not .2 <= clean["duration"] <= 15:
+            raise ValueError("Unit preview outside inspector range")
+        self._unit_fx_preview = clean if clean["effect"] != "none" else None
+        self.changed()
+        if push and self.connected:
+            self.send("unit_shader_fx", clean)
+
+    def clear_unit_fx_preview(self):
+        target = (self._unit_fx_preview or self._fx_values())["target"]
+        with QSignalBlocker(self._effect):
+            self._effect.setCurrentText("none")
+        self.set_unit_fx_preview(effect="none", target=target)
 
     def warn(self, message):
         self.log("ERROR", str(message))
@@ -467,6 +655,10 @@ class QtRenderEnginePage(QWidget):
         self.select(section, key)
 
     def reset_doc(self, doc):
+        self._ground_preview = self._unit_fx_preview = None
+        with QSignalBlocker(self._sync_ground), QSignalBlocker(self._effect):
+            self._sync_ground.setChecked(False)
+            self._effect.setCurrentText("none")
         self.cancel_pending()
         self.doc = doc
         self.saved_json = doc.to_json_str() if doc.file_path else self.Document.from_preset('empty').to_json_str()
@@ -502,7 +694,7 @@ class QtRenderEnginePage(QWidget):
         QMessageBox.information(self,"场景校验","\n".join(problems) or "校验通过")
 
     def tab_changed(self, index):
-        if index == 2 and self.doc and not self.json.document().isModified():
+        if self.tabs.widget(index) is self._json_tab and self.doc and not self.json.document().isModified():
             self.json.setPlainText(self.doc.to_json_str())
 
     def parsed(self):
@@ -566,6 +758,8 @@ class QtRenderEnginePage(QWidget):
                         item["half_extents"] = bounds.get("half_extents",[v*.5 for v in size])
                 if group == "lights":
                     item["active"] = obj.get("active",True)
+        snap["ground_preview"] = deepcopy(self._ground_preview)
+        snap["unit_fx_preview"] = deepcopy(self._unit_fx_preview)
         return snap
 
     def sync(self):
@@ -586,6 +780,7 @@ class QtRenderEnginePage(QWidget):
         return self.doc.find_item(*self.selection) if self.selection[0] else None
 
     def refresh(self, push=False):
+        self._sync_theme()
         with QSignalBlocker(self.tree):
             self.tree.clear()
             self.nodes = {}
@@ -725,6 +920,10 @@ class QtRenderEnginePage(QWidget):
                 spin.setValue(value)
 
     def edit(self,path,value,record=True):
+        try:
+            json.dumps(value, allow_nan=False)
+        except (ValueError, TypeError, RecursionError):
+            return
         item = self.current()
         if not item:
             return
@@ -743,7 +942,7 @@ class QtRenderEnginePage(QWidget):
             target = item = target[key]
         target[path[-1]] = value
         if path[0] in ("light","particle","trail","mesh_renderer","animator") and path[0] not in self.current():
-            patch[path[0]] = {**deepcopy(self.defaults[path[0]]), "enabled":True, **patch[path[0]]}
+            patch[path[0]] = {**deepcopy(getattr(self, "defaults", {}).get(path[0], {})), "enabled":True, **patch[path[0]]}
             QTimer.singleShot(0,self.inspect_item)
         self.doc.update_item(*self.selection,patch,record_undo=record)
         self.nodes[self.selection].setText(0,self.node_label(self.current()))
@@ -981,13 +1180,7 @@ class QtRenderEnginePage(QWidget):
                 animator=dict(enabled=False,speed_mult=1.,crossfade_sec=.2,forced_state="")),
             "volumes":dict(name="",enabled=True,**{"global":True},shape="global",priority=10,weight=1.,
                 center=zero,half_extents=[512.,512.,256.],radius=512.,blend_distance=160.,
-                profile=dict(main_light_color=[1.15,0.96,0.82],main_light_intensity=1.35,
-                             sky_ambient=[0.12,0.16,0.24],ground_ambient=[0.07,0.05,0.04],
-                             fog_color=[0.10,0.12,0.18],fog_density=0.0,fog_start=600.,fog_end=4200.,
-                             exposure=1.1,bloom_threshold=0.78,bloom_intensity=0.55,
-                             vignette_intensity=0.32,gtao_strength=0.65,mist_density=0.25,
-                             color_tint=[1.,1.,1.],saturation=1.,contrast=1.,
-                             rain_intensity=0.,snow_intensity=0.,ember_intensity=0.,wind_strength=0.2)),
+                profile=_defaults("volumes", "global")["profile"]),
             "materials":dict(shader="MMR/Lit",state=dict(blend_mode="opaque",cull_mode="back",
                              z_test="less_equal",z_write=True,render_queue=2000)),
             "render_features":dict(enabled=True,injection="BeforePostProcess",mode="FullscreenBlit",priority=100,
@@ -1149,6 +1342,12 @@ class QtRenderEnginePage(QWidget):
         elif isinstance(value,(int,float)) and key!="layer_mask":
             integer = isinstance(value,int) and path[0]!="floats" and key not in ("range","radius","weight","intensity")
             spin = self.number(value,integer)
+            if path[0] == "profile" and key in ("weather_intensity", "fog_max_opacity"):
+                limits = (0., 1.)
+                spin.setRange(0, 1)
+            if path == ("profile", "fog_height_falloff"):
+                spin.setSingleStep(.0001)
+                spin.setMinimum(0)
             if key=="index" and self.selection[0]=="terrain_layers":
                 spin.setRange(0,15)
             if key=="weight":

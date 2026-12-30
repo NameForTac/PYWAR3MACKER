@@ -117,6 +117,85 @@ class TestU5RenderSceneDocAndCook(unittest.TestCase):
         page.deleteLater()
         app.processEvents()
 
+    def test_06_dx11_ground_preview_unit_fx_volume_and_autocook_integration(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.core.render_scene_doc import (
+            INDICATOR_SHAPES,
+            TELEGRAPH_SHAPES,
+            UNIT_SHADER_FX_MODES,
+        )
+        from war3py_studio.qt_ui.scene_editor_page import QtRenderEnginePage
+        from war3py_studio.qt_ui.terrain_gl import TerrainGLWidget, build_ground_preview_geometry
+
+        app = QApplication.instance() or QApplication([])
+        cfg = StudioConfig()
+        gl = TerrainGLWidget()
+        page = QtRenderEnginePage(lambda: cfg, on_gizmos_changed=gl.set_re_scene_gizmos)
+        page.new_scene("dark_gothic")
+        app.processEvents()
+
+        # 1. DX11 Volume fog/water sync from scene doc to TerrainGLWidget
+        fw = gl.resolve_dx11_volume_fog_water()
+        self.assertGreater(fw["fog_end"], fw["fog_start"])
+        self.assertGreater(fw["fog_max_opacity"], 0.0)
+        self.assertAlmostEqual(fw["water_clarity"], 1.0, places=3)
+
+        # 2. Ground overlay theme roundtrip
+        doc_theme = page.doc.set_ground_theme({"indicator_style": "arcane_azure", "ring_glow_scale": 1.35})
+        self.assertEqual(doc_theme["indicator_style"], "arcane_azure")
+        self.assertAlmostEqual(page.doc.get_ground_theme()["ring_glow_scale"], 1.35, places=3)
+
+        # 3. All 10 player indicator shapes (including multi-angle cone) + 5 boss telegraphs
+        for shp in INDICATOR_SHAPES:
+            page.set_ground_preview(enabled=True, mode="indicator", shape=shp, angle_deg=135.0, radius=420.0, width=160.0)
+            snap = page.get_gizmo_snapshot()
+            self.assertEqual(snap["ground_preview"]["shape"], shp)
+            geom = build_ground_preview_geometry(snap["ground_preview"])
+            self.assertTrue(geom.get("outlines") or geom.get("fills"), f"empty geom for indicator {shp}")
+        for shp in TELEGRAPH_SHAPES:
+            page.set_ground_preview(enabled=True, mode="telegraph", shape=shp, angle_deg=75.0, radius=360.0, progress=0.7)
+            snap = page.get_gizmo_snapshot()
+            geom = build_ground_preview_geometry(snap["ground_preview"])
+            self.assertTrue(geom.get("outlines") or geom.get("fills"), f"empty geom for telegraph {shp}")
+        page.clear_ground_preview()
+        self.assertIsNone(page.get_gizmo_snapshot().get("ground_preview"))
+
+        # 4. 6-state Unit PBR shader FX preview
+        for fxm in UNIT_SHADER_FX_MODES:
+            page.set_unit_fx_preview(effect=fxm, intensity=1.15, dissolve_progress=0.45)
+            snap = page.get_gizmo_snapshot()
+            if fxm == "none":
+                self.assertIsNone(snap.get("unit_fx_preview"))
+            else:
+                self.assertIsNotNone(snap.get("unit_fx_preview"))
+                self.assertEqual(snap["unit_fx_preview"]["effect"], fxm)
+
+        # 5. Auto-cook checkbox enabled by default on ShaderMaterialEditorWidget
+        self.assertTrue(page.ide.auto_cook_on_save.isChecked())
+
+        # 6. Bridge RPC validation for new DX11 preview commands (using exact live snapshot payloads)
+        cli = StudioBridgeClient("127.0.0.1", 15679)
+        sent = []
+        cli.send = lambda payload: (sent.append(payload) or True)  # type: ignore[method-assign]
+        page.set_ground_preview(enabled=True, mode="indicator", shape="cone", angle_deg=120.0, radius=380.0, width=160.0)
+        page.set_unit_fx_preview(effect="dissolve", intensity=0.9, duration=2.0, dissolve_progress=0.4)
+        live_snap = page.get_gizmo_snapshot()
+        self.assertTrue(cli.send_re_ground_theme_update(page.doc.get_ground_theme()))
+        self.assertTrue(cli.send_re_indicator_preview(live_snap["ground_preview"]))
+        bad_preview = dict(live_snap["ground_preview"], angle_deg=float("nan"))
+        self.assertFalse(cli.send_re_indicator_preview(bad_preview))
+        self.assertTrue(cli.send_re_unit_shader_fx(live_snap["unit_fx_preview"]))
+        bad_fx = dict(live_snap["unit_fx_preview"], effect="invalid_fx")
+        self.assertFalse(cli.send_re_unit_shader_fx(bad_fx))
+        self.assertEqual(len(sent), 3)
+
+        page.shutdown()
+        page.deleteLater()
+        gl.deleteLater()
+        app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
