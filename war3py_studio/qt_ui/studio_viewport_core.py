@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import json
 import math
+import mmap
 import struct
 import time
 from contextlib import contextmanager, suppress
@@ -22,14 +24,14 @@ from . import terrain_gl as terrain
 from . import terrain_gl_pipeline as pipeline
 from ..terrain_editor import store
 
-__all__ = ["Dx11LivePreviewHost", "StudioStageRenderer", "StudioWorld3DPreviewHost"]
+__all__ = ["Dx11LivePreviewHost", "Dx11LiveShmReader", "StudioStageRenderer", "StudioWorld3DPreviewHost"]
 
 def _field(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
 def _latest(bridge):
-    for key in ("get_re_dx11_preview_frame", "get_latest_re_dx11_preview_frame",
+    for key in ("get_dx11_preview_frame", "get_re_dx11_preview_frame", "get_latest_re_dx11_preview_frame",
                 "latest_re_dx11_preview_frame", "re_dx11_preview_frame",
                 "get_re_dx11_preview", "latest_re_dx11_preview"):
         source = getattr(bridge, key, None)
@@ -62,13 +64,122 @@ def _is_connected(bridge):
 
 
 
+class Dx11LiveShmReader:
+    NAME = r"Local\MMR_DX11_LIVE_FRAME_V1"
+    HEADER = struct.Struct("<5I2i7I2q3I")
+    SLOT = 960 * 540 * 4
+    SIZE = 128 + 2 * SLOT
+
+    def __init__(self, shm_name=NAME, buffer=None):
+        self.name = shm_name
+        self._buffer = buffer
+        self._mapping = None
+        self._retry_at = 0
+        self._heartbeat = None
+        self._seq = None
+        if hasattr(ctypes, "WinDLL"):
+            self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._kernel.GetTickCount64.restype = ctypes.c_ulonglong
+            self._kernel.OpenFileMappingW.argtypes = (ctypes.c_uint, ctypes.c_int, ctypes.c_wchar_p)
+            self._kernel.OpenFileMappingW.restype = ctypes.c_void_p
+            self._kernel.CloseHandle.argtypes = (ctypes.c_void_p,)
+            self._clock = self._kernel.GetTickCount64
+        else:
+            self._kernel = None
+            self._clock = lambda: time.monotonic_ns() // 1_000_000
+
+    def _open(self):
+        if self._buffer is not None:
+            return self._buffer
+        if self._kernel is None:
+            return None
+        # Hold the existing object while mmap opens it, so probing never creates it.
+        handle = self._kernel.OpenFileMappingW(6, False, self.name)
+        if not handle:
+            return None
+        try:
+            return mmap.mmap(-1, self.SIZE, tagname=self.name, access=mmap.ACCESS_WRITE)
+        finally:
+            self._kernel.CloseHandle(handle)
+
+    @property
+    def live(self):
+        return self._seq is not None
+
+    def close(self):
+        mapping, self._mapping = self._mapping, None
+        self._seq = None
+        if mapping is not None and self._heartbeat is not None:
+            with suppress(ValueError, OSError, struct.error, TypeError, BufferError):
+                if struct.unpack_from("<q", mapping, 64)[0] == self._heartbeat:
+                    struct.pack_into("<q", mapping, 64, 0)
+        self._heartbeat = None
+        if mapping is not None and mapping is not self._buffer:
+            mapping.close()
+
+    def read(self, width, height):
+        now = self._clock()
+        try:
+            if self._mapping is None:
+                if now < self._retry_at:
+                    return None
+                self._retry_at = now + 500
+                self._mapping = self._open()
+                self._last_new = now
+            data = self._mapping
+            if data is None:
+                return None
+            if len(data) != self.SIZE:
+                raise ValueError
+            for _ in range(2):
+                header = self.HEADER.unpack_from(data)
+                if header[:5] != (0x31464C4D, 1, 960, 540, self.SLOT) or header[-1]:
+                    raise ValueError
+                slot, seq, w, h, stride, fmt = header[5:11]
+                if now - self._last_new > 1500 and (seq == self._seq or not self.live):
+                    raise ValueError
+                if self._heartbeat is None or now - self._heartbeat >= 125:
+                    struct.pack_into("<II", data, 72, max(160, min(width, 960)),
+                                     max(90, min(height, 540)))
+                    struct.pack_into("<q", data, 64, now)
+                    self._heartbeat = now
+                # An idle producer needs a heartbeat before it can replace stale pixels.
+                if not 0 <= self._clock() - header[14] <= 1500 or not header[14]:
+                    if self.live:
+                        raise ValueError
+                    return None
+                if (slot not in (0, 1) or fmt not in (1, 2) or not 1 <= w <= 960
+                        or not 1 <= h <= 540 or stride < w * 4 or stride * h > self.SLOT):
+                    raise ValueError
+                if seq == self._seq:
+                    return None
+                start = 128 + slot * self.SLOT
+                pixels = bytes(data[start:start + stride * h])
+                check = self.HEADER.unpack_from(data)
+                if check[-1]:
+                    raise ValueError
+                if check[:15] != header[:15]:
+                    continue
+                image = QImage(pixels, w, h, stride, QImage.Format_RGBA8888).copy()
+                if image.isNull():
+                    raise ValueError
+                self._seq, self._last_new = seq, now
+                return QPixmap.fromImage(image.rgbSwapped() if fmt == 1 else image)
+        except (OSError, ValueError, TypeError, BufferError, struct.error):
+            self.close()
+            self._retry_at = now + 500
+        return None
+
+
 class Dx11LivePreviewHost(QWidget):
     def __init__(self, get_bridge, *, on_status=None, extra_action=None,
-                 extra_label="", frame_size=(800, 520), parent=None):
+                 extra_label="", frame_size=(800, 520), parent=None, shm_reader=None):
         super().__init__(parent)
         self.setObjectName("dx11Host")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self._bridge = get_bridge
+        self._shm = shm_reader if shm_reader is not None else Dx11LiveShmReader()
+        self.destroyed.connect(self._shm.close)
         self._status = on_status or (lambda message: None)
         self.set_frame_size(*frame_size)
         layout = QVBoxLayout(self)
@@ -77,8 +188,11 @@ class Dx11LivePreviewHost(QWidget):
         self.refresh_btn = QPushButton("刷新实机画面")
         self.refresh_btn.clicked.connect(self.request)
         bar.addWidget(self.refresh_btn)
-        self.auto = QCheckBox("自动刷新 (2Hz)")
+        self.auto = QCheckBox("自动刷新")
+        self.auto.setChecked(True)
         bar.addWidget(self.auto)
+        self.mode_badge = QLabel("未连接")
+        bar.addWidget(self.mode_badge)
         if extra_label:
             self.extra_btn = QPushButton(extra_label)
             if extra_action:
@@ -93,7 +207,8 @@ class Dx11LivePreviewHost(QWidget):
         layout.addWidget(self.canvas, 1)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.setInterval(50)
+        self._timer.setTimerType(Qt.PreciseTimer)
+        self._timer.setInterval(16)
         self.reset()
 
     def showEvent(self, event):
@@ -102,6 +217,8 @@ class Dx11LivePreviewHost(QWidget):
 
     def hideEvent(self, event):
         self._timer.stop()
+        self._shm.close()
+        self.mode_badge.setText("未连接")
         super().hideEvent(event)
 
     def shutdown(self):
@@ -112,18 +229,46 @@ class Dx11LivePreviewHost(QWidget):
         self._size = tuple(max(1, min(4096, int(n))) for n in (w, h))
 
     def reset(self):
+        self._shm.close()
+        self.mode_badge.setText("未连接")
         self._capture_inflight = False
         self._baseline = self._pixmap = None
         self._last = -math.inf
         self.canvas.setText("等待 1B DX11 实机画面")
 
     def _tick(self):
-        if not _is_connected(self._bridge()):
+        bridge = self._bridge()
+        connected = _is_connected(bridge)
+        was_live = self._shm.live
+        if connected and self.isVisible() and (getattr(bridge, "host", "") or "").strip().lower() in (
+                "", "localhost", "127.0.0.1"):
+            pixmap = self._shm.read(*self._size)
+            if self._shm.live:
+                self._capture_inflight = False
+                if pixmap is not None:
+                    now = time.monotonic()
+                    if not was_live:
+                        self._fps_start, self._frames = now, 0
+                        self.mode_badge.setText("SHM 60Hz · 0.0 FPS")
+                    else:
+                        self._frames += 1
+                        elapsed = now - self._fps_start
+                        if elapsed >= .5:
+                            self.mode_badge.setText(f"SHM 60Hz · {self._frames / elapsed:.1f} FPS")
+                            self._fps_start, self._frames = now, 0
+                    self._pixmap = pixmap
+                    self._scale()
+                return
+        else:
+            self._shm.close()
+        if not connected:
+            self.mode_badge.setText("未连接")
             self._capture_inflight = False
             return
+        self.mode_badge.setText("TCP 15679 PNG (回退)")
         if self._capture_inflight:
             self.poll()
-        if self.isVisible() and self.auto.isChecked() and time.monotonic()-self._last >= .5:
+        if self.isVisible() and (was_live or (self.auto.isChecked() and time.monotonic()-self._last >= .5)):
             self.request()
 
     @staticmethod
@@ -136,10 +281,13 @@ class Dx11LivePreviewHost(QWidget):
                         if _field(frame, k)), None)
         return (_field(frame, "frame_id"), _field(frame, "seq"),
                 _field(frame, "timestamp"), _field(frame, "frame_seq"),
-                _field(frame, "updated_at"), payload), payload
+                _field(frame, "updated_at"), _field(frame, "ts_ms"), payload), payload
 
     def request(self):
         try:
+            if self._shm.live:
+                self._tick()
+                return
             bridge = self._bridge()
             if not _is_connected(bridge):
                 self._capture_inflight = False
@@ -158,6 +306,9 @@ class Dx11LivePreviewHost(QWidget):
             self._status(str(exc))
 
     def poll(self):
+        if self._shm.live:
+            self._tick()
+            return
         try:
             key, payload = self._frame(self._bridge())
             if not payload or key == self._baseline:

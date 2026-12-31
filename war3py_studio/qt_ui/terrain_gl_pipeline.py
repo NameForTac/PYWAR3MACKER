@@ -508,6 +508,8 @@ uniform vec2 axis;
 uniform float threshold, gain, u_split_x, lineWidthPx, u_vignette_intensity;
 uniform int passId;
 uniform float u_lut_preset, u_lut_strength, u_cas_sharpness, u_radial_blur, u_aa_mode;
+uniform float u_froxel_fog_enabled, u_volumetric_fog_strength, u_volumetric_fog_density;
+uniform float u_volumetric_fog_anisotropy, u_volumetric_fog_height_falloff, u_volumetric_fog_scatter_gain;
 """ + GRADE + """
 const vec3 lumaWeights = vec3(.2126,.7152,.0722);
 vec3 applyLut(vec3 c){
@@ -530,6 +532,22 @@ vec3 applyLut(vec3 c){
     }
     return mix(c,clamp(f,0.,1.),u_lut_strength);
 }
+vec3 volumeFog(vec2 p, vec3 c){
+    if(u_froxel_fog_enabled < .5 || u_volumetric_fog_strength <= 0. ||
+       u_volumetric_fog_density <= 0.) return c;
+    // Approximate path length and elevation without camera matrices in this pass.
+    float z = texture2D(sceneDepth,clamp(p,vec2(0.),vec2(1.))).r;
+    float pathLength = z / (1. + 128. * (1. - z));
+    float height = 512. * clamp(p.y,0.,1.);
+    float tau = pathLength * u_volumetric_fog_density * exp(-height * u_volumetric_fog_height_falloff);
+    float opacity = 1. - exp(-tau * u_volumetric_fog_strength);
+    float g = u_volumetric_fog_anisotropy;
+    float mu = dot(normalize(vec3(p*2.-1.,1.)), normalize(vec3(.45,.6,1.)));
+    float d = max(.0025, 1. + g*g - 2.*g*mu);
+    float phase = min(4., (1.-g*g)/(d*sqrt(d)));
+    vec3 scatter = vec3(.22,.30,.42) + vec3(.16,.13,.09)*phase;
+    return mix(c, scatter*u_volumetric_fog_scatter_gain, opacity);
+}
 vec3 displayColor(vec2 p, vec3 c){
     if(u_radial_blur>0.){
         vec2 delta=(vec2(.5)-p)*(.025*u_radial_blur);
@@ -538,7 +556,7 @@ vec3 displayColor(vec2 p, vec3 c){
     }
     if(gain>0.) c += (1.08 * max(0.0, gain)) *
         (0.6 * texture2D(halfBlur,p).rgb + 0.4 * texture2D(quarterBlur,p).rgb);
-    c = grade(c);
+    c = grade(volumeFog(p,c));
     vec2 r = p * 2.0 - 1.0;
     c *= 1.0 - 0.18 * clamp(u_vignette_intensity, 0.0, 1.0) * smoothstep(0.22, 1.92, dot(r, r));
     c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
@@ -634,6 +652,8 @@ class HdrPostProcessPipeline(Resources):
                                for d in (2,4)]
                 program,self.u = compile_shader(_SCREEN,_POST,GRADE_NAMES+(
                     "u_lut_preset","u_lut_strength","u_cas_sharpness","u_radial_blur","u_aa_mode",
+                    "u_froxel_fog_enabled","u_volumetric_fog_strength","u_volumetric_fog_density",
+                    "u_volumetric_fog_anisotropy","u_volumetric_fog_height_falloff","u_volumetric_fog_scatter_gain",
                     "src","halfBlur","quarterBlur","classic","sceneDepth","classicDepth","axis","passId",
                     "threshold","gain","u_split_x","lineWidthPx","u_vignette_intensity"))
                 self.program = self.own(program,GL.glDeleteProgram)

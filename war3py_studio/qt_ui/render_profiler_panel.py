@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import Qt, Signal
+from war3py_studio.core.bridge_client import dx11_fields, profiler_fields
 from PySide6.QtWidgets import (
     QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -38,6 +39,8 @@ QtRenderTelemetryCharts = _load_telemetry_charts_class()
 
 
 def _number(value):
+    if isinstance(value, bool):
+        return None
     try:
         value = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -47,17 +50,24 @@ def _number(value):
 
 def _sample(payload):
     data = dict(payload)
+    if payload.get("type") == "re_stats":
+        stats = payload.get("stats")
+        dx11 = stats.get("dx11") if isinstance(stats, dict) else None
+        data = dx11_fields(dx11) if isinstance(dx11, dict) else {}
     for key in ("data", "payload", "snapshot", "metrics", "render", "telemetry", "v060_telemetry"):
         child = data.get(key)
+        if isinstance(child, str):
+            try:
+                child = json.loads(child)
+            except (ValueError, RecursionError):
+                continue
         if isinstance(child, dict):
             data.update(child)
 
-    row = {}
-    for key in ("fps", "frame_ms", "draw_calls", "triangles", "units_rendered",
-                "csm_casters", "grass_instances", "lights_active", "va_mb", "va_guard_level",
-                "render_mutation_violations", "vram_mb", "vram_budget_mb", "gpu_pass_us",
+    row = profiler_fields(data)
+    for key in ("csm_casters", "grass_instances", "render_mutation_violations", "gpu_pass_us",
                 "gpu_pass_us_p50", "gpu_pass_us_p95", "gpu_pass_us_p99",
-                "active_particles", "vfx_active_count"):
+                "vfx_active_count"):
         value = _number(data.get(key))
         if value is not None:
             row[key] = value
@@ -79,6 +89,8 @@ def _sample(payload):
         row["frame_ms"] = 1000 / row["fps"]
 
     for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings", "gpu_pass_us"):
+        if "pass_timings_us" in row:
+            break
         raw = data.get(key)
         if isinstance(raw, (list, tuple)):
             raw = dict(zip(("stage1", "csm", "grass", "ssao", "ssr", "volumetric",
@@ -96,9 +108,12 @@ def _sample(payload):
             if passes:
                 row["pass_timings_us"] = passes
                 break
-    if row and isinstance(data.get("resolution"), str):
-        row["resolution"] = data["resolution"][:32]
     return row
+
+
+def _va_warning(row):
+    return (row.get("va_guard_level", 0) >= 1 or row.get("va_avail_mb", 650) < 650
+            or row.get("va_largest_low_mb", 192) < 192)
 
 
 class QtRenderProfilerPanel(QWidget):
@@ -108,6 +123,7 @@ class QtRenderProfilerPanel(QWidget):
     def __init__(self, bridge=None, parent=None):
         super().__init__(parent)
         self.history = deque(maxlen=300)
+        self._resources = {}
         self._closed = False
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -125,8 +141,9 @@ class QtRenderProfilerPanel(QWidget):
         grid = QGridLayout()
         self.cards = {}
         for i, (key, title) in enumerate((
-            ("fps", "FPS"), ("frame_ms", "帧耗时"), ("vram_mb", "显存 VRAM"),
-            ("draw_calls", "DrawCall"), ("stats", "实机渲染统计"), ("passes", "GPU Pass 耗时"),
+            ("fps", "FPS"), ("frame_ms", "帧耗时"), ("draw_calls", "DrawCall"),
+            ("stats", "实机渲染统计"), ("vram_mb", "显存 VRAM / BC7"), ("shm", "1B 共享内存"),
+            ("va", "32 位 VA-Guard"), ("passes", "GPU Pass 耗时"),
         )):
             box = QGroupBox(title)
             value = QLabel("—")
@@ -135,10 +152,18 @@ class QtRenderProfilerPanel(QWidget):
             value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             QVBoxLayout(box).addWidget(value)
             self.cards[key] = value
-            grid.addWidget(box, i // 3, i % 3)
-            grid.setColumnStretch(i % 3, 1)
+            if key == "passes":
+                grid.addWidget(box, 0, 2, 4, 1)
+            elif key == "va":
+                grid.addWidget(box, 3, 0, 1, 2)
+            else:
+                grid.addWidget(box, i // 2, i % 2)
+        for column in range(3):
+            grid.setColumnStretch(column, 1)
         layout.addLayout(grid)
         self.metrics = QLabel("等待实机数据")
+        self.metrics.setWordWrap(True)
+        self.metrics.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.metrics)
         self.telemetry_charts = QtRenderTelemetryCharts(self) if QtRenderTelemetryCharts else None
         if self.telemetry_charts is not None:
@@ -153,6 +178,8 @@ class QtRenderProfilerPanel(QWidget):
         self.set_connected(bool(getattr(bridge, "connected", False)))
 
     def set_connected(self, connected):
+        if not connected:
+            self._resources.clear()
         self.status.setText("● 实机已连接" if connected else "○ 实机未连接")
         self.refresh_button.setEnabled(bool(connected and self.bridge is not None))
 
@@ -178,12 +205,41 @@ class QtRenderProfilerPanel(QWidget):
         row = _sample(payload)
         if not row:
             return
+        # Resource counters and frame timings may arrive in separate packets.
+        self._resources.update({key: value for key, value in row.items()
+                                if key.startswith(("va_", "vram_", "bc_", "live_shm_"))})
+        row.update(self._resources)
         self.history.append(row)
         self.export_button.setEnabled(True)
-        for key, fmt in (("fps", ".1f"), ("frame_ms", ".2f"), ("vram_mb", ".1f"), ("draw_calls", ",.0f")):
+        for key, fmt in (("fps", ".1f"), ("frame_ms", ".2f"), ("draw_calls", ",.0f")):
             if key in row:
-                suffix = {"frame_ms": " ms", "vram_mb": " MB"}.get(key, "")
+                suffix = " ms" if key == "frame_ms" else ""
                 self.cards[key].setText(format(row[key], fmt) + suffix)
+        memory = [f"{label} {row[key]:.1f} MiB" for key, label in (
+            ("vram_mb", "已用"), ("vram_budget_mb", "预算"), ("bc_vram_mb", "BC7"),
+            ("bc_vram_saved_mb", "节省")) if key in row]
+        if "bc_tex_count" in row:
+            memory.append(f"BC7 纹理 {row['bc_tex_count']}")
+        if memory:
+            self.cards["vram_mb"].setText(" · ".join(memory))
+        va = [f"{label} {row[key]:.1f} MiB" for key, label in (
+            ("va_mb", "已用"), ("va_avail_mb", "可用"), ("va_largest_low_mb", "低 2GB 最大连续块"))
+            if key in row]
+        if "va_guard_level" in row:
+            va.insert(0, ("NORMAL", "WARN", "HIGH", "CRITICAL")[row["va_guard_level"]])
+        if va:
+            va.append("警戒线：可用 < 650 MiB 或连续块 < 192 MiB")
+            self.cards["va"].setText(" · ".join(va))
+            self.cards["va"].setStyleSheet("color: #F87171; font-weight: bold;" if _va_warning(row) else "")
+        shm = []
+        if "live_shm_active" in row:
+            shm.append("传输中" if row["live_shm_active"] else "未启用")
+        if "live_shm_seq" in row:
+            shm.append(f"帧 #{row['live_shm_seq']}")
+        if "live_shm_fps" in row:
+            shm.append(f"{row['live_shm_fps']:.1f} FPS")
+        if shm:
+            self.cards["shm"].setText(" · ".join(shm))
         stats = [f"{title} {row[key]:,.0f}" for key, title in (
             ("units_rendered", "单位"), ("triangles", "三角形"), ("lights_active", "灯光"),
             ("csm_casters", "投影体"), ("grass_instances", "草地实例"), ("va_mb", "VA (MB)"),
@@ -193,12 +249,15 @@ class QtRenderProfilerPanel(QWidget):
         passes = row.get("pass_timings_us", {})
         details = [f"{name} {us / 1000:.3f} ms" for name, us in sorted(
             passes.items(), key=lambda pair: -pair[1])]
-        if details:
-            self.cards["passes"].setText("\n".join(details[:4]))
+        if row.get("gpu_timer_valid") is False:
+            details = ["GPU 计时无效"]
+        elif details or "gpu_total_us" in row or "gpu_pass_us" in row:
+            fallback = sum(passes.values()) if "pass_timings_us" in row else row.get("gpu_pass_us", 0)
+            total = row.get("gpu_total_us", fallback)
+            details.insert(0, f"GPU 合计 {total / 1000:.3f} ms")
+        if details or "pass_timings_us" in row:
+            self.cards["passes"].setText("\n".join(details) or "—")
             self.cards["passes"].setToolTip("\n".join(details))
-        elif "gpu_pass_us" in row:
-            self.cards["passes"].setText(f"合计 {row['gpu_pass_us'] / 1000:.3f} ms")
-            self.cards["passes"].setToolTip("")
         diag = self.performance_diagnostics()
         summary_parts = [f"最近 {len(self.history)} 次采样"]
         if "gpu_pass_us_p50" in row and "gpu_pass_us_p95" in row:
@@ -214,7 +273,8 @@ class QtRenderProfilerPanel(QWidget):
         else:
             self.metrics.setStyleSheet("")
         if self.telemetry_charts is not None and (
-            "frame_ms" in row or passes or "gpu_pass_us_p50" in row or "active_particles" in row
+            any(key in row for key in ("frame_ms", "pass_timings_us", "gpu_timer_valid",
+                                       "gpu_total_us", "gpu_pass_us_p50", "active_particles"))
         ):
             self.telemetry_charts.push_sample(row)
         self.telemetry.emit(row)
@@ -224,11 +284,13 @@ class QtRenderProfilerPanel(QWidget):
     def performance_diagnostics(self):
         row = self.history[-1] if self.history else {}
         timings = row.get("pass_timings_us", {})
+        if row.get("gpu_timer_valid") is False:
+            timings = {}
         alerts = []
         if row.get("vram_budget_mb") and row.get("vram_mb", 0) > row["vram_budget_mb"]:
             alerts.append("显存超出预算")
-        if row.get("va_guard_level", 0) >= 2:
-            alerts.append("虚拟地址空间不足")
+        if _va_warning(row):
+            alerts.append("VA-Guard 虚拟地址空间不足")
         if row.get("render_mutation_violations"):
             alerts.append("渲染期间检测到逻辑状态写入")
         return {"top_pass": max(timings, key=timings.get, default=None),

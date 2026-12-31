@@ -25,6 +25,11 @@ class QtRenderTelemetryCharts(QWidget):
     # x64 telemetry adds an aggregate total_frame entry to the twelve
     # component passes. Keep the twelve-pass V2 contract for old reports.
     X64_PASS_TIMING_KEYS = V2_PASS_TIMING_KEYS + ("total_frame",)
+    DX11_PASS_SCHEMA = "dx11_13"
+    DX11_PASS_TIMING_KEYS = (
+        "shadow", "forward_cull", "terrain", "doodads", "decals", "units", "water",
+        "vfx", "froxel", "gtao", "bloom", "tonemap_smaa", "imgui",
+    )
     V2_PASS_SCHEMA = "x64_v2"
     LEGACY_PASS_SCHEMA = "d3d9_10"
     X64_DEFAULT_VRAM_BUDGET_MB = 8192.0
@@ -49,7 +54,7 @@ class QtRenderTelemetryCharts(QWidget):
     FPS_BUDGETS = {"900p": 144.0, "1080p": 90.0, "1440p": 75.0, "4K": 60.0}
     _PASS_COLORS = (
         "#22D3EE", "#60A5FA", "#A78BFA", "#22C55E", "#F59E0B", "#F97316",
-        "#F472B6", "#EAB308", "#94A3B8", "#EF4444", "#38BDF8", "#C084FC",
+        "#F472B6", "#EAB308", "#94A3B8", "#EF4444", "#38BDF8", "#C084FC", "#2DD4BF",
     )
     V060_BUDGET_RESOLUTION = "1600×900"
     _CYAN = QColor("#22D3EE")
@@ -68,6 +73,13 @@ class QtRenderTelemetryCharts(QWidget):
         self.history: deque[Dict[str, Any]] = deque(maxlen=self.MAX_SAMPLES)
         self.setMinimumHeight(340)
         self.setMinimumWidth(640)
+        self.setMouseTracking(True)
+        self._flame_hits = []
+
+    def mouseMoveEvent(self, event):
+        self.setToolTip(next((text for rect, text in self._flame_hits
+                              if rect.contains(event.position())), ""))
+        super().mouseMoveEvent(event)
 
     @staticmethod
     def _number(value: Any, default: float = 0.0) -> float:
@@ -77,7 +89,7 @@ class QtRenderTelemetryCharts(QWidget):
             number = float(value)
         except (TypeError, ValueError, OverflowError):
             return default
-        if not math.isfinite(number) or number < 0.0:
+        if not 0 <= number <= 2**64:
             return default
         return number
 
@@ -205,6 +217,13 @@ class QtRenderTelemetryCharts(QWidget):
             return cls.V2_PASS_SCHEMA if len(value) >= len(cls.V2_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA
         if not isinstance(value, dict):
             return cls.LEGACY_PASS_SCHEMA
+        source = value.get("pass_timings_us", value.get("gpu_pass_us", value))
+        if (value.get("pass_schema") == cls.DX11_PASS_SCHEMA
+                or "gpu_timer_valid" in value or "gpu_total_us" in value) or (
+            isinstance(source, dict) and any(k in source for k in cls.DX11_PASS_TIMING_KEYS
+                                             if k not in ("vfx", "bloom", "gtao"))
+        ):
+            return cls.DX11_PASS_SCHEMA
         marker = " ".join(str(value.get(key, "")) for key in ("pipeline_version", "telemetry_version", "pass_schema", "renderer_arch", "architecture", "arch", "renderer"))
         marker_lower = marker.lower()
         if "x64" in marker_lower or "64-bit" in marker_lower or "renderer_64" in marker_lower or marker_lower.strip() in {"2", "2.0", "v2", "v2.0"}:
@@ -253,7 +272,7 @@ class QtRenderTelemetryCharts(QWidget):
                     return candidate
                 if candidate is not None and not isinstance(candidate, (dict, list, tuple)):
                     return candidate
-        if any(key in value for key in cls.PASS_TIMING_KEYS) or any(cls._canonical_v2_pass_key(key) is not None for key in value):
+        if any(key in value for key in (*cls.PASS_TIMING_KEYS, *cls.DX11_PASS_TIMING_KEYS)) or any(cls._canonical_v2_pass_key(key) is not None for key in value):
             return value
         for child in value.values():
             found = cls._timing_source(child, depth + 1)
@@ -284,6 +303,9 @@ class QtRenderTelemetryCharts(QWidget):
             cls.LEGACY_PASS_SCHEMA if pass_schema in {cls.LEGACY_PASS_SCHEMA, "legacy", "d3d9"} else detected_schema
         )
         source = cls._timing_source(value)
+        if pass_schema == cls.DX11_PASS_SCHEMA or schema == cls.DX11_PASS_SCHEMA:
+            source = source if isinstance(source, dict) else {}
+            return {key: cls._number(source.get(key)) for key in cls.DX11_PASS_TIMING_KEYS}
         if schema == cls.V2_PASS_SCHEMA:
             x64_keys = cls._x64_pass_keys_for_source(source)
             if isinstance(source, (list, tuple)):
@@ -311,14 +333,17 @@ class QtRenderTelemetryCharts(QWidget):
 
     @classmethod
     def _timing_keys_for_value(cls, value: Any) -> tuple[str, ...]:
-        if cls._pass_schema_for_value(value) == cls.V2_PASS_SCHEMA:
+        schema = cls._pass_schema_for_value(value)
+        if schema == cls.DX11_PASS_SCHEMA:
+            return cls.DX11_PASS_TIMING_KEYS
+        if schema == cls.V2_PASS_SCHEMA:
             return cls._x64_pass_keys_for_source(cls._timing_source(value))
         return cls.PASS_TIMING_KEYS
 
     @classmethod
     def pass_timing_percentages(cls, value: Any) -> Dict[str, float]:
         keys = cls._timing_keys_for_value(value)
-        timings = cls.normalize_pass_timings(value, cls.V2_PASS_SCHEMA if keys in (cls.V2_PASS_TIMING_KEYS, cls.X64_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA)
+        timings = cls.normalize_pass_timings(value)
         component_keys = tuple(key for key in keys if key != "total_frame")
         total = sum(timings.get(key, 0.0) for key in component_keys)
         percentages = {key: (timings[key] * 100.0 / total if total > 0.0 else 0.0) for key in component_keys}
@@ -328,9 +353,9 @@ class QtRenderTelemetryCharts(QWidget):
 
     @classmethod
     def pass_flame_summary(cls, value: Any) -> Dict[str, Any]:
-        """Build the data model used by the legacy or x64 GPU flame bar."""
+        """Size segments by component time, independent of timer overhead."""
         keys = cls._timing_keys_for_value(value)
-        schema = cls.V2_PASS_SCHEMA if keys in (cls.V2_PASS_TIMING_KEYS, cls.X64_PASS_TIMING_KEYS) else cls.LEGACY_PASS_SCHEMA
+        schema = cls._pass_schema_for_value(value)
         timings = cls.normalize_pass_timings(value, schema)
         component_keys = tuple(key for key in keys if key != "total_frame")
         total = sum(timings.get(key, 0.0) for key in component_keys)
@@ -350,6 +375,12 @@ class QtRenderTelemetryCharts(QWidget):
                 "bottleneck": key == top_key and duration > 0.0,
                 "color": cls._PASS_COLORS[index % len(cls._PASS_COLORS)],
             })
+        if schema == cls.DX11_PASS_SCHEMA:
+            segments.sort(key=lambda segment: -segment["us"])
+            for segment in segments:
+                segment["label"] = f"{segment['us'] / 1000:.3f} ms"
+            if isinstance(value, dict):
+                total = cls._number(value.get("gpu_total_us"), total)
         return {"total_us": total, "top_pass": top_key, "segments": segments, "pass_schema": schema, "pass_keys": keys}
 
     @classmethod
@@ -535,7 +566,7 @@ class QtRenderTelemetryCharts(QWidget):
         fps = self._number(sample.get("fps"))
         if sample_schema == self.V2_PASS_SCHEMA and frame_ms <= 0.0 and scalar_gpu_us >= 0.0:
             frame_ms = scalar_gpu_us / 1000.0
-        if fps <= 0.0 and frame_ms > 0.0:
+        if fps <= 0.0 and frame_ms >= 0.001:
             fps = 1000.0 / frame_ms
         budget_target_ms = self._number(sample.get("budget_target_ms"), self.V060_BUDGET_TARGET_MS)
         if budget_target_ms <= 0.0:
@@ -544,7 +575,8 @@ class QtRenderTelemetryCharts(QWidget):
         if raw_pass_timings is None or raw_pass_timings == {}:
             raw_pass_timings = self._timing_source(sample)
         raw_schema = self._pass_schema_for_value(raw_pass_timings) if raw_pass_timings is not None else sample_schema
-        pass_schema = self.V2_PASS_SCHEMA if sample_schema == self.V2_PASS_SCHEMA or raw_schema == self.V2_PASS_SCHEMA else self.LEGACY_PASS_SCHEMA
+        pass_schema = next((schema for schema in (self.DX11_PASS_SCHEMA, self.V2_PASS_SCHEMA)
+                            if schema in (sample_schema, raw_schema)), self.LEGACY_PASS_SCHEMA)
         pass_timings = self.normalize_pass_timings(raw_pass_timings if raw_pass_timings is not None else {}, pass_schema)
         if pass_schema == self.V2_PASS_SCHEMA and frame_ms <= 0.0:
             total_frame_us = self._number(pass_timings.get("total_frame"), 0.0)
@@ -563,6 +595,10 @@ class QtRenderTelemetryCharts(QWidget):
             vram_budget = self.X64_DEFAULT_VRAM_BUDGET_MB
         vram_info = self.vram_budget_summary(vram_mb, tier, vram_budget)
         aggregate_gpu_us = scalar_gpu_us if scalar_gpu_us >= 0.0 else self._number(pass_timings.get("total_frame"), 0.0)
+        if pass_schema == self.DX11_PASS_SCHEMA:
+            aggregate_gpu_us = self._number(sample.get("gpu_total_us"), flame["total_us"])
+            if sample.get("gpu_timer_valid") is False:
+                aggregate_gpu_us = 0.0
         gpu_p50 = self._number(sample.get("gpu_pass_us_p50"), aggregate_gpu_us)
         gpu_p95 = self._number(sample.get("gpu_pass_us_p95"), aggregate_gpu_us)
         gpu_p99 = self._number(sample.get("gpu_pass_us_p99"), aggregate_gpu_us)
@@ -661,6 +697,9 @@ class QtRenderTelemetryCharts(QWidget):
             "p50_over_budget": alerts["p50_over"], "p95_over_budget": alerts["p95_over"],
             "eviction_alert": alerts["evictions"], "budget_alert": alerts["alert"],
         }
+        if pass_schema == self.DX11_PASS_SCHEMA:
+            normalized["gpu_total_us"] = aggregate_gpu_us
+            normalized["gpu_timer_valid"] = sample.get("gpu_timer_valid") is not False
         self.history.append(normalized)
         self.update()
 
@@ -827,9 +866,9 @@ class QtRenderTelemetryCharts(QWidget):
         self._draw_text(painter, rect.left(), rect.top() + 74, f"VRAM {vram:.0f} MB", self._TEXT)
         budget = latest.get("vram_budget_mb", 0.0)
         vram_color = self._RED if latest.get("vram_over_budget") else (self._AMBER if latest.get("vram_alert_level") else self._CYAN)
-        painter.fillRect(QRectF(rect.left() + 72, rect.top() + 62, (rect.width() - 78) * min(1.0, vram / max(gauge_max, budget, 1.0)), 10), vram_color)
+        painter.fillRect(QRectF(rect.left() + 98, rect.top() + 62, (rect.width() - 104) * min(1.0, vram / max(gauge_max, budget, 1.0)), 10), vram_color)
         self._draw_text(painter, rect.left(), rect.top() + 94, f"CPU  {cpu:.0f} MB", self._TEXT)
-        painter.fillRect(QRectF(rect.left() + 72, rect.top() + 82, (rect.width() - 78) * min(1.0, cpu / gauge_max), 10), self._AMBER)
+        painter.fillRect(QRectF(rect.left() + 98, rect.top() + 82, (rect.width() - 104) * min(1.0, cpu / gauge_max), 10), self._AMBER)
         if latest.get("is_x64"):
             self._draw_text(
                 painter,
@@ -842,7 +881,12 @@ class QtRenderTelemetryCharts(QWidget):
     def _draw_pass_flame(self, painter: QPainter, rect: QRectF, latest: Dict[str, Any]) -> None:
         summary = self.pass_flame_summary(latest.get("pass_timings_us", {}))
         pass_count = len(summary.get("pass_keys", self.PASS_TIMING_KEYS))
-        self._draw_text(painter, rect.left(), rect.top() - 4, f"{pass_count}-Pass GPU Flame  ·  Top-1 bottleneck", self._TEXT)
+        total = latest.get("gpu_total_us", summary["total_us"])
+        title = f"{pass_count}-Pass GPU Flame  ·  {total / 1000:.3f} ms"
+        if latest.get("gpu_timer_valid") is False:
+            self._draw_text(painter, rect.left(), rect.top(), "GPU 计时无效", self._AMBER)
+            return
+        self._draw_text(painter, rect.left(), rect.top() - 4, title, self._TEXT)
         bar = QRectF(rect.left(), rect.top() + 4, rect.width(), 14.0)
         painter.setPen(QPen(self._GRID, 1))
         painter.drawRect(bar)
@@ -852,7 +896,9 @@ class QtRenderTelemetryCharts(QWidget):
             if width <= 0.0:
                 continue
             color = QColor(segment["color"])
-            painter.fillRect(QRectF(cursor, bar.top(), width, bar.height()), color)
+            hit = QRectF(cursor, bar.top(), width, bar.height())
+            self._flame_hits.append((hit, f"{segment['key']}  {segment['us']/1000:.3f} ms  ({segment['pct']:.1f}%)"))
+            painter.fillRect(hit, color)
             if segment["bottleneck"]:
                 painter.setPen(QPen(self._TEXT, 2))
                 painter.drawRect(QRectF(cursor, bar.top(), width, bar.height()))
@@ -862,7 +908,7 @@ class QtRenderTelemetryCharts(QWidget):
             if segment["zero"] and segment["key"] in {"ssr", "water_refraction_ssr"}:
                 labels.append(f"{segment['key']}:0 us (no water)")
             elif segment["bottleneck"]:
-                labels.append(f"{segment['key']}:{segment['us']:.0f} us TOP-1")
+                labels.append(f"{segment['key']} {segment['label']} TOP-1")
         self._draw_text(painter, rect.left(), bar.bottom() + 13.0, "  ".join(labels)[:180], self._AMBER if labels else self._MUTED)
 
     def _draw_vram_budget_dashboard(self, painter: QPainter, rect: QRectF, latest: Dict[str, Any]) -> None:
@@ -907,6 +953,13 @@ class QtRenderTelemetryCharts(QWidget):
         latency = QRectF(margin, top + 14.0, width, latency_height)
         self._draw_latency(painter, latency)
         latest = self.latest_summary()
+        self._flame_hits.clear()
+        if latest.get("pass_schema") == self.DX11_PASS_SCHEMA:
+            load = QRectF(margin, latency.bottom() + 24, width, 100)
+            self._draw_load_and_memory(painter, load, latest)
+            self._draw_pass_flame(painter, QRectF(margin, self.height() - 40, width, 34), latest)
+            painter.end()
+            return
         load = QRectF(margin, latency.bottom() + 34.0, width * 0.58, max(96.0, float(self.height()) - latency.bottom() - 48.0))
         self._draw_load_and_memory(painter, load, latest)
         if self.height() >= 400:

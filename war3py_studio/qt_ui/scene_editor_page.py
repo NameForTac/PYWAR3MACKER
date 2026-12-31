@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
 from war3py_studio.core.render_scene_doc import (
-    VOLUME_FIELDS, clean_volume_profile, volume_value,
+    VOLUME_FIELDS, VOLUME_SWITCHES, clean_volume_profile, volume_value,
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
@@ -29,6 +29,15 @@ VOLUME_LABELS = {
     "lut_preset": "LUT 预设", "lut_strength": "LUT 强度",
     "cas_sharpness": "CAS 锐化强度", "radial_blur": "径向模糊",
     "csm_shadow_strength": "实时太阳阴影强度", "aa_mode": "抗锯齿模式",
+    "volumetric_fog_strength": "体积雾强度",
+    "volumetric_fog_density": "体积雾密度",
+    "volumetric_fog_anisotropy": "体积雾各向异性",
+    "volumetric_fog_height_falloff": "体积雾高度衰减",
+    "volumetric_fog_scatter_gain": "体积雾散射增益",
+    "forward_plus_enabled": "Forward+ 光照",
+    "depth_decals_enabled": "深度贴花",
+    "froxel_fog_enabled": "Froxel 体积雾",
+    "gpu_particles_enabled": "GPU 粒子",
 }
 VOLUME_CHOICES = {
     "tone_mapper": ("D4 PBR Neutral", "AgX", "ACES"),
@@ -1445,14 +1454,17 @@ class QtRenderEnginePage(QWidget):
         if path == ("profile", key) and key in VOLUME_FIELDS:
             label = VOLUME_LABELS[key]
             value = volume_value(key, value)
-            if key in VOLUME_CHOICES:
+            if key in VOLUME_SWITCHES:
+                widget = QCheckBox(checked=bool(value))
+                widget.toggled.connect(lambda checked: commit(float(checked)))
+            elif key in VOLUME_CHOICES:
                 widget = combo(f"{i} = {name}" for i, name in enumerate(VOLUME_CHOICES[key]))
                 widget.setCurrentIndex(int(value))
                 widget.activated.connect(lambda index: commit(float(index)))
             else:
                 widget = self.number(value)
                 widget.setRange(*VOLUME_FIELDS[key][1:])
-                widget.setSingleStep(.01)
+                widget.setSingleStep(.0001 if key == "volumetric_fog_height_falloff" else .01)
                 widget.setButtonSymbols(QSpinBox.UpDownArrows)
                 widget.valueChanged.connect(commit)
             widget.setObjectName("volume_" + key)

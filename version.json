@@ -1,8 +1,8 @@
 {
-    "version":  "1.8.0",
+    "version":  "1.9.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v1.8.0（Runtime SDK v0.9.0）：引擎升级 Phase P0 次世代 DX11 管线（3-Cascade PCSS CSM、SMAA 1x、AMD CAS 锐化、Split-Sum IBL、GLB 自发光、3D LUT 与白平衡色温），并同步到小助手场景检视器与 OpenGL 预览；完成引擎 10 轮全模块审计（修复非递归锁自死锁、TDR/DeviceReset 纹理重建、InlineHook 非 LIFO 卸载、Python 宿主停机竞态与 VFX/光束/GTAO/头像热点，S4 133 单位重载 331.1 FPS）；同步修复小助手 10 轮审计的蓝图/地形 VRAM/定时器与拖拽性能问题。",
-    "exe_sha256":  "d9da992135d427976107f0f60677302c9ab15b25b3cf065cf8b50c44f5a75cd1",
-    "installer_file":  "War3PyStudio_v1.8.0_Setup.exe",
-    "installer_sha256":  "6341f83d19ffce18f9b7ac79064706cf9d86ae24a72d6033e8ca5fbc55dd52c5"
+    "changelog":  "PY作图小助手 v1.9.0（Runtime SDK v0.10.0）：引擎完整交付 Phase P1（Compute Shader 5.0 算力解锁：Tile-Based Forward+ 256~512 动态光源、深度投影 OBB 贴花、Froxel 3D 体积雾与丁达尔光束、5~10 万 GPU 粒子与深度碰撞反弹、FL 10_x 优雅回退）+ Phase P2（原生多线程 BC7/BC5/BC4 烘焙工具 mmr_tex_cook.exe 与硬件压缩管线直降 50.4% 显存/76.5% 纯贴图显存、VA-Guard 4 GiB LAA 高 2GB 感知与安全 LRU、13-Pass 真实 GPU Timestamp Profiler 零阻塞回读、Local\\MMR_DX11_LIVE_FRAME_V1 60Hz 共享内存 1B 实机视口与 TCP 15679 PNG 无缝回退）；小助手同步升级 P1 体积雾检视器与 OpenGL 4.6 预览、修复 bridge_client 遥测裁剪并直连 13-Pass GPU 火焰条与 VA-Guard 水位监控，实机 S1=715.2 / S2=711.5 / S3=526.5 / S4(133u)=304.8 FPS。",
+    "exe_sha256":  "b946865d37c2b5023d1ad7d4f13407a0e6d00b562754e6e4fdbf1a5a0825d20d",
+    "installer_file":  "War3PyStudio_v1.9.0_Setup.exe",
+    "installer_sha256":  "2573b383043f69ee32fe349e3c2d8bf381e133161b32f9bf1b8cbf32055b146c"
 }

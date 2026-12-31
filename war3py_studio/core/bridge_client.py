@@ -123,6 +123,67 @@ _V20_TELEMETRY64_KEYS = (
     "gpu_memory_bytes",
 )
 _UINT64_MAX = (1 << 64) - 1
+_COUNTERS = (
+    "draw_calls", "units_rendered", "triangles", "lights_active", "active_particles",
+    "bc_tex_count", "va_trim_events", "live_shm_seq", "forward_light_count",
+    "depth_decal_count", "gpu_particle_count", "va_guard_level",
+)
+_MEASUREMENTS = (
+    "fps", "frame_ms", "vram_mb", "vram_budget_mb", "va_mb", "va_avail_mb",
+    "va_largest_low_mb", "gpu_total_us", "bc_vram_mb", "bc_vram_saved_mb", "live_shm_fps",
+)
+_FLAGS = ("gpu_timer_valid", "live_shm_active", "froxel_active", "forward_plus_active", "cs50_supported")
+_EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, "resolution", "pass_timings_us", "gpu_pass_us")
+
+
+def _measurement(value):
+    # Compare before float conversion so arbitrarily large JSON integers are safe.
+    return type(value) in (int, float) and 0 <= value <= _UINT64_MAX
+
+
+def profiler_fields(source: dict) -> dict:
+    result = {}
+    for key in _COUNTERS:
+        value = source.get(key)
+        if type(value) is int and 0 <= value <= (3 if key == "va_guard_level" else _UINT64_MAX):
+            result[key] = value
+    for key in _MEASUREMENTS:
+        if _measurement(source.get(key)):
+            result[key] = float(source[key])
+    for key in _FLAGS:
+        if type(source.get(key)) is bool:
+            result[key] = source[key]
+    resolution = source.get("resolution")
+    if isinstance(resolution, str) and len(resolution) <= 32:
+        result["resolution"] = resolution
+    for key in ("gpu_pass_us", "pass_timings_us"):
+        raw = source.get(key)
+        if isinstance(raw, dict):
+            timings = {}
+            for name, us in raw.items():
+                if isinstance(name, str) and 0 < len(name) <= 48 and _measurement(us):
+                    timings[name] = float(us)
+                    if len(timings) == 32:
+                        break
+            result["pass_timings_us"] = timings
+            if key == "gpu_pass_us":
+                result[key] = timings.copy()
+            break
+    return result
+
+
+def dx11_fields(dx11: dict) -> dict:
+    data = dict(dx11)
+    for src, dst in (("live_fps", "fps"), ("frame_ms_avg", "frame_ms"),
+                     ("va_used_mb", "va_mb"), ("units_visible", "units_rendered"),
+                     ("forward_light_count", "lights_active")):
+        if src in dx11:
+            data[dst] = dx11[src]
+    for src, dst in (("world_vram_bytes", "vram_mb"), ("bc_vram_bytes", "bc_vram_mb"),
+                     ("bc_vram_saved_bytes", "bc_vram_saved_mb")):
+        if _measurement(dx11.get(src)):
+            data[dst] = dx11[src] / 1048576
+    return profiler_fields(data)
 
 
 def _reject_nonfinite_json_constant(token: str) -> None:
@@ -670,6 +731,7 @@ class StudioBridgeClient:
     def _parse_v060_telemetry(self, value: Any) -> Dict[str, Any]:
         source = value if isinstance(value, dict) else {}
         return {
+            **profiler_fields(source),
             "csm_active": self._safe_v060_bool(source.get("csm_active", False)),
             "csm_casters": self._safe_v060_uint(source.get("csm_casters", 0)),
             "pbr_stage1_ready": self._safe_v060_bool(source.get("pbr_stage1_ready", False)),
@@ -750,18 +812,24 @@ class StudioBridgeClient:
             if isinstance(candidate, str) and candidate.strip():
                 try:
                     decoded = json.loads(candidate, parse_constant=_reject_nonfinite_json_constant)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, RecursionError):
                     decoded = None
                 if isinstance(decoded, dict):
                     telemetry = decoded
                     break
         if not isinstance(telemetry, dict) and any(
-            key in msg for key in (*_V060_TELEMETRY_KEYS, *_V20_TELEMETRY64_KEYS)
+            key in msg for key in (*_V060_TELEMETRY_KEYS, *_V20_TELEMETRY64_KEYS, *_EXTENDED_KEYS)
         ):
             telemetry = msg
+        if msg.get("type") == "re_stats" and isinstance(msg.get("stats"), dict):
+            dx11 = msg["stats"].get("dx11")
+            if isinstance(dx11, dict):
+                telemetry = {**(telemetry or {}), **dx11_fields(dx11)}
         if isinstance(telemetry, dict):
             with self._telemetry_lock:
                 merged = dict(self._v060_telemetry)
+                if "pass_timings_us" in telemetry:
+                    merged.pop("gpu_pass_us", None)
                 merged.update(telemetry)
                 parsed = self._parse_v060_telemetry(merged)
                 self._v060_telemetry = parsed

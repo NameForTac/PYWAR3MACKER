@@ -21,19 +21,29 @@ TELEGRAPH_SHAPES = ("ring", "cone", "line", "arrow", "rect")
 UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "rim_glow", "sheen")
 WEATHER_MODES = ("none", "rain", "snow", "ash")
 TONE_MAPPERS = ("d4_neutral", "agx", "aces")
-VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode")
+VOLUME_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
+                   "froxel_fog_enabled", "gpu_particles_enabled")
+VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode") + VOLUME_SWITCHES
 # Default, minimum, maximum. Missing overrides must inherit from lower volumes.
 VOLUME_FIELDS = {
     "temperature": (0., -1., 1.), "tone_mapper": (0., 0., 2.),
     "lut_preset": (0., 0., 4.), "lut_strength": (0., 0., 1.),
     "cas_sharpness": (.32, 0., 1.), "radial_blur": (0., 0., 1.),
     "csm_shadow_strength": (1., 0., 1.), "aa_mode": (3., 0., 3.),
+    "volumetric_fog_strength": (.35, 0., 2.),
+    "volumetric_fog_density": (1., 0., 5.),
+    "volumetric_fog_anisotropy": (.62, -.8, .95),
+    "volumetric_fog_height_falloff": (.0022, .0001, .05),
+    "volumetric_fog_scatter_gain": (1., 0., 4.),
+    **dict.fromkeys(VOLUME_SWITCHES, (1., 0., 1.)),
 }
 VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
 
 
 def volume_value(key, value):
     default, low, high = VOLUME_FIELDS[key]
+    if key in VOLUME_SWITCHES and isinstance(value, bool):
+        return float(value)
     if key == "tone_mapper" and isinstance(value, str):
         name = value.strip().lower()
         return float(TONE_MAPPERS.index(name)) if name in TONE_MAPPERS else default

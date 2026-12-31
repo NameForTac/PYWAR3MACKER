@@ -224,7 +224,7 @@ class QtLiveConsoleDialog(QDialog):
             if isinstance(items, list):
                 self.cmb_mod.clear()
                 self.cmb_mod.addItems([str(x) for x in items])
-        elif typ in ("profiler_sample", "v060_telemetry", "telemetry", "telemetry_sample"):
+        elif typ in ("profiler_sample", "v060_telemetry", "telemetry", "telemetry_sample", "re_stats"):
             self.profiler_panel.update_telemetry(msg)
         elif typ == "render_param_ack":
             return
