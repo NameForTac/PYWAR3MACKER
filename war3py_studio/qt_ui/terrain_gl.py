@@ -31,6 +31,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QSurfa
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from ..terrain_editor.d4_splat_store import D4GlbOverrideStore, D4SplatBundle, load_glb_preview_submeshes
+from ..terrain_editor.grass_patch_store import brush_radius
 from ..terrain_editor.mdx_renderer import (
     MdxMesh, MdxTexturedModel, War3AssetLoader, _eval_mdx_track, _world_matrices,
 )
@@ -1237,6 +1238,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._doodad_meta_map: Dict[str, Dict[str, str]] = {}
         self._asset_loader: Optional[War3AssetLoader] = None
         self._d4_splat_bundle = None
+        self._grass_patches = ()
+        self._grass_points = {}
         self._fog_sample = None
         self._volcanic_transition = None
         self._d4_atlas_tex = self._d4_splat_tex = 0
@@ -1469,6 +1472,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = self._N_grid = self._water_grid = None
+        self._grass_points.clear()
         self._re_ground_paths = None
         self._release_all_vbos()
         self._grid_512_verts = None
@@ -2773,6 +2777,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     ) -> None:
         if mesh_dirty:
             self._mesh_dirty = True
+            self._grass_points.clear()
         self._wpm_grid_cache = None
         self._wpm_vbo_cache = None
         self._wpm_lines_cache = None
@@ -3208,6 +3213,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         Z = (gh_arr - 8192.0) * 0.25 + (layer.astype(np.float32) - 2.0) * 128.0 + ramp_mid_lift
         self._Z_grid = Z
+        self._grass_points.clear()
         self._re_ground_paths = None
         self._release_terrain_vbos()
         self._grid_512_verts = None
@@ -5030,6 +5036,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             self._draw_grid_and_pathing()
             self._draw_regions_gl()
             self._draw_terrain_selection_gl()
+            self._draw_grass_patches()
             self._draw_brush_ring_gl()
             self._draw_re_scene_gizmos_gl()
             self._draw_re_ground_preview_gl()
@@ -7254,6 +7261,47 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glPopAttrib()
             GL.glUseProgram(program)
 
+    def set_grass_patches(self, patches):
+        self._grass_patches = tuple(patches)
+        self._grass_points = {p: self._grass_points[p] for p in self._grass_patches if p in self._grass_points}
+        self.update()
+
+    def _draw_grass_patches(self):
+        if not self._grass_patches or self._w3e is None or self._Z_grid is None:
+            return
+        for p in self._grass_patches:
+            if p in self._grass_points:
+                continue
+            points = []
+            for i in range(17):
+                angle = i * math.tau / 16
+                r = p.radius if i < 16 else 0
+                x, y = p.x + r * math.cos(angle), p.y + r * math.sin(angle)
+                gx, gy = self._w3e.world_to_grid(x, y)
+                if 0 <= gx < self._gw and 0 <= gy < self._gh:
+                    points.append((x, y, self.sample_ground_z(gx, gy) + 8))
+            self._grass_points[p] = points
+
+        GL.glPushAttrib(GL.GL_ENABLE_BIT | GL.GL_COLOR_BUFFER_BIT | GL.GL_CURRENT_BIT |
+                        GL.GL_POINT_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        try:
+            GL.glDisable(GL.GL_LIGHTING)
+            GL.glDisable(GL.GL_TEXTURE_2D)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glDepthMask(GL.GL_FALSE)
+            GL.glPointSize(4.0)
+            GL.glBegin(GL.GL_POINTS)
+            try:
+                for p, points in self._grass_points.items():
+                    GL.glColor4f(*p.color, 0.75)
+                    for point in points:
+                        GL.glVertex3f(*point)
+            finally:
+                GL.glEnd()
+        finally:
+            GL.glPopAttrib()
+
     def _draw_brush_ring_gl(self) -> None:
         if self._w3e is None:
             return
@@ -7283,7 +7331,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
                 GL.glEnd()
 
         show_ring = (
-            self._tool in ("tex", "d4_splat", "cliff", "height", "water", "flags", "pathing")
+            self._tool in ("tex", "d4_splat", "grass", "cliff", "height", "water", "flags", "pathing")
             or (self._tool == "place_doodad" and self._doodad_place_mode in ("brush", "erase"))
         )
         if not show_ring or self._hover_grid is None:
@@ -7314,6 +7362,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         rad = max(0.22, float(self._brush_radius) * 0.25) if self._tool == "pathing" else max(0.65, float(self._brush_radius) - 0.35)
         if self._tool == "d4_splat":
             shape, rad = "circle", float(self._brush_radius)
+        elif self._tool == "grass":
+            shape, rad = "circle", brush_radius(self._brush_radius) / 128.0
 
         if shape == "square":
             GL.glBegin(GL.GL_LINE_LOOP)
@@ -7553,7 +7603,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
     def _needs_hover_gl_repaint(self) -> bool:
         """当前工具在纯鼠标悬停时是否需要在 3D 视口内重绘笔刷圈/虚影/粘贴预览。"""
-        if self._tool in ("tex", "d4_splat", "cliff", "height", "water", "flags", "pathing", "place_unit", "place_doodad"):
+        if self._tool in ("tex", "d4_splat", "grass", "cliff", "height", "water", "flags", "pathing", "place_unit", "place_doodad"):
             return True
         if self._tool == "terrain_copy" and (self._terrain_paste_active or self._terrain_lasso_active):
             return True

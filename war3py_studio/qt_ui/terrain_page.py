@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import StudioConfig
+from ..terrain_editor.grass_patch_store import GrassPatchStore, PRESETS, brush_radius
 from ..object_editor.store import load_base_templates, load_map_objects, unquote_lni_value
 from ..terrain_editor.ai_bridge import DEFAULT_TERRAIN_AI_PORT, TerrainAIBridgeServer
 from ..terrain_editor.ai_ops import (
@@ -165,6 +166,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.on_log = on_log or (lambda level, message: None)
         self.on_saved = on_saved
         self.bridge = bridge
+        self._grass = GrassPatchStore()
+        self._grass_count = None
+        self._grass_mode = "涂抹"
+        self._grass_density = self._grass_height = 1.0
+        self._grass_preset = next(iter(PRESETS))
         self._live_preview = None
         self._re_doc = self._re_snapshot = self._re_root = None
         self._engine_scene = False
@@ -290,8 +296,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._region_drag_cur: Optional[Tuple[float, float]] = None
         self._stroke_pushed = False
 
-        self._undo_stack: List[Tuple[Optional[Tuple], List[PlacedUnit], List[MapRegion]]] = []
-        self._redo_stack: List[Tuple[Optional[Tuple], List[PlacedUnit], List[MapRegion]]] = []
+        self._undo_stack: List[Tuple] = []
+        self._redo_stack: List[Tuple] = []
 
         # 900ms 实时自动同步防抖计时器（避免连续画笔停顿间频繁落盘）
         self._autosync_timer = QTimer(self)
@@ -711,6 +717,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             [
                 ("tex", "🖌\n纹理", "地表纹理绘制 (快捷键 1)"),
                 ("d4_splat", "D4\n地貌", "D4 地貌笔刷"),
+                ("grass", "🌿\n草地", "手工刷制 3D 互动草地 (d4_grass_patches.json) + 实时热推"),
                 ("cliff", "⛰\n悬崖", "悬崖抬升/降低/平齐 (快捷键 2)"),
                 ("height", "📈\n起伏", "地形高度隆起/凹陷/平滑/坡道/梯田 (快捷键 3)"),
                 ("water", "💧\n水面", "浅水/深水/清除水面 (快捷键 4)"),
@@ -984,6 +991,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     # ── 工具切换与右侧动态选项 ───────────────────────────────────────────────
     def _set_tool(self, tool: str) -> None:
+        if self._tool == "grass" and self._stroke_pushed:
+            self._on_left_up()
         self._tool = tool
         self._doodad_drag_start = None
         self._doodad_drag_cur = None
@@ -1015,12 +1024,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _update_brush_bar_visibility(self) -> None:
         if hasattr(self, "_brush_bar"):
-            active = self._tool in ("tex", "d4_splat", "cliff", "height", "water", "flags", "pathing") or (
+            active = self._tool in ("tex", "d4_splat", "grass", "cliff", "height", "water", "flags", "pathing") or (
                 self._tool == "place_doodad" and self._doodad_place_mode in ("brush", "erase")
             )
             # 保持固定占位防工具栏横向抖动，非笔刷工具时置灰禁用
             self._brush_bar.setEnabled(active)
-            self.cmb_shape.setEnabled(self._tool != "d4_splat")
+            self.cmb_shape.setEnabled(self._tool not in ("d4_splat", "grass"))
 
     def _set_doodad_place_mode(self, mode: str) -> None:
         self._doodad_place_mode = mode or "single"
@@ -1391,10 +1400,81 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.gl_view.refresh_d4_splat_gl()
             self._schedule_autosync()
 
+    def _push_grass(self):
+        if self._w3e is None or self._grass.path is None:
+            return
+        try:
+            send = getattr(self.bridge, "send", None)
+            if callable(send) and getattr(self.bridge, "connected", False):
+                send({"type": "re_exec_json", "cmd": self._grass.to_re_exec_cmd()})
+        except Exception as exc:
+            self.on_log("WARN", f"草地热推失败 {exc}")
+
+    def _refresh_grass(self):
+        self.gl_view.set_grass_patches(self._grass.patches)
+        if self._grass_count is not None:
+            self._grass_count.setText(f"草块 {len(self._grass.patches)} / 2048")
+
+    def _grass_changed(self, before=None):
+        if before is not None:
+            self._push_undo(include_terrain=False, include_units=False, include_regions=False,
+                            include_doodads=False, grass=before)
+        self._refresh_grass()
+        self._set_dirty(True, parts={"grass"})
+
+    def _clear_grass(self):
+        if self._w3e is None:
+            return
+        before = self._grass.snapshot()
+        if self._grass.clear():
+            self._grass_changed(before)
+            self._schedule_autosync()
+        self._push_grass()
+
+    def _grass_options(self, lay):
+        def choice(attr, items):
+            combo = QComboBox()
+            combo.addItems(list(items))
+            combo.setCurrentText(getattr(self, attr))
+            combo.currentTextChanged.connect(lambda text: setattr(self, attr, text))
+            lay.addWidget(combo)
+
+        def slider(attr, title, low, high):
+            label = QLabel()
+            control = QSlider(Qt.Orientation.Horizontal)
+            control.setRange(low, high)
+            control.setValue(round(getattr(self, attr) * 10))
+
+            def changed(value):
+                setattr(self, attr, value / 10)
+                label.setText(f"{title}  {value / 10:.1f}")
+
+            changed(control.value())
+            control.valueChanged.connect(changed)
+            lay.addWidget(label)
+            lay.addWidget(control)
+
+        choice("_grass_mode", ("涂抹", "擦除"))
+        slider("_grass_density", "密度", 2, 30)
+        slider("_grass_height", "高度", 5, 20)
+        choice("_grass_preset", PRESETS)
+        self._grass_count = QLabel()
+        lay.addWidget(self._grass_count)
+        self._refresh_grass()
+        for title, callback in (("⚡ 推送到魔兽实机", self._push_grass), ("🗑 清空全部草地", self._clear_grass)):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            lay.addWidget(button)
+        lay.addStretch()
+
     def _rebuild_tool_options(self) -> None:
+        self._grass_count = None
         self._clear_layout(self.tool_opt_lay)
         lay = self.tool_opt_lay
 
+        if self._tool == "grass":
+            self._grass_options(lay)
+            return
         if self._tool == "d4_splat":
             bundle = self.gl_view._d4_splat_bundle
             if bundle is None:
@@ -2537,7 +2617,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             map_dir = cfg.map_lni_dir / "map"
             for base in (cfg.project_path / "assets", cfg.map_lni_dir / "resource"):
                 files.extend(base / "d4_pbr" / name for name in (
-                    "d4_biomes.json", "d4_world_splat.png", "d4_glb_overrides.json"))
+                    "d4_biomes.json", "d4_world_splat.png", "d4_glb_overrides.json", "d4_grass_patches.json"))
             for fname in (
                 "war3map.w3e",
                 "war3map.w3i",
@@ -2786,6 +2866,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         cfg = self.get_cfg()
         lni_dir = cfg.map_lni_dir
         w3e_path = lni_dir / "map" / "war3map.w3e"
+        if self._tool == "grass":
+            self._stroke_pushed = False
+            self._last_stroke_grid = None
+        self._grass = GrassPatchStore()
+        self._refresh_grass()
         if not (cfg.project_dir and cfg.map_name and w3e_path.is_file()):
             self.warn_bar.show()
             self._w3e = None
@@ -2815,6 +2900,11 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.gl_view.set_doodads([], {})
             return
 
+        try:
+            self._grass = GrassPatchStore.discover_and_load(cfg.project_path, lni_dir)
+        except (OSError, ValueError, RecursionError) as exc:
+            self.on_log("ERROR", f"读取草地失败，已暂停草地编辑 {exc}")
+        self._refresh_grass()
         if self._w3e.ground_tiles:
             self._tex_idx = min(max(0, self._tex_idx), len(self._w3e.ground_tiles) - 1)
         else:
@@ -2876,6 +2966,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _apply_terrain_brush(self, gx_f: float, gy_f: float) -> bool:
         if self._w3e is None:
             return False
+        if self._tool == "grass":
+            wx, wy = self._w3e.grid_to_world(gx_f, gy_f)
+            radius = brush_radius(self._brush_radius)
+            if self._grass_mode == "擦除":
+                return self._grass.erase(wx, wy, radius)
+            return self._grass.paint(wx, wy, radius, self._grass_density, self._grass_height,
+                                     PRESETS[self._grass_preset])
         if self._tool == "d4_splat":
             bundle = self.gl_view._d4_splat_bundle
             if bundle is None or (self._d4_brush_mode == "replace" and self._d4_slice is None):
@@ -3746,7 +3843,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def _on_left_down(self, gx: float, gy: float) -> None:
         if self._w3e is None:
             return
-        if self._tool == "d4_splat":
+        if self._tool in ("d4_splat", "grass"):
             self._last_stroke_grid = None
             self._on_left_drag(gx, gy)
             return
@@ -3952,6 +4049,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _on_left_drag(self, gx: float, gy: float) -> None:
         if self._w3e is None:
+            return
+        if self._tool == "grass":
+            if self._grass.path is None or not (0 <= gx <= self._w3e.grid_w - 1 and 0 <= gy <= self._w3e.grid_h - 1):
+                self._last_stroke_grid = None
+                return
+            before = None if self._stroke_pushed else self._grass.snapshot()
+            if self._apply_stroke_segment(self._last_stroke_grid or (gx, gy), (gx, gy)):
+                self._grass_changed(before)
+                self._stroke_pushed = True
+            self._last_stroke_grid = (gx, gy)
             return
         if self._tool == "d4_splat":
             bundle = self.gl_view._d4_splat_bundle
@@ -4182,6 +4289,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 need_sync = True
         if self._stroke_pushed:
             self._stroke_pushed = False
+            if self._tool == "grass":
+                self._push_grass()
             if self._tool in ("tex", "cliff", "height", "water", "flags"):
                 self.gl_view._minimap_dirty = True
             if self._tool in ("cliff", "height") or (self._tool == "flags" and self._flag_mode in ("ramp_on", "ramp_off")):
@@ -5203,6 +5312,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         include_regions: bool = True,
         include_doodads: bool = True,
         splat=None,
+        grass=None,
     ) -> None:
         if self._w3e is None:
             return
@@ -5214,6 +5324,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         )
         if splat is not None:
             entry += (splat,)
+        if grass is not None:
+            entry = ("grass", grass)
         self._undo_stack.append(entry)
         if len(self._undo_stack) > 30:
             self._undo_stack.pop(0)
@@ -5221,6 +5333,13 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
     def _apply_history_entry(self, entry: Tuple, target_opposite_stack: List) -> None:
         assert self._w3e is not None
+        if len(entry) == 2 and entry[0] == "grass":
+            target_opposite_stack.append(("grass", self._grass.snapshot()))
+            self._grass.restore(entry[1])
+            self._grass_changed()
+            self._push_grass()
+            self._schedule_autosync()
+            return
         if len(entry) == 5:
             bundle = self.gl_view._d4_splat_bundle
             if bundle is not None and bundle.splat.shape == entry[4].shape:
@@ -5390,6 +5509,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         parts = set(self._dirty_parts) if (silent and self._dirty_parts) else {"terrain", "wpm", "units", "doodads", "regions", "folders"}
         if parts & {"units", "doodads"}:
             parts.add("wpm")
+        if self._grass.dirty:
+            try:
+                self._grass.save()
+            except OSError as exc:
+                self.on_log("ERROR", f"保存草地失败 {exc}")
+                return False
         bundle = self.gl_view._d4_splat_bundle
         if bundle is not None and bundle.dirty:
             bundle.save()

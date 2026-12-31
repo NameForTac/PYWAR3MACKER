@@ -1004,6 +1004,39 @@ def _handle_ui_pull_game_data() -> None:
     _broadcast({"type": "ui_game_data", "data": snapshot})
 
 
+def _handle_re_exec_json(msg: Dict[str, Any]) -> None:
+    """透传白名单内的 RenderEngine exec_json 指令（手工草地热推 / P1-P4 环境开关等）。"""
+    req_id = msg.get("req_id")
+    ack: Dict[str, Any] = {"type": "re_exec_json_ack", "ok": False, "error": ""}
+    if req_id is not None:
+        ack["req_id"] = req_id
+    try:
+        cmd = msg.get("cmd")
+        if not isinstance(cmd, dict) or not isinstance(cmd.get("op"), str) or not cmd["op"].strip():
+            raise ValueError("re_exec_json requires dict cmd with non-empty op")
+        op = cmd["op"].strip()
+        allowed_ops = {
+            "set_p1_config", "set_p3_config", "set_p4_config",
+            "sample_surface_material", "audio_reverb_set",
+            "upsert_depth_decal", "remove_depth_decal", "clear_depth_decals",
+            "set_grass_patches", "clear_grass_patches",
+            "set_gpu_particle_emitter", "spawn_gpu_particles", "clear_gpu_particles",
+            "sequencer_load", "sequencer_play", "sequencer_pause",
+            "sequencer_seek", "sequencer_stop", "sequencer_status",
+            "camera_sync_set", "camera_sync_get",
+        }
+        if op not in allowed_ops:
+            raise ValueError(f"unsupported re_exec_json op: {op}")
+        from utils import mmr_render as _re_mod
+
+        ack["op"] = op
+        ack["result"] = _re_mod.RenderEngine.exec_json(cmd)
+        ack["ok"] = True
+    except Exception as exc:
+        ack["error"] = str(exc) or type(exc).__name__
+    _broadcast(ack)
+
+
 def _handle_ui_pull_live_scene() -> None:
     """15679 双向联调：抓取当前魔兽 imgui_overlay._windows 全部实时窗口回传至设计器。"""
     try:
@@ -1123,6 +1156,8 @@ def poll(max_per_tick: int = 8) -> None:
                 _handle_ui_live_remove(msg)
             elif mtype == "ui_pull_game_data":
                 _handle_ui_pull_game_data()
+            elif mtype == "re_exec_json":
+                _handle_re_exec_json(msg)
             elif mtype == "ui_pull_live_scene":
                 _handle_ui_pull_live_scene()
             else:
