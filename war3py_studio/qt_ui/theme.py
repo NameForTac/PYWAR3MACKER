@@ -217,6 +217,39 @@ def build_qpalette(theme_key: str) -> QPalette:
     return pal
 
 
+def is_palette_dark(palette: QPalette) -> bool:
+    return palette.window().color().lightness() < 128
+
+
+def get_workbench_paint_palette(palette: QPalette) -> Dict[str, QColor]:
+    """Canvas colors are independent of the wallpaper behind translucent cards."""
+    dark = is_palette_dark(palette)
+    pairs = {
+        "bg": ("#101622", "#F4F7FB"), "grid": ("#212C3D", "#D8E2EE"),
+        "text": ("#E4EBF9", "#172033"), "muted": ("#ADC0DA", "#475569"),
+        "row": ("#151C2B", "#FFFFFF"), "line": ("#202C43", "#E4EDFA"),
+        "cyan": ("#51D6E7", "#006B77"), "blue": ("#9AB9FF", "#184DA0"),
+        "gold": ("#FFE68B", "#765600"), "orange": ("#FFBA55", "#994400"),
+        "pink": ("#FF75B5", "#A31557"), "red": ("#FF6686", "#AD2141"),
+        "purple": ("#BEA6FF", "#643AA0"), "green": ("#62E4BE", "#006744"),
+        "comment": ("#94B69E", "#187128"), "string": ("#EAB890", "#A31515"),
+        "directive": ("#EF99EF", "#822497"), "keyword": ("#79B9FF", "#0000AA"),
+        "semantic": ("#57DFCE", "#006666"), "number": ("#FAD779", "#075F46"),
+    }
+    colors = {key: QColor(pair[0 if dark else 1]) for key, pair in pairs.items()}
+    colors["accent"] = palette.highlight().color()
+    return colors
+
+
+def set_save_state(widget: QWidget, state: str) -> None:
+    if widget.property("saveState") != state:
+        widget.setProperty("saveState", state)
+        style = widget.style()
+        style.unpolish(widget)
+        style.polish(widget)
+        widget.update()
+
+
 def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) -> str:
     """生成整套原生 Qt6 QSS 样式表。"""
     t = get_theme(theme_key)
@@ -245,6 +278,11 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         row_alt = "rgba(15, 23, 42, 10)"
         hdr_bg = f"rgba(241, 245, 249, {min(235, card_alpha + 40)})"
         glass_border = "rgba(255, 255, 255, 140)"
+
+    def scoped(selectors: str) -> str:
+        return ", ".join(f"#{root} {selector}" for root in
+                         ("RenderWorkbench", "timeline", "vfxComposer", "shaderEditor")
+                         for selector in selectors.split())
 
     return f"""
     QMainWindow, QDialog {{
@@ -592,6 +630,57 @@ def build_qss(theme_key: str, bg_opacity: float = 0.32, show_bg: bool = True) ->
         subcontrol-position: right center;
         subcontrol-origin: padding;
         right: 8px;
+    }}
+    #RenderWorkbench, #timeline, #fxHost, #fxScroll, #fxScroll > QWidget,
+    #vfxComposer, #shaderEditor, #InspectorContent {{
+        background: transparent; border: none; color: {t["fg_text"]};
+    }}
+    #RenderWorkbench #Panel, #timeline QFrame[bar="true"], #timeline #timelineStatus,
+    #timeline QFrame[panel="true"], #vfxComposer QFrame[panel="true"],
+    #dx11Host, #worldHost, #viewportCanvas, #vfxComposer #dxFrame {{
+        background: {t["bg_card"]}; color: {t["fg_text"]};
+        border: 1px solid {t["border"]}; border-radius: 7px;
+    }}
+    #RenderWorkbench #Title, #timeline QLabel[role="title"], #vfxComposer #SectionTitle {{
+        color: {t["fg_text"]}; font-weight: bold; padding: 4px;
+    }}
+    #vfxComposer #SectionTitle, #timeline QLabel[role="badge"],
+    #vfxComposer QLabel[badge="true"], #vfxComposer #timeReadout {{
+        background: {t["bg_sidebar"]}; border-radius: 5px; padding: 5px;
+    }}
+    #timeline #Muted {{ color: {t["fg_muted"]}; }}
+    QLabel[saveState] {{
+        color: {t["fg_text"]}; background: {t["bg_hover"]};
+        border: 1px solid {t["accent"]}; border-radius: 9px; padding: 4px 9px;
+    }}
+    QLabel[saveState="dirty"] {{ border-color: {t["amber"]}; }}
+    QLabel[saveState="saved"] {{ border-color: {t["green"]}; }}
+    {scoped("QTreeWidget QListWidget QTableWidget QLineEdit QAbstractSpinBox QComboBox QPlainTextEdit")} {{
+        background: {t["bg_input"]}; color: {t["fg_text"]};
+        border: 1px solid {t["border"]}; border-radius: 5px; padding: 4px;
+        selection-background-color: {t["bg_hover"]}; selection-color: {t["fg_text"]};
+    }}
+    {scoped("QPushButton QTabBar::tab")} {{
+        background: {t["btn_sec"]}; color: {t["fg_text"]}; padding: 5px 8px;
+        border: 1px solid {t["border"]}; border-radius: 5px;
+    }}
+    {scoped("QPushButton:hover QTabBar::tab:hover")} {{
+        background: {t["btn_sec_hover"]}; border-color: {t["accent_hover"]};
+    }}
+    #RenderWorkbench #AddNode, #timeline QPushButton[primary="true"],
+    {scoped("QPushButton:checked QTabBar::tab:selected QTreeWidget::item:selected QListWidget::item:selected QTableWidget::item:selected")} {{
+        background: {t["bg_hover"]}; color: {t["fg_text"]}; border: 1px solid {t["accent"]};
+    }}
+    {scoped("QPushButton:disabled")} {{ color: {t["fg_muted"]}; }}
+    {scoped("QSlider::groove:horizontal")} {{ height: 5px; background: {t["border"]}; }}
+    {scoped("QSlider::handle:horizontal")} {{
+        background: {t["accent"]}; width: 14px; margin: -5px 0; border-radius: 7px;
+    }}
+    #shaderEditor #hlslCode, #RenderWorkbench #hlslCode {{
+        background: {t["bg_card_solid"]}; color: {t["fg_text"]};
+    }}
+    #vfxPreview {{
+        background: #0B0E17; color: #E4EBF9; border: 1px solid {t["border"]};
     }}
     """
 

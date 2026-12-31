@@ -18,13 +18,12 @@ from .runner import (
     convert_map,
     init_new_project,
     kill_war3,
-    open_ydwe,
-    open_ydwe_config,
     pack_venv_dll,
     run_parse_tables,
     run_sync_assets,
     smart_run_map,
     sync_map_meta,
+    sync_project_engine_sdk,
     verify_pakcrate,
 )
 
@@ -40,15 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--map", dest="map_name", help="临时指定地图名（不含 .w3x）")
 
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("mcp", help="启动七大工作台 MCP stdio 服务")
 
     sub.add_parser("check", help="执行环境、工具链与路径体检")
 
     p_sync = sub.add_parser("sync", help="同步 pyvenv.cfg、debug.py 与 war3map.py 路径")
     p_sync.add_argument("--dry-run", action="store_true", help="仅预览变更，不写入文件")
-
-    sub.add_parser("config", help="打开 YDWEConfig 配置魔兽路径")
-    p_edit = sub.add_parser("edit", help="用 YDWE 打开当前地图")
-    p_edit.add_argument("--empty", action="store_true", help="打开空编辑器")
 
     sub.add_parser("lni", help="地图 .w3x -> Lni 解包")
     sub.add_parser("obj", help="Lni -> 地图 .w3x 编译")
@@ -64,6 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("kill-war3", help="强制结束卡死的魔兽争霸3进程")
 
     sub.add_parser("verify-pack", help="校验零 LGPL MPAK 内存包与 Runtime SDK 清单完整性")
+    sub.add_parser("sync-sdk", help="将当前 Studio 32 位 runtime_sdk（存根/mmr_render/自举文件）同步到目标地图项目")
+    p_inst_sdk = sub.add_parser("install-sdk", help="从本地 ZIP 包或 sdk_packages.json 原子安装/升级 32 位引擎库")
+    p_inst_sdk.add_argument("source", help="本地 runtime_sdk_vX.Y.Z.zip 或 sdk_packages.json 路径")
     sub.add_parser("pack", help="打包 .venv-3.14.3 为 dist/resources.mpak")
     sub.add_parser("parse-tables", help="解析 tables/ 下的 .xlsx 和 .csv 到 src/data/")
     sub.add_parser("sync-assets", help="同步 assets/ 美术资源到 Lni resource/ 与 imp.ini")
@@ -139,6 +138,9 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        from .mcp_server import main
+        return main()
 
     cfg = load_config()
     if args.project or getattr(args, "sub_project", None):
@@ -171,10 +173,6 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
             save_config(cfg)
         return 0
 
-    if cmd == "config":
-        return 0 if open_ydwe_config(cfg) else 1
-    if cmd == "edit":
-        return 0 if open_ydwe(cfg, with_map=not args.empty) else 1
     if cmd in ("lni", "obj", "slk"):
         return convert_map(cfg, cmd)
     if cmd == "run":
@@ -184,6 +182,21 @@ def run_cli(argv: Optional[List[str]] = None) -> int:
         return 0
     if cmd == "verify-pack":
         return verify_pakcrate(cfg)
+    if cmd == "sync-sdk":
+        res = sync_project_engine_sdk(cfg)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+    if cmd == "install-sdk":
+        from .app_updater import install_local_sdk_package
+
+        manifest = install_local_sdk_package(Path(args.source), cfg.runtime_sdk_dir)
+        print(json.dumps({
+            "ok": True,
+            "sdk_version": manifest.sdk_version,
+            "abi_version": manifest.abi_version,
+            "target": str(cfg.runtime_sdk_dir),
+        }, ensure_ascii=False, indent=2))
+        return 0
     if cmd == "pack":
         return pack_venv_dll(cfg)
     if cmd == "parse-tables":

@@ -102,7 +102,6 @@ from ..ai_terrain import (
     synthesize_road_network,
 )
 from ..config import StudioConfig
-from ..core.render_preset_library import export_x64_biome_config
 from .terrain_dialogs import BiomeRenderSettingsDialog, V060BiomeRenderControls
 
 _CANVAS_SIZE = 600.0
@@ -325,7 +324,6 @@ def export_diablo4_biome_metadata(biome: Any) -> Dict[str, Any]:
         },
         "lookdev": copy.deepcopy(spec["lookdev"]),
         "brush": copy.deepcopy(spec["brush"]),
-        "renderer_x64": export_x64_biome_config(index),
     }
     # Validate the public payload once so callers can safely persist it with
     # json.dumps(..., allow_nan=False), then return another detached copy.

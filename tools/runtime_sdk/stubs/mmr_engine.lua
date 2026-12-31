@@ -926,6 +926,225 @@ function mmr_engine.mmr_py_host_get_mem_stats_json(buf, cap) end
 ---@param pressure_level integer
 function mmr_engine.mmr_py_host_trim_memory(pressure_level) end
 
+---@return integer
+function mmr_engine.mmr_re_animator_set_bool() end
+
+---@return integer
+function mmr_engine.mmr_re_animator_set_controller_json() end
+
+---@return integer
+function mmr_engine.mmr_re_animator_set_float() end
+
+---@return integer
+function mmr_engine.mmr_re_animator_trigger() end
+
+---@return integer
+function mmr_engine.mmr_re_camera_create() end
+
+---@return integer
+function mmr_engine.mmr_re_camera_set_desc() end
+
+---@return integer
+function mmr_engine.mmr_re_camera_set_target_rt() end
+
+---@return integer
+function mmr_engine.mmr_re_destroy_handle() end
+
+---@return integer
+function mmr_engine.mmr_re_exec_json() end
+
+---@return integer
+function mmr_engine.mmr_re_feature_create() end
+
+---@return integer
+function mmr_engine.mmr_re_feature_set_desc() end
+
+---@return integer
+function mmr_engine.mmr_re_feature_set_enabled() end
+
+---@return integer
+function mmr_engine.mmr_re_get_abi_version() end
+
+---@return integer
+function mmr_engine.mmr_re_get_c_api_table() end
+
+---@return integer
+function mmr_engine.mmr_re_get_stats_json() end
+
+---@return integer
+function mmr_engine.mmr_re_go_bind_war3_unit() end
+
+---@return integer
+function mmr_engine.mmr_re_go_create() end
+
+---@return integer
+function mmr_engine.mmr_re_go_set_active() end
+
+---@return integer
+function mmr_engine.mmr_re_go_set_layer() end
+
+---@return integer
+function mmr_engine.mmr_re_init_headless() end
+
+---@return integer
+function mmr_engine.mmr_re_is_ready() end
+
+---@return integer
+function mmr_engine.mmr_re_light_remove() end
+
+---@return integer
+function mmr_engine.mmr_re_light_set() end
+
+---@return integer
+function mmr_engine.mmr_re_load_scene_json() end
+
+---@return integer
+function mmr_engine.mmr_re_material_clone() end
+
+---@return integer
+function mmr_engine.mmr_re_material_create() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_float() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_keyword() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_shader() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_state() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_texture() end
+
+---@return integer
+function mmr_engine.mmr_re_material_set_vec4() end
+
+---@return integer
+function mmr_engine.mmr_re_mesh_create_raw() end
+
+---@return integer
+function mmr_engine.mmr_re_mesh_find_primitive() end
+
+---@return integer
+function mmr_engine.mmr_re_mesh_load_glb() end
+
+---@return integer
+function mmr_engine.mmr_re_mpb_clear() end
+
+---@return integer
+function mmr_engine.mmr_re_mpb_create() end
+
+---@return integer
+function mmr_engine.mmr_re_mpb_set_float() end
+
+---@return integer
+function mmr_engine.mmr_re_mpb_set_texture() end
+
+---@return integer
+function mmr_engine.mmr_re_mpb_set_vec4() end
+
+---@return integer
+function mmr_engine.mmr_re_particle_clear() end
+
+---@return integer
+function mmr_engine.mmr_re_particle_emit() end
+
+---@return integer
+function mmr_engine.mmr_re_particle_set_json() end
+
+---@return integer
+function mmr_engine.mmr_re_renderer_set_flags() end
+
+---@return integer
+function mmr_engine.mmr_re_renderer_set_material() end
+
+---@return integer
+function mmr_engine.mmr_re_renderer_set_mesh() end
+
+---@return integer
+function mmr_engine.mmr_re_renderer_set_mpb() end
+
+---@return integer
+function mmr_engine.mmr_re_rt_create() end
+
+---@return integer
+function mmr_engine.mmr_re_rt_get_texture() end
+
+---@return integer
+function mmr_engine.mmr_re_rt_get_ui_tex_id() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_create_from_file() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_create_from_mmrs() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_create_from_source() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_find_builtin() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_get_last_error() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_get_reflection_json() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_reload() end
+
+---@return integer
+function mmr_engine.mmr_re_shader_reload_mmrs() end
+
+---@return integer
+function mmr_engine.mmr_re_shutdown_headless() end
+
+---@return integer
+function mmr_engine.mmr_re_submit_batch() end
+
+---@return integer
+function mmr_engine.mmr_re_terrain_set_layer_json() end
+
+---@return integer
+function mmr_engine.mmr_re_texture_create_rgba() end
+
+---@return integer
+function mmr_engine.mmr_re_texture_load() end
+
+---@return integer
+function mmr_engine.mmr_re_trail_clear() end
+
+---@return integer
+function mmr_engine.mmr_re_trail_set_json() end
+
+---@return integer
+function mmr_engine.mmr_re_transform_get_world() end
+
+---@return integer
+function mmr_engine.mmr_re_transform_set() end
+
+---@return integer
+function mmr_engine.mmr_re_transform_set_parent() end
+
+---@return integer
+function mmr_engine.mmr_re_unload_scene() end
+
+---@return integer
+function mmr_engine.mmr_re_volume_create() end
+
+---@return integer
+function mmr_engine.mmr_re_volume_get_resolved_json() end
+
+---@return integer
+function mmr_engine.mmr_re_volume_set_bounds() end
+
+---@return integer
+function mmr_engine.mmr_re_volume_set_profile_json() end
+
 ---@return nil
 ---@param result integer
 function mmr_engine.mmr_skin_chunk_free(result) end

@@ -9,8 +9,8 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
 
-from war3py_studio.core import bridge_client, mmrfx_composer, pbr_texture_baker, render_preset_library, vfx_ultimate_pack
-from war3py_studio.qt_ui import lut_editor_widget, modern_lookdev_panel, render_profiler_panel, render_telemetry_charts, vfx_composer_widget
+from war3py_studio.core import bridge_client, mmrfx_composer, render_preset_library, vfx_ultimate_pack
+from war3py_studio.qt_ui import render_profiler_panel, render_telemetry_charts, vfx_composer_widget
 from war3py_studio.qt_ui.live_console_dialog import QtLiveConsoleDialog
 
 
@@ -18,13 +18,6 @@ class StudioRedTeamFixTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
-
-    def test_lut_baker_call_is_reachable(self):
-        fake = Mock()
-        fake.resample_lut_3d_to_16.return_value = b"resampled"
-        with patch.object(lut_editor_widget, "_lut_baker", fake):
-            self.assertEqual(lut_editor_widget._call_baker("resample_lut_3d_to_16", b"x"), b"resampled")
-        fake.resample_lut_3d_to_16.assert_called_once_with(b"x")
 
     def test_bridge_command_adapter_and_destroy(self):
         client = bridge_client.StudioBridgeClient()
@@ -37,23 +30,6 @@ class StudioRedTeamFixTests(unittest.TestCase):
         client.destroy()
         self.assertTrue(wake_r.fileno() < 0)
         self.assertTrue(wake_w.fileno() < 0)
-
-    def test_pbr_grayscale_tga_truncation_and_normal_bound(self):
-        tga = bytearray(18)
-        tga[2] = 3
-        struct.pack_into("<HHB", tga, 12, 1, 1, 8)
-        tga.append(127)
-        rgba, width, height = pbr_texture_baker._decode_tga(bytes(tga))
-        self.assertEqual((rgba, width, height), (bytes((127, 127, 127, 255)), 1, 1))
-        bmp = bytearray(58)
-        bmp[:2] = b"BM"
-        struct.pack_into("<I", bmp, 10, 54)
-        struct.pack_into("<I", bmp, 14, 40)
-        struct.pack_into("<iiHHI", bmp, 18, 1, 1, 1, 32, 0)
-        with self.assertRaises(ValueError):
-            pbr_texture_baker._decode_bmp(bytes(bmp[:-1]))
-        with self.assertRaises(ValueError):
-            pbr_texture_baker.bake_pbr_from_rgba(bytes((0, 0, 0, 255)), 1, 1, pbr_texture_baker.PbrBakeConfig(normal_strength=10001.0))
 
     def test_render_preset_recursive_validation_merge_and_unique_temp(self):
         preset = json.loads(json.dumps(render_preset_library.PRESET_LIBRARY["EmeraldForest"]))
@@ -105,22 +81,6 @@ class StudioRedTeamFixTests(unittest.TestCase):
         self.assertAlmostEqual(summary["gpu_pass_ms_p95"], 2.4)
         chart.deleteLater()
 
-    def test_modern_lookdev_suppresses_split_and_debounces(self):
-        panel = modern_lookdev_panel.QtModernLookdevPanel()
-        values = []
-        panel.split_compare_changed.connect(values.append)
-        panel._building = True
-        panel.set_split_compare(0.25)
-        self.assertEqual(values, [])
-        panel._building = False
-        panel._lookdev_meta["passthrough"] = True
-        panel.fxaa_toggle.setChecked(True)
-        panel._on_live_control_changed()
-        self.assertFalse(panel.export_config()["passthrough"])
-        panel.fxaa_subpixel_slider.setValue(42)
-        self.assertTrue(panel._live_apply_timer.isActive())
-        panel.deleteLater()
-
     def test_vfx_ranges_and_builtin_recipe_loading(self):
         widget = vfx_composer_widget.QtVfxComposerWidget()
         widget._set_layer_value("speed", 12.0)
@@ -129,34 +89,16 @@ class StudioRedTeamFixTests(unittest.TestCase):
         self.assertTrue(widget.load_builtin_template())
         widget.deleteLater()
 
-    def test_profiler_optional_bridge_and_preset_pending_flush(self):
-        class Bridge:
-            connected = True
-
-            def __init__(self):
-                self.batches = []
-                self.commands = []
-
-            def send_render_params_batch(self, payload):
-                self.batches.append(dict(payload))
-                return True
-
-            def send_command(self, command, payload=None):
-                self.commands.append((command, payload))
-                return True
-
-        bridge = Bridge()
-        panel = render_profiler_panel.QtRenderProfilerPanel(bridge)
+    def test_profiler_export_audit_and_cleanup(self):
+        panel = render_profiler_panel.QtRenderProfilerPanel()
+        panel.update_telemetry({"fps": 120.0, "frame_ms": 8.33, "vram_mb": 42.0, "pass_timings_us": {"vfx": 450.0}})
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "preset.json"
-            self.assertTrue(panel.save_render_preset_json(str(path)))
-            self.assertTrue(panel.load_render_preset_json(str(path)))
-        self.assertTrue(bridge.batches)
-        self.assertEqual(set(panel.values), set(bridge.batches[-1]))
-        for index in (3, 4, 5, 6):
-            panel.tabs.setCurrentIndex(index)
-            self.app.processEvents()
-        self.assertEqual(set(panel._optional_tab_widgets), {"lut_editor", "vfx_composer", "modern_lookdev"})
+            out_json = Path(directory) / "audit.json"
+            out_md = Path(directory) / "audit.md"
+            self.assertTrue(panel.save_performance_audit_json(str(out_json)))
+            self.assertTrue(panel.save_performance_audit_markdown(str(out_md)))
+            self.assertEqual(json.loads(out_json.read_text(encoding="utf-8"))["sample_count"], 1)
+        panel.cleanup()
         panel.deleteLater()
 
     def test_live_console_cleanup_destroys_bridge(self):
@@ -166,7 +108,7 @@ class StudioRedTeamFixTests(unittest.TestCase):
         dialog.bridge.destroy.assert_called_once_with()
         dialog.deleteLater()
 
-    def test_five_hardware_tiers_and_diablo_iv_defaults(self):
+    def test_five_hardware_tiers_contract(self):
         profiles = render_preset_library.HARDWARE_TIERS
         numbered = {name: profile for name, profile in profiles.items() if name != "auto"}
         self.assertEqual([numbered[name]["value"] for name in (
@@ -175,33 +117,12 @@ class StudioRedTeamFixTests(unittest.TestCase):
         self.assertEqual(numbered["tier0_nogpu_safe"]["vram_budget_mib"], 0)
         self.assertEqual(numbered["tier4_ultra"]["vram_budget_mib"], 80)
 
-        panel = modern_lookdev_panel.QtModernLookdevPanel()
-        try:
-            tier_values = [panel.force_hw_tier_combo.itemData(index) for index in range(panel.force_hw_tier_combo.count())]
-            self.assertEqual(set(tier_values), {-1, 0, 1, 2, 3, 4})
-            self.assertEqual(sum(value in {0, 1, 2, 3, 4} for value in tier_values), 5)
-            self.assertTrue(all(panel.force_hw_tier_combo.itemText(index).strip() for index in range(panel.force_hw_tier_combo.count())))
-        finally:
-            panel.deleteLater()
-
-        for mood_name in render_preset_library.DIABLO4_PRESET_NAMES:
-            mood = modern_lookdev_panel.DIABLO4_MOODS[mood_name]
-            with self.subTest(mood=mood_name):
-                self.assertEqual(mood["tone_mapper"], "AgX")
-                self.assertTrue(mood["agx_tonemap"])
-                self.assertEqual(mood["lut"], mood_name)
-                self.assertIn(mood["force_hw_tier"], {-1, 0, 1, 2, 3, 4})
-
     def test_opengl_fallback_banner_is_noninteractive(self):
         with patch.object(render_profiler_panel, "QtRenderTelemetryCharts", None):
             panel = render_profiler_panel.QtRenderProfilerPanel()
-            labels = panel.findChildren(render_profiler_panel.QLabel)
-            fallback = [label for label in labels if label.text() == "Render telemetry charts unavailable"]
-            self.assertEqual(len(fallback), 1)
             self.assertIsNone(panel.telemetry_charts)
-            self.assertFalse(fallback[0].text().startswith("!"))
-            self.assertFalse(any(button.isEnabled() for button in panel.findChildren(render_profiler_panel.QPushButton)
-                                 if button.text() == "Render telemetry charts unavailable"))
+            labels = [lbl.text() for lbl in panel.findChildren(render_profiler_panel.QLabel)]
+            self.assertTrue(any("不可用" in t for t in labels))
             panel.deleteLater()
 
 

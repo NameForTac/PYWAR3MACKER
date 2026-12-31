@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt
@@ -31,18 +32,13 @@ from PySide6.QtWidgets import (
 from ..config import DEFAULT_SHORTCUTS, SHORTCUT_DEFS, StudioConfig, save_config
 from ..core import render_preset_library
 from .theme import QT_THEMES, get_app_qicon
+from .update_dialog import DEFAULT_MANIFEST, release_source
 
 
 _RENDER_PRESET_KEY = "render_preset_default"
 _VISUAL_QA_CAPTURE_KEY = "visual_qa_auto_capture"
 _VISUAL_QA_RESOLUTION_KEY = "visual_qa_resolution"
 _VISUAL_QA_RESOLUTIONS = ("1600x900", "1920x1080")
-_X64_RENDERER_ENABLED_KEY = "renderer_x64_enabled"
-_X64_RENDERER_MODE_KEY = "renderer_x64_mode"
-_X64_RENDERER_TIER_KEY = "renderer_x64_default_tier"
-_X64_RENDERER_PATH_KEY = "renderer_x64_path"
-_X64_RENDERER_MODE = "FULL_WORLD_BYPASS"
-_X64_RENDERER_DEFAULT_TIER = 4
 _V060_PRESET_LABELS = {
     "v060_dark_sanctuary_nextgen": "暗黑圣域（DarkSanctuary）",
     "v060_golden_hour_nextgen": "黄金时刻（GoldenHour）",
@@ -98,44 +94,6 @@ def _normalise_render_settings(extra: dict[str, Any]) -> Tuple[str, bool, str]:
     return preset, capture, resolution
 
 
-def _normalise_x64_renderer_settings(extra: dict[str, Any]) -> Tuple[bool, int, str]:
-    """Read optional v2.0 renderer settings with bounded fallbacks."""
-
-    raw_enabled = _extra_value(
-        extra,
-        _X64_RENDERER_ENABLED_KEY,
-        "mmr_renderer_64_enabled",
-        "x64_renderer_enabled",
-    )
-    if isinstance(raw_enabled, str):
-        enabled = raw_enabled.strip().lower() in {"1", "true", "yes", "on"}
-    else:
-        enabled = bool(raw_enabled) if raw_enabled is not None else False
-
-    raw_tier = _extra_value(
-        extra,
-        _X64_RENDERER_TIER_KEY,
-        "renderer_x64_quality_tier",
-        "mmr_renderer_64_tier",
-    )
-    try:
-        tier = int(raw_tier)
-    except (TypeError, ValueError):
-        tier = _X64_RENDERER_DEFAULT_TIER
-    tier = max(0, min(4, tier))
-
-    renderer_path = str(
-        _extra_value(
-            extra,
-            _X64_RENDERER_PATH_KEY,
-            "mmr_renderer_64_path",
-            "renderer_64_path",
-        )
-        or ""
-    ).strip()
-    return enabled, tier, renderer_path
-
-
 class QtSettingsDialog(QDialog):
     def __init__(
         self,
@@ -163,6 +121,8 @@ class QtSettingsDialog(QDialog):
         self._build_render_qa_tab()
         self._build_shortcuts_tab()
         self._build_paths_tab()
+        self._build_updates_tab()
+        self._build_mcp_tab()
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -179,6 +139,108 @@ class QtSettingsDialog(QDialog):
         root_lay.addLayout(btn_row)
 
     # ── 1. 外观与背景 ────────────────────────────────────────────────────────
+    def _build_mcp_tab(self):
+        from PySide6.QtWidgets import QApplication, QPlainTextEdit
+        from ..mcp_server import build_mcp_client_config, get_mcp_server_catalog
+        catalog = get_mcp_server_catalog()
+        self.mcp_tab = QWidget()
+        self.tabs.addTab(self.mcp_tab, "🤖 AI / MCP")
+        layout = QVBoxLayout(self.mcp_tab)
+        layout.addWidget(QLabel(f"war3py-studio   ·   7 大领域   ·   {sum(map(len, catalog.values()))} 个工具"))
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText("\n".join(f"{i}. {domain}   ({len(names)})\n" +
+                                      "  ".join(names) for i, (domain, names) in enumerate(catalog.items(), 1)))
+        layout.addWidget(details, 2)
+        self.mcp_client = QComboBox()
+        for label, kind in [("Antigravity  ·  mcp_config.json", "antigravity"),
+                            ("Codex  ·  config.toml", "codex"), ("Claude Code  ·  .mcp.json", "claude"),
+                            ("Cursor  ·  mcp.json", "cursor")]:
+            self.mcp_client.addItem(label, kind)
+        layout.addWidget(self.mcp_client)
+        self.mcp_preview = QPlainTextEdit()
+        self.mcp_preview.setReadOnly(True)
+        layout.addWidget(self.mcp_preview, 3)
+        self.mcp_status = QLabel("仅为可信客户端启用，可写入项目并在本机游戏中执行代码。")
+        self.mcp_status.setWordWrap(True)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        layout.addWidget(self.mcp_status)
+
+        def copy_config():
+            QApplication.clipboard().setText(self.mcp_preview.toPlainText())
+            self.mcp_status.setText("配置已复制")
+
+        write = QPushButton("📁 一键写入 Antigravity 配置")
+        write.clicked.connect(self._write_mcp)
+        for label, callback in [("📋 一键复制配置", copy_config), ("🧪 本地自检 MCP", self._test_mcp)]:
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+        row.addWidget(write)
+
+        def refresh():
+            kind = self.mcp_client.currentData()
+            self.mcp_preview.setPlainText(build_mcp_client_config(kind))
+            write.setEnabled(kind == "antigravity")
+
+        self.mcp_client.currentIndexChanged.connect(refresh)
+        refresh()
+
+    def _test_mcp(self):
+        from time import perf_counter
+        from ..mcp_server import dispatch
+        start = perf_counter()
+        try:
+            init, listing = [dispatch({"jsonrpc": "2.0", "id": i, "method": method})["result"]
+                             for i, method in enumerate(("initialize", "tools/list"), 1)]
+            tools = listing["tools"]
+            if "tools" not in init["capabilities"] or len(tools) < 24 or len({t["domain"] for t in tools}) != 7:
+                raise ValueError("工具目录不完整")
+            self.mcp_status.setText(f"自检通过 · {len(tools)} 个工具 · {(perf_counter()-start)*1000:.2f} ms")
+        except Exception as exc:
+            self.mcp_status.setText(f"自检失败 · {exc}")
+
+    def _write_mcp(self):
+        import json
+        from uuid import uuid4
+        from ..mcp_server import atomic_target, build_mcp_client_config
+        path = Path.home() / ".gemini" / "antigravity" / "mcp_config.json"
+        if QMessageBox.question(self, "写入 Antigravity 配置",
+                                f"备份已有文件并更新 war3py-studio 条目？\n{path}",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            if path.resolve() != path.absolute():
+                raise ValueError("配置路径包含链接")
+            old = path.read_bytes() if path.exists() else None
+            doc = json.loads(old) if old is not None else {}
+            doc.setdefault("mcpServers", {}).update(json.loads(build_mcp_client_config("antigravity"))["mcpServers"])
+            message = "配置已写入"
+            if old is not None:
+                backup = path.with_suffix(f".{uuid4().hex[:12]}.bak")
+                with atomic_target(backup) as tmp:
+                    tmp.write_bytes(old)
+                message += f" · 备份 {backup.name}"
+            with atomic_target(path) as tmp:
+                tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.mcp_status.setText(message)
+        except Exception as exc:
+            self.mcp_status.setText(f"配置写入失败 · {exc}")
+
+    def _build_updates_tab(self):
+        tab = QWidget()
+        form = QFormLayout(tab)
+        url, mirrors = release_source(self.cfg)
+        self.chk_auto_check_updates = QCheckBox("启动时后台静默检查更新（仅侧栏徽标提示，不弹窗打断）")
+        self.chk_auto_check_updates.setChecked(getattr(self.cfg, "auto_check_updates", True))
+        self.ed_release_manifest_url = QLineEdit(url)
+        self.ed_release_mirror_prefixes = QLineEdit(", ".join(mirrors))
+        form.addRow(self.chk_auto_check_updates)
+        form.addRow("发布清单地址 (latest.json)", self.ed_release_manifest_url)
+        form.addRow("国内加速镜像前缀（逗号分隔）", self.ed_release_mirror_prefixes)
+        self.tabs.addTab(tab, "更新策略")
+
     def _build_appearance_tab(self) -> None:
         tab = QWidget()
         lay = QVBoxLayout(tab)
@@ -225,12 +287,11 @@ class QtSettingsDialog(QDialog):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(12)
 
-        group = QGroupBox("v0.6.0 次世代渲染与实时视觉质检")
+        group = QGroupBox("渲染预设与视觉质检 (U1~U5)")
         form = QFormLayout(group)
         form.setSpacing(10)
         extra = dict(self.cfg.extra_settings or {})
         preset, capture, resolution = _normalise_render_settings(extra)
-        renderer_enabled, renderer_tier, renderer_path = _normalise_x64_renderer_settings(extra)
 
         self.cmb_render_preset = QComboBox()
         for key, label in _render_preset_entries():
@@ -250,41 +311,6 @@ class QtSettingsDialog(QDialog):
         form.addRow("自动截图:", self.chk_visual_qa_capture)
         form.addRow("质检分辨率:", self.cmb_visual_qa_resolution)
         lay.addWidget(group)
-
-        renderer_group = QGroupBox("v2.0 64-bit standalone renderer")
-        renderer_form = QFormLayout(renderer_group)
-        renderer_form.setSpacing(10)
-
-        self.chk_renderer_x64 = QCheckBox("Enable Mode 3 (FULL_WORLD_BYPASS)")
-        self.chk_renderer_x64.setObjectName("rendererX64Enabled")
-        self.chk_renderer_x64.setChecked(renderer_enabled)
-        self.chk_renderer_x64_enabled = self.chk_renderer_x64
-        self.chk_full_world_bypass = self.chk_renderer_x64
-
-        self.lbl_renderer_x64_mode = QLabel("Mode 3 · FULL_WORLD_BYPASS")
-        self.lbl_renderer_x64_mode.setObjectName("rendererX64Mode")
-        renderer_form.addRow("Takeover mode", self.lbl_renderer_x64_mode)
-        renderer_form.addRow("Renderer switch", self.chk_renderer_x64)
-
-        self.cmb_renderer_x64_tier = QComboBox()
-        self.cmb_renderer_x64_tier.setObjectName("rendererX64Tier")
-        for tier in range(5):
-            self.cmb_renderer_x64_tier.addItem(f"Tier {tier}", tier)
-        self.cmb_renderer_x64_tier.setCurrentIndex(renderer_tier)
-        self.cmb_renderer_x64_quality_tier = self.cmb_renderer_x64_tier
-        renderer_form.addRow("Default quality", self.cmb_renderer_x64_tier)
-
-        renderer_path_row = QHBoxLayout()
-        self.ed_renderer_x64_path = QLineEdit(renderer_path)
-        self.ed_renderer_x64_path.setObjectName("rendererX64Path")
-        self.ed_renderer_x64_path.setPlaceholderText("mmr_renderer_64.exe (leave blank for auto-discovery)")
-        self.ed_mmr_renderer_64 = self.ed_renderer_x64_path
-        btn_renderer_path = QPushButton("Browse...")
-        btn_renderer_path.clicked.connect(lambda: self._pick_renderer(self.ed_renderer_x64_path))
-        renderer_path_row.addWidget(self.ed_renderer_x64_path, 1)
-        renderer_path_row.addWidget(btn_renderer_path)
-        renderer_form.addRow("Renderer executable", renderer_path_row)
-        lay.addWidget(renderer_group)
 
         note = QLabel("预设列表会自动同步内置预设库。启用自动截图后，实时视觉质检使用这里保存的分辨率。")
         note.setWordWrap(True)
@@ -383,6 +409,20 @@ class QtSettingsDialog(QDialog):
 
         self.ed_repo = QLineEdit(self.cfg.update_repo_url or "")
         form.addRow("更新仓库地址:", self.ed_repo)
+        sdk = (getattr(self.cfg, "runtime_sdk_path", None) or getattr(self.cfg, "runtime_sdk_dir", None)
+               or getattr(self.cfg, "runtime_sdk", None))
+        if not sdk:
+            manifest = getattr(self.cfg, "runtime_sdk_manifest", None)
+            if isinstance(manifest, (Path, str)) and manifest:
+                sdk = Path(manifest).parent
+            elif getattr(self.cfg, "tools_path", None):
+                sdk = Path(self.cfg.tools_path) / "runtime_sdk"
+        self.ed_runtime_sdk = QLineEdit(str(Path(sdk).resolve()) if sdk else "未配置")
+        self.ed_runtime_sdk.setReadOnly(True)
+        form.addRow("引擎库路径 (runtime_sdk)", self.ed_runtime_sdk)
+        url = getattr(self.cfg, "sdk_update_url", "") or (self.cfg.extra_settings or {}).get("sdk_update_url", "")
+        self.ed_sdk_update_url = QLineEdit(str(url or ""))
+        form.addRow("引擎库更新索引 (sdk_update_url)", self.ed_sdk_update_url)
 
         lay.addLayout(form)
         lay.addStretch(1)
@@ -404,16 +444,6 @@ class QtSettingsDialog(QDialog):
             target.setText(d)
 
     # ── 保存与应用 ───────────────────────────────────────────────────────────
-    def _pick_renderer(self, target: QLineEdit) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select mmr_renderer_64.exe",
-            target.text().strip(),
-            "mmr_renderer_64.exe (mmr_renderer_64.exe);;Executable files (*.exe);;All files (*)",
-        )
-        if path:
-            target.setText(path)
-
     def _save(self, close_after: bool) -> None:
         # 校验快捷键冲突
         seen: Dict[str, str] = {}
@@ -445,6 +475,10 @@ class QtSettingsDialog(QDialog):
         self.cfg.python32_dir = self.ed_py32.text().strip()
         self.cfg.debug_bridge_port = int(self.spn_port.value())
         self.cfg.update_repo_url = self.ed_repo.text().strip()
+        self.cfg.auto_check_updates = self.chk_auto_check_updates.isChecked()
+        self.cfg.release_manifest_url = self.ed_release_manifest_url.text().strip() or DEFAULT_MANIFEST
+        prefixes = self.ed_release_mirror_prefixes.text().replace("，", ",")
+        self.cfg.release_mirror_prefixes = [s.strip() for s in prefixes.split(",") if s.strip()]
         extra = dict(self.cfg.extra_settings or {})
         _store_extra_value(
             extra,
@@ -466,13 +500,15 @@ class QtSettingsDialog(QDialog):
             str(self.cmb_visual_qa_resolution.currentData() or "1600x900"),
             "live_visual_qa_resolution",
         )
-        x64_enabled = bool(self.chk_renderer_x64.isChecked())
-        x64_tier = max(0, min(4, int(self.cmb_renderer_x64_tier.currentData() or 0)))
-        x64_path = self.ed_renderer_x64_path.text().strip()
-        _store_extra_value(extra, _X64_RENDERER_ENABLED_KEY, x64_enabled, "mmr_renderer_64_enabled", "x64_renderer_enabled")
-        _store_extra_value(extra, _X64_RENDERER_MODE_KEY, _X64_RENDERER_MODE, "renderer_x64_takeover_mode")
-        _store_extra_value(extra, _X64_RENDERER_TIER_KEY, x64_tier, "renderer_x64_quality_tier", "mmr_renderer_64_tier")
-        _store_extra_value(extra, _X64_RENDERER_PATH_KEY, x64_path, "mmr_renderer_64_path", "renderer_64_path")
+        url = self.ed_sdk_update_url.text().strip()
+        if hasattr(self.cfg, "sdk_update_url"):
+            try:
+                self.cfg.sdk_update_url = url
+                extra.pop("sdk_update_url", None)
+            except (AttributeError, TypeError):
+                extra["sdk_update_url"] = url
+        else:
+            extra["sdk_update_url"] = url
         self.cfg.extra_settings = extra
 
         save_config(self.cfg)

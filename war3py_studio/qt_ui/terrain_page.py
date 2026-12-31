@@ -14,8 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QFileSystemWatcher, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QFileSystemWatcher, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QColor, QIcon, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -152,13 +152,22 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
     def __init__(
         self,
         get_cfg: Callable[[], StudioConfig],
-        on_log: Callable[[str, str], None],
+        on_log: Optional[Callable[[str, str], None]] = None,
         on_request_lni: Optional[Callable[[], None]] = None,
+        on_saved: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
+        *, bridge=None, asset_loader=None,
     ) -> None:
+        if isinstance(on_saved, QWidget) and parent is None:
+            parent, on_saved = on_saved, None
         super().__init__(parent)
         self.get_cfg = get_cfg
-        self.on_log = on_log
+        self.on_log = on_log or (lambda level, message: None)
+        self.on_saved = on_saved
+        self.bridge = bridge
+        self._live_preview = None
+        self._re_doc = self._re_snapshot = self._re_root = None
+        self._engine_scene = False
         self.on_request_lni = on_request_lni
 
         self._ai_bridge_port: int = DEFAULT_TERRAIN_AI_PORT
@@ -176,7 +185,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._doodad_catalog: List[Tuple[str, str, str]] = []  # (id, label, kind)
         self._doodad_name_map: Dict[str, str] = {}
         self._doodad_meta_map: Dict[str, Dict[str, str]] = {}
-        self._asset_loader = War3AssetLoader()
+        self._asset_loader = asset_loader if asset_loader is not None else War3AssetLoader()
 
         self._selected_unit_idx: Optional[int] = None
         self._selected_doodad_idx: Optional[int] = None
@@ -348,16 +357,21 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             sep.setStyleSheet("color: rgba(148, 163, 184, 0.25); margin: 2px 4px;")
             return sep
 
-        # ── 1. Blender 顶部单行工具头（左固定撤销 | 中间可横滚工具带防重叠 | 右固定同步保存） ──
+        # ── 1. 顶部紧凑双行工具头（上排：撤销/笔刷/叠加/镜头/保存；下排：光照/天气/U1~U5 场景/画质/实机/烘焙/AI联动，彻底杜绝截断） ──
         bar_card = QFrame()
         bar_card.setObjectName("Card")
-        bar_card.setFixedHeight(42)
+        bar_card.setFixedHeight(70)
         bar_card.setStyleSheet(
-            "QComboBox { padding: 2px 2px; min-height: 22px; font-size: 11px; }"
+            "QComboBox { padding: 2px 4px; min-height: 22px; font-size: 11px; }"
         )
-        top = QHBoxLayout(bar_card)
-        top.setContentsMargins(4, 3, 4, 3)
-        top.setSpacing(2)
+        bar_v = QVBoxLayout(bar_card)
+        bar_v.setContentsMargins(6, 4, 6, 4)
+        bar_v.setSpacing(4)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(3)
+        bar_v.addLayout(top)
 
         btn_undo = QPushButton("↶")
         btn_undo.setFixedSize(28, 26)
@@ -389,7 +403,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         mid_scroll.setWidgetResizable(True)
         mid_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         mid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        mid_scroll.setFixedHeight(34)
+        mid_scroll.setFixedHeight(28)
         mid_scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }"
             "QScrollArea > QWidget > QWidget { background: transparent; }"
@@ -531,9 +545,43 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         mid_lay.addWidget(btn_zm)
         mid_lay.addWidget(btn_we)
         mid_lay.addWidget(btn_zp)
-        mid_lay.addWidget(_vsep())
+        mid_lay.addStretch(1)
+        mid_scroll.setWidget(mid_host)
+        top.addWidget(mid_scroll, 1)
 
-        # 魔兽3 昼夜光照 + 实时天气预览切换
+        top.addWidget(_vsep())
+        self.chk_autosync = QCheckBox("⚡自动")
+        self.chk_autosync.setFixedWidth(66)
+        self.chk_autosync.setStyleSheet("QCheckBox { font-size: 11px; spacing: 2px; }")
+        self.chk_autosync.setChecked(True)
+        self.chk_autosync.setToolTip("900ms 实时自动同步至地图文件")
+        top.addWidget(self.chk_autosync)
+
+        btn_reload = QPushButton("🔄")
+        btn_reload.setFixedSize(28, 26)
+        btn_reload.setStyleSheet("QPushButton { padding: 0px; }")
+        btn_reload.setToolTip("重新加载地图地形与单位")
+        btn_reload.clicked.connect(lambda: self.reload(force=True))
+        btn_save = QPushButton("💾 保存")
+        btn_save.setFixedSize(56, 26)
+        btn_save.setProperty("accent", "green")
+        btn_save.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
+        btn_save.clicked.connect(lambda: self.save_all(silent=False))
+        self.lbl_dirty = QLabel("已同步")
+        self.lbl_dirty.setFixedWidth(54)
+        self.lbl_dirty.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_dirty.setStyleSheet("color:#10B981; font-weight:700; font-size: 11px;")
+
+        top.addWidget(btn_reload)
+        top.addWidget(btn_save)
+        top.addWidget(self.lbl_dirty)
+
+        # 第二排：昼夜光照 / 天气 / U1~U5 场景预设 / 画质 / 实机 / 烘焙阴影 / AI联动
+        top2 = QHBoxLayout()
+        top2.setContentsMargins(0, 0, 0, 0)
+        top2.setSpacing(4)
+        bar_v.addLayout(top2)
+
         self.cmb_light = QComboBox()
         for key, lbl in (
             ("noon", "☀ 正午"),
@@ -543,12 +591,12 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             ("dungeon", "🕯 地下城"),
         ):
             self.cmb_light.addItem(lbl, key)
-        self.cmb_light.setFixedWidth(80)
+        self.cmb_light.setFixedWidth(86)
         self.cmb_light.setToolTip("切换魔兽3 DNC 昼夜光照时段（同步远景雾效）")
         self.cmb_light.currentIndexChanged.connect(
             lambda _i: self.gl_view.set_lighting_preset(str(self.cmb_light.currentData() or "noon"))
         )
-        mid_lay.addWidget(self.cmb_light)
+        top2.addWidget(self.cmb_light)
 
         self.cmb_weather = QComboBox()
         for key, lbl in (
@@ -563,58 +611,31 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             ("FDbl", "🌫 蓝雾"),
         ):
             self.cmb_weather.addItem(lbl, key)
-        self.cmb_weather.setFixedWidth(80)
+        self.cmb_weather.setFixedWidth(86)
         self.cmb_weather.setToolTip("实时预览魔兽3 原版天气效果（TerrainArt\\Weather.slk）")
         self.cmb_weather.currentIndexChanged.connect(
             lambda _i: self.gl_view.set_weather(str(self.cmb_weather.currentData() or "none"))
         )
-        mid_lay.addWidget(self.cmb_weather)
+        top2.addWidget(self.cmb_weather)
+        top2.addWidget(_vsep())
+        self._build_render_controls(top2)
+        top2.addWidget(_vsep())
         self.btn_bake_shadow = QPushButton("☀ 烘焙阴影")
-        self.btn_bake_shadow.setFixedSize(76, 26)
-        self.btn_bake_shadow.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
+        self.btn_bake_shadow.setFixedSize(82, 26)
+        self.btn_bake_shadow.setStyleSheet("QPushButton { padding: 2px 4px; font-size: 11px; }")
         self.btn_bake_shadow.setToolTip("按当前光照方向烘焙地形与物件阴影，立即写入 war3map.shd")
         self.btn_bake_shadow.clicked.connect(self._bake_shadow_map)
-        mid_lay.addWidget(self.btn_bake_shadow)
-        mid_lay.addWidget(_vsep())
+        top2.addWidget(self.btn_bake_shadow)
+        top2.addWidget(_vsep())
         self.btn_ai_bridge = QPushButton("🤖 AI联动")
-        self.btn_ai_bridge.setFixedHeight(26)
-        self.btn_ai_bridge.setFixedWidth(66)
-        self.btn_ai_bridge.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
+        self.btn_ai_bridge.setFixedSize(74, 26)
+        self.btn_ai_bridge.setStyleSheet("QPushButton { padding: 2px 4px; font-size: 11px; }")
         self.btn_ai_bridge.setToolTip(
             "开启/配置地形编辑器外部 AI 联动桥接（默认 127.0.0.1:15680 + MCP Server，与 15679 魔兽调试端口完全独立）"
         )
         self.btn_ai_bridge.clicked.connect(self._open_ai_bridge_dialog)
-        mid_lay.addWidget(self.btn_ai_bridge)
-        mid_lay.addStretch(1)
-        mid_scroll.setWidget(mid_host)
-        top.addWidget(mid_scroll, 1)
-
-        top.addWidget(_vsep())
-        self.chk_autosync = QCheckBox("⚡自动")
-        self.chk_autosync.setFixedWidth(66)
-        self.chk_autosync.setStyleSheet("QCheckBox { font-size: 11px; spacing: 2px; }")
-        self.chk_autosync.setChecked(True)
-        self.chk_autosync.setToolTip("600ms 实时自动同步至地图文件")
-        top.addWidget(self.chk_autosync)
-
-        btn_reload = QPushButton("🔄")
-        btn_reload.setFixedSize(28, 26)
-        btn_reload.setStyleSheet("QPushButton { padding: 0px; }")
-        btn_reload.setToolTip("重新加载地图地形与单位")
-        btn_reload.clicked.connect(lambda: self.reload(force=True))
-        btn_save = QPushButton("💾 保存")
-        btn_save.setFixedSize(56, 26)
-        btn_save.setProperty("accent", "green")
-        btn_save.setStyleSheet("QPushButton { padding: 2px 3px; font-size: 11px; }")
-        btn_save.clicked.connect(lambda: self.save_all(silent=False))
-        self.lbl_dirty = QLabel("已同步")
-        self.lbl_dirty.setFixedWidth(66)
-        self.lbl_dirty.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_dirty.setStyleSheet("color:#10B981; font-weight:700; font-size: 11px;")
-
-        top.addWidget(btn_reload)
-        top.addWidget(btn_save)
-        top.addWidget(self.lbl_dirty)
+        top2.addWidget(self.btn_ai_bridge)
+        top2.addStretch(1)
         root.addWidget(bar_card)
 
         # ── 无 Lni 警告条 ────────────────────────────────────────────────────
@@ -721,6 +742,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         ll.setSpacing(2)
 
         self.gl_view = TerrainGLWidget()
+        self.gl_view._asset_loader = self._asset_loader
         self.gl_view.sig_left_down.connect(self._on_left_down)
         self.gl_view.sig_left_drag.connect(self._on_left_drag)
         self.gl_view.sig_left_up.connect(self._on_left_up)
@@ -815,9 +837,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.unit_tree.setRootIsDecorated(True)
         self.unit_tree.setIndentation(14)
         self.unit_tree.setAlternatingRowColors(True)
-        self.unit_tree.setColumnWidth(1, 44)
-        self.unit_tree.setColumnWidth(2, 72)
-        self.unit_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.unit_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.unit_tree.setStyleSheet("QTreeWidget {background:#fff; alternate-background-color:#f1f5fa; color:#17243a;}")
+        header = self.unit_tree.header()
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(32)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.unit_tree.setColumnWidth(1, 36)
+        self.unit_tree.setColumnWidth(2, 60)
         self.unit_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.unit_tree.customContextMenuRequested.connect(self._on_scene_tree_menu)
         self.unit_tree.currentItemChanged.connect(self._on_unit_tree_select)
@@ -846,7 +874,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         tool_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.tool_opt_box = QWidget()
         self.tool_opt_lay = QVBoxLayout(self.tool_opt_box)
-        self.tool_opt_lay.setContentsMargins(2, 4, 4, 4)
+        self.tool_opt_lay.setContentsMargins(2, 4, 4, 12)
+        self.tool_opt_box.setObjectName("TerrainTools")
+        self.tool_opt_box.setStyleSheet("#TerrainTools {background:#f8fafc;}")
         self.tool_opt_lay.setSpacing(5)
         tool_scroll.setWidget(self.tool_opt_box)
         self.props_tabs.addTab(tool_scroll, "🛠 工具属性")
@@ -1099,10 +1129,232 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.chk_d4_glb.setText(f"实验高模(.glb: {count})")
             self.chk_d4_glb.setToolTip("\n".join(e.name_zh or e.match for e in store.overrides))
 
+    def _build_render_controls(self, layout):
+        self.cmb_re_scene = QComboBox()
+        self.cmb_re_scene.addItem("🎬 默认地图光", "")
+        self.cmb_re_scene.setMinimumWidth(164)
+        self.cmb_re_scene.setMaximumWidth(220)
+        self.cmb_re_scene.setFixedHeight(26)
+        self.cmb_re_scene.view().setMinimumWidth(200)
+        self.cmb_re_scene.currentIndexChanged.connect(self._select_re_scene)
+        layout.addWidget(self.cmb_re_scene)
+        self.btn_render_fx = QPushButton("✨ 画质")
+        self.btn_live_game = QPushButton("🔗 实机")
+        for widget, width in ((self.btn_render_fx, 70), (self.btn_live_game, 70)):
+            widget.setFixedSize(width, 26)
+            widget.setStyleSheet("QPushButton { padding: 2px 4px; font-size: 11px; }")
+            layout.addWidget(widget)
+
+        menu = QMenu(self.btn_render_fx)
+        self.btn_render_fx.setMenu(menu)
+        self._fx_actions = {}
+        for key, label in (("shadow_map", "实时太阳阴影 (Shadow Map)"), ("bloom", "HDR Bloom 辉光"),
+                           ("pom", "地面视差凹凸 (POM)"), ("mdx_lit", "MDX 统一光照与火光 (PBR)")):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.triggered.connect(self._apply_render_fx)
+            self._fx_actions[key] = action
+        menu.addSeparator()
+        self._tone_group = QActionGroup(menu)
+        for key, label in (("agx", "AgX (2026)"), ("aces", "ACES")):
+            action = menu.addAction("色调映射：" + label)
+            action.setCheckable(True)
+            action.setData(key)
+            self._tone_group.addAction(action)
+            action.setChecked(key == "agx")
+            action.triggered.connect(self._apply_render_fx)
+        menu.addSeparator()
+        self._split_action = menu.addAction("2002 ↔ 2026 分屏对比")
+        self._split_action.setCheckable(True)
+        self._split_action.triggered.connect(self._apply_split)
+        menu.addAction("分屏滑块重置 50%").triggered.connect(self._apply_split)
+        menu.aboutToShow.connect(self._sync_render_menu)
+
+        live = QMenu(self.btn_live_game)
+        self.btn_live_game.setMenu(live)
+        self.btn_live_game.setEnabled(self.bridge is not None)
+        toggle = live.addAction("连接魔兽 15679")
+        push = live.addAction("推送当前场景到实机")
+        preview = live.addAction("打开 DX11 实机对照预览窗")
+
+        def update_live():
+            connected = bool(self.bridge and self.bridge.connected)
+            toggle.setText(("断开" if connected else "连接") + "魔兽 15679")
+            push.setEnabled(connected and self._re_doc is not None)
+            preview.setEnabled(connected)
+
+        live.aboutToShow.connect(update_live)
+        toggle.triggered.connect(self._toggle_live)
+        push.triggered.connect(self._push_live)
+        preview.triggered.connect(self._open_live_preview)
+
+    def _sync_render_menu(self):
+        if not hasattr(self.gl_view, "get_realtime_render_status"):
+            return
+        status = self.gl_view.get_realtime_render_status()
+        if not isinstance(status, dict):
+            return
+        for key, action in self._fx_actions.items():
+            if key in status:
+                action.setChecked(bool(status[key]))
+        for action in self._tone_group.actions():
+            if action.data() == str(status.get("tone_mapper")).lower():
+                action.setChecked(True)
+        if "split_compare" in status:
+            self._split_action.setChecked(bool(status["split_compare"]))
+
+    def _apply_render_fx(self):
+        if hasattr(self.gl_view, "set_realtime_render_options"):
+            options = {key: action.isChecked() for key, action in self._fx_actions.items()}
+            self.gl_view.set_realtime_render_options(**options, hdr_post=True,
+                                                     tone_mapper=self._tone_group.checkedAction().data())
+
+    def _apply_split(self):
+        if hasattr(self.gl_view, "set_diablo4_split_compare"):
+            self.gl_view.set_diablo4_split_compare(self._split_action.isChecked(), 0.5)
+
+    def _toggle_live(self):
+        if self.bridge.connected:
+            self.bridge.close()
+        else:
+            self.bridge.connect_async()
+            self.on_log("INFO", "正在连接魔兽 15679，请在实机菜单查看连接状态。")
+
+    def _push_live(self):
+        if self._re_doc is None or not self.bridge.connected:
+            return
+        ok = self.bridge.send_re_scene_apply(self._re_doc.data, base_dir=str(self.get_cfg().project_path))
+        self.on_log("OK" if ok else "WARN", "场景已提交至 15679" if ok else "场景发送失败，请检查实机连接")
+
+    def _open_live_preview(self):
+        from .studio_viewport_core import Dx11LivePreviewHost
+
+        if self._live_preview is None:
+            dialog = QDialog(self, Qt.WindowType.Tool)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.setWindowTitle("DX11 实机视角 · 15679")
+            dialog.resize(500, 340)
+            layout = QVBoxLayout(dialog)
+            layout.setContentsMargins(0, 0, 0, 0)
+            host = Dx11LivePreviewHost(lambda: self.bridge, parent=dialog)
+            layout.addWidget(host)
+            host.auto.setChecked(True)
+            dialog.finished.connect(self._live_preview_closed)
+            self._live_preview = dialog
+            dialog.show()
+            host.request()
+        self._live_preview.raise_()
+        self._live_preview.activateWindow()
+
+    def _live_preview_closed(self):
+        self._live_preview = None
+
+    def _reload_re_scenes(self):
+        cfg = self.get_cfg()
+        root = cfg.project_path.resolve() if cfg.project_dir else None
+        combo = self.cmb_re_scene
+        same = root == self._re_root
+        if not same:
+            self._engine_selection = None
+        previous = combo.currentData() if same else None
+        self._re_root = root
+        paths = {}
+        if root:
+            bases = [root / "assets", root / "resource"]
+            if cfg.map_name:
+                bases.append(cfg.map_lni_dir / "resource")
+            for base in bases:
+                for path in sorted((base / "scenes").glob("*.scene.json")):
+                    paths.setdefault(path.name.removesuffix(".scene.json"), path.resolve())
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem("🎬 默认地图光", "")
+            for name, path in paths.items():
+                combo.addItem(name, str(path))
+                combo.setItemData(combo.count() - 1, str(path), Qt.ItemDataRole.ToolTipRole)
+            if same and self._engine_scene:
+                self.sync_re_scene(self._re_doc, self._re_snapshot)
+                return
+            index = combo.findData(previous) if previous is not None else -1
+            if index < 0:
+                index = 0
+            combo.setCurrentIndex(index)
+        self._select_re_scene(index)
+
+    def _select_re_scene(self, index):
+        from ..core.render_scene_doc import RenderSceneDocument
+
+        combo = self.cmb_re_scene
+        path = combo.itemData(index)
+        selection = getattr(self, "_engine_selection", None)
+        if selection and path == selection[0]:
+            self.sync_re_scene(*selection[1:])
+            return
+        try:
+            doc = RenderSceneDocument.from_file(Path(path)) if path else None
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.on_log("WARN", f"场景读取失败，已恢复默认地图光：{exc}")
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(0)
+            doc = None
+        self._engine_scene = False
+        snapshot = doc.build_gizmo_snapshot() if doc and not hasattr(self.gl_view, "apply_re_scene_document") else None
+        self._apply_scene(doc, combo.currentText() if doc else "", snapshot)
+
+    def sync_re_scene(self, doc, snapshot):
+        path = str(Path(doc.file_path).resolve()) if doc.file_path else ""
+        if not path and isinstance(snapshot, dict) and snapshot.get("scene_name") == "":
+            self._engine_selection = None
+            self._engine_scene = False
+            with QSignalBlocker(self.cmb_re_scene):
+                self.cmb_re_scene.setCurrentIndex(0)
+            self._apply_scene(None, "", snapshot)
+            return
+        name = Path(path).name.removesuffix(".scene.json") if path else str(doc.data.get("name") or "渲染引擎 · 未保存")
+        combo = self.cmb_re_scene
+        with QSignalBlocker(combo):
+            unsaved = combo.findData(":engine:")
+            if path and unsaved >= 0:
+                combo.removeItem(unsaved)
+            index = combo.findText(name) if path else unsaved
+            if index < 0:
+                combo.addItem(name, path or ":engine:")
+                index = combo.count() - 1
+            combo.setItemText(index, name)
+            combo.setCurrentIndex(index)
+        self._engine_selection = (combo.currentData(), doc, snapshot)
+        self._engine_scene = True
+        self._apply_scene(doc, name, snapshot)
+
+    def _apply_scene(self, doc, name, snapshot):
+        self._re_doc, self._re_snapshot = doc, snapshot
+        self.cmb_re_scene.setToolTip(name or "默认地图光")
+        if hasattr(self.gl_view, "apply_re_scene_document"):
+            if isinstance(snapshot, dict):
+                merged = dict(snapshot)
+                if doc is not None:
+                    data = doc.to_dict() if hasattr(doc, "to_dict") else getattr(doc, "data", doc)
+                    if isinstance(data, dict):
+                        merged.setdefault("terrain_layers", data.get("terrain_layers", []))
+                merged["scene_name"] = name or merged.get("scene_name", "")
+                self.gl_view.apply_re_scene_document(merged, scene_name=name)
+            else:
+                self.gl_view.apply_re_scene_document(doc, scene_name=name)
+        elif hasattr(self.gl_view, "set_re_scene_gizmos"):
+            self.gl_view.set_re_scene_gizmos(snapshot)
+
     def _sync_d4_tool(self):
         self._sync_glb_checkbox()
         bundle = self.gl_view._d4_splat_bundle
         self._tool_btns["d4_splat"].setVisible(bundle is not None)
+        cfg = self.get_cfg()
+        if bundle is None and cfg.project_dir and cfg.map_name:
+            for base in (cfg.project_path / "assets", cfg.map_lni_dir / "resource"):
+                manifest = base / "d4_pbr" / "d4_biomes.json"
+                if manifest.is_file():
+                    self.on_log("WARN", f"地貌资源未能加载，请检查 {manifest} 格式和配套贴图。仍可使用普通纹理。")
+                    break
         if self._tool == "d4_splat":
             self._set_tool("d4_splat" if bundle else "tex")
 
@@ -1220,7 +1472,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             scroll.setMaximumHeight(210)
             inner = QWidget()
             il = QVBoxLayout(inner)
-            il.setContentsMargins(0, 0, 4, 0)
+            il.setContentsMargins(0, 0, 4, 8)
+            inner.setObjectName("TerrainTiles")
+            inner.setStyleSheet("#TerrainTiles {background:#fff;}")
             il.setSpacing(4)
 
             for idx, code in enumerate(tiles):
@@ -2517,6 +2771,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._doodads = []
             self._regions = []
             self.gl_view.set_scene(None, [], [], {}, {}, self._asset_loader)
+            self._reload_re_scenes()
             self._sync_d4_tool()
             self.gl_view.set_doodads([], {})
             self._refresh_unit_tree()
@@ -2531,6 +2786,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._w3e = load_w3e(w3e_path)
         except Exception as exc:
             self.on_log("ERROR", f"读取 war3map.w3e 失败: {exc}")
+            self._reload_re_scenes()
             self._w3e = None
             return
 
@@ -2580,6 +2836,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         finally:
             self.cmb_weather.blockSignals(previous)
         self.gl_view.set_weather(str(self.cmb_weather.currentData() or "none"))
+        self._reload_re_scenes()
         new_size = (self._w3e.grid_w, self._w3e.grid_h, self._w3e.center_x, self._w3e.center_y)
         if not (preserve_camera and old_size == new_size):
             self.gl_view.reset_camera()
@@ -4646,6 +4903,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 else:
                     prefix = "🏷" if mode == "type" else "🚩"
                 fnode.setText(0, f"{prefix} {gname} ({cnt})")
+                fnode.setToolTip(0, f"{gname} ({cnt})")
+                fnode.setFirstColumnSpanned(True)
                 should_exp = (gname in prev_expanded) or bool(q) or (cnt <= 20 and len(folder_nodes) <= 12)
                 fnode.setExpanded(should_exp)
         finally:
@@ -5148,6 +5407,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._asset_snapshot, _adirs = self._scan_external_assets()
             self._sync_file_watcher(asset_dirs=_adirs)
         self._set_dirty(False, synced_text="✓ 已实时同步" if silent else "已同步")
+        if self.on_saved:
+            self.on_saved()
         if not silent:
             u_cnt = sum(1 for u in self._units if u.type_id != "sloc")
             self.on_log(

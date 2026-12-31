@@ -1,6 +1,8 @@
 {
-    "version": "1.7.0",
-    "app": "PY作图小助手",
-    "exe_sha256": "2892abc7217ed7c57162efcf6700d60d25817f11249de595c6832a7f1af58179",
-    "changelog": "PY作图小助手 v1.7.0：全面集成自研 32 位 mmr_engine.dll（352 导出 / 5 档全硬件兼容 / OpenGL2 兜底）与 64 位独立 D3D11 SM5.0《暗黑 4》延迟渲染器 mmr_renderer_64.exe（4-MRT G-Buffer、真侧壁三平面去拉伸、顶面锚定 POM 立体地表、寻路安全型 3D 光测悬崖岩壁、中性冬日天空 IBL 与 3000K 提灯暖光）；Studio 新增 6 套暗黑 4 群系 LookDev 预设、.mmrfx v2 时间轴特效编辑器、GLB/FBX LOD 与 VAT 烘焙流水线、10-Pass GPU 性能分析器、64 位资产覆盖编辑器与联机不同步诊断器。"
+    "version":  "1.7.0",
+    "app":  "PY作图小助手",
+    "changelog":  "PY作图小助手 v1.7.0：统一收口至 32 位 mmr_engine.dll（U1~U5 DX11 + MMRFX/MMRS + 内建 Dear ImGui/AnimHook），移除 YDWE 与冗余旧面板；新增 Windows 签名安装包（Inno Setup 6）与 GitHub Releases 增量更新闭环、引擎库 4 跳原子升级、后台 3D 渲染器预热、统一 1~7 一站式 MCP 服务（30 工具）、3D 模型粒子发射器与 FBM 冲击波着色器、TsubuNova 离线烘焙、以及实机 DX11 全视口（地形/场景/单位工作台/1A 特效）1:1 视觉与光影对齐。",
+    "exe_sha256":  "57815ec19afccd9699f199090936f287b0a9ec39c0d65408e482b52edbaad5e1",
+    "installer_file":  "War3PyStudio_v1.7.0_Setup.exe",
+    "installer_sha256":  "e9e0c5e5dce61cd629a8c583253f52364df37c422a9a55e34cd04b428c993ebd"
 }

@@ -44,8 +44,8 @@ class TerrainGLHudMixin:
 
         # 左上角 WE GPU 状态角标
         p.setFont(_HUD_FONT_9B)
-        grid_tag = f"  |  网格 {self._grid_level}" if self._grid_level > 0 else ""
-        snap_tag = f"  |  吸附 {self._snap_units}(S)" if self._snap_units > 0 else ""
+        grid_tag = f"  |  网格 {self._grid_level or '关'}"
+        snap_tag = f"  吸附 {self._snap_units or '关'}"
         pm_names = {
             "basic": "标准通行",
             "buildable": "7类可建",
@@ -56,58 +56,67 @@ class TerrainGLHudMixin:
             "slope_heat": "坡度高地",
             "blight_bound": "荒芜边界",
         }
-        path_tag = f"  |  {pm_names.get(self._pathing_mode, '通行图')}(P)" if self._pathing_mode != "off" else ""
+        path_tag = f"  {pm_names.get(self._pathing_mode, '通行图')}(P)" if self._pathing_mode != "off" else "  通行 关"
         look = self.get_diablo4_lookdev_state() if hasattr(self, "get_diablo4_lookdev_state") else {}
         look_name = str(look.get("preset", "vanilla_2002"))
-        look_label = str(look.get("biome_label", look_name))
+        try:
+            status = self.get_realtime_render_status() if hasattr(self, "get_realtime_render_status") else None
+        except (AttributeError, RuntimeError):
+            status = None
+        state = status if isinstance(status, dict) and status else look
+        scene = state.get("scene_name") or state.get("volume_name")
+        source = f"场景 {scene}" if scene else f"LOOKDEV {look_name}"
         try:
             look_tier_value = float(look.get("hardware_tier", 2))
             look_tier = int(look_tier_value) if math.isfinite(look_tier_value) else 2
         except (TypeError, ValueError, OverflowError):
             look_tier = 2
-        try:
-            look_mode_value = float(look.get("takeover_mode", 0))
-            look_mode = int(look_mode_value) if math.isfinite(look_mode_value) else 0
-        except (TypeError, ValueError, OverflowError):
-            look_mode = 0
-        look_tag = f"  |  LOOKDEV {look_name}  T{max(0, min(4, look_tier))}"
-        hud_txt = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}{grid_tag}{snap_tag}{path_tag}{look_tag}"
-        p.fillRect(8, 8, min(self.width() - 16, len(hud_txt) * 7 + 16), 22, QColor(11, 15, 25, 165))
-        p.setPen(QColor("#E2E8F0"))
-        p.drawText(14, 23, hud_txt)
+        available = max(0, self.width() - (148 if self._pathing_mode != "off" else 28))
+
+        def draw_row(text, font, y, height, color):
+            p.setFont(font)
+            metrics = p.fontMetrics()
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, available)
+            p.fillRect(8, y, metrics.horizontalAdvance(text) + 12, height, QColor(11, 15, 25, 195))
+            p.setPen(QColor(color))
+            p.drawText(14, y, available, height, Qt.AlignmentFlag.AlignVCenter, text)
+
+        camera = f"WE 3D GPU  |  偏航 {self.cam.yaw_deg:.0f}°  俯角 {self.cam.pitch_deg:.0f}°  距 {self.cam.distance:.0f}"
+        draw_row(f"{camera}{grid_tag}{snap_tag}{path_tag}  |  {source}", _HUD_FONT_9B, 8, 22, "#E2E8F0")
 
         fps = 0.0
         frame_ms = float(getattr(self, "_last_paint_ms", 0.0) or 0.0)
         if frame_ms > 0.001:
             fps = 1000.0 / frame_ms
         tri = max(0, int(getattr(self, "_frame_triangle_count", 0) or 0))
-        light_mode = f"2026 AGX/CSM M{max(1, min(3, look_mode))}" if look_mode else "2002 BASELINE"
-        preview_mode = str(look.get("preview_mode", ""))
-        if bool(look.get("v2_preview", False)) and preview_mode:
-            light_mode = f"{preview_mode}  |  {light_mode}"
-        badge_txt = f"BIOME {look_label}  |  HW T{max(0, min(4, look_tier))}  |  TRI {tri:,}  |  FPS {fps:4.1f}  |  {light_mode}"
-        p.setFont(_HUD_FONT_8B)
-        badge_w = min(self.width() - 16, max(240, len(badge_txt) * 6 + 18))
-        p.fillRect(8, 34, badge_w, 18, QColor(11, 15, 25, 185))
-        p.setPen(QColor("#BAE6FD"))
-        p.drawText(14, 47, badge_txt)
-
-        # v2.0 status is a visual-only pill.  No mouse event handler consumes
-        # this rectangle, so terrain picking and camera gestures stay intact.
-        if bool(look.get("v2_preview", False)):
-            v2_txt = f"DIABLO IV v2.0  |  {look_label}  |  {preview_mode or 'Mode 3 x64'}"
-            v2_w = min(max(1, self.width() - 16), max(220, p.fontMetrics().horizontalAdvance(v2_txt) + 18))
-            p.fillRect(8, 56, v2_w, 18, QColor(30, 41, 59, 205))
-            p.setPen(QColor("#FBBF24"))
-            p.drawText(QRectF(14, 56, max(1, v2_w - 12), 18), Qt.AlignmentFlag.AlignVCenter, v2_txt)
+        mapper = {"agx": "AgX", "aces": "ACES"}.get(str(state.get("tone_mapper")).lower())
+        features = []
+        if state.get("hdr_post", True):
+            if mapper:
+                features.append(mapper)
+            if state.get("bloom"):
+                features.append("Bloom")
+        for key, label in (("shadow_map", "Shadow"), ("pom", "POM"), ("mdx_lit", "MDX-PBR")):
+            if state.get(key):
+                features.append(label)
+        if state is look and not features:
+            preview = look.get("preview_mode") or look.get("biome_label")
+            if preview and preview not in (scene, look_name):
+                features.append(str(preview))
+        stats = f"HW T{max(0, min(4, look_tier))}  |  TRI {tri:,}  |  FPS {fps:.1f}"
+        draw_row("  |  ".join([stats, *features]), _HUD_FONT_8B, 32, 20, "#BAE6FD")
 
         compare = self.get_diablo4_split_compare_state() if hasattr(self, "get_diablo4_split_compare_state") else {}
-        if bool(compare.get("enabled", False)) and self.width() > 260 and self.height() > 100:
+        if state.get("split_compare", compare.get("enabled")) and self.width() > 260 and self.height() > 100:
             slider_y = self.height() - 24
-            sx = 24
-            sw = max(160, self.width() - 48)
+            sx = 16
+            reserve = self._minimap_size + 12 if self.width() >= 280 and self.height() >= 220 else 0
+            sw = self.width() - 2 * sx - reserve
+            if sw < 120:
+                sx = 6
+                sw = self.width() - 2 * sx - reserve
             try:
-                split_value = float(compare.get("position", 0.5))
+                split_value = float(state.get("split_position", compare.get("position", 0.5)))
                 if not math.isfinite(split_value):
                     raise ValueError
             except (TypeError, ValueError, OverflowError):
@@ -120,8 +129,10 @@ class TerrainGLHudMixin:
             p.drawLine(split_x, slider_y - 9, split_x, slider_y + 9)
             p.setFont(_HUD_FONT_8B)
             p.setPen(QColor("#CBD5E1"))
-            p.drawText(sx, slider_y - 8, "2002")
-            p.drawText(sx + sw - 68, slider_y - 8, "2026 AgX")
+            right = "2026 " + (mapper or "AgX") if state.get("hdr_post", True) else "2026"
+            p.fillRect(sx, slider_y - 29, sw, 18, QColor(11, 15, 25, 200))
+            p.drawText(sx + 2, slider_y - 15, "2002")
+            p.drawText(sx + sw - p.fontMetrics().horizontalAdvance(right) - 2, slider_y - 15, right)
 
         # 通行图例角标（右上角，仅开启通行图时显示；完整对齐 9 档魔兽原生通行与地形分析）
         if self._pathing_mode != "off":
@@ -267,13 +278,14 @@ class TerrainGLHudMixin:
         if self._placement_overlay_label:
             p.setFont(_HUD_FONT_10B)
             lbl_txt = self._placement_overlay_label
-            bw = max(140, len(lbl_txt) * 12 + 28)
-            bx = (self.width() - bw) // 2
-            p.fillRect(bx, 12, bw, 28, QColor(15, 23, 42, 215))
+            bw = min(available, max(140, p.fontMetrics().horizontalAdvance(lbl_txt) + 28))
+            lbl_txt = p.fontMetrics().elidedText(lbl_txt, Qt.TextElideMode.ElideRight, max(0, bw - 12))
+            bx = 14 + (available - bw) // 2
+            p.fillRect(bx, 60, bw, 28, QColor(15, 23, 42, 215))
             p.setPen(QPen(QColor("#38BDF8"), 1.4))
-            p.drawRect(bx, 12, bw, 28)
+            p.drawRect(bx, 60, bw, 28)
             p.setPen(QColor("#FDE047"))
-            p.drawText(bx, 12, bw, 28, Qt.AlignmentFlag.AlignCenter, lbl_txt)
+            p.drawText(bx, 60, bw, 28, Qt.AlignmentFlag.AlignCenter, lbl_txt)
 
         # 框选多选绿色半透明选框（WE 风格）
         if self._box_select_start is not None and self._box_select_cur is not None:

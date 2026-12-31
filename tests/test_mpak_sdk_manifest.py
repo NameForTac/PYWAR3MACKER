@@ -65,19 +65,21 @@ class MmrSafetyTests(unittest.TestCase):
         self.assertNotIn("renderer", MmrMpakFinder(bad)._pyd_index)
 
 
-class RuntimeSdkManifestV20Tests(unittest.TestCase):
+class RuntimeSdkManifestV1Tests(unittest.TestCase):
     def _write_manifest(self, root: Path):
         names = [
-            "mmr_engine.dll",
-            "mmr_renderer_64.exe",
-            "pbr_pack",
-            "glb_pack",
-            "asset_override.json",
-        ] + [f"shader_{index:02d}.hlsl" for index in range(11)]
+            "bin/mmr_engine.dll",
+            "bin/mmr_boot.tga",
+            "bin/callback",
+            "bin/mmr_shader_cook.exe",
+            "sdk/python/mmr_render.py",
+            "sdk/lua/mmr_render.lua",
+        ]
         artifacts = []
         for index, name in enumerate(names):
             data = f"artifact-{index}".encode()
-            path = root / name
+            path = root / Path(*name.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             artifacts.append(
                 {
@@ -86,15 +88,16 @@ class RuntimeSdkManifestV20Tests(unittest.TestCase):
                     "size_bytes": len(data),
                 }
             )
-        manifest_path = root / "runtime_sdk.json"
+        manifest_path = root / "abi_manifest.json"
         manifest_path.write_text(
             json.dumps(
                 {
-                    "schema_version": "2.0",
-                    "sdk_version": "2.0.0",
+                    "schema_version": 1,
+                    "sdk_version": "0.8.0",
                     "abi_version": 1,
                     "min_studio_abi": 1,
-                    "architecture": "x86_64",
+                    "engine_arch": "x86",
+                    "u3d_abi_version": 2,
                     "artifacts": artifacts,
                 }
             ),
@@ -102,28 +105,17 @@ class RuntimeSdkManifestV20Tests(unittest.TestCase):
         )
         return manifest_path
 
-    def test_complete_v20_package_and_corruption_report(self):
+    def test_complete_v1_u5_package_and_corruption_report(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = self._write_manifest(root)
-            report = validate_runtime_sdk_manifest(manifest)
+            report = validate_runtime_sdk_manifest(manifest, require_binaries=True, verify_hashes=True)
             self.assertTrue(report.ok, report.errors)
 
-            (root / "mmr_engine.dll").write_bytes(b"damaged")
-            damaged = validate_runtime_sdk_manifest(manifest)
+            (root / "bin" / "mmr_engine.dll").write_bytes(b"damaged")
+            damaged = validate_runtime_sdk_manifest(manifest, require_binaries=True, verify_hashes=True)
             self.assertFalse(damaged.ok)
             self.assertTrue(any("sha256 mismatch" in error and "expected" in error for error in damaged.errors))
-
-    def test_v20_requires_all_components_and_eleven_shaders(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            manifest = self._write_manifest(root)
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-            data["artifacts"] = [item for item in data["artifacts"] if not item["path"].endswith("shader_10.hlsl")]
-            manifest.write_text(json.dumps(data), encoding="utf-8")
-            report = validate_runtime_sdk_manifest(manifest)
-            self.assertFalse(report.ok)
-            self.assertTrue(any("11 HLSL shaders" in error for error in report.errors))
 
 
 if __name__ == "__main__":

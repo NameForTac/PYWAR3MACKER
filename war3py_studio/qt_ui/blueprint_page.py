@@ -5338,7 +5338,7 @@ class QtBlueprintEditorPage(QWidget):
             QMessageBox.information(
                 self,
                 "未找到地图区域",
-                "当前地图 Lni 目录中暂无 war3map.w3r 区域记录。\n可在地形编辑器或 YDWE 中创建区域后使用，或直接手动填写矩形坐标。",
+                "当前地图 Lni 目录中暂无 war3map.w3r 区域记录。\n可在地形编辑器中创建区域后使用，或直接手动填写矩形坐标。",
             )
             return
         dlg = RegionPickerDialog(self, regions)

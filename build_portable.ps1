@@ -82,13 +82,17 @@ if (Test-Path -LiteralPath $VersionJsonPath) {
     Copy-Item -LiteralPath $VersionJsonPath -Destination "$PortableDir\version.json"
 }
 
-# 复制全部内置纯净工具链（YDWE + 自研签名 runtime_sdk + 工程模板 + 32位 Python 3.14；严禁打包旧版 pakcrate/tiara）
-foreach ($tool in @('ydwe', 'runtime_sdk', 'templates', 'python314-32')) {
+# 复制全部内置纯净工具链（自研签名 32 位 runtime_sdk + 工程模板 + 32位 Python 3.14；已彻底踢除 YDWE / pakcrate / tiara / x64_renderer）
+foreach ($tool in @('runtime_sdk', 'templates', 'python314-32')) {
     $src = Join-Path $ToolsDir $tool
     if (Test-Path -LiteralPath $src) {
         Write-Host "      Copying tools\$tool ..."
         Copy-Item -LiteralPath $src -Destination "$PortableDir\tools\$tool" -Recurse -Force
     }
+}
+# 确保绝不带入退役的 x64_renderer 目录
+if (Test-Path -LiteralPath "$PortableDir\tools\runtime_sdk\x64_renderer") {
+    Remove-Item -LiteralPath "$PortableDir\tools\runtime_sdk\x64_renderer" -Recurse -Force
 }
 # 清理 runtime_sdk 临时目录、debug_pkgs（含注入器与 .pdb）、全部 __pycache__/*.pyc（防本机路径泄露）、.gitkeep 与 distlib 可执行桩
 # 注意：Windows PowerShell 5.1 中 Get-ChildItem -LiteralPath 与 -Include 混用会忽略 -Include 匹配全目录，必须统一用 Where-Object 精确按扩展名过滤！
@@ -114,12 +118,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Runtime SDK manifest integrity check failed in portable bundle."
 }
 
-# 校验自研签名 Runtime SDK、工程模板与 32 位 Python 3.14 必备文件与零旧黑盒/注入器红线
+# 校验自研签名 Runtime SDK、工程模板与 32 位 Python 3.14 必备文件与零旧黑盒/注入器/YDWE 红线
 foreach ($req in @(
     'tools\runtime_sdk\abi_manifest.json',
     'tools\runtime_sdk\bin\mmr_engine.dll',
     'tools\runtime_sdk\bin\mmr_boot.tga',
     'tools\runtime_sdk\bin\callback',
+    'tools\runtime_sdk\bin\mmr_shader_cook.exe',
+    'tools\runtime_sdk\sdk\python\mmr_render.py',
+    'tools\runtime_sdk\sdk\lua\mmr_render.lua',
     'tools\templates\project_base\bootstrap.py',
     'tools\templates\project_base\utils\vfx_system_client.py',
     'tools\templates\project_base\assets\vfx\fireball_explosion.mmrfx',
@@ -132,15 +139,15 @@ foreach ($req in @(
     }
 }
 $forbiddenHits = Get-ChildItem -LiteralPath $PortableDir -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
-    $_.Name -in @('pakcrate', 'pakcrate-runner.exe', 'packer_deps.dll', '_pakcrate.pyd', 'tiara.ai', 'tiara.blp') -or
+    $_.Name -in @('ydwe', 'YDWE.exe', 'x64_renderer', 'mmr_renderer_64.exe', 'war3_imgui.dll', 'war3_anim_hook.dll', 'pakcrate', 'pakcrate-runner.exe', 'packer_deps.dll', '_pakcrate.pyd', 'tiara.ai', 'tiara.blp') -or
     $_.Name -like 'inject_dll_*.exe' -or $_.Name -like 'attach_*.dll' -or $_.Name -like 'run_code_on_dllmain_*.dll'
 }
 if ($forbiddenHits) {
     $names = ($forbiddenHits | ForEach-Object { $_.FullName }) -join '; '
     throw "Forbidden legacy or injector artifact leaked into portable bundle: $names"
 }
-# 文本级红线门禁：确保内置 YDWE 与模板 JASS 不再残留 tiara.ai 引导调用
-$jassScanDirs = @("$PortableDir\tools\ydwe\ui\memory_hack", "$PortableDir\tools\templates") | Where-Object { Test-Path -LiteralPath $_ }
+# 文本级红线门禁：确保模板 JASS 不再残留 tiara.ai 引导调用
+$jassScanDirs = @("$PortableDir\tools\templates") | Where-Object { Test-Path -LiteralPath $_ }
 $tiaraTextHits = @()
 foreach ($scanDir in $jassScanDirs) {
     $hits = Get-ChildItem -LiteralPath $scanDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.j' } | Select-String -Pattern '"tiara\.ai"' -ErrorAction SilentlyContinue
@@ -236,9 +243,11 @@ if (-not (Test-Path -LiteralPath $MpCmd)) {
 }
 
 # 压缩完成后，再把本地便携目录原有的 saver\ 持久化配置还原回目录（不影响纯净发布 ZIP）
-if (Test-Path $TempSaverBackup) {
-    Copy-Item -LiteralPath "$TempSaverBackup\*" -Destination "$PortableDir\saver" -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item $TempSaverBackup -Recurse -Force
+if (Test-Path -LiteralPath $TempSaverBackup) {
+    Get-ChildItem -LiteralPath $TempSaverBackup -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination "$PortableDir\saver" -Recurse -Force
+    }
+    Remove-Item -LiteralPath $TempSaverBackup -Recurse -Force
 }
 
 $dirSize = [math]::Round(((Get-ChildItem $PortableDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 2)

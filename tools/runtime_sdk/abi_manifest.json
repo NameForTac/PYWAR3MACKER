@@ -3,7 +3,7 @@
   "sdk_version": "0.8.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2026-12-29T15:22:41Z",
+  "generated_at_utc": "2026-12-30T14:38:54Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -24,6 +24,8 @@
     "d3d9_stateguard_mask_opt",
     "d3d9_timestamp_nonblocking",
     "dual_runtime",
+    "dx11_host_aot_37",
+    "dx11_mode3_300fps_turbo",
     "env_compat_127a",
     "env_compat_deep_diag",
     "hostless_boot",
@@ -31,6 +33,7 @@
     "jass_vm_bridge",
     "kk_coexist_chain_e9",
     "linear_hdr",
+    "loading_screen_prewarm",
     "mdx_glb_blend_vat_bake",
     "mh_compat",
     "modern_assets_zstd",
@@ -52,48 +55,63 @@
     "spatial_zerocopy_pod32",
     "sync_diag_diff",
     "sync_fpu_guard",
+    "u3d_gpu_instancing",
+    "u3d_live_editor_u5",
+    "u3d_render_engine_u1",
+    "u3d_render_engine_u2",
+    "u3d_render_engine_u25_aot",
+    "u3d_render_engine_u3",
+    "u3d_render_engine_u4",
     "va_guard_laa_trim",
     "va_vault_pagefile_2gb",
     "vat_pbr_multiclip_lod",
     "vfx_modern_4in1",
     "vfx_v2_nextgen",
     "w3ui_dark_sanctuary_ext",
-    "w3ui_hidpi_telemetry_hud",
-    "u3d_render_engine_u1",
-    "u3d_render_engine_u2",
-    "u3d_render_engine_u25_aot",
-    "u3d_render_engine_u3",
-    "u3d_render_engine_u4",
-    "dx11_host_aot_37",
-    "loading_screen_prewarm",
-    "u3d_gpu_instancing",
-    "dx11_mode3_300fps_turbo",
-    "u3d_live_editor_u5"
+    "w3ui_hidpi_telemetry_hud"
   ],
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "33c1ea6d55b1226d3e8b44ebba908c9a99984a47afb4ede9384190c6af1d79e1",
-      "size_bytes": 6784080,
+      "sha256": "037b566cbbb2f8cda943b0925da3424e1624c61045a1c04434374e1435fc8c65",
+      "size_bytes": 6808144,
       "signer": "CN=MMR",
-      "timestamped": true,
-      "size": 6784080
+      "timestamped": true
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "33c1ea6d55b1226d3e8b44ebba908c9a99984a47afb4ede9384190c6af1d79e1",
-      "size_bytes": 6784080,
+      "sha256": "037b566cbbb2f8cda943b0925da3424e1624c61045a1c04434374e1435fc8c65",
+      "size_bytes": 6808144,
       "signer": "CN=MMR",
-      "timestamped": true,
-      "size": 6784080
+      "timestamped": true
     },
     {
       "path": "bin/callback",
       "sha256": "f7b701f54c1a23ecea30956fc49f9c7ccc772b2682c9d6f43ddebca7963daa10",
       "size_bytes": 19914,
       "signer": "",
-      "timestamped": false,
-      "size": 19914
+      "timestamped": false
+    },
+    {
+      "path": "bin/mmr_shader_cook.exe",
+      "sha256": "cff12e37efa86a29fe442a00984f67e3864d70cdbffe2067e4c20f0cf271f78b",
+      "size_bytes": 342016,
+      "signer": "",
+      "timestamped": false
+    },
+    {
+      "path": "sdk/python/mmr_render.py",
+      "sha256": "f932b4e41db969b368fc7a721a8fcf4cc67ba2723b8f9b9978b0fe63da64169c",
+      "size_bytes": 29000,
+      "signer": "",
+      "timestamped": false
+    },
+    {
+      "path": "sdk/lua/mmr_render.lua",
+      "sha256": "7d64f0fc4eb300993179eba53374778ba9c3b95f9be80d4b5c0fdd1b4097242c",
+      "size_bytes": 25357,
+      "signer": "",
+      "timestamped": false
     }
   ],
   "exports": [
@@ -7321,5 +7339,7 @@
       "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
       "calling_convention": "cdecl"
     }
-  ]
+  ],
+  "engine_arch": "x86",
+  "u3d_abi_version": 2
 }

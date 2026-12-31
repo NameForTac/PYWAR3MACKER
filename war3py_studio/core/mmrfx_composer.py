@@ -11,20 +11,23 @@ from __future__ import annotations
 import json
 import math
 import re
+import struct
+from functools import lru_cache
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 
 MMRFX_SCHEMA_VERSION = 2
 MMRFX_MAX_LAYERS = 32
-MMRFX_MESH_SHAPES = ("", "crescent_arc", "dome_shock", "torus_ring", "vortex_cone", "pillar_beam", "plane_decal")
-_MESH_ALIASES = {"shockwave_cone": "dome_shock", "dome": "dome_shock",
-                 "vortex_funnel": "vortex_cone", "pillar": "pillar_beam", "icicle": "pillar_beam"}
+MMRFX_MESH_SHAPES = ("", "crescent_arc", "shockwave_cone", "dome", "vortex_funnel", "pillar",
+                     "icicle", "rock_chunk", "crystal_shard", "ember_shard", "debris_plate")
+_MESH_ALIASES = {"dome_shock": "dome", "torus_ring": "shockwave_cone", "vortex_cone": "vortex_funnel",
+                 "pillar_beam": "pillar", "plane_decal": "dome"}
 MMRFX_MAX_ASSET_BYTES = 4 * 1024 * 1024
 
 _BLEND_MODES = {"additive", "alpha", "multiply", "premultiplied", "alpha_additive"}
-_RENDER_MODES = {"billboard", "stretched", "mesh_quad", "mesh"}
+_RENDER_MODES = {"billboard", "stretched", "horizontal", "vertical", "mesh_quad", "mesh", "mesh_3d"}
 _TRACK_TYPES = ("emitter", "ribbon", "beam", "ring")
 _NON_NEGATIVE_PARTS = ("duration", "delay", "radius", "size", "width", "life")
 _TEXTURE_KEYS = {"path", "file", "uri", "texture", "texture_path", "dissolve_texture"}
@@ -62,6 +65,27 @@ def _sanitize_json_value(value: Any) -> Any:
         items = [_sanitize_json_value(item) for item in value]
         return sorted(items, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     return str(value)
+
+
+_LIGHT_LISTS = ("lights", "dynamic_lights", "transient_dynamic_lights")
+_DECAL_LISTS = ("decals", "ground_decals")
+
+
+def _effects(doc: Mapping[str, Any], single: str, collections: Sequence[str]) -> Iterator[dict]:
+    item = doc.get(single)
+    if isinstance(item, dict):
+        yield item
+    for key in collections:
+        items = doc.get(key)
+        if isinstance(items, list):
+            yield from (item for item in items if isinstance(item, dict))
+
+
+def _safety_lights(doc: dict, layers: list) -> Iterator[dict]:
+    yield from _effects(doc, "dynamic_light", _LIGHT_LISTS)
+    for layer in layers:
+        if isinstance(layer, dict) and isinstance(layer.get("light"), dict):
+            yield layer["light"]
 
 
 def _sanitize_vfx_v2_layer(layer: Mapping[str, Any]) -> dict[str, Any]:
@@ -352,19 +376,13 @@ class MMRFXTimeline:
         raw_nodes = graph.get("nodes", []) if isinstance(graph.get("nodes", []), list) else []
         raw_edges = graph.get("edges", []) if isinstance(graph.get("edges", []), list) else []
         events = authored.get("sub_emitter_events", document.get("sub_emitter_events", [])) if isinstance(authored, Mapping) else document.get("sub_emitter_events", [])
-        raw_lights = document.get("lights", [])
-        raw_decals = document.get("decals", document.get("ground_decals", []))
-        if not isinstance(raw_lights, list):
-            raw_lights = []
-        if not isinstance(raw_decals, list):
-            raw_decals = []
         return cls(
             duration=duration,
             tracks=tracks,
             nodes=[dict(item) for item in raw_nodes if isinstance(item, Mapping)],
             edges=[dict(item) for item in raw_edges if isinstance(item, Mapping)],
-            light_tracks=[dict(item) for item in raw_lights if isinstance(item, Mapping)],
-            decal_tracks=[dict(item) for item in raw_decals if isinstance(item, Mapping)],
+            light_tracks=[dict(item) for item in _effects(document, "dynamic_light", _LIGHT_LISTS)],
+            decal_tracks=[dict(item) for item in _effects(document, "ground_decal", _DECAL_LISTS)],
             sub_emitter_events=[dict(item) for item in events if isinstance(item, Mapping)] if isinstance(events, list) else [],
         )
 
@@ -551,12 +569,8 @@ def inspect_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline
             particle_memory_bytes,
             int(_timeline_float(layer.get("particle_memory_bytes", MMRFX_PARTICLE_MEMORY_BYTES), MMRFX_PARTICLE_MEMORY_BYTES, 16.0, 4096.0)),
         )
-    raw_lights = document.get("lights", [])
-    if not isinstance(raw_lights, list):
-        raw_lights = []
-    for light in raw_lights:
-        if isinstance(light, Mapping):
-            thermal_peak = max(thermal_peak, _timeline_float(light.get("intensity", light.get("thermal_intensity", 0.0))))
+    for light in _safety_lights(document, raw_layers):
+        thermal_peak = max(thermal_peak, _timeline_float(light.get("intensity", light.get("thermal_intensity", 0.0))))
     sampled_peak = 0.0
     for track in timeline.tracks:
         sampled_peak = max(sampled_peak, _timeline_float(track.evaluate(track.end_time).get("thermal_intensity", 0.0)))
@@ -602,11 +616,6 @@ def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline,
         for key in ("particle_count", "particles", "max_particles"):
             if key in layer:
                 layer[key] = max(0.0, _timeline_float(layer.get(key), 0.0, 0.0, float(max_particles)))
-    lights = repaired.get("lights", [])
-    if isinstance(lights, list):
-        for light in lights:
-            if isinstance(light, dict) and "intensity" in light:
-                light["intensity"] = _clamp_number(light.get("intensity"), 0.0, thermal_limit, 1.0)
     timeline = repaired.get("timeline")
     if isinstance(timeline, dict) and isinstance(timeline.get("tracks"), list) and not layers:
         for track in timeline["tracks"]:
@@ -620,6 +629,9 @@ def repair_mmrfx_safety(document_or_timeline: Mapping[str, Any] | MMRFXTimeline,
                     if key in layer:
                         layer[key] = _clamp_number(layer.get(key), 0.0, thermal_limit)
                 layers.append(layer)
+    for light in _safety_lights(repaired, layers):
+        if "intensity" in light:
+            light["intensity"] = _clamp_number(light["intensity"], 0.0, thermal_limit, 1.0)
     report = inspect_mmrfx_safety(repaired, max_particles=max_particles, max_vram_bytes=max_vram_bytes, thermal_limit=thermal_limit)
     if report["particle_count"] > max_particles:
         scale = max_particles / max(report["particle_count"], 1.0)
@@ -871,7 +883,12 @@ def _x64_transient_lights(document: Mapping[str, Any], timeline: MMRFXTimeline, 
         collection = document.get(collection_name)
         if isinstance(collection, list):
             candidates.extend(item for item in collection if isinstance(item, Mapping))
-    candidates.extend(item for item in timeline.light_tracks if isinstance(item, Mapping))
+    # Timeline tracks also mirror root lights, including unnamed ones.
+    if not candidates:
+        if isinstance(document.get("dynamic_light"), dict):
+            candidates.append(document["dynamic_light"])
+        else:
+            candidates.extend(item for item in timeline.light_tracks if isinstance(item, Mapping))
     for track in timeline.tracks:
         if isinstance(track.light_track, Mapping):
             candidates.append(track.light_track)
@@ -1103,6 +1120,11 @@ def build_mmrfx_v2_doc(
                 if candidate not in seen:
                     seen.add(candidate)
                     textures.append({"path": candidate})
+    decal = doc.get("ground_decal")
+    if isinstance(decal, dict):
+        path = decal.get("texture")
+        if isinstance(path, str) and path.strip() and path not in seen and _relative_texture_path(path):
+            textures.append({"path": path})
     doc["textures"] = textures
     return doc
 
@@ -1120,12 +1142,206 @@ def _format_version(doc, default=None):
 
 def canonical_mesh_shape(shape: Any) -> str:
     if shape is None or shape == "":
-        return "dome_shock"
+        return "dome"
     if isinstance(shape, str):
         shape = _MESH_ALIASES.get(shape, shape)
         if shape in MMRFX_MESH_SHAPES:
             return shape
     raise ValueError("Unsupported mesh_shape")
+
+
+def validate_emitter(layer):
+    mode = layer.get("render_mode", "billboard")
+    if mode == "mesh" and (layer.get("mesh_shape") or layer.get("mesh_path")):
+        mode = "mesh_3d"
+    if not isinstance(mode, str) or mode not in _RENDER_MODES or mode == "mesh":
+        raise ValueError("Invalid render_mode")
+    if layer.get("mesh_shape", "") not in (*MMRFX_MESH_SHAPES, *_MESH_ALIASES):
+        raise ValueError("Invalid mesh_shape")
+    path = layer.get("mesh_path", "")
+    if not isinstance(path, str) or path and (
+        ".." in path or path.startswith(("/", "\\")) or re.search(r'[:<>"|?*\x00-\x1f\x7f-\x9f]', path)
+        or Path(path).suffix.lower() not in (".glb", ".mdx")
+        or any(part.endswith((" ", ".")) and part != "." for part in path.replace("\\", "/").split("/"))
+    ):
+        raise ValueError("Invalid mesh_path")
+    if not isinstance(layer.get("mesh_align_velocity", False), bool):
+        raise ValueError("Invalid mesh_align_velocity")
+    if layer.get("emit_shape", "box") not in ("point", "box", "sphere", "ring", "cone"):
+        raise ValueError("Invalid emit_shape")
+    for key, limit in (("shape_radius", 4096), ("shape_inner_radius", 4096), ("stretch_scale", 16)):
+        value = layer.get(key, 0)
+        if type(value) not in (float, int) or not 0 <= value <= limit:
+            raise ValueError(f"Invalid {key}")
+    return mode
+
+
+def ring_fbm(angle, time):
+    # Periodic gradient noise, four octaves with halving amplitude.
+    total = 0.
+    for octave in range(4):
+        period = 7 << octave
+        x = angle/math.tau*period + time*(1+octave)
+        i = math.floor(x)
+        f = x-i
+        w = f*f*(3-2*f)
+        total += ((1-w)*f*math.sin((i % period)*45.31)
+                  + w*(f-1)*math.sin(((i+1) % period)*45.31))/(1 << octave)
+    return total
+
+
+def radial_emission(layer, angle, seed):
+    shape = layer.get("emit_shape", "box")
+    if shape in ("point", "box"):
+        return None
+    outer = layer.get("shape_radius", 0)
+    inner = min(outer, layer.get("shape_inner_radius", 0))
+    u = (seed*137.73+.31) % 1
+    power = 3 if shape == "sphere" else 2
+    r = (inner**power + u*(outer**power-inner**power))**(1/power)
+    z = 2*((seed*83.19+.39) % 1)-1 if shape == "sphere" else 0
+    xy = math.sqrt(1-z*z)
+    x, y = xy*math.cos(angle), xy*math.sin(angle)
+    direction = (x*.6, y*.6, .8) if shape == "cone" else (x, y, z)
+    return (x*r, y*r, z*r), direction
+
+
+@lru_cache(maxsize=16)
+def particle_mesh(shape):
+    """Local Z is the forward axis. Faces carry optional GLB normals."""
+    if shape in ("crescent_arc", "shockwave_cone", "dome", "vortex_funnel", "pillar", "icicle"):
+        def point(i, j):
+            u, v = i/10, j/3
+            a = math.tau*u
+            if shape == "crescent_arc":
+                a = (u-.5)*4
+                r, z = .7+.35*v*math.sin(math.pi*u), .25*v
+            elif shape == "shockwave_cone":
+                r, z = .15+.85*v, .55*(1-v)
+            elif shape == "dome":
+                r, z = math.cos(v*math.pi/2), math.sin(v*math.pi/2)
+            elif shape == "vortex_funnel":
+                a += 2*v
+                r, z = .14+.8*v*v, 2*v-1
+            else:
+                r, z = (.31 if shape == "pillar" else .38*(1-v)), 2*v-1
+            return r*math.cos(a), r*math.sin(a), z
+        return tuple(((point(i,j), point(i+1,j), point(i+1,j+1), point(i,j+1)), ())
+                     for i in range(10) for j in range(3))
+    n, width, depth, height, tip = {
+        "crystal_shard": (6, .39, .39, .58, 1.25),
+        "ember_shard": (3, .34, .18, .2, 1.45),
+        "debris_plate": (5, 1., .68, .08, .12),
+        "rock_chunk": (7, .88, .79, .4, .84),
+    }[shape or "rock_chunk"]
+
+    def vertex(i, side):
+        a = math.tau*i/n
+        irregular = shape != "crystal_shard"
+        r = 1+.22*math.sin(17*i+side) if irregular else 1
+        return width*r*math.cos(a), depth*r*math.sin(a), side*height*r
+
+    faces = []
+    for i in range(n):
+        j = (i+1) % n
+        faces.append(((vertex(i,-1), vertex(j,-1), vertex(j,1), vertex(i,1)), ()))
+        for side in (-1, 1):
+            a, b = (i,j) if side > 0 else (j,i)
+            faces.append(((vertex(a,side), vertex(b,side), (.24 if n == 3 else 0, 0, side*tip)), ()))
+    return tuple(faces)
+
+
+def particle_frame(velocity, align, phase):
+    """Orthonormal local axes expressed in world coordinates."""
+    if align and math.hypot(*velocity) > 1e-6:
+        x, y, z = velocity
+        yaw, pitch, roll = math.atan2(y,x), math.atan2(math.hypot(x,y),z), 0
+    else:
+        yaw, pitch, roll = phase, phase*.73, phase*1.37
+    a, b = math.cos(yaw), math.sin(yaw)
+    c, d = math.cos(pitch), math.sin(pitch)
+    e, f = math.cos(roll), math.sin(roll)
+    return ((a*c*e-b*f, b*c*e+a*f, -d*e),
+            (-a*c*f-b*e, -b*c*f+a*e, d*f), (a*d, b*d, c))
+
+
+def parse_particle_glb(data):
+    """Decode the first static triangle primitive in a self-contained GLB 2."""
+    def require(condition):
+        if not condition:
+            raise ValueError("Invalid particle GLB")
+
+    require(28 <= len(data) <= 16*1024*1024)
+    magic, version, length, size, tag = struct.unpack_from("<4sIII4s", data)
+    require((magic, version, length, tag) == (b"glTF", 2, len(data), b"JSON"))
+    require(size % 4 == 0 and size <= 1024*1024 and 28+size <= length)
+    doc = json.loads(data[20:20+size])
+    require(doc["asset"]["version"] == "2.0")
+    count, tag = struct.unpack_from("<I4s", data, 20+size)
+    require(tag == b"BIN\0" and count+28+size == length)
+    binary = memoryview(data)[28+size:]
+    buffer = doc["buffers"][0]
+    require("uri" not in buffer and 0 < buffer["byteLength"] <= count)
+    primitive = doc["meshes"][0]["primitives"][0]
+    require(primitive.get("mode", 4) == 4)
+
+    def read(index, vector=True):
+        require(type(index) is int and index >= 0)
+        acc = doc["accessors"][index]
+        require("sparse" not in acc and acc["bufferView"] >= 0)
+        view = doc["bufferViews"][acc["bufferView"]]
+        require(view["buffer"] == 0 and acc["type"] == ("VEC3" if vector else "SCALAR"))
+        fmt = ({5126: "3f"} if vector else {5121: "B", 5123: "H", 5125: "I"})[acc["componentType"]]
+        unpack = struct.Struct("<"+fmt)
+        stride = view.get("byteStride", unpack.size)
+        offset, start = acc.get("byteOffset", 0), view.get("byteOffset", 0)
+        n = acc["count"]
+        require(0 < n <= 12288 and unpack.size <= stride <= 252 and min(start, offset) >= 0)
+        require(offset+(n-1)*stride+unpack.size <= view["byteLength"] <= buffer["byteLength"]-start)
+        result = [unpack.unpack_from(binary, start+offset+i*stride) for i in range(n)]
+        require(all(math.isfinite(x) for row in result for x in row))
+        return [(x,-z,y) for x,y,z in result] if vector else [row[0] for row in result]
+
+    attrs = primitive["attributes"]
+    points = read(attrs["POSITION"])
+    normals = read(attrs["NORMAL"]) if "NORMAL" in attrs else []
+    require(all(.99 <= math.hypot(*normal) <= 1.01 for normal in normals))
+    indices = read(primitive["indices"], False) if "indices" in primitive else range(len(points))
+    require(len(indices)%3 == 0 and max(indices) < len(points) and (not normals or len(normals)==len(points)))
+    center = [(max(axis)+min(axis))/2 for axis in zip(*points)]
+    scale = max(math.dist(p, center) for p in points)
+    require(scale > 0)
+    points = [tuple((v-c)/scale for v,c in zip(point, center)) for point in points]
+    return tuple((tuple(points[k] for k in tri), tuple(normals[k] for k in tri) if normals else ())
+                 for tri in (indices[i:i+3] for i in range(0,len(indices),3)))
+
+
+@lru_cache(maxsize=4)
+def _read_particle_glb(path, modified):
+    with path.open("rb") as source:
+        data = source.read(16*1024*1024+1)
+    try:
+        return parse_particle_glb(data)
+    except (ValueError, LookupError, TypeError, AttributeError, OverflowError, RecursionError, struct.error):
+        # Cache failed decodes until the asset changes, too.
+        return particle_mesh("rock_chunk")
+
+
+def preview_mesh(layer, roots):
+    name = layer.get("mesh_path")
+    try:
+        if not name:
+            return particle_mesh(canonical_mesh_shape(layer.get("mesh_shape") or "rock_chunk"))
+        validate_emitter(layer)
+        if name.lower().endswith(".glb"):
+            for root in roots:
+                root = Path(root).resolve()
+                path = (root/name.replace("\\", "/")).resolve()
+                if path.is_relative_to(root) and path.suffix.lower() == ".glb" and path.is_file():
+                    return _read_particle_glb(path, path.stat().st_mtime_ns)
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass
+    return particle_mesh("rock_chunk")
 
 
 def normalize(doc: Mapping[str, Any]) -> dict:
@@ -1142,8 +1358,13 @@ def normalize(doc: Mapping[str, Any]) -> dict:
     result["version"] = version
     result.setdefault("name", result.get("tag") or "untitled_vfx")
     result.setdefault("duration", 1.0)
-    for layer in result["layers"]:
+    for raw, layer in zip(layers, result["layers"]):
         layer.setdefault("type", "emitter")
+        if layer["type"] == "emitter":
+            # Check the original numbers before sanitization can hide NaN/Inf.
+            mode = validate_emitter(raw)
+            if "render_mode" in layer:
+                layer["render_mode"] = mode
         if layer["type"] in ("mesh", "mesh_fx"):
             layer["type"] = "mesh"
             layer["mesh_shape"] = canonical_mesh_shape(layer.get("mesh_shape"))
@@ -1157,6 +1378,68 @@ def layer_color_stops(layer: Mapping[str, Any]) -> list:
             layer.get("color_end", layer.get("color_glow", "#FFFFFF00"))]
 
 
+def _fold_distortions(doc: dict) -> None:
+    layers = doc["layers"]
+    sources = doc.get("distortions")
+    if not isinstance(sources, list):
+        return
+    names = {layer["name"] for layer in layers if isinstance(layer.get("name"), str)}
+    for index, source in enumerate(sources, 1):
+        if not isinstance(source, dict):
+            continue
+        strength = _clamp_number(source.get("strength"), 0.0, 10.0)
+        name = str(source.get("name") or f"distortion_{index}")
+        if not strength or name in names:
+            continue
+        names.add(name)
+        if len(layers) >= MMRFX_MAX_LAYERS:
+            # Preserve the strongest contribution without accumulating on re-export.
+            for layer in layers:
+                if layer["type"] in ("ring", "mesh", "emitter"):
+                    strength = max(strength, _clamp_number(layer.get("heat_distortion"), 0.0, 10.0),
+                                   _clamp_number(layer.get("distortion_strength"), 0.0, 10.0))
+                    layer["heat_distortion"] = layer["distortion_strength"] = strength
+                    break
+            continue
+        radius = max(0.0, _finite_number(source.get("radius"), 128.0))
+        layers.append({
+            "type": "ring", "name": name,
+            "delay": max(0.0, _finite_number(source.get("delay"))),
+            "duration": max(0.001, _finite_number(source.get("duration"), _finite_number(doc["duration"], 1.0))),
+            "inner_r": [0.0, radius * 0.65], "outer_r": [max(8.0, radius * 0.2), radius],
+            "segments": 32, "blend": "alpha", "soft_depth": True, "hdr_intensity": 0.1,
+            "distortion_strength": strength, "heat_distortion": strength,
+            "color_start": "#FFFFFF00", "color_end": "#FFFFFF00",
+        })
+
+
+def _fold_runtime_effects(doc: dict) -> None:
+    _fold_distortions(doc)
+    layers = doc["layers"]
+    light = next(_effects(doc, "dynamic_light", _LIGHT_LISTS), None)
+    if light is not None and not any("light" in layer for layer in layers):
+        for layer in layers:
+            if layer["type"] in ("emitter", "mesh", "beam", "chain", "chain_lightning"):
+                layer["light"] = {
+                    "enable": True,
+                    "radius": _clamp_number(light.get("radius"), 10.0, 2048.0, 128.0),
+                    "intensity": _clamp_number(light.get("intensity"), 0.0, 20.0, 1.0),
+                    "color": _x64_color_hex(light.get("color")),
+                }
+                break
+    decal = next(_effects(doc, "ground_decal", _DECAL_LISTS), None)
+    if decal is not None and not any("ground_decal" in layer for layer in layers):
+        targets = [layer for layer in layers if layer["type"] in ("ring", "mesh", "emitter")]
+        if targets:
+            texture = decal.get("texture")
+            target = next((layer for layer in targets if texture and layer.get("texture") == texture), targets[0])
+            target["ground_decal"] = {
+                "enabled": True,
+                "radius": _clamp_number(decal.get("radius"), 0.0, 65536.0, 128.0),
+                "opacity": _clamp_number(decal.get("opacity"), 0.0, 1.0, 1.0),
+            }
+
+
 def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
     """Translate authoring aliases to the v3 wire format, keeping authored VFX extensions."""
     result = normalize(doc)
@@ -1166,6 +1449,7 @@ def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
     if not isinstance(tag, str) or not tag.strip() or len(tag.encode("utf-8")) >= 64:
         raise ValueError("Invalid VFX tag")
     result.update(version=3, tag=tag)
+    _fold_runtime_effects(result)
     if not 1 <= len(result["layers"]) <= MMRFX_MAX_LAYERS:
         raise ValueError("Expected 1 to 32 layers")
     for layer in result["layers"]:
@@ -1181,7 +1465,7 @@ def export_runtime_mmrfx_v3(doc: dict, *, tag: str = "") -> dict:
         layer.setdefault("soft_depth", True)
         if layer["type"] == "mesh":
             layer["mesh_shape"] = canonical_mesh_shape(layer.get("mesh_shape"))
-        elif layer.get("mesh_shape", "") == "":
+        elif layer["type"] != "emitter" and layer.get("mesh_shape", "") == "":
             layer.pop("mesh_shape", None)
         layer.setdefault("heat_distortion", layer.get("distortion_strength", 0.))
         for key, alias in (("soft_range", "soft_depth_fade_range"), ("curl_strength", "curl_turbulence"),
@@ -1441,6 +1725,13 @@ def _validate_sub_emitter_graph(doc: Mapping[str, Any], errors: list[str]) -> No
                 errors.append(f"sub_emitters.{node} references unknown child {child}")
 
 
+def _relative_texture_path(path: str) -> bool:
+    normalized = path.replace("\\", "/")
+    return bool(path) and "\x00" not in path and not (
+        normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized) or ".." in normalized.split("/")
+    )
+
+
 def _validate_texture_paths(doc: Mapping[str, Any], errors: list[str]) -> None:
     textures = doc.get("textures", [])
     if not isinstance(textures, list):
@@ -1451,8 +1742,7 @@ def _validate_texture_paths(doc: Mapping[str, Any], errors: list[str]) -> None:
         if not isinstance(path, str) or not path or "\x00" in path:
             errors.append(f"textures[{index}] must have a relative path")
             continue
-        normalized = path.replace("\\", "/")
-        if normalized.startswith(("/", "//")) or re.match(r"^[A-Za-z]:", normalized) or ".." in normalized.split("/"):
+        if not _relative_texture_path(path):
             errors.append(f"textures[{index}] must not contain an absolute or traversing path")
 
     def walk(value: Any, path: str) -> None:
@@ -1461,8 +1751,7 @@ def _validate_texture_paths(doc: Mapping[str, Any], errors: list[str]) -> None:
                 key_text = str(key).lower()
                 item_path = f"{path}.{key}"
                 if key_text in _TEXTURE_KEYS and isinstance(item, str) and item:
-                    normalized = item.replace("\\", "/")
-                    if normalized.startswith(("/", "//")) or re.match(r"^[A-Za-z]:", normalized) or ".." in normalized.split("/"):
+                    if not _relative_texture_path(item):
                         errors.append(f"{item_path} must not contain an absolute or traversing path")
                 walk(item, item_path)
         elif isinstance(value, (list, tuple)):
@@ -1518,7 +1807,12 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             errors.append(f"layers[{index}] must be an object")
             continue
         kind = layer.get("type")
-        if layer.get("mesh_shape", "") not in (*MMRFX_MESH_SHAPES, *_MESH_ALIASES):
+        if kind == "emitter":
+            try:
+                validate_emitter(layer)
+            except ValueError as exc:
+                errors.append(f"layers[{index}] {exc}")
+        elif layer.get("mesh_shape", "") not in (*MMRFX_MESH_SHAPES, *_MESH_ALIASES):
             errors.append(f"layers[{index}] has unsupported mesh_shape")
         if kind not in (*_TRACK_TYPES, 'mesh', 'mesh_fx'):
             errors.append(f"layers[{index}] has unsupported type")
@@ -1530,6 +1824,11 @@ def validate_mmrfx_v2_doc(doc: Mapping[str, Any]) -> ValidationResult:
             errors.append(f"{key} must be an array")
         elif isinstance(value, list):
             counts[count_key] = len(value)
+    for key in ("ground_decal", "dynamic_light"):
+        if doc.get(key) is not None and not isinstance(doc[key], dict):
+            errors.append(f"{key} must be an object")
+    if doc.get("transient_dynamic_lights") is not None and not isinstance(doc["transient_dynamic_lights"], list):
+        errors.append("transient_dynamic_lights must be an array")
     _validate_texture_paths(doc, errors)
     _validate_sub_emitter_graph(doc, errors)
     _validate_node_graph(doc.get("node_graph"), "node_graph", errors)

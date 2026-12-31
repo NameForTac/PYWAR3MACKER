@@ -8,9 +8,24 @@ to exercise in an offscreen Qt test process.
 from __future__ import annotations
 
 import copy
-import base64
-import struct
+from collections import Counter
+from hashlib import sha256
+from OpenGL import GL
+import ctypes
+import re
+import shutil
+import socket
+import subprocess
+import sys
 from array import array
+from itertools import groupby
+
+from PySide6.QtCore import QFileSystemWatcher, QSignalBlocker, QUrl
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
+from PySide6.QtWidgets import QDialog, QTreeWidget, QTreeWidgetItem
+from ..core import tsubunova_baker as baker
+from .studio_viewport_core import Dx11LivePreviewHost, _is_connected
+from .theme import get_workbench_paint_palette
 import json
 import math
 from pathlib import Path
@@ -19,18 +34,21 @@ from typing import Any, Mapping, Optional, Sequence
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal, QTimer, Slot
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QPolygonF
 from PySide6.QtCore import QIODevice, QSaveFile
-from PySide6.QtGui import (QGuiApplication, QMatrix4x4, QPixmap, QRadialGradient, QSurfaceFormat,
+from PySide6.QtGui import (QGuiApplication, QMatrix4x4, QRadialGradient, QSurfaceFormat,
                            QVector3D, QVector4D)
 from PySide6.QtWidgets import QColorDialog, QLineEdit, QScrollArea, QStackedWidget, QTabBar, QSizePolicy
 from ..core.mmrfx_composer import (
     MMRFX_MAX_LAYERS, MMRFX_MESH_SHAPES, canonical_mesh_shape,
+    particle_frame, preview_mesh, radial_emission, ring_fbm, validate_emitter,
     export_runtime_mmrfx_v3, layer_color_stops, normalize,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -48,6 +66,28 @@ from PySide6.QtWidgets import (
 
 MAX_MMRFX_BYTES = 4 * 1024 * 1024
 TRACK_TYPES = ("Emitters", "Ribbons", "Beams", "Rings", "Distortions", "Meshes")
+_TRACK_LABELS = dict(zip(TRACK_TYPES, ("发射器", "丝带", "光束", "光环", "扭曲", "网格")))
+_PARAMETER_LABELS = {
+    "burst": "爆发数 (Burst)", "rate": "发射率 (Rate)", "hdr_intensity": "HDR 强度",
+    "soft_range": "软粒子范围", "noise_turbulence": "噪波扰动", "distortion_strength": "扭曲强度",
+    "heat_distortion": "热扭曲", "dissolve_width": "溶解宽度",
+    "UV scroll U": "UV 滚动 U", "UV scroll V": "UV 滚动 V",
+    "dynamic_light.radius": "光照半径", "dynamic_light.intensity": "光照强度",
+    "ground_decal.radius": "贴花半径", "ground_decal.duration": "贴花时长",
+}
+
+
+def _panel_row(parent_layout: QVBoxLayout) -> QHBoxLayout:
+    panel = QFrame()
+    panel.setProperty("panel", True)
+    panel.setAttribute(Qt.WA_StyledBackground, True)
+    row = QHBoxLayout(panel)
+    row.setContentsMargins(6, 3, 6, 3)
+    row.setSpacing(4)
+    parent_layout.addWidget(panel)
+    return row
+
+
 TRACK_TO_LAYER = {
     "Emitters": "emitter",
     "Ribbons": "ribbon",
@@ -150,7 +190,7 @@ def _default_layer(layer_type: str = "emitter") -> dict[str, Any]:
     elif layer_type == "ring":
         common.update({"inner_radius": [2.0, 12.0], "outer_radius": [8.0, 24.0], "segments": 24, "polar_uv": True, "distortion_strength": 0.0})
     elif layer_type == "mesh":
-        common.update(render_mode="mesh", mesh_shape="dome_shock")
+        common.update(render_mode="mesh", mesh_shape="dome")
     else:
         common.update({"distortion_strength": 0.5, "noise_turbulence": 0.25, "soft_range": 16.0})
     return common
@@ -181,7 +221,7 @@ class VfxCurveCanvas(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(220)
+        self.setMinimumHeight(104)
         self.setMouseTracking(True)
         self.active_curve = "size"
         self.size_points = copy.deepcopy(DEFAULT_SIZE_CURVE)
@@ -190,7 +230,7 @@ class VfxCurveCanvas(QWidget):
         self._drag_index: Optional[int] = None
 
     def set_active_curve(self, curve: str) -> None:
-        self.active_curve = "alpha" if str(curve).lower().startswith("alpha") else "size"
+        self.active_curve = "alpha" if str(curve).lower().startswith(("alpha", "透明度")) else "size"
         self.update()
 
     def set_size_curve(self, points: Sequence[Any]) -> None:
@@ -222,17 +262,23 @@ class VfxCurveCanvas(QWidget):
     def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#111827"))
+        colors = get_workbench_paint_palette(self.palette())
+        painter.fillRect(self.rect(), colors["bg"])
         rect = self._graph_rect()
-        painter.setPen(QPen(QColor("#334155"), 1))
+        painter.setPen(QPen(colors["grid"], 1))
         for step in range(5):
             x = rect.left() + rect.width() * step / 4.0
             y = rect.top() + rect.height() * step / 4.0
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
             painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-        self._draw_curve(painter, self.size_points, QColor("#38BDF8"), self.active_curve == "size")
-        self._draw_curve(painter, self.alpha_points, QColor("#F59E0B"), self.active_curve == "alpha")
+        self._draw_curve(painter, self.size_points, colors["cyan"], self.active_curve == "size")
+        self._draw_curve(painter, self.alpha_points, colors["orange"], self.active_curve == "alpha")
         strip = QRectF(18.0, self.height() - 35.0, max(1.0, self.width() - 36.0), 20.0)
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        for y in range(4):
+            for x in range(math.ceil(strip.width()/5)):
+                painter.fillRect(QRectF(strip.left()+5*x, strip.top()+5*y, min(5, strip.width()-5*x), 5),
+                                 colors["grid" if (x+y)%2 else "line"])
         for index in range(64):
             fraction = index / 63.0
             left = int(fraction * 3)
@@ -246,8 +292,10 @@ class VfxCurveCanvas(QWidget):
                 int(color.blue() + (color2.blue() - color.blue()) * blend),
                 int(color.alpha() + (color2.alpha() - color.alpha()) * blend),
             )
-            painter.fillRect(QRectF(strip.left() + strip.width() * fraction, strip.top(), strip.width() / 63.0 + 1, strip.height()), mixed)
-        painter.setPen(QPen(QColor("#CBD5E1"), 1))
+            x = round(strip.width()*index/64)
+            painter.fillRect(QRectF(strip.left()+x, strip.top(), round(strip.width()*(index+1)/64)-x, 20), mixed)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(colors["muted"], 1))
         painter.drawRect(strip)
 
     def _draw_curve(self, painter: QPainter, points: Sequence[Sequence[float]], color: QColor, active: bool) -> None:
@@ -261,10 +309,16 @@ class VfxCurveCanvas(QWidget):
             current = self._to_pixel([t, value])
             painter.drawLine(previous, current)
             previous = current
-        painter.setBrush(QBrush(color))
+        if active:
+            guide = get_workbench_paint_palette(self.palette())["muted"]
+            painter.setPen(QPen(guide, 1, Qt.DashLine))
+            for i, j in ((0, 1), (3, 2)):
+                painter.drawLine(self._to_pixel(points[i]), self._to_pixel(points[j]))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color if active else color.darker(180))
+        radius = 5. if active else 2.5
         for point in points:
-            pixel = self._to_pixel(point)
-            painter.drawEllipse(pixel, 5.0 if active else 4.0, 5.0 if active else 4.0)
+            painter.drawEllipse(self._to_pixel(point), radius, radius)
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
         if event.button() != Qt.MouseButton.LeftButton:
@@ -299,11 +353,12 @@ class VfxTimelineCanvas(QWidget):
     """Dark timeline view with draggable playhead and curve keyframes."""
 
     time_changed = Signal(float)
+    _scrubbing = Signal(bool)
     keyframe_changed = Signal(dict)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(96)
         self.setMouseTracking(True)
         self.timeline: dict[str, Any] = {"duration": 1.0, "tracks": []}
         self.current_time = 0.0
@@ -331,7 +386,11 @@ class VfxTimelineCanvas(QWidget):
         return self.current_time
 
     def _plot_rect(self) -> QRectF:
-        return QRectF(90.0, 12.0, max(1.0, self.width() - 104.0), max(1.0, self.height() - 28.0))
+        metrics = self.fontMetrics()
+        duration = _finite(self.timeline.get("duration", 1.0), 1.0)
+        right = max(32, metrics.horizontalAdvance(f"{duration:.2f}s") // 2 + 6)
+        return QRectF(90.0, 12.0, max(1.0, self.width() - 90 - right),
+                      max(1.0, self.height() - metrics.height() - 18))
 
     def _time_to_x(self, time: float) -> float:
         rect = self._plot_rect()
@@ -352,30 +411,41 @@ class VfxTimelineCanvas(QWidget):
     def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor("#0B0D12"))
+        colors = get_workbench_paint_palette(self.palette())
+        painter.fillRect(self.rect(), colors["bg"])
         rect = self._plot_rect()
-        painter.setPen(QPen(QColor("#242938"), 1))
+        painter.setPen(QPen(colors["grid"], 1))
+        duration = _finite(self.timeline.get("duration", 1.0), 1.0)
+        metrics = painter.fontMetrics()
+        spacing = metrics.horizontalAdvance(f"{duration:.2f}s") + 8
+        stride = next(n for n in (1, 2, 5, 10) if n == 10 or rect.width() * n >= spacing * 10)
         for step in range(11):
             x = rect.left() + rect.width() * step / 10.0
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()))
-            painter.setPen(QPen(QColor("#6E768B"), 1))
-            painter.drawText(QPointF(x + 2.0, rect.bottom() + 12.0), f"{_finite(self.timeline.get('duration', 1.0), 1.0) * step / 10.0:.2f}s")
-            painter.setPen(QPen(QColor("#242938"), 1))
+            painter.setPen(QPen(colors["muted"], 1))
+            if step % stride == 0:
+                tick = f"{duration * step / 10.0:.2f}s"
+                painter.drawText(QPointF(x - metrics.horizontalAdvance(tick) / 2,
+                                         rect.bottom() + metrics.ascent() + 3), tick)
+            painter.setPen(QPen(colors["grid"], 1))
         tracks = self.timeline.get("tracks", [])
         for index, track in enumerate(tracks if isinstance(tracks, list) else []):
             if not isinstance(track, Mapping):
                 continue
             row = self._track_geometry(index)
             label = str(track.get("name", track.get("track_id", f"Emitter {index + 1}")))
-            painter.setPen(QPen(QColor("#AEB7C6"), 1))
-            painter.drawText(QPointF(6.0, row.top() + row.height() * 0.7), label[:13])
+            painter.setPen(QPen(colors["text"], 1))
+            if label.startswith("Emitter ") and label[8:].isdigit():
+                label = "发射器 " + label[8:]
+            painter.drawText(QPointF(6.0, row.top() + row.height() * 0.7),
+                             metrics.elidedText(label, Qt.ElideRight, 80))
             start = _finite(track.get("start_time", track.get("start", 0.0)), 0.0, 0.0, 86_400.0)
             end = _finite(track.get("end_time", track.get("end", self.timeline.get("duration", 1.0))), 1.0, start, 86_400.0)
             bar = QRectF(self._time_to_x(start), row.top(), max(4.0, self._time_to_x(end) - self._time_to_x(start)), row.height())
-            painter.fillRect(bar, QColor("#343B55"))
-            painter.setPen(QPen(QColor("#5B8CFF"), 1))
+            painter.fillRect(bar, colors["line"])
+            painter.setPen(QPen(colors["accent"], 1))
             painter.drawRect(bar)
-            curves = (("size_curve", QColor("#48B7FF")), ("color_curve", QColor("#FF75B5")), ("thermal_curve", QColor("#FF9E42")))
+            curves = (("size_curve", colors["blue"]), ("color_curve", colors["pink"]), ("thermal_curve", colors["orange"]))
             for curve_name, color in curves:
                 points = track.get(curve_name, [])
                 if not isinstance(points, list):
@@ -388,7 +458,7 @@ class VfxTimelineCanvas(QWidget):
                     pixel = QPointF(self._time_to_x(start + local), row.center().y())
                     painter.drawPolygon(QPolygonF([QPointF(pixel.x(), pixel.y() - 4.0), QPointF(pixel.x() + 4.0, pixel.y()), QPointF(pixel.x(), pixel.y() + 4.0), QPointF(pixel.x() - 4.0, pixel.y())]))
         playhead = self._time_to_x(self.current_time)
-        painter.setPen(QPen(QColor("#FF4E5E"), 2))
+        painter.setPen(QPen(colors["red"], 2))
         painter.drawLine(QPointF(playhead, rect.top() - 4.0), QPointF(playhead, rect.bottom() + 2.0))
 
     def _nearest_keyframe(self, position: QPointF) -> Optional[tuple[int, str, int]]:
@@ -424,6 +494,7 @@ class VfxTimelineCanvas(QWidget):
             return
         if self._plot_rect().contains(position):
             self._drag_playhead = True
+            self._scrubbing.emit(True)
             self.set_time(self._x_to_time(position.x()), emit=True)
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
@@ -453,6 +524,8 @@ class VfxTimelineCanvas(QWidget):
 
     def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
         if event.button() == Qt.MouseButton.LeftButton:
+            if self._drag_playhead:
+                self._scrubbing.emit(False)
             self._drag_playhead = False
             self._drag_keyframe = None
 
@@ -500,17 +573,103 @@ def _tint(value):
     return _rgba(_color(value, "#FFFFFFFF")).getRgbF()
 
 
+def _nova_root():
+    origin = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
+    for parent in origin.parents:
+        for candidate in (parent / "tsubunova", parent / "tools" / "tsubunova"):
+            if candidate.is_dir():
+                return candidate
+    return baker.DEFAULT_TSUBUNOVA_ROOT
+
+
+def _output_assets():
+    nova = _nova_root()
+    base = nova.parent.parent if nova.parent.name.lower() == "tools" else nova.parent
+    return base / "outputs/mmrfx_mcp/assets"
+
+
+def _slug(value):
+    return "".join(c for c in str(value).casefold() if c.isalnum())
+
+
+def _sheet_uv(book, t, elapsed):
+    if isinstance(book, (list, tuple)):
+        # The legacy runtime exporter writes [cols, rows, fps].
+        fields = ("cols", "rows", "fps") if len(book) == 3 else ("cols", "rows", "frames", "fps")
+        book = dict(zip(fields, book))
+    if not isinstance(book, Mapping):
+        book = {}
+    cols = _clamp_int(book.get("cols"), 1, 1, 1024)
+    rows = _clamp_int(book.get("rows"), 1, 1, 1024)
+    frames = _clamp_int(book.get("frames"), cols*rows, 1, cols*rows)
+    fps = _finite(book.get("fps"), 0, 0, 1000)
+    frame = min(frames-1, int(elapsed*fps if fps else t*frames))
+    y, x = divmod(frame, cols)
+    return x/cols, y/rows, (x+1)/cols, (y+1)/rows
+
+
+
+_RING_GLSL = """
+    uniform float u_time;
+    float hash2(vec2 p){
+        vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
+        q+=dot(q,q.yzx+33.33);
+        return fract((q.x+q.y)*q.z);
+    }
+    float noise2d(vec2 p){
+        vec2 i=floor(p), f=fract(p);
+        f=f*f*(3.-2.*f);
+        return mix(mix(hash2(i),hash2(i+vec2(1.,0.)),f.x),
+                   mix(hash2(i+vec2(0.,1.)),hash2(i+1.),f.x),f.y);
+    }
+    float fbm(vec2 p){
+        return (.5*noise2d(p)+.25*noise2d(2.*p)+.125*noise2d(4.*p))/.875;
+    }
+    vec2 clouds(vec2 fp){
+        float n1=fbm(fp);
+        float n2=fbm(fp*2.15+vec2(n1*1.4,-u_time*.8));
+        return vec2(n1,n2);
+    }
+    vec4 shockwave(vec2 coord, bool fire){
+        vec2 fp=vec2(coord.x*9.,coord.y*5.5)+vec2(u_time*.55,-u_time*1.35);
+        vec2 n=clouds(fp);
+        // Crossfade to the start of the polar strip at the wrap seam.
+        if(coord.x>.88) n=mix(n,clouds(fp-vec2(9.,0.)),smoothstep(.88,1.,coord.x));
+        float v=clamp(coord.y,0.,1.);
+        float radEdge=pow(max(sin(v*3.14159265),0.),.75);
+        float d=(v-.86)/.09;
+        float rimRing=exp(-d*d);
+        float ridge=1.-smoothstep(.01,.16,abs(n.y-.5));
+        float mist=smoothstep(.21,.78,n.x*.6+n.y*.4);
+        float edge=rimRing*(.76+.38*n.x)*smoothstep(0.,.08,1.-v);
+        if(fire){
+            float line=(v-.86+.055*(n.y-.5))/.035;
+            float core=exp(-line*line);
+            return vec4(mix(vec3(1.,.16,.02),vec3(2.,1.1,.45),core),
+                        .065*radEdge*mist+.24*edge+.69*core);
+        }
+        return vec4(vec3(.76+.42*ridge+.36*edge),
+                    radEdge*mist*(.12+.32*ridge)+.69*edge);
+    }
+"""
+
+
 class _Scene:
     """Shared world-space primitives. Transparent surfaces are sorted back to front."""
-    def __init__(self, canvas):
+    def __init__(self, canvas, *, camera_only=False, hdr=False):
+        self.hdr = hdr
         self.doc, self.time = canvas.document, canvas.current_time
+        self.canvas = canvas
+        self.blend = "alpha"
+        self._sample_burst = canvas._show_initial_burst and self.time <= .001
         az, el = math.radians(canvas.yaw), math.radians(canvas.pitch)
         direction = QVector3D(math.cos(az)*math.cos(el), math.sin(az)*math.cos(el), math.sin(el))
         self.right = QVector3D(-math.sin(az), math.cos(az), 0)
         self.up = QVector3D.crossProduct(direction, self.right)
         target = QVector3D(0, 0, 22)
         self.view = QMatrix4x4()
-        self.view.lookAt(target + direction*canvas.distance, target, self.up)
+        self.eye = target + direction*canvas.distance
+        self.view.lookAt(self.eye, target, self.up)
         self.matrix = QMatrix4x4()
         self.matrix.perspective(43., canvas.width()/max(1, canvas.height()), .5, 5000.)
         self.matrix *= self.view
@@ -518,10 +677,14 @@ class _Scene:
         self.remaining = 800
         for i in range(-12, 13):
             c = (.22, .39, .5, .7) if not i else (.16, .23, .31, .55 if i % 4 == 0 else .3)
+            if hdr:
+                c = (*(v**2.2 for v in c[:3]), c[3])
             for axis in (0, 1):
                 def point(d):
                     return QVector3D(i*20, d, 0) if axis else QVector3D(d, i*20, 0)
                 self.grid.append((point(-240), point(240), c))
+        if camera_only:
+            return
         for key in ("ground_decal", "dynamic_light"):
             item = self.doc.get(key)
             if not isinstance(item, dict) or not item.get("enabled", True):
@@ -532,35 +695,44 @@ class _Scene:
                 if p < 1:
                     icy = "frost" in str(item.get("texture")).lower()
                     color = _tint(item.get("color", "#56BFFFFF" if icy else "#F05319FF"))
+                    if hdr:
+                        color = (*(v**2.2 for v in color[:3]), color[3])
                     self.ring(QVector3D(), 0, radius, color, .24*(1-p))
                     self.ring(QVector3D(), radius*.92, radius, color, .75*(1-p))
             else:
                 power = _finite(item.get("intensity"), 1, 0, 20)
-                self.glow(QVector3D(0, 0, .2), radius, _tint(item.get("color", "#FFB658FF")),
+                color = _tint(item.get("color", "#FFB658FF"))
+                if hdr:
+                    color = (*(v**2.2 for v in color[:3]), color[3])
+                self.glow(QVector3D(0, 0, .2), radius, color,
                           min(.8, power*.15), ground=True)
         for index, layer in enumerate(self.doc.get("layers", [])[:MMRFX_MAX_LAYERS]):
             if isinstance(layer, dict) and layer.get("enabled", True):
                 self.layer(layer, index)
         self.surfaces.sort(key=lambda item: item[0])
 
-    def surface(self, vertices, color, alpha, soft=0):
+    def surface(self, vertices, color, alpha, soft=0, texture=None, uv=(0., 0., 1., 1.)):
         if alpha <= .001 or color[3] <= 0 or len(self.surfaces) >= 10000:
             return
         center = (vertices[0]+vertices[2])*.5
         self.surfaces.append((self.view.map(center).z(), vertices,
-                              (*color[:3], min(1., alpha*color[3])), soft))
+                              (*color[:3], min(1., alpha*color[3])), soft, self.blend, texture, uv))
 
     def glow(self, pos, size, color, alpha, ground=False, smoke=False):
         a, b = (QVector3D(size, 0, 0), QVector3D(0, size, 0)) if ground else (self.right*size, self.up*size)
         self.surface((pos-a-b, pos+a-b, pos+a+b, pos-a+b), color, alpha, 2 if smoke else 1)
 
-    def ring(self, center, inner, outer, color, alpha):
+    def ring(self, center, inner, outer, color, alpha, kernel=3):
+        if outer <= inner:
+            return
         for i in range(64):
             a, b = i*math.tau/64, (i+1)*math.tau/64
             u, v = QVector3D(math.cos(a), math.sin(a), 0), QVector3D(math.cos(b), math.sin(b), 0)
-            self.surface((center+u*inner, center+u*outer, center+v*outer, center+v*inner), color, alpha)
+            self.surface((center+u*inner, center+u*outer, center+v*outer, center+v*inner),
+                         color, alpha, kernel, uv=(i/64, 0., (i+1)/64, 1.))
 
     def layer(self, layer, index):
+        self.blend = str(layer.get("blend", "additive")).lower()
         age = self.time - _finite(layer.get("delay"))
         duration = _finite(layer.get("duration"), 1, .001)
         if age < 0 or age > duration:
@@ -579,21 +751,27 @@ class _Scene:
             i = int(x)
             c = _mix(palette[i], palette[min(i+1, len(palette)-1)], x-i)
             if layer.get("blackbody"):
-                # Modulate the authored gradient as the particle cools.
-                heat = _mix((1., 1., .94), (1., .24, .045), min(1., t*1.5))
+                # Sample Planck radiance at red, green and blue wavelengths (nm).
+                kelvin = 6500-5000*t
+                radiance = [(650/w)**5/math.expm1(14387769/(w*kelvin)) for w in (650, 550, 450)]
+                peak = max(radiance)
+                heat = [v/peak for v in radiance]
                 c = (*(channel*gain for channel, gain in zip(c, heat)), c[3])
+            if self.hdr:
+                e_gain = hdr / (1. + .14*hdr)
+                return (*(e_gain*max(0., v)**2.2 for v in c[:3]), c[3])
             return (*[1-math.exp(-1.6*hdr*v) for v in c[:3]], c[3])
 
         color = shade(p)
         shape = layer.get("mesh_shape")
         kind = layer.get("type")
-        if shape or kind in ("mesh", "mesh_fx"):
+        if kind in ("mesh", "mesh_fx"):
             self.mesh(layer, canonical_mesh_shape(shape), base, p, color)
         elif kind in ("ring", "distortion"):
             r = _range_value(layer.get("outer_r", layer.get("outer_radius")), p, 12+82*p)
             inner = _range_value(layer.get("inner_r", layer.get("inner_radius")), p, r*.93)
-            self.ring(base, max(0, inner), r, color, .8)
-            self.ring(base, r*.94, r*1.1, color, .25)
+            self.ring(base, max(0, inner), r, color, .72 if kind == "ring" else .32,
+                      4 if layer.get("blackbody") else 3)
         elif kind in ("ribbon", "beam", "chain", "chain_lightning"):
             previous = None
             for i in range(33):
@@ -613,14 +791,27 @@ class _Scene:
                         self.surface((start-a, pos-b, pos+b, start+a), color, opacity)
                 previous = pos, width
         else:
+            mode = layer.get("render_mode")
+            faces = preview_mesh(layer, self.canvas.roots()) if mode in ("mesh", "mesh_3d") else None
+            texture = None if faces else self.canvas.resolve_texture(layer.get("texture"))
             size_curve = _curve_points(layer.get("size_curve"), self.doc.get("size_curve", DEFAULT_SIZE_CURVE))
             alpha_curve = _curve_points(layer.get("alpha_curve"), self.doc.get("alpha_curve", DEFAULT_ALPHA_CURVE))
             curl = _finite(layer.get("curl_strength", layer.get("noise_turbulence")), 0, 0, 100)
             smoke = layer.get("lit_smoke")
             burst = _clamp_int(layer.get("burst"), 8, 0, 300)
             rate = _finite(layer.get("rate"), 12, 0, 500)
+            # Sample only the idle emitter. Keep the playhead and other layers at zero.
+            if not texture and self._sample_burst and burst and not _finite(layer.get("delay")):
+                age = min(.28, duration * .5, max(.01, _range_value(layer.get("life"), 1., .85)) * .5)
             count = min(self.remaining, 300, burst + int(rate*age))
             self.remaining -= count
+            axis = _vec(layer.get("dir"), (0,0,1)).normalized()
+            if axis.isNull():
+                axis = QVector3D(0,0,1)
+            tangent = QVector3D.crossProduct(axis, QVector3D(0,0,1) if abs(axis.z()) < .99
+                                             else QVector3D(1,0,0)).normalized()
+            bitangent = QVector3D.crossProduct(axis, tangent)
+            spread = math.radians(_finite(layer.get("spread_deg"), 0 if texture else 180, 0, 180))
             for i in range(count):
                 # Rate particles are enumerated newest first. Keep each birth's seed
                 # stable as it advances through the list.
@@ -631,17 +822,53 @@ class _Scene:
                 t = elapsed/life
                 if t >= 1:
                     continue
-                a = birth*2.4 + index + t*(1+curl*.12)
-                speed = _range_value(layer.get("speed"), 1-seed, 60)
+                a = birth*2.4 + index + t*curl*.12
+                speed = _range_value(layer.get("speed"), 1-seed, 0 if texture else 60)
                 radius = max(.3, _range_value(layer.get("size"), t, 9)*(.25+_sample(size_curve, t)))
                 if i < burst:
                     radius *= min(1., .32 + 2*t)
-                    dist = (4 + radius*2.5)*math.sqrt(seed) + speed*elapsed*(.65+.35*seed)
+                gravity = _finite(layer.get("gravity"))
+                radial = radial_emission(layer, birth*2.4+index, seed)
+                if radial:
+                    origin, direction = radial
+                    velocity = QVector3D(*direction)*speed
+                    pos = base+QVector3D(*origin)+velocity*elapsed+QVector3D(0,0,gravity*elapsed**2*.5)
                 else:
-                    dist = 2 + seed*6 + elapsed*speed*.5
-                pos = base + _vec(layer.get("dir"), (0, 0, 1))*float(speed*elapsed*(.15+.45*seed if i < burst else 1.))
-                pos += QVector3D(dist*math.cos(a), dist*math.sin(a),
-                                 2 + curl*.2*math.sin(a*2) + _finite(layer.get("gravity"))*elapsed**2*.5)
+                    # Uniform solid-angle sampling. Sprite size never affects the spawn point.
+                    cosine = 1.-seed*(1.-math.cos(spread))
+                    outward = tangent*math.cos(a) + bitangent*math.sin(a)
+                    velocity = (axis*cosine + outward*math.sqrt(max(0., 1.-cosine*cosine)))*speed
+                    pos = base + velocity*elapsed + QVector3D(0,0,gravity*elapsed**2*.5)
+                velocity += QVector3D(0,0,gravity*elapsed)
+                if faces or mode in ("stretched", "horizontal", "vertical"):
+                    opacity = _sample(alpha_curve, t)*(1-t)
+                    if faces:
+                        self.model_particle(faces, pos, radius, velocity, layer.get("mesh_align_velocity"),
+                                            seed*math.tau+elapsed*5, shade(t), opacity,
+                                            layer.get("blackbody") and shape == "rock_chunk")
+                        continue
+                    x, y = self.right*radius, QVector3D(0,0,radius)
+                    if mode == "horizontal":
+                        x, y = QVector3D(radius,0,0), QVector3D(0,radius,0)
+                    elif mode == "stretched":
+                        view = (self.eye-pos).normalized()
+                        side = QVector3D.crossProduct(velocity, view).normalized()
+                        if side.isNull():
+                            side = self.right
+                        x = side*(radius*.32)
+                        y = QVector3D.crossProduct(view, side)*(radius+velocity.length()*layer.get("stretch_scale",1)*.045)
+                    self.surface((pos-x-y,pos+x-y,pos+x+y,pos-x+y), shade(t), opacity, int(mode=="stretched"),
+                                 texture=texture, uv=_sheet_uv(layer.get("flipbook"), t, elapsed))
+                    continue
+                if texture:
+                    size = max(.1, _range_value(layer.get("size"), t, 64))*.5
+                    if layer.get("size_curve"):
+                        size *= max(.01, _sample(size_curve, t))
+                    a, b = self.right*size, self.up*size
+                    opacity = _sample(alpha_curve, t) if layer.get("alpha_curve") else 1.
+                    self.surface((pos-a-b, pos+a-b, pos+a+b, pos-a+b), shade(t), opacity,
+                                 texture=texture, uv=_sheet_uv(layer.get("flipbook"), t, elapsed))
+                    continue
                 alpha = _sample(alpha_curve, t)*(1-t)
                 if i < burst:
                     alpha = max(alpha, .45*max(0., 1-6*t)) / max(1., math.sqrt(burst/12))
@@ -654,7 +881,46 @@ class _Scene:
                 if not smoke:
                     self.glow(pos, radius*.6, c, alpha)
 
+    def model_particle(self, faces, center, size, velocity, align, phase, color, alpha, molten=False):
+        if alpha <= .001 or color[3] <= 0 or len(self.surfaces) >= 10000:
+            return
+        axes = [QVector3D(*axis) for axis in particle_frame(velocity.toTuple(), align, phase)]
+        light = QVector3D(-.56, -.62, .55).normalized()
+        eye = (self.eye-center).normalized()
+
+        def rotate(point):
+            x, y, z = point
+            return axes[0]*x + axes[1]*y + axes[2]*z
+
+        for face, normals in faces[:10000-len(self.surfaces)]:
+            points = [rotate(point) for point in face]
+            if normals:
+                normal = rotate(tuple(sum(axis)/len(normals) for axis in zip(*normals))).normalized()
+            else:
+                normal = QVector3D.normal(points[1]-points[0], points[2]-points[0])
+            rim = max(0., 1-abs(QVector3D.dotProduct(normal, eye)))**2.5
+            sun = min(1., max(0., (QVector3D.dotProduct(normal, light)+.35)/1.35))
+            sky = .5+.5*normal.z()
+            heat = .45 + .55*rim if molten and self.blend != "additive" else 0.
+            rgb = []
+            for v, low, high, warm, lava, gold in zip(color, (.26,.22,.24), (.55,.60,.70),
+                                                      (1.15,1.02,.86), (1.,.32,.045), (2.8,1.05,.22)):
+                lit = v*(low+(high-low)*sky+warm*sun)*(1.+1.35*rim)
+                if molten:
+                    crust = .055*lit + lava*rim*max(color[:3])
+                    lit = crust*(1.-heat) + gold*heat
+                rgb.append(lit)
+            tint = (*rgb, color[3])
+            vertices = [center+point*size for point in points]
+            if len(vertices) == 3:
+                vertices.append(vertices[-1])
+            self.surface(vertices, tint, alpha, -1)
+
     def mesh(self, layer, shape, base, p, color):
+        if shape in ("rock_chunk", "crystal_shard", "ember_shard", "debris_plate"):
+            self.model_particle(preview_mesh(layer, self.canvas.roots()), base, 36, QVector3D(),
+                                False, p*5, color, 1-p*.5, layer.get("blackbody") and shape == "rock_chunk")
+            return
         uv_scroll = layer.get("uv_scroll", [.6, 0.])
         scroll = _range_value(uv_scroll, 0, .6)*self.time
         vertical = _range_value(uv_scroll, 1, 0.)*self.time
@@ -667,18 +933,17 @@ class _Scene:
             if shape == "crescent_arc":
                 a = (u-.5)*3.8 + p*3
                 r, z = 58+22*v*math.sin(math.pi*u), 18+20*u+5*v
-            elif shape == "plane_decal":
-                return base + QVector3D((u-.5)*130, (v-.5)*130, .2)
-            elif shape == "torus_ring":
-                angle = math.tau*v
-                r, z = 54+9*math.cos(angle), 10+9*math.sin(angle)
-            elif shape == "dome_shock":
+            elif shape == "shockwave_cone":
+                r, z = 12+60*v, 35*(1-v)
+            elif shape == "icicle":
+                r, z = 22*(1-v), 100*v
+            elif shape == "dome":
                 radius = 20+65*p
                 r, z = radius*math.cos(v*math.pi/2), radius*math.sin(v*math.pi/2)
-            elif shape == "vortex_cone":
+            elif shape == "vortex_funnel":
                 a += v*4+p*6
                 r, z = 8+48*v*v, 100*v
-            elif shape == "pillar_beam":
+            elif shape == "pillar":
                 r, z = 23, 95*v
             else:
                 raise ValueError("Unsupported mesh shape")
@@ -700,128 +965,355 @@ class _Scene:
 
 try:
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
-    from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLShader, QOpenGLShaderProgram, QOpenGLVertexArrayObject
 except ImportError:
     QOpenGLWidget = None
 
 
+def _attach_shader(program, kind, source):
+    shader = GL.glCreateShader(kind)
+    try:
+        GL.glShaderSource(shader, source)
+        GL.glCompileShader(shader)
+        if not GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS):
+            raise RuntimeError(GL.glGetShaderInfoLog(shader))
+        GL.glAttachShader(program, shader)
+    finally:
+        GL.glDeleteShader(shader)
+
+
 class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
-    """Stream world-space vertices into a single VAO, with soft billboard fragments."""
+    """Core-profile renderer. Keep transparent faces in back-to-front order."""
     def __init__(self, canvas):
         super().__init__(canvas)
         self.canvas = canvas
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         fmt = QSurfaceFormat()
         fmt.setVersion(3, 3)
-        fmt.setProfile(QSurfaceFormat.CoreProfile)
         fmt.setDepthBufferSize(24)
+        fmt.setProfile(QSurfaceFormat.CoreProfile)
         self.setFormat(fmt)
-        self.program = self.buffer = self.vao = None
+        self.textures = {}
+        self.generation = -1
+        self.program = self.vao = self.vbo = self.primitive_count = 0
+        self.hdr_active = False
+        self._targets, self._colors = [], []
+        self._depth = 0
+        self._post = 0
+        self._extent = None
+        self._hdr_failed = False
 
     def initializeGL(self):
         self.context().aboutToBeDestroyed.connect(self.cleanup, Qt.ConnectionType.UniqueConnection)
         try:
-            self.program = QOpenGLShaderProgram(self)
-            vs = """#version 330 core
-layout(location=0) in vec3 position;
-layout(location=1) in vec4 tint;
-layout(location=2) in vec3 tex;
-uniform mat4 camera;
-out vec4 color;
-out vec3 uv;
-void main(){ gl_Position=camera*vec4(position,1.); color=tint; uv=tex; }"""
-            fs = """#version 330 core
-in vec4 color;
-in vec3 uv;
-out vec4 pixel;
-void main(){
-    pixel=color;
-    if(uv.z>.5){
-        float r=dot(uv.xy,uv.xy);
-        if(r>=1.) discard;
-        pixel.a*=pow(1.-r,2.);
-        if(uv.z>1.5){
-            vec3 normal=vec3(uv.xy,sqrt(1.-r));
-            pixel.rgb*=.43+max(dot(normal,normalize(vec3(-.4,.7,.55))),0.);
-        }
-    }
-}"""
-            if not (self.program.addShaderFromSourceCode(QOpenGLShader.Vertex, vs)
-                    and self.program.addShaderFromSourceCode(QOpenGLShader.Fragment, fs)
-                    and self.program.link()):
-                raise RuntimeError(self.program.log())
-            self.vao = QOpenGLVertexArrayObject(self)
-            self.buffer = QOpenGLBuffer()
-            self._capacity = 0
-            self.buffer.setUsagePattern(QOpenGLBuffer.UsagePattern.DynamicDraw)
-            if not self.vao.create() or not self.buffer.create():
-                raise RuntimeError("OpenGL buffer unavailable")
+            self._hdr_failed = False
+            self.program = GL.glCreateProgram()
+            for kind, source in (
+                (GL.GL_VERTEX_SHADER, """#version 330 core
+                layout(location=0) in vec3 pos;
+                layout(location=1) in vec4 color;
+                layout(location=2) in vec2 uv;
+                layout(location=3) in float soft;
+                uniform mat4 camera;
+                out vec4 tint;
+                out vec2 coord;
+                out vec2 cell_uv;
+                out float kernel;
+                void main(){
+                    gl_Position=camera*vec4(pos,1);
+                    tint=color; coord=uv; kernel=soft;
+                    // Each quad emits corners 0,1,2,0,2,3 regardless of atlas frame.
+                    const vec2 corners[6]=vec2[6](vec2(0,1),vec2(1,1),vec2(1,0),
+                                                   vec2(0,1),vec2(1,0),vec2(0,0));
+                    cell_uv=corners[gl_VertexID%6];
+                }"""),
+                (GL.GL_FRAGMENT_SHADER, """#version 330 core
+                uniform sampler2D u_tex;
+                uniform int u_use_tex;
+                uniform int u_hdr;
+                in vec4 tint;
+                in vec2 coord;
+                in vec2 cell_uv;
+                in float kernel;
+                out vec4 frag;
+                """ + _RING_GLSL + """
+                void main(){
+                    frag=tint;
+                    if(u_use_tex!=0){
+                        vec4 tex=texture(u_tex,coord);
+                        if(u_hdr!=0) tex.rgb=pow(max(tex.rgb,0.),vec3(2.2));
+                        vec2 edge=min(cell_uv,1.-cell_uv);
+                        tex.a*=smoothstep(0.,.08,min(edge.x,edge.y));
+                        frag*=tex;
+                    }
+                    else if(kernel>2.5) frag*=shockwave(coord,kernel>3.5);
+                    else if(kernel>0.5){
+                        float a=max(0.,1.-length(2.*coord-1.));
+                        frag.a*=kernel>1.5?a:a*a;
+                    }
+                }""")):
+                _attach_shader(self.program, kind, source)
+            GL.glLinkProgram(self.program)
+            if not GL.glGetProgramiv(self.program, GL.GL_LINK_STATUS):
+                raise RuntimeError(GL.glGetProgramInfoLog(self.program))
+            self.vao = int(GL.glGenVertexArrays(1))
+            self.vbo = int(GL.glGenBuffers(1))
+            GL.glBindVertexArray(self.vao)
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vbo)
+            for i, (count, offset) in enumerate(((3, 0), (4, 12), (2, 28), (1, 36))):
+                GL.glEnableVertexAttribArray(i)
+                GL.glVertexAttribPointer(i, count, GL.GL_FLOAT, False, 40, ctypes.c_void_p(offset))
+            GL.glBindVertexArray(0)
         except Exception as exc:
             self.canvas.fallback(str(exc))
+
+    def _release_hdr(self, valid=True):
+        if valid:
+            if self._depth:
+                GL.glDeleteRenderbuffers(1, [self._depth])
+            if self._targets:
+                GL.glDeleteFramebuffers(len(self._targets), self._targets)
+            if self._colors:
+                GL.glDeleteTextures(self._colors)
+            if self._post:
+                GL.glDeleteProgram(self._post)
+        self._targets.clear()
+        self._depth = 0
+        self._colors.clear()
+        self._post = 0
+        self._extent = None
+        self.hdr_active = False
+
+    def _prepare_hdr(self, width, height):
+        if self._extent == (width, height):
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._targets[0])
+            return
+        self._release_hdr()
+        self._post = GL.glCreateProgram()
+        _attach_shader(self._post, GL.GL_VERTEX_SHADER, """#version 330 core
+            out vec2 uv;
+            void main(){
+                uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+                gl_Position=vec4(uv*2.-1.,0.,1.);
+            }""")
+        _attach_shader(self._post, GL.GL_FRAGMENT_SHADER, """#version 330 core
+            in vec2 uv;
+            out vec4 frag;
+            uniform sampler2D source, bloom;
+            uniform int stage;
+            vec3 tap(vec2 p){
+                vec3 c=texture(source,p).rgb;
+                float peak=max(c.r,max(c.g,c.b));
+                const float t=1.18, knee=.67*t;
+                float soft=clamp(peak-t+knee,0.,2.*knee);
+                soft=soft*soft/(4.*knee);
+                return stage==0 ? c*max(soft,peak-t)/max(.001,peak) : c;
+            }
+            void main(){
+                if(stage==2){
+                    vec3 x=max(texture(source,uv).rgb+.32*texture(bloom,uv).rgb,0.);
+                    // Neutral shoulder preserves dark sRGB values and highlight hue.
+                    float peak=max(x.r,max(x.g,x.b));
+                    if(peak>.76){
+                        float mapped=1.-.24*.24/(peak-.52);
+                        x=mix(x*(mapped/peak),vec3(mapped),1.-1./(1.+.15*(peak-mapped)));
+                    }
+                    frag=vec4(pow(x,vec3(1./2.2)),1.);
+                }else{
+                    vec2 d=(stage==0 ? vec2(2,0) : vec2(0,1))/vec2(textureSize(source,0));
+                    vec3 c=.227027*tap(uv);
+                    c+=.316216*(tap(uv+d*1.384615)+tap(uv-d*1.384615));
+                    c+=.070270*(tap(uv+d*3.230769)+tap(uv-d*3.230769));
+                    frag=vec4(c,1.);
+                }
+            }""")
+        GL.glLinkProgram(self._post)
+        if not GL.glGetProgramiv(self._post, GL.GL_LINK_STATUS):
+            raise RuntimeError(GL.glGetProgramInfoLog(self._post))
+        for scale in (1, 2, 2):
+            self._targets.append(int(GL.glGenFramebuffers(1)))
+            self._colors.append(int(GL.glGenTextures(1)))
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._targets[-1])
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self._colors[-1])
+            for key in (GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, key, GL.GL_LINEAR)
+            for key in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, key, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA16F, max(1,width//scale), max(1,height//scale),
+                            0, GL.GL_RGBA, GL.GL_FLOAT, None)
+            GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                                      GL.GL_TEXTURE_2D, self._colors[-1], 0)
+            if scale == 1 and hasattr(GL, "glGenRenderbuffers"):
+                self._depth = int(GL.glGenRenderbuffers(1))
+                GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, self._depth)
+                try:
+                    GL.glRenderbufferStorage(GL.GL_RENDERBUFFER, GL.GL_DEPTH_COMPONENT24, width, height)
+                    GL.glFramebufferRenderbuffer(GL.GL_FRAMEBUFFER, GL.GL_DEPTH_ATTACHMENT,
+                                                 GL.GL_RENDERBUFFER, self._depth)
+                finally:
+                    GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, 0)
+            if GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER) != GL.GL_FRAMEBUFFER_COMPLETE:
+                raise RuntimeError("Incomplete HDR framebuffer")
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._targets[0])
+        self._extent = width, height
+        self.hdr_active = True
+
+    def _composite(self, target, width, height):
+        GL.glDisable(GL.GL_BLEND)
+        GL.glUseProgram(self._post)
+        GL.glUniform1i(GL.glGetUniformLocation(self._post, "source"), 0)
+        GL.glUniform1i(GL.glGetUniformLocation(self._post, "bloom"), 1)
+        for stage, output in enumerate((*self._targets[1:], target)):
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, output)
+            scale = 1 if stage == 2 else 2
+            GL.glViewport(0, 0, max(1,width//scale), max(1,height//scale))
+            if stage == 2:
+                GL.glActiveTexture(GL.GL_TEXTURE1)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, self._colors[2])
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self._colors[stage % 2])
+            GL.glUniform1i(GL.glGetUniformLocation(self._post, "stage"), stage)
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
 
     @Slot()
     def cleanup(self):
-        if self.context() and self.program:
-            self.makeCurrent()
-            if self.buffer:
-                self.buffer.destroy()
+        if not self.isValid():
+            # Context loss also destroys its objects. Never reuse their names.
+            self._release_hdr(False)
+            self.textures.clear()
+            self.program = self.vao = self.vbo = 0
+            return
+        self.makeCurrent()
+        try:
+            self._release_hdr()
+            if self.textures:
+                GL.glDeleteTextures(list(self.textures.values()))
+                self.textures.clear()
+            if self.vbo:
+                GL.glDeleteBuffers(1, [self.vbo])
+                self.vbo = 0
             if self.vao:
-                self.vao.destroy()
-                self.vao.deleteLater()
-            self.program.removeAllShaders()
-            self.program.deleteLater()
-            self.program = self.buffer = self.vao = None
+                GL.glDeleteVertexArrays(1, [self.vao])
+                self.vao = 0
+            if self.program:
+                GL.glDeleteProgram(self.program)
+                self.program = 0
+        finally:
             self.doneCurrent()
 
+    def _texture(self, path):
+        if path in self.textures:
+            return self.textures[path]
+        image = self.canvas.images[path].convertToFormat(QImage.Format_RGBA8888)
+        if image.isNull():
+            raise RuntimeError("纹理解码失败")
+        handle = int(GL.glGenTextures(1))
+        try:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, handle)
+            for param in (GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, param, GL.GL_LINEAR)
+            for param in (GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, param, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, image.width(), image.height(),
+                            0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, bytes(image.constBits()))
+        except Exception:
+            GL.glDeleteTextures([handle])
+            raise
+        self.textures[path] = handle
+        return handle
+
     def paintGL(self):
-        if not self.buffer or self.canvas.render_backend != "opengl":
+        if self.canvas.render_backend != "opengl":
             return
         try:
-            self._draw(_Scene(self.canvas))
+            target = self.defaultFramebufferObject()
+            ratio = self.devicePixelRatioF()
+            w, h = max(1, round(self.width()*ratio)), max(1, round(self.height()*ratio))
+            try:
+                GL.glViewport(0, 0, w, h)
+                if not self._hdr_failed:
+                    self._prepare_hdr(w, h)
+                self._draw_scene(_Scene(self.canvas, hdr=self.hdr_active))
+                if self.hdr_active:
+                    self._composite(target, w, h)
+            except Exception:
+                if self._hdr_failed:
+                    raise
+                self._hdr_failed = True
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, target)
+                GL.glViewport(0, 0, w, h)
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                self._release_hdr()
+                self._draw_scene(_Scene(self.canvas))
         except Exception as exc:
             self.canvas.fallback(str(exc))
-
-    def _draw(self, scene):
-        gl = self.context().functions()
-        gl.glClearColor(.025, .033, .052, 1.)
-        gl.glClear(0x4100)
-        gl.glEnable(0x0BE2)  # GL_BLEND
-        # Preserve the opaque background for Qt's premultiplied framebuffer.
-        gl.glBlendFuncSeparate(0x0302, 0x0303, 1, 0x0303)
-        data = array("f")
-        for start, end, color in scene.grid:
-            for v in (start, end):
-                data.extend((v.x(), v.y(), v.z(), *color, 0, 0, 0))
-        lines = len(data)//10
-        uv = ((-1,-1), (1,-1), (1,1), (-1,1))
-        for _, vertices, color, soft in scene.surfaces:
-            for i in (0, 1, 2, 0, 2, 3):
-                v = vertices[i]
-                data.extend((v.x(), v.y(), v.z(), *color, *uv[i], soft))
-        self.program.bind()
-        self.vao.bind()
-        self.buffer.bind()
-        try:
-            size = len(data)*data.itemsize
-            if size > self._capacity:
-                capacity = max(size, self._capacity*2)
-                self.buffer.allocate(capacity)
-                self._capacity = capacity
-            self.buffer.write(0, data.tobytes(), size)  # QOpenGLBuffer wraps glBufferSubData
-            for i, offset, count in ((0, 0, 3), (1, 12, 4), (2, 28, 3)):
-                self.program.enableAttributeArray(i)
-                self.program.setAttributeBuffer(i, 0x1406, offset, count, 40)
-            self.program.setUniformValue("camera", scene.matrix)
-            gl.glDrawArrays(1, 0, lines)
-            gl.glDrawArrays(4, lines, len(data)//10-lines)
         finally:
-            self.buffer.release()
-            self.vao.release()
-            self.program.release()
+            GL.glBindVertexArray(0)
+            GL.glUseProgram(0)
+            GL.glActiveTexture(GL.GL_TEXTURE1)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+
+    def _draw_scene(self, scene):
+        self.primitive_count = len(scene.surfaces)
+        if self.generation != self.canvas.generation:
+            if self.textures:
+                GL.glDeleteTextures(list(self.textures.values()))
+                self.textures.clear()
+            self.generation = self.canvas.generation
+        for path in self.textures.keys() - self.canvas.images.keys():
+            GL.glDeleteTextures([self.textures.pop(path)])
+        gamma = 2.2 if self.hdr_active else 1.
+        GL.glClearColor(*((c/255)**gamma for c in (11,14,23)), 1.)
+        GL.glDepthMask(True)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glUseProgram(self.program)
+        GL.glBindVertexArray(self.vao)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vbo)
+        GL.glUniformMatrix4fv(GL.glGetUniformLocation(self.program, "camera"), 1, False, scene.matrix.data())
+        GL.glActiveTexture(GL.GL_TEXTURE0)
+        GL.glUniform1i(GL.glGetUniformLocation(self.program, "u_tex"), 0)
+        GL.glUniform1i(GL.glGetUniformLocation(self.program, "u_hdr"), int(self.hdr_active))
+        GL.glUniform1f(GL.glGetUniformLocation(self.program, "u_time"), scene.time)
+        use_tex = GL.glGetUniformLocation(self.program, "u_use_tex")
+
+        def draw(data, mode, path=None, blend="alpha"):
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self._texture(path) if path else 0)
+            GL.glUniform1i(use_tex, int(bool(path)))
+            dst = GL.GL_ONE if blend == "additive" else GL.GL_ONE_MINUS_SRC_ALPHA
+            GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, dst, GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, len(data)*4, data.tobytes(), GL.GL_STREAM_DRAW)
+            GL.glDrawArrays(mode, 0, len(data)//10)
+
+        data = array("f")
+        for a, b, color in scene.grid:
+            for v in (a, b):
+                data.extend((*v.toTuple(), *color, 0, 0, 0))
+        draw(data, GL.GL_LINES)
+        def batch_key(face):
+            return face[5], face[4], face[3] == -1 and face[4] == "alpha"
+
+        for (path, blend, depth), batch in groupby(scene.surfaces, batch_key):
+            (GL.glEnable if depth else GL.glDisable)(GL.GL_DEPTH_TEST)
+            data = array("f")
+            for _, vertices, color, soft, _, _, (l, t, r, b) in batch:
+                if path:
+                    image = self.canvas.images[path]
+                    dx, dy = .5/image.width(), .5/image.height()
+                    l, t, r, b = l+dx, t+dy, r-dx, b-dy
+                uv = (((l, t), (l, b), (r, b), (r, t)) if soft in (3, 4)
+                      else ((l, b), (r, b), (r, t), (l, t)))
+                for i in (0, 1, 2, 0, 2, 3):
+                    data.extend((*vertices[i].toTuple(), *color, *uv[i], soft))
+            draw(data, GL.GL_TRIANGLES, path, blend)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+
 
 
 def _track(layer):
-    if layer.get("mesh_shape"):
+    if layer.get("mesh_shape") and layer.get("type") != "emitter":
         return "Meshes"
     if layer.get("type") in ("chain", "chain_lightning"):
         return "Beams"
@@ -831,12 +1323,19 @@ def _track(layer):
 class VfxPreviewCanvas(QWidget):
     """Realtime preview surface with a safe QPainter fallback for offscreen Qt."""
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, *, asset_dir=None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(190)
+        self.setObjectName("vfxPreview")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.asset_dir = Path(asset_dir).resolve() if asset_dir else None
+        self.file_dir = None
+        self.images, self.pixmaps, self.paths = {}, {}, {}
+        self.generation = 0
+        self.setMinimumHeight(132)
         self.document: dict[str, Any] = {}
         self.current_time = 0.0
-        self.yaw, self.pitch, self.distance = -57., 29., 245.
+        self.yaw, self.pitch, self.distance = -57., 62., 450.
+        self._show_initial_burst = True
         self._last = None
         self.opengl_available = QOpenGLWidget is not None and QGuiApplication.platformName() not in (
             "offscreen", "minimal", "vnc")
@@ -844,7 +1343,64 @@ class VfxPreviewCanvas(QWidget):
         self.render_backend = "opengl" if self.opengl_available else "qPainter"
         self.setToolTip("拖动旋转 · 滚轮缩放")
 
+    def set_asset_dir(self, path):
+        self.asset_dir = Path(path).resolve() if path else None
+        self.images.clear()
+        self.pixmaps.clear()
+        self.paths.clear()
+        self.generation += 1
+        self._redraw()
+
+    def roots(self):
+        if self.asset_dir:
+            yield self.asset_dir
+        if self.file_dir:
+            yield self.file_dir
+            for parent in self.file_dir.parents:
+                yield parent / "assets"
+        yield _output_assets()
+
+    def resolve_texture(self, value):
+        if not isinstance(value, str) or not value.lower().endswith(".png"):
+            return None
+        if value in self.paths:
+            return self.paths[value]
+        self.paths[value] = None
+        path = Path(value.replace("\\", "/"))
+        try:
+            source = path if path.is_absolute() else None
+            if source is None:
+                for root in self.roots():
+                    relative = path
+                    if path.parts[0].casefold() == "assets" and root.name.casefold() == "assets":
+                        relative = Path(*path.parts[1:])
+                    if (root/relative).is_file():
+                        source = root/relative
+                        break
+            if source is None:
+                slug = _slug(path.stem)
+                rows = baker.search_tsubunova_catalog(kind="flipbook", limit=4096, tsubunova_root=_nova_root())
+                source = next((Path(row["abs_path"]) for row in rows
+                               if slug in (_slug(row["id"]), _slug(Path(row["file"]).stem))), None)
+            if source and source.is_file():
+                key = str(source.resolve())
+                if key not in self.images:
+                    image = QImage(key, "PNG")
+                    if image.isNull():
+                        return None
+                    self.images[key] = image
+                self.paths[value] = key
+        except (OSError, ValueError, RuntimeError, KeyError):
+            return None
+        return self.paths[value]
+
     def set_document(self, document: Mapping[str, Any]) -> None:
+        layers = document.get("layers") if isinstance(document, Mapping) else None
+        names = {str(layer.get("texture")) for layer in (layers or []) if isinstance(layer, Mapping)}
+        self.paths = {k: v for k, v in self.paths.items() if k in names}
+        for key in self.images.keys() - set(self.paths.values()):
+            self.images.pop(key)
+            self.pixmaps.pop(key, None)
         self.document = copy.deepcopy(dict(document)) if isinstance(document, Mapping) else {}
         self._redraw()
 
@@ -875,13 +1431,15 @@ class VfxPreviewCanvas(QWidget):
         self.render_backend = "qPainter"
         self.setToolTip(str(reason))
         if self.gl_widget:
-            QTimer.singleShot(0, self.gl_widget, self.gl_widget.hide)
+            gl = self.gl_widget
+            QTimer.singleShot(0, gl, gl.hide)
+            QTimer.singleShot(0, gl, gl.cleanup)
         self.update()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self.gl_widget:
-            self.gl_widget.setGeometry(self.rect())
+            self.gl_widget.setGeometry(self.contentsRect())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -930,25 +1488,43 @@ class VfxPreviewCanvas(QWidget):
 
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
-            painter.fillRect(self.rect(), QColor("#070912"))
+            painter.fillRect(self.contentsRect(), QColor("#0B0E17"))
             for a, b, c in scene.grid:
                 start, end = project(a), project(b)
                 if start is not None and end is not None:
                     painter.setPen(QColor.fromRgbF(*c))
                     painter.drawLine(start, end)
             painter.setPen(Qt.NoPen)
-            for _, vertices, color, soft in scene.surfaces:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            for _, vertices, color, soft, blend, path, uv in scene.surfaces:
                 points = [project(v) for v in vertices]
                 if None in points:
                     continue
-                tint = QColor.fromRgbF(*color)
-                if soft:
+                painter.setCompositionMode(QPainter.CompositionMode_Plus if blend == "additive"
+                                           else QPainter.CompositionMode_SourceOver)
+                if path:
+                    if path not in self.pixmaps:
+                        self.pixmaps[path] = QPixmap.fromImage(self.images[path])
+                    pixmap = self.pixmaps[path]
+                    w, h = pixmap.width(), pixmap.height()
+                    l, t, r, b = uv
+                    painter.setOpacity(color[3])
+                    painter.drawPixmap(QRectF(points[3], points[1]).normalized(), pixmap,
+                                       QRectF(l*w, t*h, (r-l)*w, (b-t)*h))
+                    painter.setOpacity(1.)
+                    continue
+                tint = QColor.fromRgbF(*(min(1., max(0., v)) for v in color))
+                if soft in (1, 2):
                     center = (points[0]+points[2])*.5
                     delta = points[0]-points[1]
-                    radius = max(1., math.hypot(delta.x(), delta.y())*.5)
+                    length = points[1]-points[2]
+                    radius = max(1., math.hypot(delta.x(), delta.y())*.5,
+                                 math.hypot(length.x(), length.y())*.5)
                     gradient = QRadialGradient(center, radius)
                     gradient.setColorAt(0, tint)
-                    gradient.setColorAt(.5, tint.darker(145) if soft == 2 else tint)
+                    mid = QColor(tint)
+                    mid.setAlphaF(tint.alphaF()*(.5 if soft == 2 else .25))
+                    gradient.setColorAt(.5, mid)
                     tint.setAlpha(0)
                     gradient.setColorAt(1, tint)
                     painter.setBrush(gradient)
@@ -959,6 +1535,95 @@ class VfxPreviewCanvas(QWidget):
 
 
 
+class TsubuNovaImportDialog(QDialog):
+    def __init__(self, composer):
+        super().__init__(composer)
+        self.composer = composer
+        self.setWindowTitle("导入 TsubuNova")
+        self.resize(790, 520)
+        layout = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索中文、英文、ID 或 motion")
+        bar.addWidget(self.search, 1)
+        self.kind = QComboBox()
+        self.labels = {"all": "全部", "flipbook": "64帧图集 Flipbook", "skill": "技能 Skills",
+                       "impact": "命中 Impacts", "recipe": "组合 Recipes", "part": "部件 Parts"}
+        for key, label in self.labels.items():
+            self.kind.addItem(label, key)
+        bar.addWidget(self.kind)
+        self.listing = QTreeWidget()
+        self.listing.setRootIsDecorated(False)
+        self.listing.setHeaderLabels(["名称", "分类", "层数 / 帧数", "Motion"])
+        self.listing.setColumnWidth(0, 310)
+        self.listing.setColumnWidth(1, 160)
+        layout.addWidget(self.listing)
+        self.attach = QCheckBox("导入项目配方时自动附带匹配 Flipbook（若选项目）")
+        self.attach.setChecked(True)
+        layout.addWidget(self.attach)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.submit = QPushButton("导入并播放")
+        layout.addWidget(self.submit)
+        self.submit.clicked.connect(self._import)
+        self.listing.itemDoubleClicked.connect(lambda *_: self._import())
+        self.listing.currentItemChanged.connect(self._selection)
+        self.search.textChanged.connect(self._refresh)
+        self.kind.currentIndexChanged.connect(self._refresh)
+        self._refresh()
+
+    def _selection(self, item):
+        self.submit.setEnabled(item is not None)
+        self.attach.setEnabled(bool(item and item.data(0, Qt.UserRole)["kind"] != "flipbook"))
+
+    def _refresh(self):
+        self.listing.clear()
+        self.submit.setEnabled(False)
+        root = _nova_root()
+        try:
+            rows = baker.search_tsubunova_catalog(self.search.text(), kind=self.kind.currentData(),
+                                                   limit=4096, tsubunova_root=root)
+            for row in rows:
+                names = row["names"]
+                name = names.get("zh-CN") or names.get("zh") or row["name"]
+                book = row["kind"] == "flipbook"
+                count = row.get("frames", 64) if book else row.get("layerCount", row.get("layers", "—"))
+                if isinstance(count, list):
+                    count = len(count)
+                item = QTreeWidgetItem([f'{name} · {row["id"]}', self.labels[row["kind"]],
+                                        str(count)+(" 帧" if book else " 层"),
+                                        ", ".join(map(str, row.get("motions") or [row.get("motion", "")]))])
+                item.setData(0, Qt.UserRole, row)
+                self.listing.addTopLevelItem(item)
+            self.listing.setCurrentItem(self.listing.topLevelItem(0))
+            self.status.setText(f"{len(rows)} 项" if rows else f"未找到匹配项，请检查搜索条件及目录 {root}")
+        except Exception as exc:
+            self.status.setText(f"请检查 {root} 下的 parts 和 flipbooks 目录 · {exc}")
+
+    def _import(self):
+        item = self.listing.currentItem()
+        if not item:
+            return
+        row = item.data(0, Qt.UserRole)
+        try:
+            if row["kind"] == "flipbook":
+                self.composer.import_tsubunova_flipbook(row["id"])
+            else:
+                match = None
+                if self.attach.isChecked():
+                    sheets = baker.discover_tsubunova_catalog(_nova_root())["flipbooks"]
+                    ids = {_slug(row.get(k, "")) for k in ("id", "name", "effectId", "flipbookId")} - {""}
+                    match = next((s["id"] for s in sheets if ids.intersection(
+                        {_slug(s.get(k, "")) for k in ("id", "name", "effectId", "projectId")})), None)
+                self.composer.import_tsubunova_project(row["abs_path"], attach_flipbook_id=match)
+            self.accept()
+        except Exception as exc:
+            self.status.setText(f"导入失败 · {exc}")
+
+
+
 class QtVfxComposerWidget(QWidget):
     """MMRFX v3 composer and live War3 spawn panel."""
 
@@ -966,8 +1631,12 @@ class QtVfxComposerWidget(QWidget):
     document_changed = Signal(dict)
     sig_mmrfx_saved = Signal(str, dict)
 
-    def __init__(self, bridge: Any = None, parent: Optional[QWidget] = None) -> None:
+    document_loaded = Signal()
+
+    def __init__(self, bridge: Any = None, parent: Optional[QWidget] = None, *, asset_dir=None, embedded=False) -> None:
         super().__init__(parent)
+        self.embedded = embedded
+        self.asset_dir = Path(asset_dir).resolve() if asset_dir else None
         self.bridge = bridge
         self._document = _default_document()
         self._current_layer_index = 0
@@ -978,43 +1647,63 @@ class QtVfxComposerWidget(QWidget):
         self._playback_timer = QTimer(self)
         self._playback_timer.setInterval(33)
         self._playback_timer.timeout.connect(self._tick_playback)
+        self.current_path = None
+        self._last_synced_digest = None
+        self.set_unit_context()
+        self._watcher = QFileSystemWatcher(self)
+        self._watch_timer = QTimer(self, singleShot=True, interval=250)
+        self._watch_timer.timeout.connect(self._external_change)
+        self._watcher.directoryChanged.connect(self._schedule_check)
+        self._watcher.fileChanged.connect(self._schedule_check)
+        self._watch_closed = False
+        self._watch_retries = 0
         self._build_ui()
         self._sync_ui_from_document()
+        self._refresh_project_effects()
+        self._sync_watch()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        self.setStyleSheet("QWidget { background: #0B0D12; color: #D8DEE9; } QPushButton { background: #202638; border: 1px solid #3A4664; padding: 5px 9px; } QPushButton:hover { background: #2B3652; } QComboBox, QDoubleSpinBox, QSpinBox, QListWidget { background: #121722; color: #E6EDF3; border: 1px solid #30394F; }")
-        header = QHBoxLayout()
-        header.addWidget(QLabel("MMRFX  /  V3"))
+        self.setObjectName("vfxComposer")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        root.setContentsMargins(5, 5, 5, 5)
+        root.setSpacing(4)
+        header = _panel_row(root)
         self.template_combo = QComboBox()
-        self.template_combo.addItem("Current document", "")
+        self.template_combo.addItem("当前特效 · 空白 / 自定义", "")
         for path in self._template_paths():
             self.template_combo.addItem(path.stem, str(path))
-        self.load_button = QPushButton("Load template")
-        self.load_dark4_button = QPushButton("Load Diablo IV template")
-        self.import_button = QPushButton("Import .efk/.efkefc")
-        self.save_button = QPushButton("Save .mmrfx JSON")
-        self.safe_export_button = QPushButton("Safe export .mmrfx v3")
-        self.export_x64_button = QPushButton("导出 64 位事件 JSON")
-        self.x64_export_button = self.export_x64_button
-        self.apply_dark4_button = QPushButton("Apply Diablo IV preset")
-        self.spawn_button = QPushButton("实机触发预览 (Spawn in Live War3)")
+        self.load_button = QPushButton("重载模板")
+        self.nova_button = QPushButton("✨ 导入 TsubuNova")
+        self.import_button = QPushButton("导入 .efk")
+        self.workshop_button = QPushButton("🌐 TsubuNova 工坊")
+        self.nova_button.clicked.connect(self._import_nova_dialog)
+        self.workshop_button.clicked.connect(self._open_workshop)
         for name in DIABLO4_TEMPLATE_NAMES:
-            self.template_combo.addItem(f"Diablo IV / {name}", f"dark4:{name}")
+            self.template_combo.addItem(f"暗黑4 / {name}", f"dark4:{name}")
+        self._project_start = self.template_combo.count()
         self.template_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.template_combo.setMinimumContentsLength(12)
+        self.template_combo.setMinimumContentsLength(9)
         header.addWidget(self.template_combo, 1)
-        for widget in (self.load_button, self.load_dark4_button, self.apply_dark4_button, self.import_button):
-            header.addWidget(widget)
-        root.addLayout(header)
-        actions = QHBoxLayout()
         self.auto_hot_reload = QCheckBox("保存即热推实机")
         self.auto_hot_reload.setChecked(True)
-        for widget in (self.save_button, self.safe_export_button, self.auto_hot_reload,
-                       self.export_x64_button, self.spawn_button):
-            actions.addWidget(widget)
-        actions.addStretch()
-        root.addLayout(actions)
+        for widget in (self.load_button, self.nova_button, self.import_button, self.workshop_button, self.auto_hot_reload):
+            header.addWidget(widget)
+        if not self.embedded:
+            self.save_button = QPushButton("保存 .mmrfx")
+            self.safe_export_button = QPushButton("安全导出 v3")
+            self.save_button.clicked.connect(self._save_dialog)
+            self.safe_export_button.clicked.connect(self._safe_export_dialog)
+
+        self.auto_watch_cb = QCheckBox("自动热重载")
+        self.auto_watch_cb.setToolTip("监听项目 assets/vfx 目录与当前文件，AI 写回后自动重载")
+        self.auto_watch_cb.setChecked(True)
+        self.auto_watch_cb.toggled.connect(self._toggle_watch)
+        self.copy_ai_prompt_btn = QPushButton("🤖 AI 上下文")
+        self.copy_ai_prompt_btn.setToolTip("复制 AI 上下文，包含项目、特效、单位动作和实机连接信息")
+        self.copy_ai_prompt_btn.clicked.connect(self._copy_ai_context)
+        header.addWidget(self.auto_watch_cb)
+        header.addWidget(self.copy_ai_prompt_btn)
 
         self.track_tabs = QTabWidget()
         self.track_lists: dict[str, QListWidget] = {}
@@ -1026,20 +1715,20 @@ class QtVfxComposerWidget(QWidget):
             self.track_lists[track] = listing
             page_layout.addWidget(listing)
             controls = QHBoxLayout()
-            add = QPushButton("Add Mesh" if track == "Meshes" else f"Add {track[:-1]}")
-            remove = QPushButton("Remove selected")
+            add = QPushButton("+ 新增")
+            remove = QPushButton("删除选中")
             add.clicked.connect(lambda checked=False, track_name=track: self.add_track(track_name))
             remove.clicked.connect(lambda checked=False, track_name=track: self.remove_track(track_name))
             controls.addWidget(add)
             controls.addWidget(remove)
             page_layout.addLayout(controls)
-            self.track_tabs.addTab(page, track)
+            self.track_tabs.addTab(page, _TRACK_LABELS[track])
         self.track_tabs.currentChanged.connect(self._tab_selected)
         workspace = QHBoxLayout()
         root.addLayout(workspace, 1)
         stage = QVBoxLayout()
         workspace.addLayout(stage, 3)
-        mode = QHBoxLayout()
+        mode = _panel_row(stage)
         self.mode_bar = QTabBar()
         self.mode_bar.addTab("1A 3D OpenGL 预览")
         self.mode_bar.addTab("1B DX11 实机帧")
@@ -1050,36 +1739,39 @@ class QtVfxComposerWidget(QWidget):
         self.frame_button.clicked.connect(self._show_live_frame)
         mode.addWidget(self.reload_button)
         mode.addWidget(self.frame_button)
-        stage.addLayout(mode)
         self.preview_stack = QStackedWidget()
-        self.preview_canvas = VfxPreviewCanvas()
+        self.preview_canvas = VfxPreviewCanvas(asset_dir=self.asset_dir)
         self.preview_stack.addWidget(self.preview_canvas)
-        self.dx_frame = QLabel("等待 DX11 帧", alignment=Qt.AlignCenter)
-        self.dx_frame.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.preview_stack.addWidget(self.dx_frame)
+        self.live_status = QLabel("3D 预览就绪（左键旋转 · 滚轮缩放）· Live 15679 待连接")
+        self.dx11 = Dx11LivePreviewHost(lambda: self.bridge, on_status=self.live_status.setText)
+        self.dx11.set_frame_size(640, 420)
+        self.dx11.auto.setChecked(True)
+        self.dx_frame = self.dx11.canvas
+        self.dx_frame.setObjectName("dxFrame")
+        self.dx_frame.setAttribute(Qt.WA_StyledBackground, True)
+        self.preview_stack.addWidget(self.dx11)
         stage.addWidget(self.preview_stack, 4)
-        self.live_status = QLabel("拖动旋转 · 滚轮缩放     /     Live 15679")
         self.live_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         stage.addWidget(self.live_status)
-        self._frame_timer = QTimer(self, interval=250)
-        self._frame_key = None
-        self._frame_timer.timeout.connect(self._sync_frame)
         self.mode_bar.currentChanged.connect(self._preview_mode)
 
-        timeline_controls = QHBoxLayout()
-        self.play_button = QPushButton("Play")
+        timeline_controls = _panel_row(stage)
+        self.play_button = QPushButton("▶ 播放")
         self.speed_combo = QComboBox()
         self.speed_combo.addItems(["0.25x", "0.5x", "1x", "2x", "4x"])
         self.speed_combo.setCurrentText("1x")
         self.time_slider = QSlider(Qt.Orientation.Horizontal)
         self.time_slider.setRange(0, 1000)
         self.time_label = QLabel("0.00 / 1.00 s")
-        timeline_controls.addWidget(QLabel("Timeline"))
+        self.time_label.setObjectName("timeReadout")
+        self.time_label.setMinimumWidth(108)
+        self.time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.time_label.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        timeline_controls.addWidget(QLabel("时间轴"))
         timeline_controls.addWidget(self.play_button)
         timeline_controls.addWidget(self.speed_combo)
         timeline_controls.addWidget(self.time_slider, 1)
         timeline_controls.addWidget(self.time_label)
-        stage.addLayout(timeline_controls)
         self.timeline_canvas = VfxTimelineCanvas()
         stage.addWidget(self.timeline_canvas, 1)
         inspector = QVBoxLayout()
@@ -1090,43 +1782,51 @@ class QtVfxComposerWidget(QWidget):
         self.parameter_form = QFormLayout()
         self.parameter_panel = QWidget()
         self.parameter_panel.setLayout(self.parameter_form)
+        self.parameter_panel.setAttribute(Qt.WA_StyledBackground, True)
+        self.parameter_form.setContentsMargins(8, 8, 8, 16)
+        self.parameter_form.setVerticalSpacing(6)
+        self.parameter_form.setHorizontalSpacing(12)
+        self.parameter_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         scroll = QScrollArea(widgetResizable=True)
         scroll.setWidget(self.parameter_panel)
         self.parameter_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         inspector.addWidget(scroll, 1)
 
-        curve_row = QHBoxLayout()
-        curve_row.addWidget(QLabel("Curve"))
+        curve_row = _panel_row(stage)
+        curve_row.addWidget(QLabel("曲线"))
         self.curve_combo = QComboBox()
-        self.curve_combo.addItems(["Size over life", "Alpha over life"])
+        self.curve_combo.addItems(["大小随生命", "透明度随生命"])
         self.curve_combo.currentTextChanged.connect(lambda text: self.curve_canvas.set_active_curve(text))
         curve_row.addWidget(self.curve_combo)
         self.curve_canvas = VfxCurveCanvas()
         curve_row.addWidget(self.curve_canvas, 1)
-        stage.addLayout(curve_row)
 
-        footer = QHBoxLayout()
+        footer = _panel_row(root)
         self.validation_badge = QLabel()
         self.hdr_safety_badge = QLabel()
         self.linear_hdr_safety_badge = self.hdr_safety_badge
         self.linear_hdr_safety_indicator = self.hdr_safety_badge
-        self.safety_clamp_button = QPushButton("Clamp linear HDR safety")
+        self.safety_clamp_button = QPushButton("钳制 HDR 安全值")
         self.memory_badge = QLabel()
+        for badge in (self.validation_badge, self.hdr_safety_badge, self.memory_badge):
+            badge.setProperty("badge", True)
+            badge.setTextFormat(Qt.PlainText)
+            badge.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Preferred)
+        self.validation_badge.setWordWrap(True)
         footer.addWidget(self.validation_badge)
         footer.addWidget(self.hdr_safety_badge)
         footer.addWidget(self.safety_clamp_button)
         footer.addWidget(self.memory_badge)
         footer.addStretch(1)
-        root.addLayout(footer)
+        if not self.embedded:
+            footer.addWidget(self.save_button)
+            footer.addWidget(self.safe_export_button)
 
         self.load_button.clicked.connect(self._load_selected_template)
-        self.load_dark4_button.clicked.connect(lambda checked=False: self.load_builtin_template(self.template_combo.currentData().split(":", 1)[1] if isinstance(self.template_combo.currentData(), str) and self.template_combo.currentData().startswith("dark4:") else DIABLO4_TEMPLATE_NAMES[0]))
-        self.apply_dark4_button.clicked.connect(lambda checked=False: self.apply_dark4_preset())
+        self.template_combo.activated.connect(self._load_selected_template)
+        self.load_button.setEnabled(False)
+        self.template_combo.currentIndexChanged.connect(lambda i: self.load_button.setEnabled(i > 0))
         self.import_button.clicked.connect(self._import_dialog)
-        self.save_button.clicked.connect(self._save_dialog)
-        self.safe_export_button.clicked.connect(self._safe_export_dialog)
-        self.export_x64_button.clicked.connect(self._export_x64_dialog)
-        self.spawn_button.clicked.connect(lambda checked=False: self.spawn_in_live_war3())
         self.curve_canvas.size_curve_changed.connect(self.set_size_curve)
         self.curve_canvas.alpha_curve_changed.connect(self._set_alpha_curve)
         self.safety_clamp_button.clicked.connect(self.clamp_linear_hdr_safety)
@@ -1134,6 +1834,13 @@ class QtVfxComposerWidget(QWidget):
         self.time_slider.valueChanged.connect(self._slider_time_changed)
         self.timeline_canvas.time_changed.connect(self.set_playback_time)
         self.timeline_canvas.keyframe_changed.connect(self._apply_timeline_keyframe)
+        self.timeline_canvas._scrubbing.connect(self._update_idle_preview)
+        self.time_slider.sliderPressed.connect(lambda: self._update_idle_preview(True))
+        self.time_slider.sliderReleased.connect(self._update_idle_preview)
+
+    def _update_idle_preview(self, scrubbing: bool = False) -> None:
+        self.preview_canvas._show_initial_burst = not (scrubbing or self._playback_timer.isActive())
+        self.preview_canvas._redraw()
 
     def _duration(self) -> float:
         return _finite(self._document.get("duration", 1.0), 1.0, 0.001, 86_400.0)
@@ -1164,11 +1871,13 @@ class QtVfxComposerWidget(QWidget):
             if self._playback_time >= self._duration():
                 self.set_playback_time(0.)
             self._playback_timer.start()
-            self.play_button.setText("Pause")
+            self._update_idle_preview()
+            self.play_button.setText("Ⅱ 暂停")
 
     def pause(self) -> None:
         self._playback_timer.stop()
-        self.play_button.setText("Play")
+        self._update_idle_preview()
+        self.play_button.setText("▶ 播放")
 
     def set_playback_speed(self, speed: float) -> None:
         value = _finite(speed, 1.0, 0.25, 4.0)
@@ -1187,8 +1896,7 @@ class QtVfxComposerWidget(QWidget):
                 next_time = 0.0
             else:
                 next_time = self._duration()
-                self._playback_timer.stop()
-                self.play_button.setText("Play")
+                self.pause()
         self.set_playback_time(next_time)
 
     def _apply_timeline_keyframe(self, change: Mapping[str, Any]) -> None:
@@ -1210,6 +1918,229 @@ class QtVfxComposerWidget(QWidget):
             return
         points[key_index]["time"] = _finite(change.get("time", 0.0), 0.0, 0.0, self._duration())
         self._emit_changed()
+
+    def set_asset_dir(self, path):
+        self.asset_dir = Path(path).resolve() if path else None
+        self.preview_canvas.set_asset_dir(self.asset_dir)
+        self._refresh_project_effects()
+        self._sync_watch()
+
+    def _refresh_project_effects(self):
+        combo = self.template_combo
+        selected = combo.currentData()
+        try:
+            paths = sorted((p for p in (self.asset_dir / "vfx").glob("*.mmrfx") if p.is_file()),
+                           key=lambda p: p.name.casefold()) if self.asset_dir else []
+        except OSError:
+            return
+        with QSignalBlocker(combo):
+            while combo.count() > self._project_start:
+                combo.removeItem(combo.count() - 1)
+            for path in paths:
+                combo.addItem(f"项目特效 / {path.stem}", str(path))
+            combo.setCurrentIndex(max(0, combo.findData(selected)))
+        self.load_button.setEnabled(combo.currentIndex() > 0)
+
+    def _sync_watch(self):
+        wanted = set()
+        if not self._watch_closed and self.auto_watch_cb.isChecked():
+            if self.asset_dir:
+                folder = self.asset_dir / "vfx"
+                for candidate in (folder, self.asset_dir, self.asset_dir.parent):
+                    if candidate.is_dir():
+                        wanted.add(candidate)
+                        break
+            if self.current_path:
+                if self.current_path.parent.is_dir():
+                    wanted.add(self.current_path.parent)
+                if self.current_path.is_file():
+                    wanted.add(self.current_path)
+        active = {Path(s): s for s in self._watcher.files() + self._watcher.directories()}
+        for path in active.keys() - wanted:
+            self._watcher.removePath(active[path])
+        for path in wanted - active.keys():
+            self._watcher.addPath(str(path))
+
+    def _toggle_watch(self, enabled):
+        self._watch_timer.stop()
+        self._sync_watch()
+        if enabled:
+            self._schedule_check()
+
+    def _schedule_check(self, *_):
+        if not self._watch_closed and self.auto_watch_cb.isChecked():
+            self._watch_retries = 2
+            self._watch_timer.start()
+
+    def _external_change(self):
+        if self._watch_closed or not self.auto_watch_cb.isChecked():
+            return
+        self._refresh_project_effects()
+        self._sync_watch()
+        path = self.current_path
+        if not path:
+            return
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(MAX_MMRFX_BYTES + 1)
+            if len(raw) > MAX_MMRFX_BYTES or sha256(raw).digest() == self._last_synced_digest:
+                return
+            loaded = self.load_mmrfx_file(path)
+        except (OSError, ValueError):
+            loaded = False
+        if not loaded:
+            if self._watch_retries:
+                self._watch_retries -= 1
+                self._watch_timer.start()
+            return
+        if self.auto_hot_reload.isChecked() and self._connected():
+            self.hot_reload()
+        self.live_status.setText(f"✨ 外部已更新，自动重载 · {path.name}")
+
+    def set_unit_context(self, unit_code: str = "", unit_name: str = "", sequence: str = "",
+                         time_ms: float = 0.0):
+        self._unit_context = (unit_code, unit_name, sequence, time_ms)
+
+    def build_ai_context_prompt(self) -> str:
+        code, name, sequence, ms = self._unit_context
+        doc = self._document
+        counts = Counter(layer["type"] for layer in doc["layers"])
+        summary = "、".join(f"{key} × {n}" for key, n in sorted(counts.items()))
+        hdr = self.validate_linear_hdr_safety()
+        tag = doc.get("tag")
+        if not tag:
+            try:
+                tag = self._runtime(doc).get("tag")
+            except (TypeError, ValueError, KeyError):
+                tag = None
+        lines = [
+            "【War3Py Studio · .mmrfx v3 特效迭代】",
+            f"地图项目目录：{self.asset_dir.parent if self.asset_dir else '未选择'}",
+            f"assets/vfx：{self.asset_dir / 'vfx' if self.asset_dir else '未选择'}",
+        ]
+        if code or name or sequence:
+            lines.append(f"单位：{code} {name} · 动作：{sequence} · 时间：{ms} ms")
+        lines.extend([
+            f"当前 .mmrfx：{self.current_path or '未保存'}",
+            f"tag={tag or '未设置'} · name={doc.get('name')} · duration={self._duration()} s",
+            f"图层总数：{len(doc['layers'])} · {summary}",
+            f"HDR 峰值：{hdr.get('thermal_peak', '未知')} · {'安全' if hdr.get('safe') else '超限'}"
+            f" · 体检：{'Valid' if self.validate_current()['valid'] else 'Invalid'}",
+            f"15679 魔兽实机：{'已连接' if self._connected() else '未连接'}",
+            "请使用 mmrfx + tsubunova MCP 工具链，以 mmrfx_author 修改特效，"
+            "用 mmrfx_render_sheet 预览、mmrfx_verify_runtime 校验，"
+            "再用 mmrfx_install_project 写回上述项目 assets/vfx，保留原文件名和绑定。",
+            "工坊将自动热重载。" if self.auto_watch_cb.isChecked() else "目录自动热重载已关闭，请提醒我手动刷新。",
+            "实机连接后可用 mmrfx_live_push 推送、mmrfx_capture_dx11 截图复核。",
+            "【我的修改需求】：...",
+        ])
+        return "\n".join(lines)
+
+    def _copy_ai_context(self):
+        QApplication.clipboard().setText(self.build_ai_context_prompt())
+        self.live_status.setText("📋 已复制 AI 上下文（粘贴给 AI 即可迭代，写回后工坊将自动刷新）")
+
+    def import_tsubunova_flipbook(self, sheet_id_or_png, out_asset_dir=None, **kwargs):
+        return self._bake(baker.bake_tsubunova_flipbook_to_mmrfx, sheet_id_or_png, out_asset_dir, kwargs)
+
+    def import_tsubunova_project(self, project_or_path, out_asset_dir=None, **kwargs):
+        return self._bake(baker.bake_tsubunova_project_to_mmrfx, project_or_path, out_asset_dir, kwargs)
+
+    def _import_nova_dialog(self):
+        dialog = TsubuNovaImportDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def _bake(self, bake, source, output, options):
+        output = Path(output or self.asset_dir or _output_assets())
+        options.setdefault("tsubunova_root", _nova_root())
+        result = bake(source, out_asset_dir=output, **options)
+        previous = self.asset_dir
+        self.set_asset_dir(output)
+        if not self.load_document(result["doc"]):
+            self.set_asset_dir(previous)
+            raise ValueError("无法加载烘焙文档")
+        self.mode_bar.setCurrentIndex(0)
+        self.set_playback_time(self._highlight())
+        self.play()
+        return result
+
+    def _highlight(self):
+        # Estimate the first bright frame from a small premultiplied thumbnail.
+        for layer in self._document["layers"]:
+            book = layer.get("flipbook")
+            if not isinstance(book, Mapping):
+                continue
+            path = self.preview_canvas.resolve_texture(layer.get("texture"))
+            if not path:
+                continue
+            cols = _clamp_int(book.get("cols"), 1, 1, 64)
+            rows = _clamp_int(book.get("rows"), 1, 1, 64)
+            frames = _clamp_int(book.get("frames"), cols*rows, 1, cols*rows)
+            fps = _finite(book.get("fps"), frames/self._duration(), .01)
+            delay = _finite(layer.get("delay"), 0, 0)
+            small = self.preview_canvas.images[path].scaled(cols*4, rows*4, Qt.IgnoreAspectRatio,
+                                                            Qt.SmoothTransformation)
+            scores = []
+            for i in range(min(frames, max(1, int((self._duration()-delay)*fps)))):
+                y, x = divmod(i, cols)
+                pixels = (small.pixelColor(x*4+j%4, y*4+j//4) for j in range(16))
+                scores.append(sum(c.value()*c.alpha() for c in pixels))
+            threshold = max(scores)*.7
+            first = next(i for i, score in enumerate(scores) if score >= threshold)
+            return min(self._duration()*.99, delay+(first+.5)/fps)
+        return min(self._duration()*.3, .28)
+
+    def _open_workshop(self):
+        root = _nova_root()
+        url = QUrl("http://127.0.0.1:4317/")
+
+        def listening():
+            try:
+                with socket.create_connection(("127.0.0.1", 4317), timeout=.05):
+                    return True
+            except OSError:
+                return False
+
+        def offline():
+            for folder in ("parts", "flipbooks", "app", ""):
+                base = root / folder
+                for page in (base/"index.zh-CN.html", *base.glob("TsubuNova-*/index.zh-CN.html")):
+                    if page.is_file():
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(str(page)))
+                        return
+            self.live_status.setText(f"未能启动 Node 或找到离线目录 · {root}")
+
+        if listening():
+            QDesktopServices.openUrl(url)
+            return
+        node = shutil.which("node")
+        server = next((root/"app").glob("TsubuNova-*-Node/server.mjs"), None)
+        if not node or not server:
+            offline()
+            return
+        try:
+            self._nova_process = subprocess.Popen([node, "server.mjs"], cwd=server.parent,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            offline()
+            return
+        self.workshop_button.setEnabled(False)
+
+        def check(remaining=40):
+            if listening():
+                QDesktopServices.openUrl(url)
+            elif remaining and self._nova_process.poll() is None:
+                QTimer.singleShot(125, self, lambda: check(remaining-1))
+                return
+            else:
+                offline()
+            self.workshop_button.setEnabled(True)
+
+        check()
 
     def _template_paths(self) -> list[Path]:
         root = Path(__file__).resolve().parents[2]
@@ -1236,7 +2167,10 @@ class QtVfxComposerWidget(QWidget):
     def load_builtin_template(self, name: Optional[str] = None) -> bool:
         if name in DIABLO4_TEMPLATE_NAMES:
             recipe = self._dark4_template(name)
-            return self.load_document(recipe) if recipe else False
+            if not recipe or not self.load_document(recipe):
+                return False
+            self.template_combo.setCurrentIndex(self.template_combo.findData(f"dark4:{name}"))
+            return True
         recipes = self._builtin_recipes()
         recipe: Any = None
         if isinstance(recipes, Mapping):
@@ -1255,7 +2189,8 @@ class QtVfxComposerWidget(QWidget):
 
     def apply_dark4_preset(self, name: Optional[str] = None) -> bool:
         """Apply a Diablo IV preset through the optional W19-compatible provider."""
-        selected = name or DIABLO4_TEMPLATE_NAMES[0]
+        data = self.template_combo.currentData() or ""
+        selected = name or (data[6:] if data.startswith("dark4:") else DIABLO4_TEMPLATE_NAMES[0])
         return self.load_builtin_template(selected)
 
     def load_template(self, source: Any = None) -> bool:
@@ -1267,14 +2202,15 @@ class QtVfxComposerWidget(QWidget):
             return self.load_builtin_template()
         if isinstance(source, str) and source.startswith("dark4:"):
             return self.load_builtin_template(source.split(":", 1)[1])
-        try:
-            with Path(str(source)).open("r", encoding="utf-8") as handle:
-                return self.load_document(json.load(handle))
-        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        if not self.load_mmrfx_file(source):
             return False
+        self.template_combo.setCurrentIndex(max(0, self.template_combo.findData(str(source))))
+        return True
 
     def _load_selected_template(self) -> None:
-        self.load_template()
+        if self.template_combo.currentData() and not self.load_template():
+            self.template_combo.setCurrentIndex(0)
+            self.live_status.setText("模板加载失败")
 
     def _normalize_document(self, document: Mapping[str, Any]) -> dict[str, Any]:
         result = normalize(document)
@@ -1334,7 +2270,7 @@ class QtVfxComposerWidget(QWidget):
             result["timeline"] = timeline
         return result
 
-    def load_document(self, doc: dict) -> bool:
+    def load_document(self, doc: dict, *, source=None, digest=None) -> bool:
         if not isinstance(doc, Mapping):
             return False
         try:
@@ -1343,7 +2279,15 @@ class QtVfxComposerWidget(QWidget):
             return False
         if not candidate["layers"]:
             return False
+        self.current_path = source
+        self._last_synced_digest = digest
+        self._sync_watch()
+        self.template_combo.setCurrentIndex(max(0, self.template_combo.findData(str(source))))
+        self.preview_canvas.file_dir = source.parent if source else None
+        self.preview_canvas.set_asset_dir(self.asset_dir)
+        self._playback_time = 0.
         self._document = candidate
+        self.document_loaded.emit()
         self._current_layer_index = 0
         self._sync_ui_from_document()
         self._emit_changed()
@@ -1357,10 +2301,10 @@ class QtVfxComposerWidget(QWidget):
             listing.blockSignals(True)
             try:
                 listing.clear()
-                layer_type = TRACK_TO_LAYER[track]
+                layer_type = _TRACK_LABELS[track]
                 for index, layer in enumerate(self._document.get("layers", [])):
                     if _track(layer) == track:
-                        item = QListWidgetItem(f"{layer.get('mesh_shape') or layer_type.title()} {index + 1}")
+                        item = QListWidgetItem(str(layer.get("name") or f"{layer.get('mesh_shape') or layer_type} {index + 1}"))
                         item.setData(Qt.ItemDataRole.UserRole, index)
                         listing.addItem(item)
             finally:
@@ -1465,6 +2409,14 @@ class QtVfxComposerWidget(QWidget):
         if not (0 <= self._current_layer_index < len(self._document["layers"])):
             return
         layer = self._document["layers"][self._current_layer_index]
+        def section(text):
+            title = QLabel(text)
+            title.setObjectName("SectionTitle")
+            self.parameter_form.addRow(title)
+
+        if layer.get("type") == "emitter":
+            self._emitter_fields(layer)
+        section("基础发射与物理")
         specs = (("burst", 0.0, 1_000_000.0, 1.0), ("rate", 0.0, 1_000_000.0, 1.0), ("hdr_intensity", 0.1, 12.0, 0.1), ("soft_range", 0.0, 1_000_000.0, 1.0), ("noise_turbulence", 0.0, 1_000_000.0, 0.01), ("distortion_strength", 0.0, 1_000_000.0, 0.01))
         for key, low, high, step in specs:
             widget = QDoubleSpinBox()
@@ -1474,9 +2426,9 @@ class QtVfxComposerWidget(QWidget):
             value = layer.get(key, 0.0)
             widget.setValue(_finite(value, low, low, high))
             widget.valueChanged.connect(lambda value, field=key: self._set_layer_value(field, value))
-            self.parameter_form.addRow(key.replace("_", " ").title(), widget)
+            self.parameter_form.addRow(_PARAMETER_LABELS[key], widget)
             self._parameter_widgets[key] = widget
-        for field, label in (("speed", "Speed"), ("lifetime", "Life")):
+        for field, label in (("speed", "初速度"), ("lifetime", "寿命")):
             target = "life" if field == "lifetime" else field
             current = layer.get(target, [0.0, 0.0])
             if not isinstance(current, (list, tuple)):
@@ -1489,16 +2441,17 @@ class QtVfxComposerWidget(QWidget):
                 widget.setDecimals(4)
                 widget.setValue(_finite(values[endpoint], 0.0, 0.0, 1_000_000.0))
                 widget.valueChanged.connect(lambda value, f=target, e=endpoint: self._set_range_layer_value(f, e, value))
-                self.parameter_form.addRow(f"{label} {suffix}", widget)
+                self.parameter_form.addRow(f"{label} {'最小' if endpoint == 0 else '最大'}", widget)
                 self._parameter_widgets[f"{field}_{suffix}"] = widget
             self._parameter_widgets[field] = self._parameter_widgets[f"{field}_min"]
         blend = QComboBox()
         blend.addItems(["alpha", "additive", "premultiplied", "multiply"])
         blend.setCurrentText(str(layer.get("blend", "additive")))
         blend.currentTextChanged.connect(lambda value: self._set_layer_value("blend", value))
-        self.parameter_form.addRow("Blend mode", blend)
+        self.parameter_form.addRow("混合模式", blend)
         self._parameter_widgets["blend"] = blend
-        polar = QCheckBox("Polar UV")
+        section("贴图与序列帧")
+        polar = QCheckBox("极坐标 UV")
         polar.setChecked(bool(layer.get("polar", layer.get("polar_uv", False))))
         polar.toggled.connect(lambda value: self._set_layer_value("polar_uv", value))
         self.parameter_form.addRow(polar)
@@ -1508,6 +2461,35 @@ class QtVfxComposerWidget(QWidget):
         soft_depth.toggled.connect(lambda value: self._set_layer_value("soft_depth", value))
         self.parameter_form.addRow(soft_depth)
         self._parameter_widgets["soft_depth"] = soft_depth
+        texture = QLineEdit(str(layer.get("texture") or ""))
+        texture.setPlaceholderText("vfx/… .png")
+        browse = QPushButton("浏览…")
+        line = QHBoxLayout()
+        line.addWidget(texture, 1)
+        line.addWidget(browse)
+        self.parameter_form.addRow("贴图纹理", line)
+        self._parameter_widgets["texture"] = texture
+
+        def commit():
+            value = texture.text().strip().replace("\\", "/")
+            if value:
+                path = Path(value)
+                if path.is_absolute():
+                    path = path.resolve()
+                    path = next((path.relative_to(root) for root in self.preview_canvas.roots()
+                                 if path.is_relative_to(root)), path)
+                value = path.as_posix()
+            texture.setText(value)
+            self._set_layer_value("texture", value)
+
+        def choose():
+            path, _ = QFileDialog.getOpenFileName(self, "贴图纹理", str(self.asset_dir or ""), "PNG (*.png)")
+            if path:
+                texture.setText(path)
+                commit()
+
+        texture.editingFinished.connect(commit)
+        browse.clicked.connect(choose)
         for field in ("rows", "cols"):
             widget = QSpinBox()
             widget.setRange(1, 64)
@@ -1516,8 +2498,9 @@ class QtVfxComposerWidget(QWidget):
                 flipbook = dict(cols=flipbook[0], rows=flipbook[1])
             widget.setValue(_clamp_int(flipbook.get(field, 1) if isinstance(flipbook, Mapping) else 1, 1, 1, 64))
             widget.valueChanged.connect(lambda value, name=field: self._set_flipbook(name, value))
-            self.parameter_form.addRow(f"Flipbook {field}", widget)
+            self.parameter_form.addRow("序列帧 行" if field == "rows" else "序列帧 列", widget)
             self._parameter_widgets[f"flipbook_{field}"] = widget
+        section("网格、溶解与扭曲")
         for key, label in (("blackbody", "暗黑4黑体热力辐射"), ("lit_smoke", "受光体积暗烟"),
                            ("dissolve", "溶解")):
             check = QCheckBox(label)
@@ -1525,12 +2508,13 @@ class QtVfxComposerWidget(QWidget):
             check.toggled.connect(lambda value, k=key: self._set_layer_value(k, value))
             self._parameter_widgets[key] = check
             self.parameter_form.addRow(check)
-        shape = QComboBox()
-        shape.addItems(MMRFX_MESH_SHAPES)
-        shape.setCurrentText(layer.get("mesh_shape", ""))
-        shape.currentTextChanged.connect(self._shape_changed)
-        self._parameter_widgets["mesh_shape"] = shape
-        self.parameter_form.addRow("Mesh Shape", shape)
+        if layer.get("type") != "emitter":
+            shape = QComboBox()
+            shape.addItems(MMRFX_MESH_SHAPES)
+            shape.setCurrentText(layer.get("mesh_shape", ""))
+            shape.currentTextChanged.connect(self._shape_changed)
+            self._parameter_widgets["mesh_shape"] = shape
+            self.parameter_form.addRow("网格形状", shape)
 
         def spin(key, value, low, high, callback):
             field = QDoubleSpinBox()
@@ -1540,7 +2524,7 @@ class QtVfxComposerWidget(QWidget):
             field.setValue(_finite(value, low, low, high))
             field.valueChanged.connect(callback)
             self._parameter_widgets[key] = field
-            self.parameter_form.addRow(key.replace("_", " ").title(), field)
+            self.parameter_form.addRow(_PARAMETER_LABELS[key], field)
 
         for key, high in (("heat_distortion", 1.), ("dissolve_width", .35)):
             spin(key, layer.get(key, 0.), 0., high, lambda value, k=key: self._set_layer_value(k, value))
@@ -1548,16 +2532,17 @@ class QtVfxComposerWidget(QWidget):
         for axis in range(2):
             spin("UV scroll " + "UV"[axis], _range_value(scroll, axis, 0.), -100., 100.,
                  lambda value, i=axis: self._scroll_value(i, value))
-        self.parameter_form.addRow("Dissolve Color", self._color_button(
+        self.parameter_form.addRow("溶解颜色", self._color_button(
             "dissolve_color", layer.get("dissolve_color", "#FFFFFFFF"),
             lambda color: self._set_layer_value("dissolve_color", color)))
+        section("颜色、点光与地面贴花")
         stops = QHBoxLayout()
         for i, color in enumerate(_colors(layer.get("colors") or self._document["color_stops"])):
             stops.addWidget(self._color_button(f"stop_{i}", color, lambda c, n=i: self._stop(n, c), True))
-        self.parameter_form.addRow("Color Stops", stops)
+        self.parameter_form.addRow("颜色节点", stops)
         for group, title, defaults in (
-            ("dynamic_light", "Dynamic Point Light", dict(color="#FFAA55FF", radius=96., intensity=2.)),
-            ("ground_decal", "Ground Decal", dict(texture="", radius=65., duration=1.))):
+            ("dynamic_light", "动态点光源", dict(color="#FFAA55FF", radius=96., intensity=2.)),
+            ("ground_decal", "地面贴花", dict(texture="", radius=65., duration=1.))):
             values = self._document.get(group)
             values = values if isinstance(values, dict) else {}
             def change(key, value, g=group, base=defaults):
@@ -1577,12 +2562,12 @@ class QtVfxComposerWidget(QWidget):
                         box.setChecked(True)
                     fn(k, v)
                 if key == "color":
-                    self.parameter_form.addRow("Color", self._color_button(name, value, apply))
+                    self.parameter_form.addRow("颜色", self._color_button(name, value, apply))
                 elif key == "texture":
                     field = QLineEdit(str(value))
                     field.textEdited.connect(apply)
                     self._parameter_widgets[name] = field
-                    self.parameter_form.addRow("Texture", field)
+                    self.parameter_form.addRow("纹理", field)
                 else:
                     spin(name, value, 0., {"radius": 4096., "intensity": 20., "duration": 60.}[key], apply)
 
@@ -1618,6 +2603,68 @@ class QtVfxComposerWidget(QWidget):
         colors = _colors(layer.get("colors") or self._document["color_stops"])
         colors[index] = color
         self.set_color_stops(colors)
+
+    def _emitter_fields(self, layer):
+        def combo(key, label, choices):
+            field = QComboBox()
+            for title, value in choices:
+                field.addItem(title, value)
+            field.setCurrentIndex(max(0, field.findData(layer.get(key))))
+            field.currentIndexChanged.connect(lambda i: self._set_layer_value(key, field.itemData(i)))
+            self._parameter_widgets[key] = field
+            self.parameter_form.addRow(label, field)
+
+        combo("render_mode", "渲染模式", (("公告牌", "billboard"), ("速度拉伸", "stretched"),
+              ("水平贴地", "horizontal"), ("垂直立面", "vertical"), ("3D 模型粒子", "mesh_3d"),
+              ("网格四边形", "mesh_quad")))
+        combo("emit_shape", "发射形状", (("点/盒", "box"), ("点", "point"), ("圆环", "ring"), ("球体", "sphere"), ("锥体", "cone")))
+        for key, label, limit, default in (("shape_radius", "发射半径", 4096, 0),
+                                           ("shape_inner_radius", "内径", 4096, 0),
+                                           ("stretch_scale", "拉伸倍率", 16, 1)):
+            field = QDoubleSpinBox()
+            field.setRange(0, limit)
+            field.setValue(layer.get(key, default))
+            field.valueChanged.connect(lambda value, k=key: self._set_layer_value(k, value))
+            self._parameter_widgets[key] = field
+            self.parameter_form.addRow(label, field)
+        combo("mesh_shape", "3D 网格形态", [(s or "默认碎石", s) for s in MMRFX_MESH_SHAPES])
+        line = QHBoxLayout()
+        model = QLineEdit(layer.get("mesh_path", ""))
+        browse = QPushButton("浏览…")
+        line.addWidget(model, 1)
+        line.addWidget(browse)
+        self.parameter_form.addRow("自定义模型 (.glb/.mdx)", line)
+        self._parameter_widgets["mesh_path"] = model
+
+        def commit():
+            value = model.text().replace("\\", "/")
+            try:
+                if Path(value).is_absolute():
+                    path = Path(value).resolve()
+                    value = next(path.relative_to(root.resolve()).as_posix() for root in self.preview_canvas.roots()
+                                 if path.is_relative_to(root.resolve()))
+                validate_emitter({"mesh_path": value})
+            except (StopIteration, ValueError, OSError, RuntimeError):
+                model.setText(layer.get("mesh_path", ""))
+                model.setToolTip("请选择资源目录内的 .glb 或 .mdx 模型")
+                return
+            model.setText(value)
+            model.setToolTip("")
+            self._set_layer_value("mesh_path", value)
+
+        def choose():
+            path, _ = QFileDialog.getOpenFileName(self, "自定义模型", str(self.asset_dir or ""), "模型 (*.glb *.mdx)")
+            if path:
+                model.setText(path)
+                commit()
+
+        model.editingFinished.connect(commit)
+        browse.clicked.connect(choose)
+        align = QCheckBox("速度朝向对齐")
+        align.setChecked(layer.get("mesh_align_velocity", False))
+        align.toggled.connect(lambda value: self._set_layer_value("mesh_align_velocity", value))
+        self._parameter_widgets["mesh_align_velocity"] = align
+        self.parameter_form.addRow(align)
 
     def _shape_changed(self, value):
         if self._building_editor:
@@ -1760,12 +2807,12 @@ class QtVfxComposerWidget(QWidget):
 
     def _update_badges(self) -> None:
         result = self.validate_current()
-        self.validation_badge.setText("✓ Valid" if result["valid"] else "⚠ " + (result["errors"][0] if result["errors"] else "Invalid"))
-        self.memory_badge.setText(f"Memory {result['memory_bytes']:,} / {MAX_MMRFX_BYTES:,} bytes")
+        self.validation_badge.setText("✓ 有效 Valid" if result["valid"] else "⚠ " + (result["errors"][0] if result["errors"] else "Invalid"))
+        self.memory_badge.setText(f"内存 {result['memory_bytes']:,} / {MAX_MMRFX_BYTES:,} 字节")
         self.validation_badge.setToolTip("\n".join(result["errors"]))
         safety = self.validate_linear_hdr_safety()
-        self.hdr_safety_badge.setText("Linear HDR safe <= 4.5" if bool(safety.get("safe", False)) else "Linear HDR > 4.5")
-        details = ["linear HDR hot-core limit: 4.5"]
+        self.hdr_safety_badge.setText("Linear HDR 安全 ≤ 4.5" if bool(safety.get("safe", False)) else "Linear HDR > 4.5")
+        details = ["线性 HDR 亮度上限: 4.5"]
         details.extend(str(item) for item in safety.get("issues", []))
         self.hdr_safety_badge.setToolTip("\n".join(details))
 
@@ -1827,8 +2874,7 @@ class QtVfxComposerWidget(QWidget):
 
     def set_bridge(self, bridge):
         self.bridge = bridge
-        self._frame_key = None
-        self.dx_frame.setText("等待 DX11 帧")
+        self.dx11.reset()
         if self.mode_bar.currentIndex() == 1:
             self.refresh_dx11_frame()
 
@@ -1836,13 +2882,15 @@ class QtVfxComposerWidget(QWidget):
         try:
             with Path(path).open("rb") as stream:
                 raw = stream.read(MAX_MMRFX_BYTES+1)
-            return len(raw) <= MAX_MMRFX_BYTES and self.load_document(json.loads(raw.decode("utf-8-sig")))
+            if len(raw) > MAX_MMRFX_BYTES:
+                return False
+            return self.load_document(json.loads(raw.decode("utf-8-sig")), source=Path(path).resolve(),
+                                      digest=sha256(raw).digest())
         except (OSError, ValueError, TypeError, RecursionError):
             return False
 
     def _connected(self):
-        state = getattr(self.bridge, "connected", False)
-        return bool(state() if callable(state) else state)
+        return _is_connected(self.bridge)
 
     def _runtime(self, document):
         doc = copy.deepcopy(document)
@@ -1874,11 +2922,8 @@ class QtVfxComposerWidget(QWidget):
 
     def _preview_mode(self, index):
         self.preview_stack.setCurrentIndex(index)
-        self._frame_timer.stop()
         if index == 1:
             self.refresh_dx11_frame()
-            if self.isVisible():
-                self._frame_timer.start()
 
     def _show_live_frame(self):
         if self.mode_bar.currentIndex() == 1:
@@ -1888,69 +2933,35 @@ class QtVfxComposerWidget(QWidget):
 
     def _sync_frame(self):
         self._poll_frame()
-        # Request another capture only after the last one arrived or timed out.
-        if self._pending_ticks <= 0:
+        if not self.dx11._capture_inflight:
             self.refresh_dx11_frame()
-        else:
-            self._pending_ticks -= 1
 
     def refresh_dx11_frame(self):
-        self._pending_ticks = 4
-        try:
-            if self._connected() and self.bridge.request_re_dx11_preview_frame(640, 420):
-                self._poll_frame()
-                return True
-            self.live_status.setText("15679 未连接或请求失败")
-        except Exception as exc:
-            self.live_status.setText(str(exc)[:80])
-        return False
+        self.dx11.request()
+        accepted = self.dx11._capture_inflight
+        if accepted:
+            self._poll_frame()
+        return accepted
 
     def _poll_frame(self):
-        getter = getattr(self.bridge, "get_dx11_preview_frame", None)
-        if not callable(getter):
-            return
-        try:
-            frame = getter()
-            if not isinstance(frame, dict):
-                return
-            data = frame.get("png_b64")
-            key = (frame.get("ts_ms"), data, self.dx_frame.size())
-            if not isinstance(data, str) or len(data) > 4*1024*1024 or key == self._frame_key:
-                return
-            raw = frame.get("png_bytes")
-            if not isinstance(raw, bytes):
-                raw = base64.b64decode(data, validate=True)
-            if raw[:8] != b"\x89PNG\r\n\x1a\n" or len(raw) < 24:
-                return
-            w, h = struct.unpack_from(">II", raw, 16)
-            if not (1 <= w <= 4096 and 1 <= h <= 4096):
-                return
-            image = QPixmap()
-            if image.loadFromData(raw, "PNG"):
-                self._frame_key = key
-                self._pending_ticks = 0
-                self.dx_frame.setPixmap(image.scaled(self.dx_frame.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                self.live_status.setText(f"DX11 · {w}×{h} · {key[0]} ms")
-        except (ValueError, TypeError, RuntimeError, OSError):
-            return
+        self.dx11.poll()
 
-    def hideEvent(self, event):
-        self._frame_timer.stop()
-        super().hideEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._watch_closed:
+            self._watch_closed = False
+            self._toggle_watch(self.auto_watch_cb.isChecked())
         canvas = self.preview_canvas
         if canvas.opengl_available and canvas.gl_widget is None:
             canvas.gl_widget = Vfx3DPreviewGLWidget(canvas)
-            canvas.gl_widget.setGeometry(canvas.rect())
+            canvas.gl_widget.setGeometry(canvas.contentsRect())
             canvas.set_render_backend("opengl")
-        if self.mode_bar.currentIndex() == 1:
-            self._frame_timer.start()
 
     def closeEvent(self, event):
+        self._watch_closed = True
+        self._toggle_watch(False)
         self.pause()
-        self._frame_timer.stop()
         gl = self.preview_canvas.gl_widget
         if gl:
             gl.hide()
@@ -1973,6 +2984,11 @@ class QtVfxComposerWidget(QWidget):
             return False
         if not output.commit():
             return False
+        self.current_path = Path(path).resolve()
+        self._last_synced_digest = sha256(raw).digest()
+        self._refresh_project_effects()
+        self.template_combo.setCurrentIndex(max(0, self.template_combo.findData(str(self.current_path))))
+        self._sync_watch()
         self.sig_mmrfx_saved.emit(str(path), copy.deepcopy(runtime))
         if self.auto_hot_reload.isChecked() and self.bridge is not None:
             self.hot_reload(runtime)
@@ -2020,12 +3036,12 @@ class QtVfxComposerWidget(QWidget):
         return {"safe": True, "issues": []}
 
     def _save_dialog(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save MMRFX v3", "effect_v3.mmrfx", "MMRFX v3 (*.mmrfx);;JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "保存 MMRFX v3", "effect_v3.mmrfx", "MMRFX v3 (*.mmrfx);;JSON (*.json)")
         if path:
             self.save_mmrfx(path)
 
     def _safe_export_dialog(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Safe export MMRFX v3", "effect_safe_v3.mmrfx", "MMRFX v3 (*.mmrfx);;JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "安全导出 MMRFX v3", "effect_safe_v3.mmrfx", "MMRFX v3 (*.mmrfx);;JSON (*.json)")
         if path:
             self.safe_export_mmrfx(path)
 
@@ -2075,7 +3091,7 @@ class QtVfxComposerWidget(QWidget):
             return False
 
     def _import_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import Effekseer", "", "Effekseer (*.efk *.efkefc)")
+        path, _ = QFileDialog.getOpenFileName(self, "导入 Effekseer", "", "Effekseer (*.efk *.efkefc)")
         if path:
             self.import_efk(path)
 
@@ -2105,4 +3121,5 @@ class QtVfxComposerWidget(QWidget):
         return payload
 
 
-__all__ = ["Vfx3DPreviewGLWidget", "QtVfxComposerWidget", "VfxCurveCanvas", "VfxTimelineCanvas", "VfxPreviewCanvas", "MAX_MMRFX_BYTES", "DIABLO4_TEMPLATE_NAMES"]
+__all__ = ["Vfx3DPreviewGLWidget", "QtVfxComposerWidget", "VfxCurveCanvas", "VfxTimelineCanvas",
+           "VfxPreviewCanvas", "MAX_MMRFX_BYTES", "DIABLO4_TEMPLATE_NAMES", "TsubuNovaImportDialog"]

@@ -1,15 +1,17 @@
 """Unit actions, socket markers and combat preview. All times are local milliseconds."""
 from __future__ import annotations
 
-import base64
+import copy
+from hashlib import file_digest
 import math
+import re
 import time
 from pathlib import Path
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QSize, Signal, Slot, QSignalBlocker
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QPixmap, QRadialGradient
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QSize, Signal, Slot, QSignalBlocker, QFileSystemWatcher
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QRadialGradient
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
     QApplication, QWidget, QPushButton, QCheckBox, QComboBox, QDoubleSpinBox, QSpinBox,
@@ -25,31 +27,28 @@ from ..core.unit_timeline_doc import (
     UnitTimelineDocument, scan_map_units_catalog,
 )
 from ..terrain_editor.mdx_renderer import War3AssetLoader
+from .studio_viewport_core import Dx11LivePreviewHost, StudioStageRenderer
+from .theme import get_workbench_paint_palette, set_save_state
 
 LABELS = ("伤害判定", "投射创建", "投射发射", "刀光区间", "特效事件", "打击感")
-COLORS = ("#ff6686", "#ffce52", "#ff9147", "#62e4be", "#ae90ff", "#56c8ff")
+TRACK_COLORS = ("red", "gold", "orange", "green", "purple", "cyan")
 KEYS = "DCPSMH"
 FRAME = 1000 / 32
-STYLE = """
-QWidget#timeline {background:#0d1019;color:#ebf1ff;}
-#timeline QLabel,#timeline QCheckBox {color:#c8d6eb;}
-#timeline QLabel[role="title"] {font-size:15px;font-weight:bold;color:#f2f6ff;}
-#timeline QLabel[role="badge"] {background:#203550;color:#82d7ff;border-radius:6px;padding:5px;}
-#timeline QFrame[panel="true"] {background:#171e2e;border:1px solid #303d55;border-radius:8px;}
-#timeline QPushButton,#timeline QTabBar::tab {background:#1b2335;color:#c3cfe6;border:1px solid #303b52;
- border-radius:5px;padding:5px 7px;}
-#timeline QPushButton:hover,#timeline QTabBar::tab:hover {background:#283b57;}
-#timeline QPushButton:checked,#timeline QTabBar::tab:selected,#timeline QPushButton[primary="true"] {
- background:#255ec6;color:white;border-color:#548dff;}
-#timeline QLineEdit,#timeline QComboBox,#timeline QAbstractSpinBox,#timeline QListWidget {
- background:#101622;color:#deebff;border:1px solid #29344b;border-radius:5px;padding:4px;}
-#timeline QListWidget::item {padding:5px;border-bottom:1px solid #222c40;}
-#timeline QListWidget::item:selected {background:#20365a;color:#edf5ff;}
-#timeline QSlider::groove:horizontal {height:5px;background:#344561;border-radius:2px;}
-#timeline QSlider::handle:horizontal {width:14px;margin:-5px 0;background:#ae90ff;border-radius:7px;}
-#timeline QTabWidget::pane,#timeline QScrollArea {border:0;}
-#timeline QScrollArea > QWidget > QWidget {background:#111724;}
-"""
+
+
+class _PathLabel(QLabel):
+    def setText(self, path):
+        self.setToolTip(path)
+        self._fit()
+
+    def _fit(self):
+        super().setText(self.fontMetrics().elidedText(
+            self.toolTip(), Qt.ElideMiddle, max(0, self.contentsRect().width()-8)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
 
 
 def label(text, role=""):
@@ -75,10 +74,27 @@ def combo(items, current=None):
     return w
 
 
-def row(*items):
-    w = QWidget()
+class _UnitTitle(QLabel):
+    def __init__(self, name):
+        super().__init__(name)
+        self.setProperty("role", "title")
+        self.setToolTip(name)
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(self.toolTip(), Qt.ElideRight, self.contentsRect().width()))
+
+
+def row(*items, bar=False):
+    w = QFrame()
     box = QHBoxLayout(w)
-    box.setContentsMargins(0, 0, 0, 0)
+    if bar:
+        w.setProperty("bar", True)
+        box.setContentsMargins(5, 3, 5, 3)
+    else:
+        box.setContentsMargins(0, 0, 0, 0)
     box.setSpacing(4)
     for item in items:
         if item is None:
@@ -149,21 +165,22 @@ class MultiTrackTimelineWidget(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#101520"))
+        colors = get_workbench_paint_palette(self.palette())
+        p.fillRect(self.rect(), colors["bg"])
         h = (self.height()-34)/6
         page = self.page
         for i, title in enumerate(LABELS):
             y = 34+i*h
-            p.fillRect(QRectF(0, y, self.width(), h-1), QColor(("#151c2b", "#111827")[i%2]))
-            p.setPen(QColor(COLORS[i]))
+            p.fillRect(QRectF(0, y, self.width(), h-1), colors["bg" if i % 2 else "row"])
+            p.setPen(colors[TRACK_COLORS[i]])
             p.drawText(QPointF(9, y+h/2+5), f"{KEYS[i]}  {title}")
         n = max(2, int((self.width()-138)/82))
         for i in range(n+1):
             ms = page.duration_ms*i/n
             x = self.x(ms)
-            p.setPen(QColor("#2a3851"))
+            p.setPen(colors["grid"])
             p.drawLine(QPointF(x, 29), QPointF(x, self.height()))
-            p.setPen(QColor("#98abc8"))
+            p.setPen(colors["muted"])
             p.drawText(QPointF(x-12, 12), f"{ms:.0f}ms")
             p.drawText(QPointF(x-12, 27), f"p={i/n:.2f}")
         self.hits.clear()
@@ -173,20 +190,20 @@ class MultiTrackTimelineWidget(QWidget):
             if self.drag and self.drag[0] == m["id"]:
                 t, d = self.drag[3:]
             x = self.x(t)
-            color = QColor(COLORS[i])
+            color = colors[TRACK_COLORS[i]]
             rect = QRectF(x-5, 37+i*h, max(42, self.x(t+d)-x+5), h-6)
             if rect.right() > self.width():
                 rect.moveRight(self.width()-1)
             self.hits.append((rect, m))
-            p.setPen(QPen(QColor("white") if m["id"] == page.selected else color, 1.5))
-            p.setBrush(color.darker(215))
+            p.setPen(QPen(colors["text"] if m["id"] == page.selected else color, 1.5))
+            p.setBrush(colors["line"])
             p.drawRoundedRect(rect, 7, 7)
             p.drawText(rect, Qt.AlignCenter, f"{t:.0f}")
         x = self.x(page.time_ms)
-        p.setPen(QPen(QColor("#41d8ff"), 2))
-        p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
-        p.setBrush(QColor("#41d8ff"))
-        p.drawPolygon(QPolygonF([QPointF(x-6, 0), QPointF(x+6, 0), QPointF(x, 9)]))
+        p.setPen(QPen(colors["accent"], 2))
+        p.drawLine(QPointF(x, 33), QPointF(x, self.height()))
+        p.setBrush(colors["accent"])
+        p.drawPolygon(QPolygonF([QPointF(x-5, 30), QPointF(x+5, 30), QPointF(x, 36)]))
         p.end()
 
     def mousePressEvent(self, e):
@@ -265,12 +282,16 @@ class _Scene:
         page = self.page
         yaw, pitch = map(math.radians, (self.yaw, self.pitch))
         c, s, a, b = math.cos(yaw), math.sin(yaw), math.sin(pitch), math.cos(pitch)
-        reach = max((v["pos"][0] for v in page.preview.get("bounce_nodes", [])), default=0)
-        scale = self.zoom*min(w/max(840, page.distance*1.65, reach*1.55), h/540)
-        center = QPointF(w*.34, h*.58)+self.pan
+        reach = getattr(page, "model_reach", 0.) * page.scale if page.model else 0.
+        model_top = page.model_top * page.scale if page.model else 160.
+        # Frame the actor independently of the selected attack's target distance.
+        height = abs(b)*model_top + abs(a)*reach
+        scale = self.zoom*min(w/max(160., reach*2.3), h/max(180., height*1.85, abs(a)*reach*3.))
+        center = QPointF(w*.50, h*.62)+self.pan
         return w, h, c, s, a, b, scale, center
 
     def draw(self, p, native, *, pre_rendered_pose=None):
+        pose = pre_rendered_pose if native else self.page.pose()
         w, h, c, s, a, b, scale, center = self._view_transform()
         page = self.page
         def project(v):
@@ -286,7 +307,6 @@ class _Scene:
                     p.drawLine(project((i,-500,0)), project((i,500,0)))
                     if i <= 500:
                         p.drawLine(project((-500,i,0)), project((1000,i,0)))
-        pose = pre_rendered_pose if native else page.pose()
         factor = page.scale
         def world(v):
             return tuple(float(k)*factor for k in v)
@@ -432,6 +452,9 @@ class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
         super().__init__()
         self.setAutoFillBackground(False)
         self.setup(page)
+        self.stage = StudioStageRenderer()
+        self.hdr_active = False
+        self.primitive_count = 0
         self.textures = {}
         self._hud_tex = 0
         self._hud_tex_size = (0, 0)
@@ -443,10 +466,19 @@ class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
         context = self.context()
         if context is not None:
             context.aboutToBeDestroyed.connect(self.cleanup, Qt.UniqueConnection)
+        self.stage.initialize()
 
     @Slot()
     def cleanup(self):
         self.release_textures()
+        if self.isValid():
+            self.makeCurrent()
+            try:
+                self.stage.release()
+            finally:
+                self.doneCurrent()
+        else:
+            self.stage.release()
 
     def release_textures(self):
         ids = [tid for tid in self.textures.values() if tid]
@@ -492,13 +524,9 @@ class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
         GL.glPopMatrix()
         GL.glDepthMask(True)
 
-    def mesh(self, pose, center, scale):
-        GL.glUseProgram(0)
-        if hasattr(GL, "glBindVertexArray"):
-            try:
-                GL.glBindVertexArray(0)
-            except Exception:
-                pass
+    def _draw_stage(self, pose, env, eye, right, up, center, scale):
+        page = self.page
+        GL.glDisable(GL.GL_STENCIL_TEST)
         GL.glMatrixMode(GL.GL_PROJECTION)
         GL.glLoadIdentity()
         GL.glOrtho(0, max(1, self.width()), max(1, self.height()), 0, -1e6, 1e6)
@@ -507,134 +535,70 @@ class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
         GL.glEnable(GL.GL_DEPTH_TEST)
         GL.glDepthFunc(GL.GL_LEQUAL)
         GL.glDisable(GL.GL_CULL_FACE)
-        self._draw_gl_grid(center, scale / max(self.page.scale, 1e-4))
-        if not pose:
-            return
-
-        GL.glLoadIdentity()
+        self._draw_gl_grid(center, scale)
+        # Keep the screen-space transform out of the lighting and normal matrices.
+        GL.glMatrixMode(GL.GL_PROJECTION)
         GL.glTranslatef(center.x(), center.y(), 0.0)
         GL.glScalef(scale, -scale, scale)
         GL.glRotatef(self.pitch - 90.0, 1.0, 0.0, 0.0)
         GL.glRotatef(self.yaw, 0.0, 0.0, 1.0)
-        GL.glActiveTexture(GL.GL_TEXTURE0)
-        GL.glClientActiveTexture(GL.GL_TEXTURE0)
-        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
-        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
-        GL.glTexEnvi(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
-        GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-        GL.glEnableClientState(GL.GL_COLOR_ARRAY)
-        GL.glEnableClientState(GL.GL_TEXTURE_COORD_ARRAY)
-        wire = bool(self.flags["线框"])
-        GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE if wire else GL.GL_FILL)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glLoadIdentity()
 
-        # Render opaque & alpha-test geosets first, then blended/additive geosets
-        ordered = sorted(
-            pose["geosets"],
-            key=lambda g: (1 if int(g.get("filter_mode", 0)) >= 2 else 0),
-        )
-        try:
-            for part in ordered:
-                if part.get("is_team_glow"):
-                    continue
-                alpha = float(part.get("alpha", 1.0))
-                if alpha < 0.02:
-                    continue
-                fmode = int(part.get("filter_mode", 0))
-                path = part.get("texture_path") or ""
-                if path and path not in self.textures:
-                    self.textures[path] = 0
-                    try:
-                        img = self.page.loader.load_blp(path)
-                    except Exception as exc:
-                        self.page._emit_log("WARN", f"{path}: {exc}")
-                        img = None
-                    if img is not None:
-                        rgba = img.convert("RGBA")
-                        tid = int(GL.glGenTextures(1))
-                        GL.glBindTexture(GL.GL_TEXTURE_2D, tid)
-                        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
-                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
-                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
-                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_REPEAT)
-                        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_REPEAT)
-                        GL.glTexImage2D(
-                            GL.GL_TEXTURE_2D, 0, GL.GL_RGBA, rgba.width, rgba.height, 0,
-                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, rgba.tobytes(),
-                        )
-                        self.textures[path] = tid
-                tex_id = self.textures.get(path, 0)
-                # Skip untextured translucent/additive hero-glow or FX billboard planes
-                if fmode >= 2 and not tex_id:
-                    continue
+        active = []
+        unit_fx = None
+        for m in sorted(page.markers(), key=lambda item: item["time_ms"]):
+            elapsed = page.time_ms - m["time_ms"]
+            duration = max(450., m.get("duration_ms", 0.))
+            if not 0 <= elapsed <= duration:
+                continue
+            effect = m.get("unit_pbr_fx")
+            if effect and effect != "none":
+                color = {"hit_flash": (1., 1., 1., 1.), "ice_freeze": (.4, .85, 1., 1.),
+                         "stealth_ghost": (.5, .7, 1., 1.)}.get(effect, (1., .48, .12, 1.))
+                unit_fx = dict(effect=effect, intensity=1.15, color=color,
+                               dissolve_progress=elapsed / duration)
+            if str(m.get("vfx_path", "")).lower().endswith(".mmrfx"):
+                active.append((m, elapsed / 1000.))
 
-                faces = np.ascontiguousarray(part["faces"], dtype=np.uint32)
-                verts = np.ascontiguousarray(part["verts"], dtype=np.float32)
-                if not faces.size or faces.max() >= len(verts):
-                    continue
-                uv = np.ascontiguousarray(part["uvs"], dtype=np.float32)
-                normals = np.asarray(part["norms"])
-                if uv.shape != (len(verts), 2) or normals.shape != verts.shape:
-                    continue
-                light = np.clip(normals @ [0.30, -0.60, 0.74], 0.0, 1.0)
-                colors = np.empty((len(verts), 4), np.float32)
-                if part.get("is_team_color") and not tex_id:
-                    colors[:, :3] = [0.42, 0.10, 0.10] + light[:, None] * [0.55, 0.14, 0.12]
-                elif fmode in (3, 4):
-                    colors[:, :3] = 1.0
-                else:
-                    colors[:, :3] = [0.38, 0.42, 0.50] + light[:, None] * [0.68, 0.62, 0.56]
-                colors[:, 3] = alpha
+        if pose:
+            GL.glPushMatrix()
+            try:
+                GL.glScalef(page.scale, page.scale, page.scale)
+                self.stage.render_mdx_pose(
+                    pose, loader=page.loader, textures_cache=self.textures,
+                    category=page.catalog.get(page.code, {}).get("category", "player"),
+                    wire=self.flags["线框"], env=env, eye_pos=eye, time_sec=page.time_ms / 1000.,
+                    unit_fx=unit_fx, hdr_active=self.hdr_active)
+            finally:
+                GL.glPopMatrix()
 
-                if fmode == 0:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glDisable(GL.GL_BLEND)
-                    GL.glDepthMask(True)
-                elif fmode == 1:
-                    GL.glEnable(GL.GL_ALPHA_TEST)
-                    GL.glAlphaFunc(GL.GL_GREATER, 0.35)
-                    GL.glDisable(GL.GL_BLEND)
-                    GL.glDepthMask(True)
-                elif fmode in (3, 4):
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE)
-                    GL.glDepthMask(False)
-                elif fmode == 5:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_ZERO, GL.GL_SRC_COLOR)
-                    GL.glDepthMask(False)
-                else:
-                    GL.glDisable(GL.GL_ALPHA_TEST)
-                    GL.glEnable(GL.GL_BLEND)
-                    GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-                    GL.glDepthMask(False)
-
-                if tex_id:
-                    GL.glEnable(GL.GL_TEXTURE_2D)
-                    GL.glBindTexture(GL.GL_TEXTURE_2D, tex_id)
-                else:
-                    GL.glDisable(GL.GL_TEXTURE_2D)
-
-                GL.glVertexPointer(3, GL.GL_FLOAT, 0, verts)
-                GL.glColorPointer(4, GL.GL_FLOAT, 0, colors)
-                GL.glTexCoordPointer(2, GL.GL_FLOAT, 0, uv)
-                GL.glDrawElements(GL.GL_TRIANGLES, faces.size, GL.GL_UNSIGNED_INT, faces)
-        finally:
-            GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
-            GL.glDisable(GL.GL_TEXTURE_2D)
-            GL.glDisable(GL.GL_ALPHA_TEST)
-            GL.glDisable(GL.GL_DEPTH_TEST)
-            GL.glDepthMask(True)
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glDisableClientState(GL.GL_COLOR_ARRAY)
-            GL.glDisableClientState(GL.GL_TEXTURE_COORD_ARRAY)
+        if not active or not page.assets:
+            return
+        pins = dict((pose or {}).get("sockets", {}))
+        for bone in (pose or {}).get("bones", {}).values():
+            pins.setdefault(bone["name"], bone)
+        for m, seconds in active:
+            path = Path(m["vfx_path"])
+            for base in (page.assets / "vfx", page.assets, page.root):
+                doc = self.stage.load_mmrfx_cached(base / path)
+                if doc:
+                    break
+            if not doc:
+                continue
+            pos = pins.get(m.get("socket_name"), {}).get("pos", (0., 0., 0.))
+            offset = m.get("offset_xyz", (0., 0., 0.))
+            origin = tuple(float(x) * page.scale + d for x, d in zip(pos, offset))
+            self.primitive_count += self.stage.render_mmrfx_document(
+                doc, seconds, origin=origin, scale=m.get("scale", 1.) * .55,
+                cam_right=right, cam_up=up, hdr_boost=1.25)
 
     def _draw_hud_overlay_gl(self, w, h, pose):
         from PySide6.QtGui import QImage
-        iw, ih = max(1, int(w)), max(1, int(h))
+        dpr = self.devicePixelRatioF() or 1.
+        iw, ih = max(1, round(w*dpr)), max(1, round(h*dpr))
         img = QImage(iw, ih, QImage.Format_RGBA8888)
+        img.setDevicePixelRatio(dpr)
         img.fill(Qt.transparent)
         p = QPainter(img)
         try:
@@ -681,21 +645,24 @@ class UnitTimelineGLViewport(_Scene, QOpenGLWidget):
         GL.glDepthMask(True)
 
     def paintGL(self):
-        w, h, _c, _s, _a, _b, scale, center = self._view_transform()
-        dpr = float(self.devicePixelRatioF() or 1.0)
-        GL.glViewport(0, 0, max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
-        GL.glDisable(GL.GL_SCISSOR_TEST)
-        GL.glDisable(GL.GL_STENCIL_TEST)
-        GL.glDepthMask(True)
-        GL.glClearColor(0.055, 0.071, 0.106, 1.0)
-        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
-
         pose = self.page.pose()
+        w, h, c, s, a, b, scale, center = self._view_transform()
+        right, up = (c, -s, 0.), (a*s, a*c, b)
+        eye = (-900*b*s, -900*b*c, 900*a)
+        dpr = self.devicePixelRatioF() or 1.
+        size = (max(1, round(w*dpr)), max(1, round(h*dpr)))
+        default_fbo = int(self.defaultFramebufferObject())
+        self.primitive_count = 0
         try:
-            self.mesh(pose, center, scale * self.page.scale)
+            env = self.stage.resolve_stage_env(self.page._scene_env, eye_pos=eye)
+            self.hdr_active = self.stage.begin_frame(default_fbo, size, hdr_enabled=True)
+            try:
+                self._draw_stage(pose, env, eye, right, up, center, scale)
+            finally:
+                self.stage.end_frame(default_fbo, env, bloom=True, hdr_active=self.hdr_active)
         except Exception as exc:
             self.page.status.setText(str(exc))
-            pose = None
+        GL.glViewport(0, 0, *size)
         self._draw_hud_overlay_gl(w, h, pose)
 
 
@@ -712,78 +679,8 @@ class _OfflineViewport(_Scene, QWidget):
             p.end()
 
 
-class Dx11LivePreviewPane(QWidget):
-    def __init__(self, page):
-        super().__init__()
-        self.page = page
-        self.last = None
-        self._capture_inflight = False
-        self._capture_started = 0.
-        self._capture_baseline = None
-        self.canvas = label("等待连接 War3 · 15679")
-        self.canvas.setAlignment(Qt.AlignCenter)
-        self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        box = QVBoxLayout(self)
-        box.addWidget(self.canvas, 1)
-        self.auto = QCheckBox("自动刷新 (2Hz)")
-        box.addWidget(row(button("刷新 DX11 帧", self.request), self.auto))
-        box.addWidget(button("▶ 实机触发当前动作", self.trigger, True))
-
-    def request(self):
-        if self.page.bridge.connected:
-            now = time.monotonic()
-            if self._capture_inflight and now - self._capture_started < 2.5:
-                return
-            frame = self.page.bridge.get_dx11_preview_frame() or {}
-            self._capture_baseline = frame.get("png_b64")
-            self._capture_started = now
-            self._capture_inflight = self.page.bridge.request_re_dx11_preview_frame(800, 520) is not False
-        else:
-            self.page.status.setText("请先连接 War3 · 15679")
-
-    def trigger(self):
-        p = self.page
-        if p.bridge.connected and p.doc:
-            index = next((i for i,m in enumerate(p.doc.attack_modes) if m["id"] == p.mode_id), -1)
-            ok = p.bridge.send_re_unit_timeline_preview(p.code, p.sequence, p.time_ms, index, p.distance)
-            p.status.setText("动作已发送" if ok else "发送失败")
-            self.request()
-        else:
-            p.status.setText("请选择单位并连接 War3")
-
-    def poll(self):
-        if not self.page.bridge.connected:
-            self.last = None
-            self._capture_inflight = False
-            self._capture_baseline = None
-            self.canvas.setText("等待连接 War3 · 15679")
-            return
-        frame = self.page.bridge.get_dx11_preview_frame() or {}
-        data = frame.get("png_b64")
-        if self._capture_inflight and (
-            (data and data != self._capture_baseline) or time.monotonic() - self._capture_started >= 2.5
-        ):
-            self._capture_inflight = False
-        if self.auto.isChecked():
-            self.request()
-        if not data:
-            self.canvas.setText("已连接 · 请刷新 DX11 帧")
-        elif data != self.last or self.size() != getattr(self, "last_size", None):
-            self.last, self.last_size = data, self.size()
-            try:
-                raw = base64.b64decode(data, validate=True)
-                if len(raw)<24 or max(int.from_bytes(raw[i:i+4],"big") for i in (16,20)) > 4096:
-                    raise ValueError
-                pix = QPixmap()
-                if not pix.loadFromData(raw, "PNG"):
-                    raise ValueError
-                self.canvas.setPixmap(pix.scaled(self.canvas.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            except (ValueError, TypeError):
-                self.canvas.setText("帧解码失败 · 请刷新")
-
-
 class QtUnitTimelineWorkbenchPage(QWidget):
-    def __init__(self, get_cfg, on_log=None, bridge=None, parent=None):
+    def __init__(self, get_cfg, on_log=None, bridge=None, parent=None, *, asset_loader=None):
         super().__init__(parent)
         self.get_cfg, self._on_log = get_cfg, on_log
         self._pose_key = self._pose_value = None
@@ -791,14 +688,22 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self._closed = False
         self.bridge = bridge if bridge is not None else StudioBridgeClient()
         self.owns_bridge = bridge is None
-        self.loader = War3AssetLoader()
+        self.loader = asset_loader if asset_loader is not None else War3AssetLoader()
+        self._scene_env = None
         self.doc = self.model = self.composer = self.fx_path = None
         self.code = self.selected = self.mode_id = ""
         self.sequence, self.duration_ms, self.time_ms = "Attack 1", 1200., 0.
         self.distance, self.scale, self.preview = 460, 1., {}
         self.docs, self.saved, self.catalog = {}, {}, {}
+        self._timeline_digests = {}
+        self._timeline_retries = 0
+        self._timeline_watch = QFileSystemWatcher(self)
+        self._timeline_timer = QTimer(self, singleShot=True, interval=250)
+        self._timeline_timer.timeout.connect(self._check_timeline)
+        self._timeline_watch.directoryChanged.connect(self._queue_timeline)
+        self._timeline_watch.fileChanged.connect(self._queue_timeline)
         self.setObjectName("timeline")
-        self.setStyleSheet(STYLE)
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.clock = QTimer(self, interval=16)
         self.clock.timeout.connect(self.advance)
         self.poller = QTimer(self, interval=500)
@@ -809,21 +714,23 @@ class QtUnitTimelineWorkbenchPage(QWidget):
     def build(self):
         box = QVBoxLayout(self)
         box.setContentsMargins(7,7,7,7)
-        self.badge, self.path_info, self.dirty = label("","badge"), label(""), label("")
+        self.badge, self.path_info, self.dirty = label("","badge"), _PathLabel(), label("")
+        self.path_info.setTextFormat(Qt.PlainText)
+        self.path_info.setText("尚未打开项目，请先选择项目")
         self.path_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.connect_btn = button("连接 15679", self.connect_live)
         self.workspaces, self.workspace_group = segments(["🎬 单位动作时间轴","✨ .mmrfx v3 特效工坊"], self.workspace)
         box.addWidget(row(label("🎬 地图单位动作与时间轴标记工作台","title"), self.badge,
-                          self.path_info, self.dirty, self.workspaces))
+                          self.path_info, self.dirty, self.workspaces, bar=True))
         self.stack = QStackedWidget()
         box.addWidget(self.stack, 1)
         body, contents = column()
         self.stack.addWidget(body)
         modes, self.view_group = segments(["1A OpenGL 交互","1B DX11 实机画质","AB 分屏对比"], self.set_viewport_mode)
         contents.addWidget(row(modes, None, self.connect_btn, button("🔄 重载",self.reload),
-                               button("💾 保存标记 & 热刷新",self.save_current_timeline,True),
+                               button("💾 保存标记 && 热刷新",self.save_current_timeline,True),
                                button("📄 导出配置 (Lua/Py)",self.show_export_dialog),
-                               button("⚡ 战斗代码片段",lambda: self.show_export_dialog(1))))
+                               button("⚡ 战斗代码片段",lambda: self.show_export_dialog(1)), bar=True))
         split = QSplitter()
         contents.addWidget(split,1)
         left, l = column(True)
@@ -842,34 +749,43 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         split.addWidget(center)
         self.viewport = (_OfflineViewport if QApplication.platformName() in ("offscreen","minimal")
                          else UnitTimelineGLViewport)(self)
-        self.dx11 = Dx11LivePreviewPane(self)
+        self.status = label("")
+        self.dx11 = Dx11LivePreviewHost(
+            lambda: self.bridge, on_status=self.status.setText,
+            extra_action=self.trigger_live_preview, extra_label="▶ 实机触发当前动作")
+        self.dx11.trigger = self.trigger_live_preview
         self.views = QSplitter()
         self.views.addWidget(self.viewport)
         self.views.addWidget(self.dx11)
         self.views.setChildrenCollapsible(False)
         self.dx11.hide()
         cameras = [button(title,lambda y=y,p=p:self.viewport.camera(y,p))
-                   for title,y,p in (("正面",90,5),("侧面",0,5),("俯视",0,90),("背面",-90,5))]
+                   for title,y,p in (("正面",-90,5),("侧面",0,5),("俯视",0,90),("背面",90,5))]
         self.toggles = {k:check(k,v,lambda value,k=k:self.toggle(k,value))
                         for k,v in self.viewport.flags.items()}
-        mid.addWidget(row(*cameras,None,*self.toggles.values()))
+        mid.addWidget(row(*cameras,None,*self.toggles.values(),bar=True))
         mid.addWidget(self.views,1)
         self.socket = combo(QUICK_SOCKETS,"Origin")
         self.socket.activated.connect(lambda i:self.assign_socket(self.socket.itemText(i)))
         self.pick = check("3D点选骨骼",False,lambda _:self.viewport.update())
-        mid.addWidget(row(label("投射骨骼"),self.socket,self.pick))
-        mid.addWidget(grid([button(k,lambda k=k:self.assign_socket(k)) for k in QUICK_SOCKETS], 4))
+        mid.addWidget(row(label("投射骨骼"),self.socket,self.pick,bar=True))
+        sockets = row(bar=True)
+        sockets.setObjectName("socketBar")
+        for k, title in zip(QUICK_SOCKETS, ("右武器","左武器","右手","左手","头顶","胸部","原点")):
+            shortcut = button(title, lambda k=k: self.assign_socket(k))
+            shortcut.setToolTip(k)
+            sockets.layout().addWidget(shortcut)
+        mid.addWidget(sockets)
         self.play_btn = button("▶ 播放",self.play,True)
         self.loop, self.align = QCheckBox("循环"), QCheckBox("对齐帧")
         self.loop.setChecked(True)
         self.align.setChecked(True)
         self.speed = combo(["0.25x","0.5x","1.0x","1.5x","2.0x"],"1.0x")
         mid.addWidget(row(self.play_btn,button("⏮",lambda:self.seek(0)),button("◀ 帧",lambda:self.step(-1)),
-                          button("帧 ▶",lambda:self.step(1)),self.loop,self.align,self.speed))
+                          button("帧 ▶",lambda:self.step(1)),self.loop,self.align,self.speed,bar=True))
         adds = []
-        for k,t,title,color in zip(KEYS,TIMELINE_TRACKS,LABELS,COLORS):
+        for k,t,title in zip(KEYS,TIMELINE_TRACKS,LABELS):
             b = button(f"+ {title} [{k}]",lambda t=t:self.add_marker(t))
-            b.setStyleSheet(f"QPushButton {{color:{color};border:1px solid {color};}}")
             adds.append(b)
         mid.addWidget(grid(adds,3))
         self.timeline = MultiTrackTimelineWidget(self)
@@ -897,9 +813,23 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         split.setSizes([245,720,344])
         split.setStretchFactor(1,1)
         split.setChildrenCollapsible(False)
-        self.status = label("")
+        self.status.setObjectName("timelineStatus")
         self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         box.addWidget(self.status)
+
+    def set_scene_environment(self, gizmos_or_doc):
+        self._scene_env = copy.deepcopy(gizmos_or_doc)
+        self.viewport.update()
+
+    def trigger_live_preview(self):
+        if self.bridge.connected and self.doc:
+            index = next((i for i, m in enumerate(self.doc.attack_modes) if m["id"] == self.mode_id), -1)
+            ok = self.bridge.send_re_unit_timeline_preview(
+                self.code, self.logical_sequence(), self.time_ms, index, self.distance)
+            self.status.setText("动作已发送" if ok else "发送失败")
+            self.dx11.request()
+        else:
+            self.status.setText("请选择单位并连接 War3")
 
     def _emit_log(self, level, msg):
         if self._on_log is not None:
@@ -907,7 +837,10 @@ class QtUnitTimelineWorkbenchPage(QWidget):
 
     def reload(self, force=False):
         cfg = self.get_cfg()
-        root = getattr(cfg, "project_dir", None) or getattr(cfg, "project_path", None)
+        raw_dir = getattr(cfg, "project_dir", None)
+        root = raw_dir if isinstance(raw_dir, str) else getattr(cfg, "project_path", None)
+        if not root or str(root).strip() in ("", "."):
+            root = None
         self.set_asset_paths(getattr(cfg, "war3_dir", None), getattr(cfg, "map_lni_dir", None),
                              root, force=True)
 
@@ -935,16 +868,21 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         if isinstance(self.viewport, UnitTimelineGLViewport):
             self.viewport.release_textures()
         self.assets = self.root/"assets" if self.root else None
-        self.path_info.setText(str(self.root or "尚未选择项目"))
-        self.path_info.setToolTip(self.path_info.text())
+        self.path_info.setText(str(self.root or "尚未打开项目，请先选择项目"))
+        if self.composer:
+            self.composer.set_asset_dir(self.assets)
+            self._new_fx()
         self.docs.clear()
         self.saved.clear()
+        self._timeline_digests.clear()
+        self._clear_timeline_watch()
         self.units.clear()
         self.catalog.clear()
         self.fx_path = None
         self.viewport.launch_key = None
         self.code = self.selected = self.mode_id = ""
         self.doc = self.model = None
+        self._sync_unit_context()
         self.actions.clear()
         self.bones.clear()
         self.preview = {}
@@ -962,18 +900,17 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             item.setData(Qt.UserRole,code)
             item.setSizeHint(QSize(180,61))
             u = self.catalog[code]
-            title = label(u["name"], "title")
-            title.setTextFormat(Qt.PlainText)
-            title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            title = _UnitTitle(u["name"])
             cat = {"player":"玩家","enemy":"怪物","boss":"首领"}[u["category"]]
             info = label("")
-            info.setObjectName("stats")
+            info.setObjectName("Muted")
             info.setTextFormat(Qt.PlainText)
-            info.setStyleSheet("color:#8ba4c6")
             card, box = column()
             box.setContentsMargins(6,2,6,2)
             box.setSpacing(1)
-            box.addWidget(row(title,label(cat,"badge")))
+            heading = row(title,label(cat,"badge"))
+            heading.layout().setStretch(0, 1)
+            box.addWidget(heading)
             box.addWidget(info)
             card.setAttribute(Qt.WA_TransparentForMouseEvents)
             self.units.setItemWidget(item,card)
@@ -993,8 +930,8 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             player = u["category"]=="player"
             doc = self.docs.get(code)
             n, a = (len(doc.markers),len(doc.attack_modes)) if doc else (u["marker_count"],u["attack_mode_count"])
-            self.units.itemWidget(item).findChild(QLabel,"stats").setText(f"{code}    ◆ {n}   ⚔ {a}")
-            item.setToolTip(u["model_path"])
+            self.units.itemWidget(item).findChild(QLabel,"Muted").setText(f"{code}    ◆ {n}   ⚔ {a}")
+            item.setToolTip(f'{u["name"]}\n{u["model_path"]}')
             match = query in (code+u["name"]+u["model_path"]).casefold()
             show = match and (True,player,not player,bool(n or a))[f]
             item.setHidden(not show)
@@ -1006,6 +943,78 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             raise ValueError("无效项目或单位编号")
         return self.assets/"timelines"/(code+".unit_timeline.json")
 
+    @staticmethod
+    def _timeline_digest(path):
+        with path.open("rb") as stream:
+            return file_digest(stream, "sha256").digest()
+
+    def _queue_timeline(self, *_):
+        if not self._closed:
+            self._timeline_retries = 2
+            self._timeline_timer.start()
+
+    def _clear_timeline_watch(self):
+        self._timeline_retries = 0
+        self._watch_timeline(None)
+
+    def _watch_timeline(self, path):
+        self._timeline_timer.stop()
+        wanted = set()
+        if path and not self._closed:
+            for folder in (path.parent, self.assets, self.root):
+                if folder.is_dir():
+                    wanted.add(folder)
+                    break
+            if path.is_file():
+                wanted.add(path)
+        watcher = self._timeline_watch
+        active = {Path(p): p for p in watcher.files() + watcher.directories()}
+        for p in active.keys() - wanted:
+            watcher.removePath(active[p])
+        for p in wanted - active.keys():
+            watcher.addPath(str(p))
+
+    def _check_timeline(self):
+        code = self.code
+        if self._closed or not code or not self.assets:
+            return
+        try:
+            path = self.timeline_path(code)
+            self._watch_timeline(path)
+            if not path.is_file():
+                return
+            digest = self._timeline_digest(path)
+            if digest == self._timeline_digests.get(code):
+                return
+            if code in self.dirty_codes():
+                self.status.setText(f"{code} 时间轴在外部已更新，本地有未保存修改，已保留当前编辑。")
+                return
+            doc = UnitTimelineDocument.from_file(path)
+            if doc.data["unit_code"] != code or doc.validate():
+                return
+            if digest != self._timeline_digest(path):
+                self._queue_timeline()
+                return
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            if self._timeline_retries:
+                self._timeline_retries -= 1
+                self._timeline_timer.start()
+            return
+        self.docs[code], self.saved[code] = doc, doc.to_dict()
+        self._timeline_digests[code] = digest
+        self.catalog[code].update(marker_count=len(doc.markers), attack_mode_count=len(doc.attack_modes),
+                                  has_timeline=True, timeline_path=str(path))
+        self.load_unit(code)
+        self.status.setText(f"✨ 外部已更新，自动重载 · {path.name}")
+
+    def _sync_unit_context(self):
+        if self.composer:
+            if self.code and self.doc:
+                self.composer.set_unit_context(self.code, self.catalog[self.code]["name"],
+                                               self.sequence, self.time_ms)
+            else:
+                self.composer.set_unit_context()
+
     def load_unit(self, code):
         self.play(False)
         self._pose_key = self._pose_value = None
@@ -1013,9 +1022,13 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self.doc = self.model = None
         self.code = code
         u = self.catalog[code]
+        self._clear_timeline_watch()
         try:
+            path = self.timeline_path(code)
+            self._watch_timeline(path)
             if code not in self.docs:
-                path = self.timeline_path(code)
+                if path.is_file():
+                    self._timeline_digests[code] = self._timeline_digest(path)
                 if not path.exists() and u["timeline_path"]:
                     path = Path(u["timeline_path"])
                 doc = (UnitTimelineDocument.from_file(path) if path.is_file() else
@@ -1024,7 +1037,10 @@ class QtUnitTimelineWorkbenchPage(QWidget):
                     raise ValueError("单位时间轴无效")
                 self.docs[code], self.saved[code] = doc, doc.to_dict()
             self.doc = self.docs[code]
+            self._queue_timeline()
         except Exception as exc:
+            self._timeline_digests.pop(code, None)
+            self._sync_unit_context()
             self.status.setText(f"读取失败 · {exc}")
             self.actions.clear()
             self.bones.clear()
@@ -1045,9 +1061,20 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             self.model = None
         self.status.setText(path if self.model else "离线线框预览 · 未找到可用的 MDX / MPQ")
         self.sequences = list(sequences)
+        self.model_top = float(getattr(self.model, "height", 0) or 0)
+        self.model_reach = 0.
+        self._bindings = {}
+        real = [s["name"] for s in self.sequences if s["index"] >= 0]
         for m in self.doc.markers:
-            if not any(s["name"] == m["sequence"] for s in self.sequences):
-                self.sequences.append(dict(name=m["sequence"],duration_ms=max(1200,m["time_ms"]+m["duration_ms"]),index=-1))
+            name = m["sequence"]
+            bound = self._bind_sequence(name, real)
+            self._bindings[name] = bound
+            if bound not in real:
+                fallback = next((s for s in self.sequences if s["name"] == name), None)
+                if fallback is None:
+                    fallback = dict(name=name, duration_ms=1200, index=-1)
+                    self.sequences.append(fallback)
+                fallback["duration_ms"] = max(fallback["duration_ms"], m["time_ms"] + m["duration_ms"])
         if not self.sequences:
             self.sequences = [dict(name="Attack 1",duration_ms=1200,index=0)]
         with QSignalBlocker(self.actions):
@@ -1064,9 +1091,25 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             item = QListWidgetItem(f"{name}   {desc}", self.bones)
             item.setData(Qt.UserRole,name)
         self.socket.setCurrentText("Origin")
-        self.actions.setCurrentRow(next((i for i,s in enumerate(self.sequences)
-                                         if "attack" in s["name"].lower()),0))
+        marked = set(self._bindings.values())
+        def priority(i):
+            seq = self.sequences[i]
+            attack = "attack" in seq["name"].casefold()
+            return seq["name"] in marked, seq["index"] >= 0, attack
+        self.actions.setCurrentRow(max(range(len(self.sequences)), key=priority))
         self.refresh()
+
+    @staticmethod
+    def _bind_sequence(name, real):
+        if name in real:
+            return name
+        def normalize(text):
+            return re.sub(r"[\s_-]+", " ", text.casefold()).strip()
+        names = {normalize(s): s for s in real}
+        key = normalize(name)
+        aliases = {"attack": "attack 1", "attack 1": "attack",
+                   "spell slam": "spell", "spell": "spell slam"}
+        return names.get(key, names.get(aliases.get(key), name))
 
     def choose_sequence(self, index):
         if index < 0:
@@ -1082,9 +1125,27 @@ class QtUnitTimelineWorkbenchPage(QWidget):
     def pose(self):
         if self.model and self.seq_index >= 0:
             try:
-                key = (id(self.model), self.seq_index, int(round(self.time_ms)))
+                yaw, pitch = self.viewport.yaw, self.viewport.pitch
+                key = (id(self.model), self.seq_index, round(self.time_ms), round(yaw, 2), round(pitch, 2))
                 if key != self._pose_key:
-                    self._pose_value = self.model.evaluate_sequence_pose(self.seq_index, self.time_ms)
+                    y, p = math.radians(yaw), math.radians(pitch)
+                    c, s, a, b = math.cos(y), math.sin(y), math.sin(p), math.cos(p)
+                    self._pose_value = self.model.evaluate_sequence_pose(
+                        self.seq_index, self.time_ms, cam_right=(c, -s, 0),
+                        cam_up=(a*s, a*c, b), cam_fwd=(-b*s, -b*c, a))
+                    # Animated vertices can exceed the MDX height. Keep the largest
+                    # extent seen for this unit so the zoom doesn't pulse every frame.
+                    for part in self._pose_value.get("geosets", ()):
+                        if part.get("is_team_glow"):
+                            continue
+                        verts = np.asarray(part["verts"])
+                        if verts.size and verts.ndim == 2 and verts.shape[1] == 3:
+                            reach = float(np.hypot(verts[:, 0], verts[:, 1]).max())
+                            if math.isfinite(reach):
+                                self.model_reach = max(self.model_reach, reach)
+                            top = float(verts[:, 2].max())
+                            if math.isfinite(top):
+                                self.model_top = max(self.model_top, top)
                     self._pose_key = key
                 return self._pose_value
             except Exception as exc:
@@ -1092,11 +1153,19 @@ class QtUnitTimelineWorkbenchPage(QWidget):
                 self.model = None
         return None
 
-    def markers(self):
-        return [m for m in self.doc.markers if m["sequence"]==self.sequence] if self.doc else []
+    def markers(self, sequence=None):
+        target = self.sequence if sequence is None else sequence
+        return [m for m in self.doc.markers
+                if self._bindings.get(m["sequence"], m["sequence"]) == target] if self.doc else []
+
+    def logical_sequence(self):
+        markers = self.markers()
+        selected = next((m for m in markers if m["id"] == self.selected), None)
+        return (selected or markers[0])["sequence"] if markers else self.sequence
 
     def seek(self, ms):
         self.time_ms = min(self.duration_ms,max(0.,ms))
+        self._sync_unit_context()
         self.viewport.update()
         self.timeline.update()
 
@@ -1188,12 +1257,12 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self.badge.setText(self.code or "未选择")
         n = len(self.dirty_codes())
         self.dirty.setText(f"未保存 ({n})" if n else "已同步到本地" if self.doc and self.doc.file_path else "无改动")
-        self.dirty.setStyleSheet("color:#ffc45d;background:#322619;padding:5px;border-radius:7px" if n else "color:#63dbbd")
+        set_save_state(self.dirty, "dirty" if n else "saved")
         self.filter_units()
         self.preview = {}
         if self.doc:
             for i,s in enumerate(self.sequences):
-                count = sum(m["sequence"]==s["name"] for m in self.doc.markers)
+                count = len(self.markers(s["name"]))
                 self.actions.item(i).setText(f'{s["name"]}    {s["duration_ms"]:.0f} ms    ◆ {count}')
             try:
                 self.preview = self.doc.simulate_attack_preview(self.distance)
@@ -1210,7 +1279,7 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             return
         self.play(False)
         t = self.snap(self.time_ms)
-        m = self.doc.add_marker(self.sequence,track,t,norm_p=t/self.duration_ms,
+        m = self.doc.add_marker(self.logical_sequence(),track,t,norm_p=t/self.duration_ms,
                                 duration_ms=min(180,self.duration_ms-t) if track=="slash_window" else 0.,
                                 socket_name=self.socket.currentText())
         self.select_marker(m["id"])
@@ -1298,8 +1367,16 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             w.textActivated.connect(self.assign_socket)
             return w
         if key in choices:
-            w = combo(choices[key],value)
-            w.textActivated.connect(commit)
+            titles = dict(zip(TIMELINE_TRACKS, LABELS))
+            titles.update(on_cast="施法时", on_hit="命中时", on_launch="发射时",
+                          base="基础伤害", final="最终伤害", mul="倍率衰减", linear="线性衰减",
+                          custom="自定义", none="无", hit_flash="受击闪光", frost="冰霜",
+                          petrify="石化", dissolve="溶解", rim_glow="边缘发光", sheen="光泽")
+            w = combo([])
+            for option in choices[key]:
+                w.addItem(titles.get(option, option), option)
+            w.setCurrentIndex(w.findData(value))
+            w.activated.connect(lambda i: commit(w.itemData(i)))
             return w
         if isinstance(value,bool):
             return check("",value,commit)
@@ -1307,7 +1384,8 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             integer = key in ("max_depth","split_count","max_bounces")
             w = QSpinBox() if integer else QDoubleSpinBox()
             if not integer:
-                w.setDecimals(4)
+                w.setDecimals(1 if key in ("search_radius", "missile_speed", "arc_height",
+                                            "cone_angle_deg", "yaw_offset_deg") else 2 if attack else 4)
                 w.setSingleStep(.05 if abs(value)<10 else 1)
             bounds = {"time_ms":(0,self.duration_ms),"duration_ms":(0,self.duration_ms),"scale":(.0001,10000),
                       "hitstop_ms":(0,200),"shake_amp":(0,2),"damage_ratio":(0,5),"search_radius":(0,2400),
@@ -1361,11 +1439,20 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         distance.valueChanged.connect(change)
         box.addWidget(row(self.range_check,label("靶距"),distance,readout))
         box.addWidget(label("快捷组合预设","title"))
-        presets = list(ATTACK_MODE_PRESETS)
         box.addWidget(grid([button(v["name"],lambda k=k:self.add_attack_mode(k))
                             for k,v in ATTACK_MODE_PRESETS.items()], 3))
-        types = combo([m["name"] for m in ATTACK_MODE_PRESETS.values()])
-        box.addWidget(row(types,button("+ 添加",lambda:self.add_attack_mode(presets[types.currentIndex()]),True)))
+        projectile = {"missile_speed", "arc_height"}
+        cone = {"search_radius", "cone_angle_deg"}
+        chain = {"search_radius", "max_bounces", "per_hop_decay", "decay_curve", "min_ratio",
+                 "custom_ratios", "allow_repeat_bounce", "exclude_prev_target"}
+        relevant = {
+            "cleave": cone, "fireball_splash": projectile | {"search_radius"},
+            "cone_spray": cone | projectile | {"split_count"},
+            "chain_bounce": chain | projectile, "instant_chain": chain,
+            "pierce_arrow": projectile,
+            "split_volley": projectile | {"cone_angle_deg", "split_count"},
+            "fission_shrapnel": cone | projectile | {"split_count"},
+        }
         labels = dict(name="名称",trigger="触发",damage_ratio="派生伤害比例",search_radius="搜索半径",
                       max_bounces="弹射次数",per_hop_decay="每跳衰减",decay_curve="衰减曲线",
                       min_ratio="最低比例",custom_ratios="逐跳比例",missile_speed="弹道速度",
@@ -1377,8 +1464,12 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         for i,m in enumerate(self.doc.attack_modes if self.doc else []):
             card, layout = column(True)
             key = m["id"]
+            kind = m["kind"]
+            title = f'[{ATTACK_MODE_PRESETS[kind]["name"]}] {i+1} · {m["name"]}'
+            select = button(title.replace("&", "&&"), lambda k=key:self.select_mode(k))
+            select.setToolTip(title)
             layout.addWidget(row(self.field(m,"enabled",True),
-                                 button(f'{i+1} · {m["name"]}',lambda k=key:self.select_mode(k)),
+                                 select,
                                  button("↑",lambda k=key,j=i:self.reorder(k,j-1)),
                                  button("↓",lambda k=key,j=i:self.reorder(k,j+1)),
                                  button("×",lambda k=key:self.remove_mode(k))))
@@ -1387,12 +1478,14 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             more = QWidget()
             advanced = QFormLayout(more)
             more.hide()
-            layout.addWidget(check("进阶规则 & VFX 特效覆盖",False,more.setVisible))
+            layout.addWidget(check("进阶规则 && VFX 特效覆盖",False,more.setVisible))
             layout.addWidget(more)
             form = basic
             for field,title in labels.items():
                 if field=="damage_basis":
                     form = advanced
+                if form is basic and field not in ("name", "trigger", "damage_ratio") and field not in relevant[kind]:
+                    continue
                 form.addRow(title,self.field(m,field,True))
             box.addWidget(card)
         box.addStretch()
@@ -1450,6 +1543,14 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         try:
             path = doc.save(self.timeline_path(code))
             self.saved[code] = doc.to_dict()
+            try:
+                self._timeline_digests[code] = self._timeline_digest(Path(path))
+            except OSError:
+                self._timeline_digests.pop(code, None)
+            if code == self.code:
+                self._watch_timeline(Path(path))
+                if code not in self._timeline_digests:
+                    self._queue_timeline()
             self.catalog[code].update(marker_count=len(doc.markers),attack_mode_count=len(doc.attack_modes),
                                       has_timeline=True,timeline_path=str(path))
         except (OSError,ValueError,TypeError) as exc:
@@ -1513,12 +1614,22 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         if index and self.composer is None:
             try:
                 from .vfx_composer_widget import QtVfxComposerWidget
-                self.composer = QtVfxComposerWidget(bridge=self.bridge)
+                self.composer = QtVfxComposerWidget(bridge=self.bridge, asset_dir=self.assets, embedded=True)
+                self._sync_unit_context()
+                self.fx_badge = _PathLabel()
+                self.fx_badge.setProperty("role", "badge")
+                self.fx_badge.setFixedWidth(190)
+                self.composer.document_loaded.connect(self._fx_loaded)
+                self._new_fx()
                 self.composer.sig_mmrfx_saved.connect(self.fx_saved)
-                host, layout = column()
-                layout.addWidget(row(label(".mmrfx v3","title"),None,button("打开特效",self.open_fx),
-                                     button("保存特效 & 热刷新",self.save_fx,True)))
+                host, layout = column(panel=True)
+                host.setObjectName("fxHost")
+                layout.addWidget(row(label("✨ .mmrfx v3 特效工坊","title"), self.fx_badge, None,
+                                     button("打开 .mmrfx", self.open_fx),
+                                     button("保存特效 && 热刷新", self.save_fx, True),
+                                     button("安全导出 v3", self.composer._safe_export_dialog), bar=True))
                 scroll = QScrollArea()
+                scroll.setObjectName("fxScroll")
                 scroll.setWidgetResizable(True)
                 scroll.setWidget(self.composer)
                 layout.addWidget(scroll,1)
@@ -1544,7 +1655,9 @@ class QtUnitTimelineWorkbenchPage(QWidget):
             self.workspace(1)
             if self.composer and m["vfx_path"]:
                 path = Path(m["vfx_path"])
-                self.open_fx((self.root if path.parts[:1]==("assets",) else self.assets)/path)
+                if self.root and self.assets:
+                    candidates = (self.root/path, self.assets/path, self.assets/"vfx"/path)
+                    self.open_fx(next((p for p in candidates if p.is_file()), candidates[-1]))
 
     def open_fx(self,path=None):
         if not path:
@@ -1557,12 +1670,26 @@ class QtUnitTimelineWorkbenchPage(QWidget):
                 if not self.composer.load_mmrfx_file(path):
                     raise ValueError("无效的 .mmrfx")
                 self.fx_path = path
+                self.fx_badge.setText(path.name)
                 self.status.setText(str(path))
             except (OSError,ValueError,TypeError) as exc:
                 self.status.setText(f"打开失败 · {exc}")
 
+    def _fx_loaded(self):
+        path = self.composer.current_path
+        if path and self.assets and path.is_relative_to(self.assets):
+            self.fx_path = path
+            self.fx_badge.setText(path.name)
+        else:
+            self._new_fx()
+
+    def _new_fx(self):
+        self.fx_path = None
+        self.fx_badge.setText("未保存特效")
+
     def fx_saved(self, path, runtime):
         self.fx_path = Path(path)
+        self.fx_badge.setText(self.fx_path.name)
         self.status.setText(f"已保存 · {path}")
 
     def save_fx(self):
@@ -1606,10 +1733,15 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         self.play_btn.setText("▶ 播放")
         super().hideEvent(event)
 
+    def closeEvent(self, event):
+        self.shutdown()
+        super().closeEvent(event)
+
     def shutdown(self):
         if self._closed:
             return
         self._closed = True
+        self._clear_timeline_watch()
         self.play(False)
         self.poller.stop()
         self._pose_key = self._pose_value = None
@@ -1619,7 +1751,7 @@ class QtUnitTimelineWorkbenchPage(QWidget):
         for timer in self.findChildren(QTimer):
             timer.stop()
         if isinstance(self.viewport,UnitTimelineGLViewport):
-            self.viewport.release_textures()
+            self.viewport.cleanup()
         if self.owns_bridge:
             self.bridge.destroy()
 

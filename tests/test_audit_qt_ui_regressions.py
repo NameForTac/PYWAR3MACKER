@@ -28,23 +28,17 @@ class AuditQtUiRegressions(unittest.TestCase):
         self.assertEqual(parser.parse_args(["import-gltf", "model.glb"]).command, "import-gltf")
         self.assertEqual(parser.parse_args(["desync-diff", "host.json", "client.json"]).command, "desync-diff")
 
-    def test_profiler_panel_batch_flush_and_dark_text_behavior(self):
-        sent = []
-
+    def test_profiler_panel_telemetry_and_dark_text_behavior(self):
         class _Bridge:
-            def send_render_params_batch(self, params):
-                sent.append(dict(params))
+            connected = True
+
+            def send(self, _payload):
                 return True
 
         panel = QtRenderProfilerPanel(bridge=_Bridge())
         try:
-            # Empty flush must not transmit empty batch.
-            panel._flush_params()
-            self.assertEqual(sent, [])
-            panel._changed("bloom_intensity", 75)
-            panel._flush_params()
-            self.assertEqual(sent, [{"bloom_intensity": 0.75}])
             panel.update_profiler({"fps": 60.0, "frame_ms": 16.6, "draw_calls": 100})
+            self.assertEqual(len(panel.history), 1)
             self.assertNotIn("#222", panel.metrics.styleSheet())
         finally:
             panel.stop_timers()

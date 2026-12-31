@@ -2,7 +2,7 @@
 import base64
 import json
 import math
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QTimer, QPointF, QRectF, QSignalBlocker
@@ -12,13 +12,15 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QScrollArea, QFrame, QLabel,
     QPushButton, QLineEdit, QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox,
     QSlider, QMenu, QFileDialog, QColorDialog, QMessageBox, QInputDialog,
-    QSizePolicy, QApplication, QToolButton, QGroupBox,
+    QSizePolicy, QApplication, QToolButton, QGroupBox, QButtonGroup,
 )
 from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
 from war3py_studio.core.render_scene_doc import (
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
-    UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults)
+    UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
+from .studio_viewport_core import StudioWorld3DPreviewHost
+from .theme import get_workbench_paint_palette, set_save_state
 
 
 def button(title, action=None):
@@ -119,27 +121,28 @@ class SceneGizmoCanvas(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#101622"))
+        colors = get_workbench_paint_palette(self.palette())
+        p.fillRect(self.rect(), colors["bg"])
         zero = self.screen(QPointF())
         step = 2**math.ceil(math.log2(45/self.zoom))
         spacing = step*self.zoom
-        p.setPen(QColor("#212C3D"))
+        p.setPen(colors["grid"])
         for x in range(int(self.width()/spacing)+1):
             u = round(zero.x()%spacing + x*spacing)
             p.drawLine(u, 0, u, self.height())
         for y in range(int(self.height()/spacing)+1):
             v = round(zero.y()%spacing + y*spacing)
             p.drawLine(0, v, self.width(), v)
-        p.setPen(QColor("#88484E"))
+        p.setPen(colors["red"])
         p.drawLine(QPointF(0,zero.y()), QPointF(self.width(),zero.y()))
-        p.setPen(QColor("#327363"))
+        p.setPen(colors["green"])
         p.drawLine(QPointF(zero.x(),0), QPointF(zero.x(),self.height()))
         p.setRenderHint(QPainter.Antialiasing)
         for group, node, point in self.nodes():
             c = self.screen(point)
             selected = node.get("selected")
-            color = QColor("#FFBA55" if selected else {
-                "volumes":"#51D6E7", "game_objects":"#9AB9FF", "lights":"#FFE68B"}[group])
+            kind = {"volumes": "cyan", "game_objects": "blue", "lights": "gold"}[group]
+            color = colors["orange" if selected else kind]
             p.setOpacity(1 if node.get("enabled", True) and node.get("active", True) else .35)
             x, y, pad = self.extent(node)
             for margin in dict.fromkeys((pad, 0)):
@@ -160,7 +163,7 @@ class SceneGizmoCanvas(QWidget):
             if group != "lights" and node.get("id"):
                 p.drawText(c+QPointF(11,-8), str(node.get("name") or node.get("id","")))
         p.setOpacity(1)
-        p.setPen(QColor("#92ABC8"))
+        p.setPen(colors["muted"])
         p.drawText(12, 22, f"TOP   XY    /    GRID  {step:g}    /    {self.zoom:.2f}×")
         p.drawText(12, self.height()-12, "左键拖动节点   ·   中键 / 右键平移   ·   滚轮缩放")
 
@@ -203,41 +206,6 @@ class SceneGizmoCanvas(QWidget):
         self.drag = self.pan = None
 
 
-STYLE = """
-QFrame#Panel, QTabWidget::pane, QScrollArea {
- background:#141925; border:1px solid rgba(148,163,184,0.22); border-radius:6px;
-}
-QWidget#RenderWorkbench QWidget {color:#DEE7F5; font-size:12px;}
-QWidget#RenderWorkbench QLabel, QWidget#RenderWorkbench QCheckBox {background:transparent;border:none;}
-QWidget#RenderWorkbench QLabel#Title {color:#90B9FF;font-weight:700;padding:4px;}
-QWidget#RenderWorkbench QTreeWidget, QWidget#RenderWorkbench QTableWidget,
-QWidget#RenderWorkbench QPlainTextEdit {background:#10141F;border:0;selection-background-color:#304E77;}
-QTreeWidget::item {height:27px;}
-QWidget#RenderWorkbench QPushButton, QWidget#RenderWorkbench QToolButton, QTabBar::tab {
- background:#222E43;color:#CBD5E1;border:1px solid #34435B;border-radius:4px;padding:5px 8px;min-height:16px;
-}
-QWidget#RenderWorkbench QPushButton[menu-indicator], QWidget#RenderWorkbench QPushButton::menu-indicator {
- subcontrol-origin:padding; subcontrol-position:right center; right:4px;
-}
-QWidget#RenderWorkbench QPushButton:hover, QTabBar::tab:hover {background:#2A3B56;color:#F8FAFC;}
-QWidget#RenderWorkbench QPushButton:hover, QTabBar::tab:selected {background:#305383;color:white;}
-QWidget#RenderWorkbench QPushButton:disabled {color:#788399;}
-QWidget#RenderWorkbench QLineEdit, QWidget#RenderWorkbench QComboBox,
-QWidget#RenderWorkbench QAbstractSpinBox {background:#101622;border:1px solid #34435B;
- border-radius:4px; min-height:24px; padding:0 3px;}
-QWidget#RenderWorkbench QAbstractSpinBox QLineEdit {border:none;min-height:0;padding:0;}
-QSplitter::handle {background:#181E2C;}
-QWidget#RenderWorkbench QMenu, QWidget#RenderWorkbench QComboBox QAbstractItemView {
- background:#181E2C; color:#DEE7F5; selection-background-color:#305383;
-}
-QWidget#RenderWorkbench QHeaderView::section {background:#26324A; padding:5px; border:0;}
-QWidget#RenderWorkbench QSlider::groove:horizontal {background:#354766;height:4px;}
-QWidget#RenderWorkbench QSlider::handle:horizontal {
- background:#84B5FF; width:12px; margin:-4px 0; border-radius:6px;
-}
-"""
-
-
 GROUPS = {
     "volumes":"🌐  Volumes", "game_objects":"💡  GameObjects & Lights",
     "render_features":"✨  RenderFeatures", "materials":"🎨  Materials",
@@ -246,10 +214,30 @@ GROUPS = {
 }
 
 
+SECTION_HELP = {
+    "volumes": "设置环境效果及其生效范围。",
+    "game_objects": "放置场景物体、灯光和粒子，调整它们的层级与位置。",
+    "render_features": "配置渲染效果及其执行顺序。",
+    "materials": "为材质选择着色器并调整参数。",
+    "shaders": "关联着色器文件，在 HLSL 编辑器中编辑和编译。",
+    "cameras": "设置相机位置、观察方向和视野。",
+    "render_textures": "定义用于接收渲染结果的纹理。",
+    "terrain_layers": "设置地形图层及其材质。",
+    "meshes": "管理场景物体使用的网格模型。",
+    "textures": "关联材质使用的纹理资源。",
+}
+
+
+def scene_folder(root):
+    source = root / "assets" / "scenes"
+    legacy = root / "resource" / "scenes"
+    return source if source.is_dir() or not legacy.is_dir() else legacy
+
+
 class QtRenderEnginePage(QWidget):
     open_terrain = Signal()
 
-    def __init__(self, get_cfg, on_log=None, on_gizmos_changed=None, parent=None):
+    def __init__(self, get_cfg, on_log=None, on_gizmos_changed=None, parent=None, *, bridge=None, asset_loader=None):
         super().__init__(parent)
         from war3py_studio.core.render_scene_doc import (
             RenderSceneDocument, ShaderCookService, MmrsReflection, ShaderCookResult,
@@ -271,6 +259,10 @@ class QtRenderEnginePage(QWidget):
         self.enums["weather_mode"] = WEATHER_MODES
         self.cfg, self.log, self.notify = get_cfg, on_log or (lambda *_: None), on_gizmos_changed
         self.client = self.doc = self.ide = None
+        self.bridge = bridge
+        self.connected = False
+        self._listener = None
+        self.selected_section = ""
         self.selection = ("", "")
         self.pending = {}
         self.refs = {}
@@ -280,7 +272,7 @@ class QtRenderEnginePage(QWidget):
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.poll)
         self.setObjectName("RenderWorkbench")
-        self.setStyleSheet(STYLE)
+        self.setAttribute(Qt.WA_StyledBackground, True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6,6,6,6)
         top, bar = panel()
@@ -288,6 +280,7 @@ class QtRenderEnginePage(QWidget):
         self.files = combo()
         self.files.activated.connect(self.load_file)
         self.dirty = QLabel()
+        self.dirty.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self.new = button("新建场景")
         menu = QMenu(self.new)
         for label, preset in zip(("空场景","暗黑 PBR","二次元 Cel","仙侠水墨"),
@@ -299,6 +292,7 @@ class QtRenderEnginePage(QWidget):
         header = row(QLabel("SCENE"), self.files, self.dirty, self.new, button("保存 (Ctrl+S)", self.save_scene),
                      self.back, self.forward, button("校验", self.validate))
         header.setStretch(1, 1)
+        header.insertSpacing(2, 6)
         header.addWidget(button("刷新资产", self.refresh_assets))
         bar.addLayout(header)
         self.host = QLineEdit("127.0.0.1")
@@ -337,7 +331,7 @@ class QtRenderEnginePage(QWidget):
         add = button("+ 添加节点")
         menu = QMenu(add)
         for section in self.sections:
-            menu.addAction(GROUPS[section], lambda checked=False,s=section: self.mutate("add_item",s))
+            menu.addAction(GROUPS[section].replace("&", "&&"), lambda checked=False,s=section: self.mutate("add_item",s))
         add.setMenu(menu)
         tree_layout.addLayout(row(add, button("复制",self.duplicate), button("删除",self.delete_selected)))
         tree_layout.addWidget(button("◉  切换显隐", self.toggle_visible))
@@ -348,10 +342,35 @@ class QtRenderEnginePage(QWidget):
         self.tabs.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Expanding)
         split.addWidget(self.tabs)
         viewport, view = panel()
+        viewport.setAttribute(Qt.WA_StyledBackground, True)
+        self.world_3d = StudioWorld3DPreviewHost(
+            self.cfg, asset_loader=asset_loader, on_log=lambda msg: self.log("ERROR", msg))
+        self._world_ready = False
+        self.view_modes = QButtonGroup(self)
+        modes = row()
+        modes.setSpacing(2)
+        for index, title in enumerate(("2D 俯视 Gizmo", "3D 实时场景", "AB 分屏")):
+            choice = button(title)
+            choice.setCheckable(True)
+            self.view_modes.addButton(choice, index)
+            modes.addWidget(choice)
+        self.view_modes.button(1).setChecked(True)
+        self.view_modes.idClicked.connect(self._set_view_mode)
+        self.reset_3d = button("重置 3D 视角", self.world_3d.reset_camera)
+        modes.addWidget(self.reset_3d)
+        view.addLayout(modes)
+        self.reset_3d.show()
         self.canvas = SceneGizmoCanvas()
         self.canvas.picked.connect(self.select)
         self.canvas.moved.connect(self.move_node)
-        view.addWidget(self.canvas,1)
+        self.view_split = QSplitter(Qt.Horizontal)
+        self.view_split.setChildrenCollapsible(False)
+        self.view_split.addWidget(self.canvas)
+        self.view_split.addWidget(self.world_3d)
+        self.view_split.setSizes([500, 500])
+        self.canvas.hide()
+        self.world_3d.show()
+        view.addWidget(self.view_split, 1)
         view.addLayout(row(button("定位选中",lambda:self.canvas.fit(True)),
                            button("适配全部",self.canvas.fit),button("同步到 3D 地形",self.sync)))
         self.tabs.addTab(viewport,"🎯 场景 Gizmo")
@@ -574,21 +593,54 @@ class QtRenderEnginePage(QWidget):
         self.shutdown()
         self.root = root
         self.texture_paths.clear()
-        self.folder = root/"resource"/"scenes"
         if self.ide:
             self.tabs.removeTab(1)
             self.ide.deleteLater()
         self.ide = ShaderMaterialEditorWidget(cfg.tools_path, root)
         self.ide.sig_log.connect(self.log)
         self.ide.sig_shader_cooked.connect(self.cooked)
-        self.tabs.insertTab(1,self.ide,"⚡ HLSL IDE & AOT")
+        self.tabs.insertTab(1,self.ide,"⚡ HLSL IDE && AOT")
         self.doc = self.Document.from_preset("empty")
         self.saved_json = self.doc.to_json_str()
         self.refresh_files()
-        if self.files.count():
-            self.load_file(0, initial=True)
+        names = [self.files.itemText(i).casefold() for i in range(self.files.count())]
+        if "default.scene.json" in names:
+            index = names.index("default.scene.json")
+        else:
+            index = next((i for i, name in enumerate(names)
+                          if "sanctuary" in name or "live_default" in name), -1)
+        if index >= 0:
+            self.load_file(index, initial=True)
         else:
             self.reset_doc(self.doc)
+        if self._matches_bridge():
+            self._attach_shared()
+
+        if self.view_modes.checkedId() != 0:
+            self._load_world()
+
+    def _set_view_mode(self, mode):
+        self.canvas.setVisible(mode != 1)
+        self.world_3d.setVisible(mode != 0)
+        self.reset_3d.setVisible(mode != 0)
+        if mode != 0:
+            self._load_world()
+
+    def _load_world(self):
+        self._world_ready = self.world_3d.ensure_loaded()
+        if self._world_ready:
+            self._apply_world(self.get_gizmo_snapshot())
+
+    def _apply_world(self, snapshot):
+        doc = self.doc
+        name = snapshot["scene_name"]
+        if not doc.file_path and not snapshot.get("volumes"):
+            name = ""
+            snapshot = dict(snapshot, scene_name="")
+            if doc.data.get("name"):
+                doc = copy(doc)
+                doc.data = dict(doc.data, name="")
+        self.world_3d.apply_scene(doc, snapshot, scene_name=name)
 
     def refresh_assets(self):
         self.refresh_files()
@@ -600,12 +652,17 @@ class QtRenderEnginePage(QWidget):
             self.warn(exc)
 
     def refresh_files(self):
+        self.folder = scene_folder(self.root)
         self.files.clear()
-        for path in sorted(self.folder.glob("*.scene.json")):
+        paths = {p.resolve() for folder in asset_directories("scenes", self.root)
+                 for p in folder.glob("*.scene.json") if p.is_file()}
+        active = Path(self.doc.file_path).resolve() if self.doc and self.doc.file_path else None
+        if active:
+            paths.add(active)
+        for path in sorted(paths):
             self.files.addItem(path.name, str(path))
-        if self.doc.file_path and self.files.findData(str(self.doc.file_path)) < 0:
-            self.files.addItem(Path(self.doc.file_path).name,str(self.doc.file_path))
-        self.files.setCurrentIndex(self.files.findData(str(self.doc.file_path)))
+            self.files.setItemData(self.files.count()-1, str(path), Qt.ToolTipRole)
+        self.files.setCurrentIndex(self.files.findData(str(active)) if active else -1)
         self.files.setPlaceholderText("未保存场景")
 
     def confirm_leave(self):
@@ -614,7 +671,7 @@ class QtRenderEnginePage(QWidget):
         return self.confirm_scene()
 
     def is_dirty(self):
-        return self.doc.to_json_str() != self.saved_json
+        return self.doc is not None and self.doc.to_json_str() != self.saved_json
 
     def confirm_scene(self):
         if self.ide.thread_job:
@@ -630,6 +687,8 @@ class QtRenderEnginePage(QWidget):
 
     def load_file(self, index, initial=False):
         path = self.files.itemData(index)
+        if not path:
+            return
         if not initial and not self.confirm_scene():
             self.refresh_files()
             return
@@ -664,12 +723,15 @@ class QtRenderEnginePage(QWidget):
         self.saved_json = doc.to_json_str() if doc.file_path else self.Document.from_preset('empty').to_json_str()
         self.refs.clear()
         self.selection = ("","")
+        self.selected_section = ""
         self.json.setPlainText(doc.to_json_str())
         self.refresh_files()
         self.refresh()
         self.canvas.fit()
 
     def save_scene(self):
+        if self.doc is None:
+            return False
         path = self.doc.file_path
         if not path:
             path = QFileDialog.getSaveFileName(self,"保存场景",str(self.folder/"New.scene.json"),
@@ -760,6 +822,13 @@ class QtRenderEnginePage(QWidget):
                     item["active"] = obj.get("active",True)
         snap["ground_preview"] = deepcopy(self._ground_preview)
         snap["unit_fx_preview"] = deepcopy(self._unit_fx_preview)
+        if self.doc.file_path:
+            snap["scene_name"] = Path(self.doc.file_path).name.removesuffix(".scene.json")
+        elif snap.get("volumes"):
+            snap["scene_name"] = str(self.doc.data.get("name") or "渲染引擎 · 未保存")
+        else:
+            snap.pop("name", None)
+            snap["scene_name"] = ""
         return snap
 
     def sync(self):
@@ -767,11 +836,21 @@ class QtRenderEnginePage(QWidget):
         self.open_terrain.emit()
 
     def changed(self):
-        self.dirty.setText("✦ *" if self.is_dirty() else "✓")
+        if self.is_dirty():
+            label, state = "● 有未保存修改", "dirty"
+        elif self.doc.file_path:
+            label, state = "✓ 已保存", "saved"
+        else:
+            label, state = "未保存新场景", "new"
+        if self.dirty.text() != label:
+            self.dirty.setText(label)
+            set_save_state(self.dirty, state)
         self.back.setEnabled(self.doc.can_undo())
         self.forward.setEnabled(self.doc.can_redo())
         snapshot = self.get_gizmo_snapshot()
         self.canvas.set_state(snapshot)
+        if self._world_ready:
+            self._apply_world(snapshot)
         if self.notify:
             self.notify(snapshot)
         self.tab_changed(self.tabs.currentIndex())
@@ -784,11 +863,13 @@ class QtRenderEnginePage(QWidget):
         with QSignalBlocker(self.tree):
             self.tree.clear()
             self.nodes = {}
+            self.section_nodes = {}
             for section in self.sections:
-                root = QTreeWidgetItem(self.tree,[GROUPS[section]])
-                root.setForeground(0,QColor("#91B6F8"))
-                root.setExpanded(True)
                 items = self.doc.list_items(section)
+                root = QTreeWidgetItem(self.tree, [f"{GROUPS[section]} ({len(items)})"])
+                root.setData(0, Qt.UserRole, (section, ""))
+                self.section_nodes[section] = root
+                root.setExpanded(True)
                 parents = {}
                 for item in items:
                     key = item.get("id", "")
@@ -814,7 +895,7 @@ class QtRenderEnginePage(QWidget):
         target.clear()
         target.addItems(self.ids("shaders"))
         target.setCurrentText(old)
-        self.select(*(self.selection if self.selection in self.nodes else ("","")))
+        self.select(*(self.selection if self.selection in self.nodes else (self.selected_section, "")))
         if push:
             self.queue("all")
 
@@ -850,15 +931,16 @@ class QtRenderEnginePage(QWidget):
         self.select(*((node.data(0,Qt.UserRole) if node else None) or ("","")))
 
     def select(self, section, key):
-        self.selection = section,key
-        if self.selection in self.nodes:
+        self.selected_section = section if not key and section in self.section_nodes else ""
+        self.selection = (section, key) if key else ("", "")
+        node = self.nodes.get(self.selection) if key else self.section_nodes.get(section)
+        if node is not None:
             with QSignalBlocker(self.tree):
-                node = self.nodes[self.selection]
                 if node.isHidden():
                     self.search.clear()
                 self.tree.setCurrentItem(node)
                 self.tree.scrollToItem(node)
-        if section == "shaders":
+        if section == "shaders" and key:
             self.ide.target.setCurrentText(key)
         self.inspect_item()
         self.changed()
@@ -969,27 +1051,56 @@ class QtRenderEnginePage(QWidget):
 
     link_state = Signal(object,bool)
 
+    def _matches_bridge(self):
+        return (self.bridge is not None and self.host.text().strip() == self.bridge.host
+                and self.port.hasAcceptableInput() and int(self.port.text()) == int(self.bridge.port))
+
+    def _attach_shared(self):
+        client = self.client = self.bridge
+        self._listener = lambda ok: self.link_state.emit(client, ok)
+        client.add_state_listener(self._listener)
+        self.state_changed(client, client.connected)
+
     def toggle_link(self):
-        if self.client:
+        if self.client is not None and (self.client is not self.bridge or self.connected):
             self.disconnect_link()
             return
         if not self.port.hasAcceptableInput():
             self.warn("端口范围 1–65535")
             return
-        client = self.client = StudioBridgeClient(self.host.text().strip(),int(self.port.text()))
+        if self._matches_bridge():
+            if self.client is None:
+                self._attach_shared()
+            if self.connected:
+                return
+            client = self.client
+        else:
+            if self.client is not None:
+                self.disconnect_link()
+            client = self.client = StudioBridgeClient(self.host.text().strip(),int(self.port.text()))
+            self._listener = lambda ok: self.link_state.emit(client, ok)
+            client.add_state_listener(self._listener)
         self.status.setText("● 连接中")
         self.connect_btn.setText("断开")
-        client.add_state_listener(lambda ok:self.link_state.emit(client,ok))
         client.connect_async(on_fail=lambda _:self.link_state.emit(client,False))
 
     def state_changed(self,client,ok):
         if client is not self.client:
+            return
+        if client is self.bridge and not ok:
+            self.timer.stop()
+            self.cancel_pending()
+            self.connected = False
+            self.status.setText("● 离线")
+            self.connect_btn.setText("连接魔兽")
+            self.show_stats({})
             return
         if not ok:
             self.disconnect_link()
             self.log("WARN","Live Link 已断开或连接失败")
             return
         self.connected = True
+        self.connect_btn.setText("断开")
         self.status.setText("🟢 在线")
         client.request_re_snapshot()
         self.timer.start()
@@ -1000,7 +1111,10 @@ class QtRenderEnginePage(QWidget):
         self.cancel_pending()
         self.connected = False
         client,self.client = self.client,None
-        if client:
+        if client is not None and self._listener is not None:
+            client.remove_state_listener(self._listener)
+            self._listener = None
+        if client is not None and client is not self.bridge:
             client.close()
         self.status.setText("● 离线")
         self.connect_btn.setText("连接魔兽")
@@ -1121,6 +1235,8 @@ class QtRenderEnginePage(QWidget):
                 return self.push()
 
     def shutdown(self):
+        self._world_ready = False
+        self.world_3d.shutdown()
         self.disconnect_link()
         if self.ide:
             self.ide.shutdown()
@@ -1150,7 +1266,8 @@ class QtRenderEnginePage(QWidget):
 
     def inspect_item(self):
         container = QWidget()
-        container.setStyleSheet("background-color:#181E2C")
+        container.setObjectName("InspectorContent")
+        container.setAttribute(Qt.WA_StyledBackground, True)
         self.fields = QVBoxLayout(container)
         self.fields.setContentsMargins(4,4,4,4)
         self.vectors = {}
@@ -1162,6 +1279,24 @@ class QtRenderEnginePage(QWidget):
         item = self.current()
         self.heading.setText("INSPECTOR   /   "+(key or "选择场景节点"))
         if not item:
+            group = self.selected_section
+            if group:
+                name = GROUPS[group].split(maxsplit=1)[1]
+                self.heading.setText("INSPECTOR   /   " + name)
+                message = f"{SECTION_HELP[group]}\n\n当前节点数量：{len(self.doc.list_items(group))}"
+            elif self.nodes:
+                message = "在左侧选择节点查看和编辑属性，或选择分组添加节点。"
+            else:
+                message = "当前场景为空。可从顶部切换预设场景，或点击左侧「+ 添加节点」开始创建。"
+            guide = QLabel(message)
+            guide.setWordWrap(True)
+            guide.setMargin(8)
+            self.fields.addWidget(guide)
+            if group:
+                add = button(f"＋ 添加 {name.replace('&', '&&')} 节点", lambda: self.mutate("add_item", group))
+                add.setObjectName("AddNode")
+                self.fields.addWidget(add)
+            self.fields.addStretch()
             return
         white = [1.,1.,1.,1.]
         zero = [0.,0.,0.]
@@ -1276,6 +1411,7 @@ class QtRenderEnginePage(QWidget):
 
     def control(self,form,path,value,limits=None):
         key = path[-1]
+        is_mask = key in ("layer_mask", "culling_mask")
         label = key if key.startswith("_") else key.replace("_"," ").title()
         if path==("bounds","size") and isinstance(value,list) and len(value)==3 and all(isinstance(v,(float,int)) for v in value):
             label = "Half Extents"
@@ -1315,7 +1451,7 @@ class QtRenderEnginePage(QWidget):
                 values = [s.value() for s in spins]
                 if color:
                     tint = QColor.fromRgbF(*[max(0,min(1,v)) for v in values[:3]])
-                    picker.setStyleSheet(f"QPushButton {{background:{tint.name()};border:1px solid #91a6bd;}}")
+                    picker.setStyleSheet(f"QPushButton {{background:{tint.name()};border:1px solid palette(mid);}}")
                 if label=="Half Extents":
                     values = [v*2 for v in values]
                 return values
@@ -1339,7 +1475,7 @@ class QtRenderEnginePage(QWidget):
                 color = False
             for spin in spins:
                 spin.valueChanged.connect(lambda _:commit(update()))
-        elif isinstance(value,(int,float)) and key!="layer_mask":
+        elif isinstance(value,(int,float)) and not is_mask:
             integer = isinstance(value,int) and path[0]!="floats" and key not in ("range","radius","weight","intensity")
             spin = self.number(value,integer)
             if path[0] == "profile" and key in ("weather_intensity", "fog_max_opacity"):
@@ -1376,8 +1512,8 @@ class QtRenderEnginePage(QWidget):
                     return
                 try:
                     v = line.text() if isinstance(value,str) else json.loads(line.text())
-                    if key=="layer_mask" and (type(v)!=int or not 0<=v<=0xffffffff):
-                        raise ValueError("Layer Mask 需要 32 位无符号整数")
+                    if is_mask and (type(v) != int or not 0 <= v <= 0xffffffff):
+                        raise ValueError(f"{label} 需要 32 位无符号整数")
                     line.setModified(False)
                     commit(v)
                 except ValueError as exc:
@@ -1386,7 +1522,8 @@ class QtRenderEnginePage(QWidget):
             widget = line
             if key=="path":
                 def browse():
-                    filename = QFileDialog.getOpenFileName(self,"选择资源",str(self.root/"resource"))[0]
+                    start = next((p for p in (self.root/"assets", self.root/"resource") if p.is_dir()), self.root)
+                    filename = QFileDialog.getOpenFileName(self,"选择资源",str(start))[0]
                     if filename:
                         file = Path(filename)
                         line.setText(file.relative_to(self.root).as_posix() if file.is_relative_to(self.root) else filename)

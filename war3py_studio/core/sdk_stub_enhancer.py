@@ -37,6 +37,7 @@ PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_inst_", "Instancing"),
     ("mmr_skin_", "Instancing"),
     ("anim_hook_", "AnimHook"),
+    ("mmr_re_", "RenderEngineU3D"),
     ("mmr_engine_", "Core"),
     ("mmr_fx_", "ModernFX"),
     ("mmr_w3ui_", "ImGui"),
@@ -45,6 +46,7 @@ PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
 
 GROUP_LABELS_ZH: Dict[str, str] = {
     "Core": "核心引擎与生命周期",
+    "RenderEngineU3D": "U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）",
     "D3D9Hub": "D3D9 设备中心、GPU 画像与渲染接管",
     "EnvCompat": "War3 多版本指纹与 KK 对战平台环境探测",
     "VAGuard": "32 位 LAA 虚拟地址水位监控与长局压力瘦身",

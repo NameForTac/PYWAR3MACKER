@@ -78,7 +78,7 @@ def launch_detached(
     on_log: LogCallback = _default_log,
     env: Optional[dict[str, str]] = None,
 ) -> None:
-    """非阻塞启动 GUI 工具（YDWE / 魔兽3）。"""
+    """非阻塞启动 GUI 工具（KKWE / 魔兽3）。"""
     on_log("CMD", " ".join(f'"{c}"' if " " in c else c for c in cmd))
     subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, env=env)
     on_log("OK", "已启动外部程序。")
@@ -173,16 +173,6 @@ def ensure_ascii_junction(
     return resolved
 
 
-def open_ydwe_config(cfg: StudioConfig, on_log: LogCallback = _default_log) -> bool:
-    if not cfg.ydwe_config_exe.is_file():
-        on_log("ERROR", f"找不到 YDWEConfig.exe: {cfg.ydwe_config_exe}")
-        return False
-    ydwe_dir = ensure_ascii_junction(cfg.ydwe_exe.parent, "ydwe", on_log=on_log)
-    cfg_exe = ydwe_dir / "bin" / "YDWEConfig.exe"
-    launch_detached([str(cfg_exe)], cwd=cfg_exe.parent, on_log=on_log)
-    return True
-
-
 def _lni_newer_than_w3x(lni_dir: Path, w3x_path: Path) -> bool:
     if not lni_dir.is_dir():
         return False
@@ -200,31 +190,6 @@ def _lni_newer_than_w3x(lni_dir: Path, w3x_path: Path) -> bool:
     except OSError:
         return True
     return False
-
-
-def open_ydwe(cfg: StudioConfig, with_map: bool = True, on_log: LogCallback = _default_log) -> bool:
-    if not cfg.ydwe_exe.is_file():
-        on_log("ERROR", f"找不到 YDWE.exe: {cfg.ydwe_exe}")
-        return False
-    ydwe_dir = ensure_ascii_junction(cfg.ydwe_exe.parent, "ydwe", on_log=on_log)
-    ydwe_exe = ydwe_dir / "YDWE.exe"
-    cmd = [str(ydwe_exe)]
-    if with_map:
-        # 若 Lni 目录（物编 table/ 或地形 map/）比 .w3x 新，先自动编回 .w3x，确保 YDWE 看到最新物编与地形
-        if cfg.map_lni_dir.is_dir() and _lni_newer_than_w3x(cfg.map_lni_dir, cfg.map_w3x_path):
-            on_log("INFO", "检测到 Lni（物编/地形）有更新，先自动编译到 .w3x 再启动 YDWE...")
-            rc = convert_map(cfg, "obj", on_log=on_log)
-            if rc != 0:
-                on_log("ERROR", f"自动编译 Lni -> .w3x 失败（退出码 {rc}），已取消启动 YDWE。")
-                return False
-        if not cfg.map_w3x_path.is_file():
-            on_log("ERROR", f"找不到地图文件: {cfg.map_w3x_path}")
-            return False
-        maps_dir = ensure_ascii_junction(cfg.map_w3x_path.parent, "maps", on_log=on_log)
-        map_path = maps_dir / cfg.map_w3x_path.name
-        cmd.extend(["-loadfile", str(map_path)])
-    launch_detached(cmd, cwd=ydwe_dir, on_log=on_log)
-    return True
 
 
 def _run_w2l_to_w3x(
@@ -409,7 +374,7 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         _stage_d4_assets(cfg)
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
-            on_log("INFO", "开始 w3pack 增量打包 [dev]（1.27a，兼容 YDWE/KKWE）...")
+            on_log("INFO", "开始 w3pack 增量打包 [dev]（1.27a，兼容 KKWE / 独立 1.27a）...")
             return _run_w3pack_pack(
                 cfg.w3pack_exe,
                 cfg.map_lni_dir,
@@ -683,10 +648,14 @@ def ensure_war3_multiplayer_plugin(
     if target_mix.is_file():
         return True
 
-    candidates = [
+    tpl_root = _resolve_templates_dir(cfg)
+    candidates = []
+    if tpl_root is not None:
+        candidates.append(tpl_root / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME)
+    candidates.extend([
         cfg.tools_path / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME,
         find_workspace_root() / "tools" / "templates" / "war3_plugins" / MULTIPLAYER_TEST_MIX_NAME,
-    ]
+    ])
     if cfg.kkwe_path:
         candidates.append(cfg.kkwe_path / MULTIPLAYER_TEST_MIX_NAME)
 
@@ -976,10 +945,14 @@ def smart_run_map(
 
     mod_root = resolve_module_root(cfg.project_path)
     dst_bridge = mod_root / "utils" / "studio_bridge.py"
-    tpl_bridge_candidates = [
+    tpl_root = _resolve_templates_dir(cfg)
+    tpl_bridge_candidates = []
+    if tpl_root is not None:
+        tpl_bridge_candidates.append(tpl_root / "project_base" / "utils" / "studio_bridge.py")
+    tpl_bridge_candidates.extend([
         cfg.tools_path / "templates" / "project_base" / "utils" / "studio_bridge.py",
         find_workspace_root() / "tools" / "templates" / "project_base" / "utils" / "studio_bridge.py",
-    ]
+    ])
     tpl_bridge = next((p for p in tpl_bridge_candidates if p.is_file()), None)
     if tpl_bridge is not None:
         need_update_bridge = not dst_bridge.is_file()
@@ -1001,10 +974,13 @@ def smart_run_map(
 
     # 补齐通用 .ui.json 运行时加载器 src/ui/u16_layout_loader.py（带单调版本号守卫，绝不回滚项目已升级的高版本文件）
     dst_ui_loader = mod_root / "ui" / "u16_layout_loader.py"
-    tpl_ui_loader_candidates = [
+    tpl_ui_loader_candidates = []
+    if tpl_root is not None:
+        tpl_ui_loader_candidates.append(tpl_root / "project_base" / "ui" / "u16_layout_loader.py")
+    tpl_ui_loader_candidates.extend([
         cfg.tools_path / "templates" / "project_base" / "ui" / "u16_layout_loader.py",
         find_workspace_root() / "tools" / "templates" / "project_base" / "ui" / "u16_layout_loader.py",
-    ]
+    ])
     tpl_ui_loader = next((p for p in tpl_ui_loader_candidates if p.is_file()), None)
     if tpl_ui_loader is not None:
         need_loader = not dst_ui_loader.is_file()
@@ -1038,10 +1014,13 @@ def smart_run_map(
         venv_sp = cfg.project_path / ".venv-3.14.3" / "Lib" / "site-packages"
         if not venv_sp.is_dir():
             ensure_project_venv(cfg.project_path, cfg, on_log=on_log)
-        tpl_dbg_candidates = [
+        tpl_dbg_candidates = []
+        if tpl_root is not None:
+            tpl_dbg_candidates.append(tpl_root / "project_base" / "debug_pkgs")
+        tpl_dbg_candidates.extend([
             cfg.tools_path / "templates" / "project_base" / "debug_pkgs",
             find_workspace_root() / "tools" / "templates" / "project_base" / "debug_pkgs",
-        ]
+        ])
         tpl_dbg = next((p for p in tpl_dbg_candidates if (p / "debugpy").is_dir()), None)
         if venv_sp.is_dir() and not (venv_sp / "debugpy").is_dir() and tpl_dbg is not None:
             for pkg_item in tpl_dbg.iterdir():
@@ -1245,21 +1224,196 @@ def open_folder(folder: Path, create_if_missing: bool = False, on_log: LogCallba
         return False
 
 
-def _resolve_sdk_bin_file(cfg: StudioConfig, filename: str) -> Optional[Path]:
-    """定位 tools/runtime_sdk/bin/<filename>（支持 WAR3PY_RUNTIME_SDK_DIR 覆盖）。"""
-    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+def _resolve_templates_dir(cfg: Optional[StudioConfig]) -> Optional[Path]:
+    """解析单一模板真相源目录（优先 Studio 内置 templates，回退外部 tools/templates）。"""
     candidates: List[Path] = []
-    if env_sdk:
-        candidates.append(Path(env_sdk) / "bin" / filename)
-        candidates.append(Path(env_sdk) / filename)
+    if cfg is not None:
+        tpl_prop = getattr(cfg, "templates_dir", None)
+        if tpl_prop is not None:
+            candidates.append(Path(tpl_prop))
+        candidates.append(cfg.tools_path / "templates")
     candidates.extend(
         (
+            Path(__file__).resolve().parents[1] / "tools" / "templates",
+            find_workspace_root() / "tools" / "templates",
+        )
+    )
+    return next((c for c in candidates if c.is_dir()), None)
+
+
+def _resolve_sdk_root(cfg: StudioConfig) -> Optional[Path]:
+    """解析唯一 32 位 U1~U5 runtime_sdk 根目录（显式设置 WAR3PY_RUNTIME_SDK_DIR 时严格 fail-closed，不静默回退）。"""
+    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    if env_sdk:
+        p = Path(env_sdk)
+        return p if (p / "abi_manifest.json").is_file() else None
+    candidates: List[Path] = [
+        cfg.runtime_sdk_dir,
+        cfg.tools_path / "runtime_sdk",
+        find_workspace_root() / "tools" / "runtime_sdk",
+        Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk",
+        Path.cwd() / "tools" / "runtime_sdk",
+    ]
+    # 优先选含完整二进制的目录，其次回退含 abi_manifest.json 的目录
+    for c in candidates:
+        if (c / "bin" / "mmr_engine.dll").is_file() and (c / "abi_manifest.json").is_file():
+            return c
+    return next((c for c in candidates if (c / "abi_manifest.json").is_file()), None)
+
+
+def _resolve_sdk_bin_file(cfg: StudioConfig, filename: str) -> Optional[Path]:
+    """定位 tools/runtime_sdk/bin/<filename>（显式设置 WAR3PY_RUNTIME_SDK_DIR 时严格 fail-closed）。"""
+    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    if env_sdk:
+        for c in (Path(env_sdk) / "bin" / filename, Path(env_sdk) / filename):
+            if c.is_file():
+                return c
+        return None
+    candidates: List[Path] = []
+    sdk_root = _resolve_sdk_root(cfg)
+    if sdk_root is not None:
+        candidates.append(sdk_root / "bin" / filename)
+    candidates.extend(
+        (
+            cfg.runtime_sdk_dir / "bin" / filename,
             cfg.tools_path / "runtime_sdk" / "bin" / filename,
+            find_workspace_root() / "tools" / "runtime_sdk" / "bin" / filename,
             Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "bin" / filename,
             Path.cwd() / "tools" / "runtime_sdk" / "bin" / filename,
         )
     )
     return next((c for c in candidates if c.is_file()), None)
+
+
+def sync_project_engine_sdk(
+    cfg: StudioConfig,
+    on_log: LogCallback = _default_log,
+) -> Dict[str, object]:
+    """将当前 Studio 唯一 32 位 runtime_sdk 同步到目标地图工程（存根、mmr_render SDK、自举文件与 project.toml 版本印记）。"""
+    from .core.runtime_sdk_manifest import validate_runtime_sdk_manifest
+    from .path_sync import resolve_module_root
+
+    result: Dict[str, object] = {
+        "ok": False,
+        "sdk_version": "",
+        "abi_version": 0,
+        "engine_dll_sha256": "",
+        "synced_files": [],
+        "error": "",
+    }
+    if not (cfg.project_dir or "").strip() or not cfg.project_path.is_dir():
+        result["error"] = "请先选择一个有效的地图项目目录"
+        on_log("ERROR", str(result["error"]))
+        return result
+
+    sdk_root = _resolve_sdk_root(cfg)
+    if sdk_root is None or not (sdk_root / "abi_manifest.json").is_file():
+        result["error"] = f"未找到有效的 runtime_sdk 目录: {cfg.runtime_sdk_dir}"
+        on_log("ERROR", str(result["error"]))
+        return result
+
+    report = validate_runtime_sdk_manifest(
+        sdk_root / "abi_manifest.json", require_binaries=True, verify_hashes=True
+    )
+    if not report.ok or report.manifest is None:
+        result["error"] = "Runtime SDK 清单校验失败: " + "; ".join(report.errors)
+        on_log("ERROR", str(result["error"]))
+        return result
+
+    manifest = report.manifest
+    engine_sha = ""
+    for art in manifest.artifacts:
+        if art.path.replace("\\", "/").lower() == "bin/mmr_engine.dll":
+            engine_sha = art.sha256.lower()
+            break
+
+    synced: List[str] = []
+    mod_root = resolve_module_root(cfg.project_path)
+
+    # 1. 同步 Python 类型存根 (stubs_zh 优先，回退 stubs)
+    stub_src = next(
+        (
+            p
+            for p in (
+                sdk_root / "stubs_zh" / "mmr_engine.pyi",
+                sdk_root / "stubs" / "mmr_engine.pyi",
+            )
+            if p.is_file()
+        ),
+        None,
+    )
+    if stub_src is not None:
+        stub_dst = mod_root / "stubs" / "mmr_engine.pyi"
+        stub_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(stub_src, stub_dst)
+        synced.append("stubs/mmr_engine.pyi")
+        venv_sp = cfg.venv_path / "Lib" / "site-packages"
+        if venv_sp.is_dir():
+            shutil.copy2(stub_src, venv_sp / "mmr_engine.pyi")
+
+    # 2. 同步 U1~U5 渲染 SDK (mmr_render.py / 按需 mmr_render.lua)
+    meta = load_project_meta(cfg.project_path, cfg.map_lni_dir if cfg.map_lni_dir.is_dir() else None, default_name=cfg.map_name or cfg.project_path.name)
+    py_sdk_src = sdk_root / "sdk" / "python" / "mmr_render.py"
+    if py_sdk_src.is_file():
+        sdk_dst_dir = mod_root / "sdk"
+        sdk_dst_dir.mkdir(parents=True, exist_ok=True)
+        init_py = sdk_dst_dir / "__init__.py"
+        if not init_py.is_file():
+            init_py.write_text('"""MMR Engine U1~U5 Python SDK package (auto-synced by War3Py Studio)."""\n', encoding="utf-8")
+        shutil.copy2(py_sdk_src, sdk_dst_dir / "mmr_render.py")
+        synced.append("sdk/mmr_render.py")
+    if meta.script_runtime == "lua551":
+        lua_sdk_src = sdk_root / "sdk" / "lua" / "mmr_render.lua"
+        if lua_sdk_src.is_file():
+            lua_dst = mod_root / "sdk" / "mmr_render.lua"
+            lua_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(lua_sdk_src, lua_dst)
+            synced.append("sdk/mmr_render.lua")
+
+    # 3. 同步 Lni 地图目录中的自举文件 (callback + mmr_boot.tga) 并清理黑盒旧残余
+    if cfg.map_lni_dir.is_dir() and meta.target_platform != "kk_platform":
+        lni_map_dir = cfg.map_lni_dir / "map"
+        lni_res_dir = cfg.map_lni_dir / "resource"
+        imp_ini = cfg.map_lni_dir / "table" / "imp.ini"
+        present_boot: List[str] = []
+        for boot_name, target_dir in (("callback", lni_map_dir), ("mmr_boot.tga", lni_res_dir)):
+            src_boot = sdk_root / "bin" / boot_name
+            dst_boot = target_dir / boot_name
+            if boot_name == "mmr_boot.tga" and (lni_map_dir / boot_name).is_file():
+                (lni_map_dir / boot_name).unlink(missing_ok=True)
+            if src_boot.is_file():
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_boot, dst_boot)
+                synced.append(f"lni/{boot_name}")
+                present_boot.append(boot_name)
+        for stale_dir in (lni_map_dir, lni_res_dir):
+            for stale_name in ("tiara.ai", "tiara.blp", "_pakcrate.pyd"):
+                (stale_dir / stale_name).unlink(missing_ok=True)
+        if imp_ini.is_file():
+            _prune_imp_entries(imp_ini, ["tiara.ai", "tiara.blp", "_pakcrate.pyd"])
+            if present_boot:
+                _ensure_imp_entries(imp_ini, present_boot)
+
+    # 4. 在 project.toml 写入当前已同步的引擎库版本印记
+    if hasattr(meta, "engine_sdk_version"):
+        meta.engine_sdk_version = manifest.sdk_version
+    if hasattr(meta, "engine_sdk_sha256"):
+        meta.engine_sdk_sha256 = engine_sha
+    save_project_meta(cfg.project_path, meta)
+
+    result.update(
+        ok=True,
+        sdk_version=manifest.sdk_version,
+        abi_version=manifest.abi_version,
+        engine_dll_sha256=engine_sha,
+        synced_files=synced,
+    )
+    on_log(
+        "OK",
+        f"已同步引擎库到当前项目: SDK v{manifest.sdk_version} (ABI v{manifest.abi_version}, "
+        f"DLL={engine_sha[:12]}...), 更新 {len(synced)} 项 ({', '.join(synced)})",
+    )
+    return result
 
 
 def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
@@ -1292,12 +1446,8 @@ def verify_pakcrate(cfg: StudioConfig, on_log: LogCallback = _default_log) -> in
         on_log("ERROR", f"MPAK v1 内存包自检异常: {exc}")
         return 1
 
-    manifest_path = cfg.runtime_sdk_manifest
-    env_sdk = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
-    if not manifest_path.is_file() and not env_sdk:
-        fallback_manifest = Path(__file__).resolve().parents[1] / "tools" / "runtime_sdk" / "abi_manifest.json"
-        if fallback_manifest.is_file():
-            manifest_path = fallback_manifest
+    sdk_root = _resolve_sdk_root(cfg)
+    manifest_path = (sdk_root / "abi_manifest.json") if sdk_root is not None else cfg.runtime_sdk_manifest
     if not manifest_path.is_file():
         on_log("ERROR", f"找不到 Runtime SDK ABI 清单: {manifest_path}")
         return 1
@@ -1341,7 +1491,11 @@ def ensure_project_venv(
 
     # 自动拷贝 jass / jass_type 类型存根（优先从软件内置 project_base/stubs，其次模板项目）
     dst_sp = venv_dir / "Lib" / "site-packages"
-    stub_sources = [cfg.tools_path / "templates" / "project_base" / "stubs"]
+    tpl_root = _resolve_templates_dir(cfg)
+    stub_sources = []
+    if tpl_root is not None:
+        stub_sources.append(tpl_root / "project_base" / "stubs")
+    stub_sources.append(cfg.tools_path / "templates" / "project_base" / "stubs")
     if template_project and template_project.is_dir():
         stub_sources.append(template_project / ".venv-3.14.3" / "Lib" / "site-packages")
     for stub_name in ("jass", "jass_type"):
@@ -1351,7 +1505,7 @@ def ensure_project_venv(
                 shutil.copytree(src_stub, dst_sp / stub_name, dirs_exist_ok=True)
                 break
     # 自动拷贝内置 32 位 debugpy（新建项目开箱支持 VSCode F5 断点调试）
-    tpl_dbg = cfg.tools_path / "templates" / "project_base" / "debug_pkgs"
+    tpl_dbg = (tpl_root / "project_base" / "debug_pkgs") if tpl_root is not None else (cfg.tools_path / "templates" / "project_base" / "debug_pkgs")
     if tpl_dbg.is_dir():
         for pkg_item in tpl_dbg.iterdir():
             if pkg_item.is_dir() and pkg_item.name.startswith("debugpy"):
@@ -1861,7 +2015,8 @@ def run_parse_tables(cfg: StudioConfig, on_log: LogCallback = _default_log) -> i
     """执行项目表格解析脚本（tables/*.xlsx, *.csv -> src/data/*.json + __init__.py）。"""
     script = cfg.project_path / "scripts" / "parse_tables.py"
     if not script.is_file():
-        bundled = cfg.tools_path / "templates" / "project_base" / "scripts" / "parse_tables.py"
+        tpl_root = _resolve_templates_dir(cfg)
+        bundled = (tpl_root / "project_base" / "scripts" / "parse_tables.py") if tpl_root else (cfg.tools_path / "templates" / "project_base" / "scripts" / "parse_tables.py")
         if bundled.is_file():
             script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(bundled, script)
@@ -1885,7 +2040,8 @@ def run_sync_assets(cfg: StudioConfig, on_log: LogCallback = _default_log) -> in
     """执行项目美术资源同步脚本（assets/ -> dist/maps/<map>/resource/ + imp.ini）。"""
     script = cfg.project_path / "scripts" / "sync_assets.py"
     if not script.is_file():
-        bundled = cfg.tools_path / "templates" / "project_base" / "scripts" / "sync_assets.py"
+        tpl_root = _resolve_templates_dir(cfg)
+        bundled = (tpl_root / "project_base" / "scripts" / "sync_assets.py") if tpl_root else (cfg.tools_path / "templates" / "project_base" / "scripts" / "sync_assets.py")
         if bundled.is_file():
             script.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(bundled, script)
@@ -2824,16 +2980,16 @@ def build_release(
     boot_tga_packed_path: Optional[Path] = None
     jass_boot_f = map_dir / "war3map.j"
     if target_platform == "kk_platform":
-        for kk_forbid in ("callback", "mmr_boot.tga"):
+        for kk_forbid in ("callback", "mmr_boot.tga", "mmr_engine.dll"):
             for clean_dir in (map_dir, res_dir):
                 (clean_dir / kk_forbid).unlink(missing_ok=True)
-        _prune_imp_entries(temp_lni / "table" / "imp.ini", ["callback", "mmr_boot.tga"])
+        _prune_imp_entries(temp_lni / "table" / "imp.ini", ["callback", "mmr_boot.tga", "mmr_engine.dll"])
         if jass_boot_f.is_file():
             j_raw = jass_boot_f.read_text(encoding="utf-8", errors="ignore")
             j_new, n_strip = _strip_jass_callback_boot_call(j_raw)
             if n_strip > 0:
                 jass_boot_f.write_text(j_new, encoding="utf-8")
-        on_log("INFO", "目标平台=kk_platform：已严格剔除无宿主 callback/mmr_boot.tga 引导载荷（零 RWX 引导）。")
+        on_log("INFO", "目标平台=kk_platform：已严格剔除无宿主 callback/mmr_boot.tga/mmr_engine.dll（零 RWX/零 PE 合规包）。")
     else:
         for boot_name, target_dir in (("callback", map_dir), ("mmr_boot.tga", res_dir)):
             if boot_name == "mmr_boot.tga" and (map_dir / boot_name).is_file():
@@ -2860,37 +3016,40 @@ def build_release(
         shutil.copy2(resources_dll, map_dir / res_pkg_name)
         imp_additions.append(res_pkg_name)
 
-    # 自动扫描并打入 src/native/*.dll（如 32 位原生扩展）
+    # 自动扫描并打入 src/native/*.dll（kk_platform 发布模式严禁在 .w3x 内嵌入任何 PE/DLL 载荷）
     native_dll_names: List[str] = []
-    native_src_dir = src_root / "native"
-    if native_src_dir.is_dir():
-        for ndll in sorted(native_src_dir.glob("*.dll")):
-            if ndll.is_file():
-                shutil.copy2(ndll, map_dir / ndll.name)
-                imp_additions.append(ndll.name)
-                native_dll_names.append(ndll.name)
-                on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
-    if not any(n.lower() == "mmr_engine.dll" for n in native_dll_names):
-        sdk_engine = _resolve_sdk_bin_file(cfg, "mmr_engine.dll")
-        if sdk_engine is not None:
-            # 当 standalone_127a 已打入与 mmr_engine.dll 字节完全一致的 mmr_boot.tga 且项目支持常驻引擎直连时，避免 ~890 KB 重复打入
-            m22_file = src_root / "core" / "m22_native_dll.py"
-            supports_resident = (runtime_mode == "lua551") or (not m22_file.is_file()) or (
-                "load_resident_engine_dll" in m22_file.read_text(encoding="utf-8", errors="ignore")
-            )
-            skip_dup_engine = (
-                boot_tga_packed_path is not None
-                and boot_tga_packed_path.is_file()
-                and supports_resident
-                and boot_tga_packed_path.read_bytes() == sdk_engine.read_bytes()
-            )
-            if skip_dup_engine:
-                on_log("INFO", "mmr_boot.tga 已常驻提供全部 mmr_engine.dll 导出，已跳过重复打入 mmr_engine.dll。")
-            else:
-                shutil.copyfile(sdk_engine, map_dir / "mmr_engine.dll")
-                imp_additions.append("mmr_engine.dll")
-                native_dll_names.append("mmr_engine.dll")
-                on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
+    if target_platform == "kk_platform":
+        on_log("INFO", "目标平台=kk_platform：已跳过内置原生 DLL 与 mmr_engine.dll（由平台宿主提供，保持零 PE 合规包）。")
+    else:
+        native_src_dir = src_root / "native"
+        if native_src_dir.is_dir():
+            for ndll in sorted(native_src_dir.glob("*.dll")):
+                if ndll.is_file():
+                    shutil.copy2(ndll, map_dir / ndll.name)
+                    imp_additions.append(ndll.name)
+                    native_dll_names.append(ndll.name)
+                    on_log("INFO", f"已打入原生扩展 DLL: {ndll.name} ({ndll.stat().st_size // 1024} KB)")
+        if not any(n.lower() == "mmr_engine.dll" for n in native_dll_names):
+            sdk_engine = _resolve_sdk_bin_file(cfg, "mmr_engine.dll")
+            if sdk_engine is not None:
+                # 当 standalone_127a 已打入与 mmr_engine.dll 字节完全一致的 mmr_boot.tga 且项目支持常驻引擎直连时，避免重复打入并满足 w3pack 卫生闸门
+                m22_file = src_root / "core" / "m22_native_dll.py"
+                supports_resident = (runtime_mode == "lua551") or (not m22_file.is_file()) or (
+                    "load_resident_engine_dll" in m22_file.read_text(encoding="utf-8", errors="ignore")
+                )
+                skip_dup_engine = (
+                    boot_tga_packed_path is not None
+                    and boot_tga_packed_path.is_file()
+                    and supports_resident
+                    and boot_tga_packed_path.read_bytes() == sdk_engine.read_bytes()
+                )
+                if skip_dup_engine:
+                    on_log("INFO", "mmr_boot.tga 已常驻提供全部 mmr_engine.dll 导出，已跳过重复打入 mmr_engine.dll。")
+                else:
+                    shutil.copyfile(sdk_engine, map_dir / "mmr_engine.dll")
+                    imp_additions.append("mmr_engine.dll")
+                    native_dll_names.append("mmr_engine.dll")
+                    on_log("INFO", f"已从 runtime_sdk 打入统一引擎 DLL: mmr_engine.dll ({sdk_engine.stat().st_size // 1024} KB)")
 
     # 发布前 UI 资产预检（校验 .ui.json 缺图 + 提示 src/assets/ 下疑似未被任何 .py/.ui.json 引用的孤儿贴图）
     preflight_check_ui_assets(cfg.project_path, src_root, on_log=on_log)
@@ -3064,7 +3223,10 @@ def init_new_project(
 
     # 1. 复制精简 Python 框架到 src/，.vscode / tables / assets / scripts / .gitignore 放根目录
     base_candidates = []
-    if cfg is not None:
+    tpl_root = _resolve_templates_dir(cfg)
+    if tpl_root is not None and (tpl_root / "project_base").is_dir():
+        base_candidates.append(tpl_root / "project_base")
+    elif cfg is not None:
         bundled_base = cfg.tools_path / "templates" / "project_base"
         if bundled_base.is_dir():
             base_candidates.append(bundled_base)
@@ -3197,13 +3359,15 @@ def init_new_project(
 
     # 3. 写入地图与可选完整玩法模板（defense_rpg 暗黑圣域防线 / 自定义 .w3x / 纯代码空白图）
     dest_lni = target_dir / "dist" / "maps" / map_name
-    runtime_dir = (cfg.tools_path / "templates" / "runtime") if cfg else None
+    tpl_root_map = _resolve_templates_dir(cfg)
+    runtime_dir = (tpl_root_map / "runtime") if tpl_root_map else ((cfg.tools_path / "templates" / "runtime") if cfg else None)
     has_map_lni = False
 
     preset_key = (template_preset or "blank").strip().lower()
     preset_dir: Optional[Path] = None
     if preset_key and preset_key != "blank":
         for cand_tpl in (
+            (tpl_root_map / preset_key) if tpl_root_map else None,
             (cfg.tools_path / "templates" / preset_key) if cfg else None,
             find_workspace_root() / "tools" / "templates" / preset_key,
         ):
@@ -3335,6 +3499,7 @@ def init_new_project(
         )
         run_parse_tables(tmp_cfg, on_log=on_log)
         sync_static_terrain_height(tmp_cfg, on_log=on_log)
+        sync_project_engine_sdk(tmp_cfg, on_log=on_log)
 
     on_log("OK", f"新项目骨架已创建完成: {target_dir}")
     return True

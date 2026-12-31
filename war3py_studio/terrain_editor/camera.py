@@ -19,7 +19,7 @@ class WECamera:
     yaw_deg: float = 0.0        # 0° = 朝正北 (+Y)，+X 在右侧
     pitch_deg: float = 56.0     # WE 默认俯角 56° (对应 WE 面板 304°)
     distance: float = 1650.0    # WE 默认镜头距离 1650
-    fov_y_deg: float = 48.0
+    fov_y_deg: float = 55.4  # 70° horizontal at the Warcraft 4:3 reference aspect.
 
     def reset_to_we(self, cx: float, cy: float, cz: float = 0.0, distance: float = 1650.0) -> None:
         self.target_x = float(cx)

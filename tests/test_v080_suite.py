@@ -41,43 +41,7 @@ class V080BiomeAndLutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             presets.export_map_render_config(presets.BIOME_PRESET_NAMES[0], 5)
 
-    def test_lut_identity_range_and_png_export(self):
-        from war3py_studio.core import lut_baker as lut
-
-        for name in lut.BUILTIN_LUT_NAMES:
-            rgba = lut.get_builtin_lut_rgba(name)
-            self.assertEqual(len(rgba), lut.LUT_RGBA_BYTES)
-            for channel in lut.apply_lut_rgba_to_rgb(rgba, 0.0, 0.0, 0.0):
-                self.assertGreaterEqual(channel, 0.0)
-                self.assertLessEqual(channel, 1.0)
-
-        cube_rows = [
-            "TITLE \"identity\"",
-            "LUT_3D_SIZE 2",
-            "DOMAIN_MIN 0 0 0",
-            "DOMAIN_MAX 1 1 1",
-            "0 0 0", "0 0 1", "0 1 0", "0 1 1",
-            "1 0 0", "1 0 1", "1 1 0", "1 1 1",
-        ]
-        grid = lut.resample_lut_3d_to_16(lut.parse_cube_text("\n".join(cube_rows)))
-        packed = lut.pack_lut_256x16_rgba(grid)
-        self.assertEqual(len(packed), lut.LUT_RGBA_BYTES)
-        unpacked = lut.unpack_lut_256x16_rgba(packed)
-        self.assertEqual(len(unpacked), 16 * 16 * 16)
-        self.assertEqual(lut.apply_lut_rgba_to_rgb(packed, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-        for agx in (False, True):
-            generated = lut.generate_parametric_lut_rgba(agx=agx, fow_guard=True)
-            sample = lut.apply_lut_rgba_to_rgb(generated, 0.37, 0.52, 0.81)
-            self.assertTrue(all(math.isfinite(value) and 0.0 <= value <= 1.0 for value in sample))
-        with tempfile.TemporaryDirectory() as td:
-            output = Path(td) / "identity.png"
-            lut.export_lut_strip_png(packed, output)
-            raw = output.read_bytes()
-            self.assertTrue(raw.startswith(b"\x89PNG\r\n\x1a\n"))
-            self.assertIn(b"IHDR", raw[:32])
-
-    def test_biome_and_lut_reject_empty_nan_and_corrupt_inputs(self):
-        from war3py_studio.core import lut_baker as lut
+    def test_biome_rejects_empty_and_invalid_inputs(self):
         from war3py_studio.core import render_preset_library as presets
 
         for preset_id in ("", "missing", None):
@@ -86,21 +50,6 @@ class V080BiomeAndLutTests(unittest.TestCase):
         for tier in (-2, -1, None, float("nan"), "0", True):
             with self.assertRaises((TypeError, ValueError, KeyError)):
                 presets.export_map_render_config(presets.BIOME_PRESET_NAMES[0], tier)
-
-        for cube_text in (
-            "",
-            "LUT_3D_SIZE 0",
-            "LUT_3D_SIZE 2\n0 0 NaN",
-            "LUT_3D_SIZE 2\n0 0 0\n0 0 1",
-        ):
-            with self.assertRaises((TypeError, ValueError)):
-                lut.parse_cube_text(cube_text)
-        with self.assertRaises((TypeError, ValueError, IndexError)):
-            lut.unpack_lut_256x16_rgba(b"")
-        with self.assertRaises((TypeError, ValueError, IndexError)):
-            lut.apply_lut_rgba_to_rgb(b"", float("nan"), 0.0, 0.0)
-        with self.assertRaises((KeyError, TypeError, ValueError)):
-            lut.get_builtin_lut_rgba("")
 
 
 class V080MmrfxAndAssetTests(unittest.TestCase):
@@ -141,9 +90,8 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         invalid["textures"] = [{"path": "../escape.png"}]
         self.assertTrue(any("path" in error for error in mmrfx.validate_mmrfx_v2_doc(invalid).errors))
 
-    def test_glb_pbr_texture_shapes_and_dxt_boundary_contract(self):
+    def test_glb_pbr_texture_shapes_and_boundary_contract(self):
         from war3py_studio.core.gltf_importer import extract_pbr_material_descriptors, inspect_glb_bytes
-        from war3py_studio.core.pbr_texture_baker import bake_pbr_from_rgba
 
         asset = {
             "asset": {"version": "2.0"},
@@ -158,11 +106,6 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         self.assertEqual(summary.embedded_textures, 1)
         slots = extract_pbr_material_descriptors(asset)[0]
         self.assertTrue({"albedo", "normal", "metallic_roughness", "emissive"}.issubset(slots))
-        baked = bake_pbr_from_rgba(bytes([128, 128, 128, 255]) * 16, 4, 4)
-        self.assertEqual(len(baked.normal_rgba), 4 * 4 * 4)
-        self.assertEqual(len(baked.orm_rgba), 4 * 4 * 4)
-        self.assertTrue(0.0 <= baked.mean_roughness <= 1.0)
-        self.assertTrue(0.0 <= baked.mean_ao <= 1.0)
         with self.assertRaises(ValueError):
             inspect_glb_bytes(self._pack_glb({**asset, "images": [{"uri": "../escape.png"}]}))
 
@@ -170,7 +113,6 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         from war3py_studio.core.gltf_importer import (
             extract_pbr_material_descriptors,
             inspect_glb_bytes,
-            validate_for_x64_renderer,
         )
 
         descriptor = extract_pbr_material_descriptors({
@@ -203,31 +145,17 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
             "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
         }
         y_up_glb = self._pack_glb(y_up_asset, positions)
-        with tempfile.TemporaryDirectory() as td:
-            path = Path(td) / "y_up.glb"
-            path.write_bytes(y_up_glb)
-            report = validate_for_x64_renderer(path)
-            self.assertEqual(report["grounding"]["source_up_axis"], "Y")
-            self.assertAlmostEqual(report["grounding"]["source_min_y"], 2.0)
-            self.assertAlmostEqual(report["grounding_offset"], -2.0)
+        for malformed in (
+            b"",
+            b"glTF\x02\x00\x00\x00\x14\x00\x00\x00",
+            y_up_glb[:-1],
+            self._pack_glb({"asset": {"version": "2.0"}, "animations": [{"channels": None}]}),
+        ):
+            with self.assertRaises(ValueError):
+                inspect_glb_bytes(malformed)
 
-            for malformed in (
-                b"",
-                b"glTF\x02\x00\x00\x00\x14\x00\x00\x00",
-                y_up_glb[:-1],
-                self._pack_glb({"asset": {"version": "2.0"}, "animations": [{"channels": None}]}),
-            ):
-                with self.assertRaises(ValueError):
-                    inspect_glb_bytes(malformed)
-                bad_path = Path(td) / "malformed.glb"
-                bad_path.write_bytes(malformed)
-                bounded_report = validate_for_x64_renderer(bad_path)
-                self.assertFalse(bounded_report["passed"])
-                self.assertTrue(bounded_report["errors"])
-
-    def test_vfx_and_bcn_bakers_reject_nan_empty_and_corrupt_payloads(self):
+    def test_vfx_bakers_reject_nan_empty_and_corrupt_payloads(self):
         from war3py_studio.core import efk_baker, mmrfx_composer as mmrfx
-        from war3py_studio.core.pbr_texture_baker import bake_pbr_from_rgba
 
         document = mmrfx.build_mmrfx_v2_doc(
             "adversarial",
@@ -241,12 +169,6 @@ class V080MmrfxAndAssetTests(unittest.TestCase):
         )
         invalid_version = {**valid_document, "vfx_version": efk_baker.VFX_V2_VERSION, "schema_version": 99}
         self.assertTrue(efk_baker.validate_mmrfx_v2(invalid_version))
-
-        for rgba, width, height in ((b"", 1, 1), (b"\0" * 3, 1, 1), (b"\0" * 16, 3, 3)):
-            with self.assertRaises((TypeError, ValueError, IndexError)):
-                bake_pbr_from_rgba(rgba, width, height)
-        with self.assertRaises((TypeError, ValueError)):
-            bake_pbr_from_rgba(b"\0" * 4, 0, 0)
 
 
 class V080ProfilerAndDesyncTests(unittest.TestCase):
@@ -353,89 +275,6 @@ class V080ProfilerAndDesyncTests(unittest.TestCase):
             )
 
 
-class V080BenchmarkTests(unittest.TestCase):
-    def test_percentile_precision_memory_peak_texture_rate_and_gate(self):
-        from war3py_studio.core.benchmark_1000_map import (
-            evaluate_regression_gate,
-            summarize_render_benchmark,
-        )
-
-        samples = [
-            {"frame_index": i, "frame_ms": value, "gpu_ms": value / 2, "memory_peak_mb": 10 + i, "texture_bytes": 100, "texture_budget_bytes": 120}
-            for i, value in enumerate((1.0, 2.0, 3.0, 4.0))
-        ]
-        samples[-1]["texture_bytes"] = 200
-        summary = summarize_render_benchmark(samples, budget_ms=8.0, memory_budget_mb=32.0)
-        self.assertAlmostEqual(summary.frame_time_ms_p50, 2.5)
-        self.assertAlmostEqual(summary.frame_time_ms_p95, 3.85)
-        self.assertAlmostEqual(summary.frame_time_ms_p99, 3.97)
-        self.assertEqual(summary.memory_peak_mb, 13.0)
-        self.assertAlmostEqual(summary.texture_budget_violation_rate, 0.25)
-        self.assertFalse(summary.regression_gate_passed)
-        gate = evaluate_regression_gate(summary, memory_budget_mb=32.0, max_texture_violation_rate=0.0)
-        self.assertFalse(gate["passed"])
-        self.assertTrue(gate["reasons"])
-
-    def test_benchmark_empty_single_nan_and_metric_export_edges(self):
-        from war3py_studio.core.benchmark_1000_map import (
-            Benchmark1000Spec,
-            RenderBenchmarkRecorder,
-            summarize_render_benchmark,
-        )
-
-        empty = summarize_render_benchmark([])
-        self.assertFalse(empty.regression_gate_passed)
-        self.assertEqual(empty.sample_count, 0)
-        single = summarize_render_benchmark([{"frame_index": 0, "frame_ms": 2.0, "gpu_ms": 1.0, "cpu_ms": 0.5, "csm_shadow_ms": 0.25, "water_reflection_ms": 0.1, "texture_bytes": 8, "texture_budget_bytes": 16}])
-        self.assertEqual(single.gpu_pass_ms_p99, 1.0)
-        self.assertEqual(single.cpu_submit_ms_avg, 0.5)
-        self.assertEqual(single.texture_bytes_avg, 8.0)
-        self.assertEqual(single.texture_budget_violation_count, 0)
-        self.assertIn("gpu_pass_ms_p99", single.to_dict())
-        for bad in (float("nan"), float("inf"), -1.0):
-            with self.assertRaises((TypeError, ValueError)):
-                summarize_render_benchmark([{"frame_index": 0, "frame_ms": bad, "gpu_ms": 1.0}])
-        with self.assertRaises(ValueError):
-            RenderBenchmarkRecorder(budget_ms=float("nan"))
-        with self.assertRaises(ValueError):
-            Benchmark1000Spec(unit_count=True)
-
-    def test_small_abba_run_exposes_gate_and_percentiles(self):
-        from war3py_studio.core.benchmark_1000_map import Benchmark1000Spec, run_abba_benchmark
-
-        report = run_abba_benchmark(
-            Benchmark1000Spec(unit_count=32, projectile_count=16, decal_count=2, floating_text_count=4, ticks=4),
-            long_run_ticks=30,
-        )
-        self.assertEqual([phase.phase for phase in report.phases], ["A1", "B1", "B2", "A2"])
-        self.assertTrue(all(phase.p99_1pct_low_ms >= phase.p95_frame_ms for phase in report.phases))
-        self.assertIn("regression_gate", report.render_pipeline_metrics)
-        self.assertGreaterEqual(report.long_run_peak_mem_mb, 0.0)
-        self.assertIn("optimized_summary", report.render_pipeline_metrics)
-        self.assertEqual(
-            report.render_pipeline_metrics["regression_gate_passed"],
-            report.render_pipeline_metrics["regression_gate"]["passed"],
-        )
-        json.dumps(report.to_dict())
-
-    def test_mode3_x64_4096_profile_is_deterministic_and_in_bounds(self):
-        from war3py_studio.core.benchmark_1000_map import v200_x64_4096_unit_profile
-
-        profile = v200_x64_4096_unit_profile(unit_count=4096, lookup_queries=64, iterations=1)
-        self.assertEqual(profile["mode"], 3)
-        self.assertEqual(profile["architecture"], "x64")
-        self.assertEqual(profile["architecture_bits"], 64)
-        self.assertEqual(profile["lookup_key_bits"], 64)
-        self.assertEqual(profile["unit_count"], 4096)
-        self.assertEqual(profile["out_of_bounds_count"], 0)
-        self.assertEqual(profile["snapshot_bytes"], 4096 * profile["stride_bytes"])
-        self.assertTrue(profile["passed"])
-        self.assertLess(profile["coord_min"][0], profile["coord_bounds"]["x"][1])
-        self.assertLess(profile["coord_max"][1], profile["coord_bounds"]["y"][1])
-        with self.assertRaises(ValueError):
-            v200_x64_4096_unit_profile(unit_count=8, stride_bytes=25)
-
-
 class V080QtOffscreenSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -452,9 +291,6 @@ class V080QtOffscreenSmokeTests(unittest.TestCase):
     def test_core_panels_construct_offscreen_and_grab(self):
         if self.app is None:
             self.skipTest(f"PySide6 unavailable: {self.qt_error}")
-        from war3py_studio.qt_ui.lut_editor_widget import QtLutEditorWidget
-        from war3py_studio.qt_ui.modern_lookdev_panel import QtModernLookdevPanel
-        from war3py_studio.qt_ui.scene_lookdev_panel import QtSceneLookdevPanel
         from war3py_studio.qt_ui.vfx_composer_widget import QtVfxComposerWidget
         from war3py_studio.qt_ui.render_profiler_panel import QtRenderProfilerPanel
 
@@ -466,9 +302,6 @@ class V080QtOffscreenSmokeTests(unittest.TestCase):
                 return True
 
         widgets = [
-            QtLutEditorWidget(Bridge()),
-            QtModernLookdevPanel(Bridge()),
-            QtSceneLookdevPanel(Bridge()),
             QtVfxComposerWidget(Bridge()),
             QtRenderProfilerPanel(Bridge()),
         ]
@@ -482,7 +315,7 @@ class V080QtOffscreenSmokeTests(unittest.TestCase):
             profiler = widgets[-1]
             profiler.update_profiler({"pass_timings_us": {"csm": 12.0, "aa": 3.0}, "vram_mb": 24.0})
             self.assertEqual(profiler.telemetry_charts.sample_count(), 1)
-            vfx_widget = widgets[3]
+            vfx_widget = widgets[0]
             for method_name in ("load_document", "set_document", "load_timeline", "set_timeline"):
                 method = getattr(vfx_widget, method_name, None)
                 if callable(method):

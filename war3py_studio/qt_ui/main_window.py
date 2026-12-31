@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
+from pathlib import Path
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QLibraryInfo, Qt, QTimer, QTranslator
+import shiboken6
+from PySide6.QtCore import QLibraryInfo, Qt, QTimer, QTranslator, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut, QSurfaceFormat
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,7 +31,7 @@ from ..object_editor.store import load_base_templates
 from .code_structure_page import QtCodeStructurePage
 from .object_page import QtObjectEditorPage
 from .settings_dialog import QtSettingsDialog
-from .update_dialog import QtUpdateDialog
+from .update_dialog import QtUpdateDialog, check_release_manifest, release_source
 from .terrain_page import QtTerrainEditorPage
 from .theme import BackdropContainer, build_qpalette, build_qss, get_app_qicon
 from .ui_designer_page import QtUIDesignerPage
@@ -36,12 +39,24 @@ from .workbench_page import QtWorkbenchPage
 
 
 class War3PyMainWindow(QMainWindow):
+    _assets_warmed = Signal(int, object, str)
+    _update_available = Signal(int, str, str)
+
     def __init__(self, cfg: StudioConfig) -> None:
         super().__init__()
         self.cfg = cfg
         self._shortcuts: List[QShortcut] = []
         self._active_page = "workbench"
         self._pages: Dict[str, QWidget] = {}
+        self._shared_re_bridge = None
+        self._shared_asset_loader = None
+        self._closing = False
+        self._prewarm_gen = 0
+        self._first_paint = True
+        self._prewarm_started = False
+        self._assets_warmed.connect(self._prepare_viewports, Qt.QueuedConnection)
+        self._update_gen = 0
+        self._update_available.connect(self._show_update_badge, Qt.QueuedConnection)
 
         self.setWindowTitle(f"PY作图小助手 v{__version__} — 魔兽3 Python 作图工具箱 (Qt6 GPU)")
         self.setWindowIcon(get_app_qicon())
@@ -52,15 +67,139 @@ class War3PyMainWindow(QMainWindow):
         self._build_tools_menu()
         self._apply_theme_and_backdrop()
         self._bind_shortcuts()
+        QTimer.singleShot(5000, self._start_silent_update_check)
 
-        # 后台静默预热物编模板缓存
-        threading.Thread(target=self._prewarm_bg, daemon=True).start()
-
-    def _prewarm_bg(self) -> None:
+    def _start_silent_update_check(self, force: bool = False) -> None:
+        if self._closing or not shiboken6.isValid(self):
+            return
+        if not force and (QApplication.platformName().lower() == "offscreen"
+                          or os.getenv("QT_QPA_PLATFORM", "").lower() == "offscreen"
+                          or os.getenv("WAR3PY_DISABLE_AUTO_UPDATE_CHECK") == "1"
+                          or not getattr(self.cfg, "auto_check_updates", True)):
+            return
+        self._update_gen += 1
         try:
-            load_base_templates(self.cfg.tools_path, "unit")
+            url, mirrors = release_source(self.cfg)
+            if not url.lower().startswith("https://"):
+                return
+            threading.Thread(target=self._silent_update_worker, daemon=True,
+                             args=(self._update_gen, url, mirrors, self.cfg)).start()
         except Exception:
             pass
+
+    def _silent_update_worker(self, gen, url, mirrors, cfg):
+        try:
+            from ..core.runtime_sdk_manifest import read_sdk_summary
+            try:
+                version = read_sdk_summary(Path(cfg.runtime_sdk_dir)).get("sdk_version") or ""
+            except Exception:
+                version = ""  # A missing SDK must not prevent checking Studio itself.
+            result = check_release_manifest(url, mirror_prefixes=mirrors, current_sdk_version=version,
+                                            expected_abi=1, current_app_version=__version__, timeout=4)
+            if not result.ok:
+                return
+            app = result.app_update
+            if app and getattr(app, "ok", True) and app.has_update:
+                text = "🔄 发现新版 v" + app.remote_version.strip().lstrip("vV")
+                tip = "作图助手有新版本，点击查看并选择是否升级。"
+            elif result.sdk_has_update and not result.sdk_requires_app_upgrade and result.sdk_update:
+                text = "🔄 引擎库可更 v" + result.sdk_update.sdk_version.strip().lstrip("vV")
+                tip = "有兼容的新版引擎库，点击检查更新。"
+            else:
+                return
+            if not self._closing and shiboken6.isValid(self):
+                self._update_available.emit(gen, text, tip)
+        except Exception:
+            pass
+
+    @Slot(int, str, str)
+    def _show_update_badge(self, gen, text, tip):
+        if not self._closing and shiboken6.isValid(self) and gen == self._update_gen:
+            self._btn_update.setText(text)
+            self._btn_update.setToolTip(tip)
+            self._btn_update.setStyleSheet("color: #10B981; font-weight: 600;")
+
+    def _clear_update_badge(self):
+        self._update_gen += 1
+        self._btn_update.setText("🔄 检查更新")
+        self._btn_update.setToolTip("")
+        self._btn_update.setStyleSheet("")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._first_paint:
+            self._first_paint = False
+            QTimer.singleShot(0, self._start_eager_renderer_prewarm)
+
+    def _start_eager_renderer_prewarm(self, force: bool = False) -> None:
+        if self._closing or not shiboken6.isValid(self):
+            return
+        if not force and (self._prewarm_started or QApplication.platformName().lower() == "offscreen"
+                          or os.getenv("QT_QPA_PLATFORM", "").lower() == "offscreen"
+                          or os.getenv("WAR3PY_DISABLE_EAGER_RENDERER") == "1"):
+            return
+        self._prewarm_started = True
+        self._prewarm_gen += 1
+        gen = self._prewarm_gen
+        cfg = self.cfg
+        paths = (cfg.war3_dir, cfg.map_lni_dir, cfg.project_path)
+        self._lbl_renderer_status.setText("⏳ 3D 渲染器预热中...")
+        self._lbl_renderer_status.setToolTip("")
+        threading.Thread(target=self._prewarm_bg, daemon=True, args=(
+            gen, cfg.tools_path, paths if self._shared_asset_loader is None else None,
+        )).start()
+
+    def _prewarm_bg(self, gen, tools_path, paths) -> None:
+        loader = None
+        error = ""
+        try:
+            load_base_templates(tools_path, "unit")
+        except Exception as exc:
+            error = repr(exc)
+        if self._closing or gen != self._prewarm_gen:
+            return
+        try:
+            if paths is not None:
+                loader = self._create_asset_loader(*paths)
+        except Exception as exc:
+            error = repr(exc)
+        if not self._closing and gen == self._prewarm_gen and shiboken6.isValid(self):
+            try:
+                self._assets_warmed.emit(gen, loader, error)
+            except RuntimeError:
+                pass  # Window destroyed between the validity check and emit.
+
+    @Slot(int, object, str)
+    def _prepare_viewports(self, gen, loader, error):
+        if self._closing or not shiboken6.isValid(self) or gen != self._prewarm_gen:
+            return
+        # A manual page open may already have published a configured loader.
+        if self._shared_asset_loader is None:
+            if loader is None:
+                self._renderer_on_demand(error)
+                return
+            self._shared_asset_loader = loader
+        self._prepare_page(gen, "terrain", error)
+
+    def _prepare_page(self, gen, key, error):
+        if self._closing or not shiboken6.isValid(self) or gen != self._prewarm_gen:
+            return
+        try:
+            self._ensure_page(key)
+        except Exception as exc:
+            error = repr(exc)
+        if self._closing or not shiboken6.isValid(self) or gen != self._prewarm_gen:
+            return
+        if key == "terrain":
+            QTimer.singleShot(30, self, lambda: self._prepare_page(gen, "render_engine", error))
+        elif error:
+            self._renderer_on_demand(error)
+        else:
+            self._lbl_renderer_status.setText("🟢 3D 渲染器就绪")
+
+    def _renderer_on_demand(self, error=""):
+        self._lbl_renderer_status.setText("⚪ 3D 渲染器按需模式")
+        self._lbl_renderer_status.setToolTip(error)
 
     def _build_ui(self) -> None:
         self.backdrop = BackdropContainer(self)
@@ -73,7 +212,7 @@ class War3PyMainWindow(QMainWindow):
         # ── 左侧毛玻璃导航栏 ──────────────────────────────────────────────────
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(188)
+        sidebar.setFixedWidth(206)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(12, 16, 12, 14)
         sl.setSpacing(6)
@@ -103,8 +242,8 @@ class War3PyMainWindow(QMainWindow):
             ("workbench", "🏠  项目工作台"),
             ("objects", "🧩  物编编辑器"),
             ("terrain", "🗺  地形与单位 (GPU)"),
-            ("render_engine", "🎬 渲染引擎"),
-            ("unit_timeline", "🎬  动作与特效工作台"),
+            ("render_engine", "🎬  场景与渲染 (U1~U5)"),
+            ("unit_timeline", "⚡  动作与特效工作台"),
             ("ui_designer", "🎨  UI 设计器"),
             ("code_structure", "🗂  代码结构"),
         ]
@@ -122,10 +261,17 @@ class War3PyMainWindow(QMainWindow):
             self._nav_btns[key] = b
 
         sl.addStretch(1)
-        btn_update = QPushButton("🔄 检查更新")
-        btn_update.clicked.connect(self.open_update_dialog)
-        sl.addWidget(btn_update)
+        self._lbl_renderer_status = QLabel()
+        self._lbl_renderer_status.setStyleSheet("font-size:11px;")
+        self._renderer_on_demand()
+        sl.addWidget(self._lbl_renderer_status)
+        self._btn_update = QPushButton("🔄 检查更新")
+        self._btn_update.clicked.connect(self.open_update_dialog)
+        sl.addWidget(self._btn_update)
 
+        self.mcp_button = QPushButton("🤖 AI / MCP 中心")
+        self.mcp_button.clicked.connect(lambda: self.open_settings(mcp=True))
+        sl.addWidget(self.mcp_button)
         btn_settings = QPushButton("⚙  系统设置")
         btn_settings.clicked.connect(self.open_settings)
         sl.addWidget(btn_settings)
@@ -201,6 +347,46 @@ class War3PyMainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "3D 模型导入失败", str(exc))
 
+    def _get_shared_re_bridge(self):
+        if self._shared_re_bridge is None:
+            from ..core.bridge_client import StudioBridgeClient
+
+            self._shared_re_bridge = StudioBridgeClient()
+        return self._shared_re_bridge
+
+    def _configure_shared_assets(self):
+        if self._shared_asset_loader is not None:
+            self._shared_asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
+
+    @staticmethod
+    def _create_asset_loader(war3_dir, map_dir, project):
+        from ..terrain_editor.mdx_renderer import War3AssetLoader
+
+        loader = War3AssetLoader()
+        loader.configure(war3_dir, map_dir, project)
+        return loader
+
+    def _get_shared_asset_loader(self):
+        if self._shared_asset_loader is None:
+            self._shared_asset_loader = self._create_asset_loader(
+                self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
+        return self._shared_asset_loader
+
+    def _sync_terrain_scene(self, snap=None):
+        terrain = self._pages.get("terrain")
+        timeline = self._pages.get("unit_timeline")
+        engine = self._pages.get("render_engine")
+        if engine is None or engine.doc is None:
+            return
+        if engine.root != self.cfg.project_path.resolve():
+            return
+        if snap is None:
+            snap = engine.get_gizmo_snapshot()
+        if terrain is not None:
+            terrain.sync_re_scene(engine.doc, snap)
+        if hasattr(timeline, "set_scene_environment"):
+            timeline.set_scene_environment(snap)
+
     def _ensure_page(self, key: str) -> QWidget:
         if key in self._pages:
             return self._pages[key]
@@ -217,22 +403,27 @@ class War3PyMainWindow(QMainWindow):
                 get_cfg=lambda: self.cfg,
                 on_log=self.workbench.log,
                 on_request_lni=lambda: self.workbench.convert_map("lni"),
+                bridge=self._get_shared_re_bridge(),
+                asset_loader=self._get_shared_asset_loader(),
             )
             page.reload(force=True)
-            if "render_engine" in self._pages:
-                page.gl_view.set_re_scene_gizmos(self._pages["render_engine"].get_gizmo_snapshot())
         elif key == "unit_timeline":
+            from inspect import signature
             from .unit_timeline_workbench import QtUnitTimelineWorkbenchPage
 
-            page = QtUnitTimelineWorkbenchPage(lambda: self.cfg, self.workbench.log)
+            options = {}
+            if "asset_loader" in signature(QtUnitTimelineWorkbenchPage.__init__).parameters:
+                options["asset_loader"] = self._get_shared_asset_loader()
+            page = QtUnitTimelineWorkbenchPage(
+                lambda: self.cfg, self.workbench.log, bridge=self._get_shared_re_bridge(), **options)
         elif key == "render_engine":
             from .scene_editor_page import QtRenderEnginePage
 
-            def sync_gizmos(snap):
-                if "terrain" in self._pages:
-                    self._pages["terrain"].gl_view.set_re_scene_gizmos(snap)
-
-            page = QtRenderEnginePage(lambda: self.cfg, self.workbench.log, sync_gizmos)
+            page = QtRenderEnginePage(
+                lambda: self.cfg, self.workbench.log, self._sync_terrain_scene,
+                bridge=self._get_shared_re_bridge(),
+                asset_loader=self._get_shared_asset_loader(),
+            )
             page.open_terrain.connect(lambda: self.switch_page("terrain"))
         elif key == "ai_terrain" and is_ai_terrain_enabled():
             from .ai_terrain_page import QtAITerrainDesignerPage
@@ -276,6 +467,8 @@ class War3PyMainWindow(QMainWindow):
             return self.workbench
         self._pages[key] = page
         self.stack.addWidget(page)
+        if key == "render_engine":
+            self._sync_terrain_scene()
         return page
 
     def switch_page(self, key: str) -> None:
@@ -283,10 +476,21 @@ class War3PyMainWindow(QMainWindow):
         for k, b in self._nav_btns.items():
             b.setChecked(k == key)
         page = self._ensure_page(key)
+        if key in ("terrain", "unit_timeline"):
+            self._sync_terrain_scene()
         self.stack.setCurrentWidget(page)
         self.backdrop.set_page(key)
 
+    def _refresh_shared_assets(self):
+        self._prewarm_gen += 1
+        self._prewarm_started = False
+        self._renderer_on_demand()
+        self._configure_shared_assets()
+        if not self._first_paint:
+            self._start_eager_renderer_prewarm()
+
     def _on_project_changed(self) -> None:
+        self._refresh_shared_assets()
         if "unit_timeline" in self._pages:
             self._pages["unit_timeline"].reload(force=True)
         if "render_engine" in self._pages:
@@ -295,6 +499,7 @@ class War3PyMainWindow(QMainWindow):
             self._pages["objects"].reload(force=True)  # type: ignore[attr-defined]
         if "terrain" in self._pages:
             self._pages["terrain"].reload(force=True)  # type: ignore[attr-defined]
+            self._sync_terrain_scene()
         if "ai_terrain" in self._pages:
             self._pages["ai_terrain"].reload(force=True)  # type: ignore[attr-defined]
         if "ui_designer" in self._pages:
@@ -360,14 +565,17 @@ class War3PyMainWindow(QMainWindow):
             app.setStyleSheet(qss)
         self.backdrop.configure(self.cfg, self._active_page)
 
-    def open_settings(self) -> None:
+    def open_settings(self, *, mcp=False) -> None:
         dlg = QtSettingsDialog(self, self.cfg, self._on_settings_applied)
+        if mcp:
+            dlg.tabs.setCurrentWidget(dlg.mcp_tab)
         dlg.exec()
 
     def _on_update_dialog_destroyed(self, *_args) -> None:
         self._update_dialog = None
 
     def open_update_dialog(self) -> None:
+        self._clear_update_badge()
         dlg = getattr(self, "_update_dialog", None)
         if dlg is not None:
             try:
@@ -379,6 +587,9 @@ class War3PyMainWindow(QMainWindow):
                 pass
         if dlg is None:
             dlg = QtUpdateDialog(self, self.cfg)
+            sdk_updated = getattr(dlg, "sdk_updated", None)
+            if hasattr(sdk_updated, "connect"):
+                sdk_updated.connect(self.workbench.refresh_from_cfg)
             dlg.destroyed.connect(self._on_update_dialog_destroyed)
             self._update_dialog = dlg
         if dlg.isVisible():
@@ -388,13 +599,14 @@ class War3PyMainWindow(QMainWindow):
         dlg.exec()
 
     def _on_settings_applied(self) -> None:
+        self._clear_update_badge()
+        self._refresh_shared_assets()
         self._apply_theme_and_backdrop()
         self._bind_shortcuts()
         self.workbench.refresh_from_cfg()
         self.workbench._rerender_log()
         if "terrain" in self._pages:
             tp: QtTerrainEditorPage = self._pages["terrain"]  # type: ignore[assignment]
-            tp._asset_loader.configure(self.cfg.war3_dir, self.cfg.map_lni_dir, self.cfg.project_path)
             tp.gl_view.update()
         timeline = self._pages.get("unit_timeline")
         if timeline is not None:
@@ -479,13 +691,12 @@ class War3PyMainWindow(QMainWindow):
             if not self._pages["render_engine"].confirm_leave():
                 event.ignore()
                 return
+        self._closing = True
+        self._prewarm_gen += 1
+        if "render_engine" in self._pages:
             self._pages["render_engine"].shutdown()
         if timeline is not None:
             timeline.shutdown()
-        composer = self._pages.get("vfx_composer")
-        shutdown = getattr(composer, "shutdown", None) or getattr(composer, "cleanup", None)
-        if callable(shutdown):
-            shutdown()
         timer = getattr(self, "_ext_poll_timer", None)
         if timer is not None:
             timer.stop()
@@ -530,6 +741,8 @@ class War3PyMainWindow(QMainWindow):
                 self._pages["blueprint"].stop_watcher()  # type: ignore[attr-defined]
             except Exception:
                 pass
+        if self._shared_re_bridge is not None:
+            self._shared_re_bridge.close()
         super().closeEvent(event)
 
 

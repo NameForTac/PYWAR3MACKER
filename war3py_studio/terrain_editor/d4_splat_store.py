@@ -78,6 +78,9 @@ class D4BiomeEntry:
     tint_rgb: tuple = (1., 1., 1.)
     ridge_contrast: float = 0.
     preview_rgb: tuple = (128, 128, 128)
+    organic: bool = False
+    cliff_slice: int = -1
+    cliff_style: int = 0
 
 
 def _relative(name):
@@ -152,6 +155,17 @@ class D4SplatBundle:
             except (OSError, ValueError):
                 tile[:] = (*e.preview_rgb, 255)
         return atlas, (grid, grid), inv_scales, tints, modes
+
+    def build_biome_pom_depths(self) -> np.ndarray:
+        depths = np.zeros(64, np.float32)
+        for entry in self.biomes:
+            try:
+                depth = float(entry.pom_depth)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if math.isfinite(depth) and 0 <= entry.slice < 64:
+                depths[entry.slice] = min(0.12, max(0.0, depth))
+        return depths
 
     def build_biome_pbr_atlases(self, tile_px=512):
         alb, grid, scales, tints, modes = self.build_biome_atlas(tile_px)
@@ -556,13 +570,19 @@ def load_glb_preview_submeshes(glb_path, entry, max_tris=240000, *, pbr=False):
             a, b, c = vertices.reshape(-1, 3, 3).transpose(1, 0, 2)
             normals = np.repeat(np.cross(b-a, c-a), 3, axis=0)
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
-        uv = (accessor(attrs["TEXCOORD_0"], 2)[ids].astype(np.float32)
-              if "TEXCOORD_0" in attrs else np.zeros((len(ids), 2), np.float32))
+        source_uv = accessor(attrs["TEXCOORD_0"], 2) if "TEXCOORD_0" in attrs else None
+        uv = (source_uv[ids].astype(np.float32) if source_uv is not None
+              else np.zeros((len(ids), 2), np.float32))
         if not all(np.isfinite(a).all() for a in (vertices, normals, uv)):
             raise ValueError("Nonfinite GLB geometry")
         mat = doc["materials"][primitive["material"]] if "material" in primitive else {}
         mr = mat.get("pbrMetallicRoughness", {})
-        part = (vertices, normals, uv, embedded(mr.get("baseColorTexture"), (255, 255, 255, 255)))
+        base = embedded(mr.get("baseColorTexture"), (255, 255, 255, 255))
+        if base.shape[:2] != (1, 1) and np.all(np.ptp(uv, axis=0) < 1e-5):
+            # Decimation can leave a constant subset of an otherwise valid primitive.
+            if source_uv is None or np.all(np.ptp(source_uv[triangles.ravel()], axis=0) < 1e-5):
+                raise ValueError("Degenerate constant GLB UVs")
+        part = (vertices, normals, uv, base)
         if pbr:
             part += (embedded(mat.get("normalTexture"), (128, 128, 255, 255)),
                      embedded(mr.get("metallicRoughnessTexture"), (255, 255, 255, 255)),

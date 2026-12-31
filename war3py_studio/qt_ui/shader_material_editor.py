@@ -2,13 +2,15 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, Slot, QEventLoop
-from PySide6.QtGui import (QColor, QFontDatabase, QPainter, QSyntaxHighlighter,
+from PySide6.QtCore import QObject, Qt, QThread, Signal, QSize, Slot, QEventLoop, QEvent
+from PySide6.QtGui import (QFontDatabase, QPainter, QSyntaxHighlighter,
                            QTextCharFormat, QTextFormat, QShortcut)
-from PySide6.QtWidgets import (QWidget, QPlainTextEdit, QTextEdit, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QWidget, QPlainTextEdit, QTextEdit, QVBoxLayout,
                                QHBoxLayout, QComboBox, QPushButton, QFileDialog,
                                QTabWidget, QSplitter, QTableWidget, QTableWidgetItem,
                                QAbstractItemView, QMessageBox, QMenu, QLabel, QCheckBox)
+
+from .theme import get_workbench_paint_palette
 
 
 class _SourceWriter(QThread):
@@ -34,8 +36,9 @@ class HlslSyntaxHighlighter(QSyntaxHighlighter):
         r'return|if|else|for|while|discard|void|break|switch|case|normalize|lerp|mul|dot|saturate)\b)|'
         r'(?P<semantic>\b(?:SV_\w+|(?:TEXCOORD|NORMAL|POSITION|COLOR|TANGENT)\d*)\b)|'
         r'(?P<number>(?<!\w)(?:0x[\da-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)[fFuU]?)')
-    colors = dict(comment="#78978B", string="#EAB890", directive="#EF99EF",
-                  keyword="#79B9FF", semantic="#57DFCE", number="#FAD779")
+    def __init__(self, document):
+        super().__init__(document)
+        self.colors = get_workbench_paint_palette(QApplication.palette())
 
     def highlightBlock(self, text):
         self.setCurrentBlockState(0)
@@ -45,7 +48,7 @@ class HlslSyntaxHighlighter(QSyntaxHighlighter):
             offsets.append(offsets[-1] + 1 + (ord(ch) > 65535))
 
         def mark(a, b, kind):
-            self.setFormat(offsets[a], offsets[b] - offsets[a], QColor(self.colors[kind]))
+            self.setFormat(offsets[a], offsets[b] - offsets[a], self.colors[kind])
 
         start = 0
         if self.previousBlockState() == 1:
@@ -66,13 +69,14 @@ class LineNumberArea(QWidget):
     def paintEvent(self, event):
         editor = self.parent()
         painter = QPainter(self)
-        painter.fillRect(event.rect(), QColor("#151C2B"))
+        colors = editor.highlighter.colors
+        painter.fillRect(event.rect(), colors["row"])
         block = editor.firstVisibleBlock()
         while block.isValid():
             y = int(editor.blockBoundingGeometry(block).translated(editor.contentOffset()).top())
             if y > event.rect().bottom():
                 break
-            painter.setPen(QColor("#F8CA72" if block == editor.textCursor().block() else "#8496B2"))
+            painter.setPen(colors["orange" if block == editor.textCursor().block() else "muted"])
             painter.drawText(0, y, self.width()-8, editor.fontMetrics().height(),
                              Qt.AlignRight, str(block.blockNumber()+1))
             block = block.next()
@@ -84,7 +88,7 @@ class HlslCodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        self.setStyleSheet("background:#10141F;color:#E4EBF9;selection-background-color:#365686")
+        self.setObjectName("hlslCode")
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
         self.area = LineNumberArea(self)
@@ -95,6 +99,16 @@ class HlslCodeEditor(QPlainTextEdit):
         QShortcut("Ctrl+B", self, activated=self.compile_requested.emit,
                   context=Qt.WidgetWithChildrenShortcut)
         self._layout()
+        self._refresh_colors()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "highlighter"):
+            self._refresh_colors()
+
+    def _refresh_colors(self):
+        self.highlighter.colors = get_workbench_paint_palette(self.palette())
+        self.highlighter.rehighlight()
         self._highlight()
 
     def _layout(self):
@@ -115,7 +129,7 @@ class HlslCodeEditor(QPlainTextEdit):
     def _highlight(self):
         sel = QTextEdit.ExtraSelection()
         sel.format = QTextCharFormat()
-        sel.format.setBackground(QColor("#202C43"))
+        sel.format.setBackground(self.highlighter.colors["line"])
         sel.format.setProperty(QTextFormat.FullWidthSelection, True)
         sel.cursor = self.textCursor()
         sel.cursor.clearSelection()
@@ -198,6 +212,7 @@ class ShaderMaterialEditorWidget(QWidget):
 
     def __init__(self, tools_dir, project_dir, parent=None):
         super().__init__(parent)
+        self.setObjectName("shaderEditor")
         from war3py_studio.core.render_scene_doc import ShaderCookService, BUILTIN_HLSL_TEMPLATES
         self.service = ShaderCookService(tools_dir)
         self.folder = Path(project_dir) / "resource" / "shaders"

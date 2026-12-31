@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.8.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'linear_hdr', 'mdx_glb_blend_vat_bake', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
+CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'dx11_host_aot_37', 'dx11_mode3_300fps_turbo', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'linear_hdr', 'loading_screen_prewarm', 'mdx_glb_blend_vat_bake', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'u3d_gpu_instancing', 'u3d_live_editor_u5', 'u3d_render_engine_u1', 'u3d_render_engine_u2', 'u3d_render_engine_u25_aot', 'u3d_render_engine_u3', 'u3d_render_engine_u4', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -766,6 +766,298 @@ def mmr_py_host_get_mem_stats_json(buf: int, cap: int) -> int:
 
 def mmr_py_host_trim_memory(pressure_level: int) -> int:
     """Queue a simulation-safepoint Python GC & cache trim request for pressure_level (0..3)."""
+    ...
+
+def mmr_re_animator_set_bool() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_animator_set_controller_json() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_animator_set_float() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_animator_trigger() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_camera_create() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_camera_set_desc() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_camera_set_target_rt() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_destroy_handle() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_exec_json() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_feature_create() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_feature_set_desc() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_feature_set_enabled() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_get_abi_version() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_get_c_api_table() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_get_stats_json() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_go_bind_war3_unit() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_go_create() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_go_set_active() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_go_set_layer() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_init_headless() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_is_ready() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_light_remove() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_light_set() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_load_scene_json() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_material_clone() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_create() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_float() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_keyword() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_shader() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_state() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_texture() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_material_set_vec4() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_mesh_create_raw() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_mesh_find_primitive() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_mesh_load_glb() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_mpb_clear() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_mpb_create() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_mpb_set_float() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_mpb_set_texture() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_mpb_set_vec4() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_particle_clear() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_particle_emit() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_particle_set_json() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_renderer_set_flags() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_renderer_set_material() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_renderer_set_mesh() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_renderer_set_mpb() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_rt_create() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_rt_get_texture() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_rt_get_ui_tex_id() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_shader_create_from_file() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_create_from_mmrs() -> int:
+    """MMR U3D-Core Render Engine U2.5 AOT MMRS02 C-ABI."""
+    ...
+
+def mmr_re_shader_create_from_source() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_find_builtin() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_get_last_error() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_get_reflection_json() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_reload() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_shader_reload_mmrs() -> int:
+    """MMR U3D-Core Render Engine U2.5 AOT MMRS02 C-ABI."""
+    ...
+
+def mmr_re_shutdown_headless() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_submit_batch() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_terrain_set_layer_json() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_texture_create_rgba() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_texture_load() -> int:
+    """MMR U3D-Core Render Engine U1 C-ABI."""
+    ...
+
+def mmr_re_trail_clear() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_trail_set_json() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_transform_get_world() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_transform_set() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_transform_set_parent() -> int:
+    """MMR U3D-Core Render Engine U2 C-ABI."""
+    ...
+
+def mmr_re_unload_scene() -> int:
+    """MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI."""
+    ...
+
+def mmr_re_volume_create() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_volume_get_resolved_json() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_volume_set_bounds() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
+    ...
+
+def mmr_re_volume_set_profile_json() -> int:
+    """MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI."""
     ...
 
 def mmr_skin_chunk_free(result: int) -> None:

@@ -178,9 +178,13 @@ else:
             else:
                 debugpy.listen(("127.0.0.1", 5679), in_process_debug_adapter=True)
                 sys._mmr_debugpy_initialized = True
-                print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679)，请在 VSCode 中按 F5 附加连接...")
-                debugpy.wait_for_client()
-                print("[Debug] debugpy 远程调试器已连接成功！")
+                _wait_flag = str(os.environ.get("MMR_DEBUGPY_WAIT", "")).strip().lower()
+                if _wait_flag in ("1", "true", "yes", "on"):
+                    print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679，阻塞等待模式)，请在 VSCode 中按 F5 附加连接...")
+                    debugpy.wait_for_client()
+                    print("[Debug] debugpy 远程调试器已连接成功！")
+                else:
+                    print("[Debug] debugpy 远程调试已开启 (127.0.0.1:5679，非阻塞模式)，游戏正常继续运行；可随时在 VSCode 中按 F5 附加。")
         except Exception:
             print("[Debug] debugpy 调试器启动失败:", traceback.format_exc())
 '''

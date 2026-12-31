@@ -279,28 +279,13 @@ class TestWave2ProfilerAndBindings(unittest.TestCase):
                 "replaced_shader_draws": 128,
                 "short_circuited_draws": 16,
                 "hdr_rt_active": True,
-                "va_guard_level": 1,
-                "va_guard_level_name": "WARN",
-                "is_laa": False,  # 2GB non-LAA: 1620 MB > 1536 MB triggers severity=2 (#F87171)
-                "low_2gb_free_mb": 340.0,
-                "largest_low_free_mb": 144.0,
-                "va_vault_active_mb": 36.5,
-                "arena_installed": True,
-                "arena_high2gb_count": 23,
-                "arena_active_mb": 5.5,
-                "arena_peak_mb": 8.0,
-                "stream_bgm_kb": 177.0,
-                "trim_exec_count": 3,
+                "va_guard_level": 2,
                 "sync_checksum": exact_hash,
             }
         )
         txt = panel.metrics.text()
         self.assertIn("GPU帧时 P50/P95 410/680us", txt)
-        self.assertIn("PlanB(HDR) 替换128/短路16", txt)
-        self.assertIn("VA-Guard L1(WARN) LAA=OFF", txt)
-        self.assertIn("VaVault 36.5MB", txt)
-        self.assertIn("高2GB Arena 23 (5.5/8.0MB)", txt)
-        self.assertIn("流BGM 177KB", txt)
+        self.assertIn("VA 1620.0 MB", txt)
         self.assertIn("Sync 0x5F34D252FF991F5B", txt)
         self.assertEqual(seen[-1]["sync_checksum_hex"], "0x5F34D252FF991F5B")
         self.assertIn("#F87171", panel.metrics.styleSheet())

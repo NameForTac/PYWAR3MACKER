@@ -26,8 +26,36 @@ from .store import OWNER_COLOR_MAP, PlacedUnit, W3eMap
 # ════════════════════════════════════════════════════════════════════════════
 
 
-from .blp_codec import decode_blp1, encode_blp1
+from .blp_codec import decode_blp1 as _decode_blp1, encode_blp1
 from .mpq_archive import MpqArchive
+
+
+def decode_blp1(data: bytes) -> Optional[Image.Image]:
+    """Read the separate first-mip alpha plane of paletted BLP1 textures."""
+    if not data or len(data) < 156 or data[:4] != b"BLP1":
+        return _decode_blp1(data)
+    compression, bits, width, height = struct.unpack_from("<4I", data, 4)
+    if compression != 1 or bits not in (1, 4, 8):
+        # Includes zero-bit textures, which have no separate alpha plane.
+        return _decode_blp1(data)
+    offset = struct.unpack_from("<I", data, 28)[0]
+    size = struct.unpack_from("<I", data, 92)[0]
+    count = width * height
+    packed = (count * bits + 7) // 8
+    if (not count or count > 4096 * 4096 or offset < 156 + 1024
+            or size < count + packed or offset + size > len(data)):
+        return _decode_blp1(data)
+    palette = np.frombuffer(data, np.uint8, 1024, 156).reshape(256, 4)
+    indices = np.frombuffer(data, np.uint8, count, offset)
+    rgba = np.empty((count, 4), np.uint8)
+    rgba[:, :3] = palette[indices, 2::-1]
+    alpha = np.frombuffer(data, np.uint8, packed, offset + count)
+    if bits == 1:
+        alpha = np.unpackbits(alpha, bitorder="little", count=count) * 255
+    elif bits == 4:
+        alpha = np.column_stack((alpha & 15, alpha >> 4)).ravel()[:count] * 17
+    rgba[:, 3] = alpha
+    return Image.fromarray(rgba.reshape(height, width, 4))
 
 # ════════════════════════════════════════════════════════════════════════════
 # 3. 魔兽3 MDX v800 模型网格解析
@@ -314,6 +342,8 @@ def _eval_mdx_track(
         i0 = int(np.searchsorted(times, seq_start, side="left"))
         i1 = int(np.searchsorted(times, seq_end, side="right"))
         if i0 >= i1:
+            # Keep the sequence's static value (GEOA.default_alpha for KGAO).
+            # A terminal Birth/Death key belongs only to that sequence.
             return default_val
         t_eval = t_ms
 
@@ -1707,6 +1737,11 @@ class War3AssetLoader:
         if key in self._blp_cache:
             return self._blp_cache[key]
         raw = self.read_asset_bytes(norm)
+        if not raw and norm.lower().startswith("war3mapimported\\"):
+            # Some unpacked projects store imported textures at the asset root.
+            relative = norm.split("\\", 1)[1]
+            if relative and "\\" not in relative and ":" not in relative and relative not in (".", ".."):
+                raw = self.read_asset_bytes(relative)
         img = decode_blp1(raw) if raw else None
         self._blp_cache[key] = img
         return img

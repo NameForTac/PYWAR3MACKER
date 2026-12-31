@@ -755,18 +755,29 @@ class RenderSceneDocument:
         return deepcopy(snapshot)
 
 
+def asset_directories(key, *bases):
+    """Yield existing source and legacy folders once, in preference order."""
+    seen = set()
+    for base in bases:
+        if not base:
+            continue
+        for parent in ("assets", "resource"):
+            for name in (key, key.capitalize()):
+                folder = Path(base) / parent / name
+                if folder.is_dir():
+                    folder = folder.resolve()
+                    if folder not in seen:
+                        seen.add(folder)
+                        yield folder
+
+
 def scan_project_assets(map_lni_dir: Optional[Path], project_dir: Optional[Path]) -> dict:
     """Return sorted absolute paths. Depth zero is the category directory."""
     groups = {"scenes": (".scene.json",), "shaders": (".hlsl", ".mmrs"),
               "textures": (".png", ".dds", ".blp", ".tga"), "models": (".glb", ".mdx")}
     found = {key: set() for key in groups}
-    for base in (map_lni_dir, project_dir):
-        if base is None:
-            continue
-        for key, extensions in groups.items():
-            root = Path(base).resolve() / "resource" / key
-            if not root.is_dir():
-                continue
+    for key, extensions in groups.items():
+        for root in asset_directories(key, map_lni_dir, project_dir):
             for folder, dirs, files in os.walk(root, followlinks=False):
                 current = Path(folder)
                 if len(current.relative_to(root).parts) >= 3:

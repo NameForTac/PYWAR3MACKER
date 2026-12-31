@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tomllib
+import uuid
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,15 +19,50 @@ def get_app_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def local_data_root() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    return Path(base) / "War3PyStudio"
+
+
+def directory_writable(directory: Path) -> bool:
+    try:
+        if not os.access(directory, os.W_OK):
+            return False
+        # A single exclusive create avoids tempfile's Windows permission retries.
+        probe = directory / f".war3py-{uuid.uuid4().hex}"
+        with probe.open("xb"):
+            pass
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def is_installed_mode(app_dir: Optional[Path] = None) -> bool:
+    base = app_dir or get_app_base_dir()
+    return (base / ".installed").is_file() or not directory_writable(base)
+
+
+def get_user_data_dir(app_dir: Optional[Path] = None) -> Path:
+    base = app_dir or get_app_base_dir()
+    saver = base / "saver"
+    try:
+        if not (base / ".use_appdata").exists() and directory_writable(base):
+            saver.mkdir(exist_ok=True)
+            if directory_writable(saver):
+                return saver
+    except OSError:
+        pass
+    saver = local_data_root() / "saver"
+    saver.mkdir(parents=True, exist_ok=True)
+    return saver
+
+
 def find_workspace_root(start: Optional[Path] = None) -> Path:
-    """向上查找包含 tools/ 目录的工作区根目录。"""
+    """定位包含完整运行工具链（python314-32 / runtime_sdk / w3pack）的根目录。"""
     cur = (start or get_app_base_dir()).resolve()
-    for candidate in [cur, *cur.parents]:
-        if (candidate / "tools").is_dir() and (
-            (candidate / "tools" / "ydwe").is_dir()
-            or (candidate / "tools" / "w3pack").is_dir()
-            or (candidate / "tools" / "w3x2lni").is_dir()
-        ):
+    for candidate in (cur, *cur.parents):
+        if any((candidate / "tools" / name).is_dir() for name in ("python314-32", "runtime_sdk", "w3pack")):
             return candidate
     return cur
 
@@ -240,14 +277,10 @@ def detect_kkwe_dir() -> str:
 
 
 def resolve_bundled_tools_dir() -> Path:
-    """始终定位到软件固定自带的 tools 目录（优先同级 tools/，其次工作区 tools/）。"""
     app_dir = get_app_base_dir()
-    if (app_dir / "tools").is_dir():
+    if getattr(sys, "frozen", False) and (app_dir / "tools").is_dir():
         return app_dir / "tools"
-    ws = find_workspace_root()
-    if (ws / "tools").is_dir():
-        return ws / "tools"
-    return app_dir.parent
+    return find_workspace_root(app_dir) / "tools"
 
 
 def scan_project_maps(project_dir: Path) -> List[str]:
@@ -272,6 +305,62 @@ def scan_project_maps(project_dir: Path) -> List[str]:
             seen.add(d.name)
             names.append(d.name)
     return names
+
+
+def resolve_open_target(raw_path: str | Path) -> Optional[Tuple[Path, str]]:
+    if not str(raw_path).strip() or str(raw_path).replace("\\", "/").startswith("//"):
+        return None
+    try:
+        path = Path(raw_path).resolve(strict=True)
+        if path.as_posix().startswith("//"):
+            return None
+        if path.is_file():
+            if path.suffix.lower() == ".w3x":
+                parent = path.parent
+                if parent.name.lower() == "maps" and parent.parent.name.lower() == "dist":
+                    parent = parent.parent.parent
+                return parent, path.stem
+            if path.name.lower() != "project.toml":
+                return None
+            path = path.parent
+        elif not path.is_dir() or not (
+            (path / "project.toml").is_file() or (path / "dist" / "maps").is_dir()
+        ):
+            return None
+        maps = scan_project_maps(path)
+        return path, maps[0] if maps else ""
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _preferred_sdk(bundled: Path) -> Path:
+    user = local_data_root() / "runtime_sdk"
+    manifest = user / "abi_manifest.json"
+    if not manifest.is_file():
+        return bundled
+    from .core.runtime_sdk_manifest import load_runtime_sdk_manifest, validate_runtime_sdk_manifest
+
+    def version(value: str) -> tuple[int, ...]:
+        if not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+)*", value):
+            raise ValueError("invalid SDK version")
+        parts = list(map(int, value.lstrip("v").split(".")))
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        return tuple(parts)
+
+    try:
+        base = load_runtime_sdk_manifest(bundled / "abi_manifest.json")
+        candidate = load_runtime_sdk_manifest(manifest)
+        if version(candidate.sdk_version) <= version(base.sdk_version):
+            return bundled
+        report = validate_runtime_sdk_manifest(
+            manifest, expected_abi=base.abi_version, require_binaries=True, verify_hashes=True
+        )
+        if report.ok and candidate.min_studio_abi <= base.abi_version:
+            return user
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        pass
+    return bundled
 
 
 # 全局可自定义快捷键定义：(action_key, 中文名称, 默认组合键, 说明)
@@ -391,6 +480,12 @@ class StudioConfig:
     workspace_maps: Dict[str, str] = field(default_factory=dict)
     shortcuts: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
     extra_settings: Dict[str, Any] = field(default_factory=dict)
+    sdk_update_url: str = ""
+    release_manifest_url: str = "https://github.com/NameForTac/PYWAR3MACKER/releases/latest/download/latest.json"
+    release_mirror_prefixes: List[str] = field(default_factory=lambda: [
+        "https://ghfast.top/", "https://gh-proxy.com/",
+    ])
+    auto_check_updates: bool = True
 
     @classmethod
     def default(cls) -> "StudioConfig":
@@ -472,23 +567,19 @@ class StudioConfig:
 
     @property
     def kkwe_launch_exe(self) -> Path:
-        """从注册表获取 KKWE 启动器（仅用于启动测试，不回退到自带 YDWE）。"""
+        """从注册表获取本机 KKWE 启动器（仅用于启动测试）。"""
         kp = self.kkwe_path
         return (kp / "bin" / "YDWEConfig.exe") if kp else Path("__MISSING_KKWE_LAUNCHER__.exe")
 
     @property
-    def ydwe_exe(self) -> Path:
-        """软件自带的 MemoryHack YDWE 编辑器。"""
-        return self.tools_path / "ydwe" / "YDWE.exe"
-
-    @property
-    def ydwe_config_exe(self) -> Path:
-        """软件自带的 YDWE 路径配置工具。"""
-        return self.tools_path / "ydwe" / "bin" / "YDWEConfig.exe"
-
-    @property
     def w3pack_exe(self) -> Path:
-        return self.tools_path / "w3pack" / "w3pack.exe"
+        exe = self.tools_path / "w3pack" / "w3pack.exe"
+        return exe if exe.is_file() else get_app_base_dir() / "tools" / "w3pack" / "w3pack.exe"
+
+    @property
+    def templates_dir(self) -> Path:
+        local = get_app_base_dir() / "tools" / "templates"
+        return local if local.is_dir() else self.tools_path / "templates"
 
     @property
     def w3pack_cache_dir(self) -> Path:
@@ -503,7 +594,20 @@ class StudioConfig:
         env_dir = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
         if env_dir:
             return Path(env_dir)
-        return self.tools_path / "runtime_sdk"
+        sdk = self.tools_path / "runtime_sdk"
+        if not (sdk / "abi_manifest.json").is_file() and not (sdk / "bin").is_dir():
+            local = get_app_base_dir() / "tools" / "runtime_sdk"
+            if (local / "abi_manifest.json").is_file():
+                sdk = local
+        return _preferred_sdk(sdk)
+
+    @property
+    def mmr_shader_cook_exe(self) -> Path:
+        return self.runtime_sdk_dir / "bin" / "mmr_shader_cook.exe"
+
+    @property
+    def mmr_render_py(self) -> Path:
+        return self.runtime_sdk_dir / "sdk" / "python" / "mmr_render.py"
 
     @property
     def runtime_sdk_manifest(self) -> Path:
@@ -527,7 +631,11 @@ class StudioConfig:
 
     @property
     def map_w3x_path(self) -> Path:
-        return self.project_path / "dist" / "maps" / f"{self.map_name}.w3x"
+        maps = self.project_path / "dist" / "maps"
+        standalone = self.project_path / f"{self.map_name}.w3x"
+        if not (maps / standalone.name).exists() and standalone.is_file():
+            return standalone
+        return maps / f"{self.map_name}.w3x"
 
     @property
     def map_slk_path(self) -> Path:
@@ -546,11 +654,18 @@ class StudioConfig:
         return self.project_path / "release"
 
 
+def get_writable_runtime_sdk_dir(cfg_or_dir: StudioConfig | Path) -> Path:
+    override = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    if override:
+        return Path(override)
+    sdk = cfg_or_dir.runtime_sdk_dir if isinstance(cfg_or_dir, StudioConfig) else Path(cfg_or_dir)
+    if directory_writable(sdk.parent) and (not sdk.exists() or directory_writable(sdk)):
+        return sdk
+    return local_data_root() / "runtime_sdk"
+
+
 def get_config_file_path() -> Path:
-    """持久化配置保存在软件包体内的 saver/ 文件夹（完全绿色自包含）。"""
-    saver_dir = get_app_base_dir() / "saver"
-    saver_dir.mkdir(parents=True, exist_ok=True)
-    return saver_dir / "workspaces.toml"
+    return get_user_data_dir() / "workspaces.toml"
 
 
 def _toml_escape(value: str) -> str:
@@ -574,6 +689,7 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     cfg.record_recent_project(cfg.project_dir, cfg.map_name)
     recent_toml = ",\n".join(f'    "{_toml_escape(p)}"' for p in cfg.recent_projects)
+    mirrors = ", ".join(f'"{_toml_escape(p)}"' for p in cfg.release_mirror_prefixes)
     lines = [
         "# War3Py Studio 持久化配置文件（含全部已记忆开发区）",
         f'project_dir = "{_toml_escape(cfg.project_dir)}"',
@@ -596,6 +712,10 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
         f'custom_bg_terrain = "{_toml_escape(cfg.custom_bg_terrain)}"',
         f'update_repo_url = "{_toml_escape(cfg.update_repo_url)}"',
         f'update_branch = "{_toml_escape(cfg.update_branch or "main")}"',
+        f'sdk_update_url = "{_toml_escape(cfg.sdk_update_url)}"',
+        f'release_manifest_url = "{_toml_escape(cfg.release_manifest_url)}"',
+        f"release_mirror_prefixes = [{mirrors}]",
+        f"auto_check_updates = {str(cfg.auto_check_updates).lower()}",
         "recent_projects = [",
         recent_toml,
         "]",
@@ -644,6 +764,13 @@ def load_config(path: Optional[Path] = None) -> StudioConfig:
         data = tomllib.loads(source.read_text(encoding="utf-8"))
         valid_keys = asdict(base).keys()
         merged = {k: data.get(k, getattr(base, k)) for k in valid_keys}
+        prefixes = merged["release_mirror_prefixes"]
+        if not isinstance(prefixes, list) or not all(isinstance(p, str) for p in prefixes):
+            merged["release_mirror_prefixes"] = base.release_mirror_prefixes
+        if not isinstance(merged["release_manifest_url"], str):
+            merged["release_manifest_url"] = base.release_manifest_url
+        if not isinstance(merged["auto_check_updates"], bool):
+            merged["auto_check_updates"] = base.auto_check_updates
         if not isinstance(merged.get("workspace_maps"), dict):
             merged["workspace_maps"] = {}
         raw_sc = merged.get("shortcuts")

@@ -180,7 +180,7 @@ class LiveTuningProfilerTests(unittest.TestCase):
         finally:
             s.close()
 
-    def test_qt_panel_throttle_presets_and_dialog_reject_cleanup(self):
+    def test_qt_panel_telemetry_and_dialog_reject_cleanup(self):
         try:
             from PySide6.QtWidgets import QApplication
             from war3py_studio.qt_ui.render_profiler_panel import QtRenderProfilerPanel
@@ -189,11 +189,6 @@ class LiveTuningProfilerTests(unittest.TestCase):
             self.skipTest("PySide6 unavailable")
         app = QApplication.instance() or QApplication([])
         panel = QtRenderProfilerPanel()
-        panel.apply_preset("暗黑史诗")
-        self.assertAlmostEqual(panel.values["vignette"], 0.35, places=2)
-        panel.apply_preset("霓虹高对比")
-        self.assertAlmostEqual(panel.values["contrast"], 1.40, places=2)
-        self.assertAlmostEqual(panel.values["bloom_intensity"], 1.60, places=2)
         panel.update_profiler(
             {
                 "va_mb": float("nan"),
@@ -201,11 +196,10 @@ class LiveTuningProfilerTests(unittest.TestCase):
                 "draw_calls": 2,
                 "frame_ms": 3,
                 "fps": 4,
-                "handles": 5,
-                "audio_voices": 6,
             }
         )
-        self.assertIn("VA 0.0 MB", panel.metrics.text())
+        self.assertEqual(len(panel.history), 1)
+        self.assertEqual(panel.cards["fps"].text(), "4.0")
         dialog = QtLiveConsoleDialog(port=self.port)
         self.assertEqual(dialog.tabs.count(), 2)
         self.assertEqual(dialog.txt_out.maximumBlockCount(), 4000)
@@ -213,7 +207,7 @@ class LiveTuningProfilerTests(unittest.TestCase):
         dialog.reject()
         self.assertTrue(dialog._cleaned)
         self.assertFalse(dialog._reconn_timer.isActive())
-        self.assertFalse(dialog.profiler_panel._timer.isActive())
+        self.assertTrue(dialog.profiler_panel._closed)
         app.processEvents()
 
 

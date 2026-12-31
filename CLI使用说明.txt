@@ -1,5 +1,5 @@
 ================================================================================
-  PY作图小助手 (War3Py Studio) v1.6.2 CLI 命令行使用说明
+  PY作图小助手 (War3Py Studio) v1.7.0 CLI 命令行使用说明
 ================================================================================
 
 无参数运行 PY作图小助手.exe（或 python main.py）会启动桌面 GUI；
@@ -12,33 +12,33 @@
   --map <地图名>         临时指定当前操作的地图名（不含 .w3x）
 
 【常用子命令】
-1. 环境与路径维护
+1. 环境体检、路径同步与引擎库管理
    PY作图小助手.exe check
-       执行工具链（w3pack / YDWE / KKWE / 独立 1.27a / Runtime SDK / Python32）、魔兽目录与项目路径体检。
+       执行完整工具链体检（w3pack / KKWE 或独立 1.27a / 32 位 Runtime SDK 6 产物 SHA-256 / 32 位 Python / 项目路径与引擎库同步状态）。
 
    PY作图小助手.exe sync [--dry-run]
        同步 .venv-3.14.3/pyvenv.cfg、debug.py 与 war3map.py 中的项目路径。
+
+   PY作图小助手.exe install-sdk <runtime_sdk_vX.Y.Z.zip | sdk_packages.json>
+       从本地离线 ZIP 包或索引文件原子升级 Studio 的 32 位 runtime_sdk（含 ZipSlip 防护、6 产物 SHA-256 验真与失败自动回滚）。
+
+   PY作图小助手.exe sync-sdk
+       将当前 Studio 的 32 位 runtime_sdk（mmr_engine.pyi EN/ZH 存根、mmr_render.py、mmr_boot.tga / callback）一键同步到目标项目并更新 project.toml。
 
 2. 地图解包与增量打包（底层自动调用高速 Rust 内核 w3pack）
    PY作图小助手.exe lni
        将 dist/maps/<图名>.w3x 解包为 JSON 工程目录（map/ + objects/*.json + resource/）。
 
    PY作图小助手.exe obj
-       使用 w3pack 开发模式（含 BLAKE3 增量缓存）快速打包为 1.27a .w3x（兼容 YDWE/KKWE）。
+       使用 w3pack 开发模式（含 BLAKE3 增量缓存）快速打包为 1.27a .w3x。
 
    PY作图小助手.exe slk
        使用 w3pack 发布模式高压缩精简打包为 <图名>_slk.w3x。
 
-3. 启动测试与编辑器
+3. 启动测试与进程清理
    PY作图小助手.exe run [-p 1..12]
        自动同步开关并在工程有更新时增量打包，随后优先调用 KKWE 启动魔兽测试（单人无 KKWE 时自动回退独立 1.27a war3.exe）。
        -p 1（默认）为单人测试；-p 2~12 为本机多人联机测试。
-
-   PY作图小助手.exe edit [--empty]
-       自动将最新物编/地形增量打包后用内置 YDWE 打开当前地图（--empty 打开空编辑器）。
-
-   PY作图小助手.exe config
-       打开内置 YDWEConfig 配置器。
 
    PY作图小助手.exe kill-war3
        强制结束残留或卡死的魔兽争霸3进程。
@@ -54,17 +54,17 @@
        更新 project.toml 并同步写入二进制 map/war3map.w3i 与 map/war3map.j。
 
    PY作图小助手.exe release
-       执行完整发布流水线（解析配表 -> 零 LGPL MPAK v1 + Zstd 双内存包 -> src_assets.zip -> w3pack 高压缩精简与未引用物编清理 -> 自动滚动版本号）。
+       执行完整发布流水线（解析配表 -> 零 LGPL MPAK v1 + Zstd 双内存包 -> src_assets.zip -> 平台合规卫生过滤 -> w3pack 高压缩加密与未引用物编清理 -> 自动滚动版本号）。
 
    PY作图小助手.exe pack
        使用零 LGPL MPAK v1 单独打包 .venv-3.14.3 为 dist/resources.mpak。
 
    PY作图小助手.exe verify-pack
-       校验零 LGPL MPAK v1（含 Zstd）与 Runtime SDK ABI 清单完整性。
+       校验零 LGPL MPAK v1（含 Zstd）与 32 位 Runtime SDK ABI 清单完整性。
 
 5. 新建项目、模型导入与联机异步诊断
    PY作图小助手.exe init-project <目标目录> --name <地图名> [--template-w3x <底图.w3x>] [--runtime python314|lua551]
-       创建全新的 6 层纯 Python / Lua 5.5.1 地图项目骨架（含 w3pack JSON 地图工程与 32 位虚拟环境）。
+       创建全新的 6 层纯 Python / Lua 5.5.1 地图项目骨架（含 w3pack JSON 地图工程、最新 32 位引擎 SDK 同步与 32 位虚拟环境）。
 
    PY作图小助手.exe import-gltf <模型.glb|.gltf|.fbx> [--out <输出目录>]
        导入并校验 glTF/GLB 或 FBX 3D 骨骼模型资产到项目资源目录（.fbx 自动走内置纯 Python 转换器并做 32 位 VAT 预检）。

@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import List, Literal, Optional, Set, Tuple
 
 from .config import StudioConfig
+from .core.runtime_sdk_manifest import CORE_ARTIFACTS, validate_runtime_sdk_manifest
+from .project_meta import load_project_meta
 
 Level = Literal["OK", "WARN", "ERROR"]
 
@@ -65,7 +67,7 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
                     "路径规范",
                     "项目路径包含中文或空格",
                     str(cfg.project_path),
-                    "MemoryHack/YDWE 强烈建议将项目迁移至纯英文且无空格路径（如 D:\\war3_py\\project）",
+                    "魔兽3 与引擎工具链强烈建议将项目迁移至纯英文且无空格路径（如 D:\\war3_py\\project）",
                 )
             )
         else:
@@ -108,10 +110,9 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
         )
 
     tool_checks = [
-        ("内置 YDWE 编辑器", cfg.ydwe_exe),
-        ("内置 YDWE 配置器", cfg.ydwe_config_exe),
         ("w3pack 高速打包内核", cfg.w3pack_exe),
-        ("Runtime SDK ABI 清单", cfg.runtime_sdk_manifest),
+        ("mmr_shader_cook.exe", cfg.mmr_shader_cook_exe),
+        ("mmr_render.py", cfg.mmr_render_py),
     ]
     for label, path in tool_checks:
         if path.is_file():
@@ -120,6 +121,25 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
             items.append(
                 CheckItem("ERROR", "工具链", f"缺少 {label}", str(path), "请检查顶部 tools 目录是否正确")
             )
+
+    report = validate_runtime_sdk_manifest(cfg.runtime_sdk_manifest, require_binaries=True, verify_hashes=True)
+    sdk = report.manifest
+    errors = list(report.errors)
+    if sdk:
+        declared = {a.path.replace("\\", "/").casefold() for a in sdk.artifacts}
+        errors.extend(f"未声明核心产物 {name}" for name in CORE_ARTIFACTS if name not in declared)
+        title = f"Runtime SDK {sdk.sdk_version} · ABI {sdk.abi_version} · {len(sdk.artifacts)} 个产物"
+    else:
+        title = "Runtime SDK 清单无效"
+    items.append(CheckItem("ERROR" if errors else "OK", "工具链", title,
+                           "；".join(errors) or str(cfg.runtime_sdk_manifest)))
+    if cfg.project_dir and cfg.project_path.is_dir():
+        meta = load_project_meta(cfg.project_path)
+        if (not sdk or not meta.engine_sdk_version or not meta.engine_sdk_sha256
+                or meta.engine_sdk_version != sdk.sdk_version
+                or meta.engine_sdk_sha256.strip().lower() != sdk.engine_dll_sha256):
+            items.append(CheckItem("WARN", "工具链", "项目引擎库未同步",
+                                   "项目引擎库与 Studio 当前版本不一致，可在工作台点击「同步引擎库到当前项目」"))
 
     # 3. 魔兽争霸3目录与地图文件
     if cfg.war3_dir and Path(cfg.war3_dir).is_dir():
@@ -131,7 +151,7 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
                 "地图文件",
                 "未配置有效的魔兽争霸3目录",
                 cfg.war3_dir or "(空)",
-                "请在顶部设置「魔兽目录」或点击「YDWE 路径配置」关联魔兽 1.27a",
+                "请在系统设置中配置「魔兽 1.27a 目录」（定位包含 war3.exe 的文件夹）",
             )
         )
 
@@ -246,7 +266,7 @@ def run_env_check(cfg: StudioConfig) -> List[CheckItem]:
                         "路径同步",
                         f"{label} 的 module_dir 仍为旧路径",
                         m.group(1),
-                        "点击「一键同步路径」自动更新（并在 YDWE 触发器内同步或经 Lni->Obj 重建）",
+                        "点击「一键同步路径」自动更新（并经 w3pack 重建地图）",
                     )
                 )
 

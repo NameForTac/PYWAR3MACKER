@@ -1935,7 +1935,7 @@ def build_x64_override_recommendation(mesh_info: Any) -> Dict[str, Any]:
     """Validate mesh metadata against the ``renderer_x64`` override contract.
 
     ``mesh_info`` may be a :class:`GlbModelSummary`-like object, a conversion
-    report, a VAT manifest, a ``validate_for_x64_renderer`` result, or a plain
+    report, a VAT manifest, a GLB validation result, or a plain
     mapping.  The function deliberately returns a report instead of raising so
     import UIs can display every actionable failure at once.
     """

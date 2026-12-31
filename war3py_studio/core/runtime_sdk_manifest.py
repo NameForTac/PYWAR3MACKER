@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -33,20 +34,11 @@ V060_TELEMETRY_KEYS: tuple[str, ...] = (
     "grass_instances",
 )
 
-# Runtime SDK v2.0 ships the renderer as an independent 64-bit package.  The
-# shader filenames are intentionally not prescribed here because OEM builds
-# may use different stable names, while the count and the required package
-# components are part of the manifest contract.
-RUNTIME_SDK_V20_SCHEMA_VERSION = 2
-RUNTIME_SDK_V20_VERSION_PREFIX = "2.0"
-RUNTIME_SDK_V20_REQUIRED_ARTIFACTS: tuple[str, ...] = (
-    "mmr_engine.dll",
-    "mmr_renderer_64.exe",
-    "pbr_pack",
-    "glb_pack",
-    "asset_override.json",
+CORE_ARTIFACTS = (
+    "bin/mmr_engine.dll", "bin/mmr_boot.tga", "bin/callback",
+    "bin/mmr_shader_cook.exe", "sdk/python/mmr_render.py", "sdk/lua/mmr_render.lua",
 )
-RUNTIME_SDK_V20_HLSL_SHADER_COUNT = 11
+
 _WINDOWS_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -84,6 +76,13 @@ class RuntimeSdkManifest:
     exports: tuple[SdkExportEntry, ...] = ()
     architecture: str = ""
     package_kind: str = ""
+    engine_arch: str = "x86"
+    u3d_abi_version: int = 0
+
+    @property
+    def engine_dll_sha256(self) -> str:
+        return next((a.sha256.strip().lower() for a in self.artifacts
+                     if a.path.replace("\\", "/").casefold() == "bin/mmr_engine.dll"), "")
 
 
 @dataclass
@@ -161,32 +160,27 @@ def load_runtime_sdk_manifest(manifest_path: Path | str) -> RuntimeSdkManifest:
         tuple(exports_list),
         str(data.get("architecture", data.get("arch", data.get("renderer_arch", data.get("bitness", ""))))),
         str(data.get("package_kind", data.get("package_type", data.get("renderer", "")))),
+        str(data.get("engine_arch", "x86")),
+        _manifest_int(data.get("u3d_abi_version", 0), "u3d_abi_version"),
     )
 
 
 def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: int = 1, require_binaries: bool = False, verify_hashes: bool = True) -> ManifestValidationReport:
     try:
         manifest = load_runtime_sdk_manifest(manifest_path)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         return ManifestValidationReport(False, [f"cannot load manifest: {exc}"])
     errors: list[str] = []
-    if manifest.schema_version not in (1, RUNTIME_SDK_V20_SCHEMA_VERSION):
-        errors.append("schema_version must be 1 or 2")
+    if manifest.schema_version != 1:
+        errors.append("schema_version must be 1")
+    if manifest.engine_arch.strip().lower() != "x86":
+        errors.append("engine_arch must be x86")
     if manifest.abi_version < expected_abi: errors.append("abi_version is below expected ABI")
     if manifest.min_studio_abi > expected_abi: errors.append("min_studio_abi is above expected ABI")
-    is_v20 = manifest.schema_version == RUNTIME_SDK_V20_SCHEMA_VERSION
-    effective_require_binaries = require_binaries or is_v20
-    if is_v20 and not manifest.sdk_version.startswith(RUNTIME_SDK_V20_VERSION_PREFIX):
-        errors.append("v2 manifest sdk_version must start with 2.0")
-    if is_v20 and manifest.architecture:
-        architecture = manifest.architecture.strip().lower().replace("-", "_")
-        if architecture not in {"x86_64", "amd64", "64_bit", "64bit", "x64", "64"}:
-            errors.append("v2 manifest architecture must be 64-bit")
-    if effective_require_binaries and not manifest.artifacts:
+    if require_binaries and not manifest.artifacts:
         errors.append("manifest declares zero artifacts")
     root = Path(manifest.manifest_path).parent.resolve()
     forbidden = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".rs", ".pdb", ".lib", ".pfx", ".map", ".obj", ".key", ".pem", ".snk"}
-    artifact_basenames: dict[str, list[SdkArtifactEntry]] = {}
     seen_paths: set[str] = set()
     for artifact in manifest.artifacts:
         if not artifact.path.strip():
@@ -200,18 +194,19 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
         if rel.is_absolute() or rel.drive or rel.root:
             errors.append(f"artifact path escapes runtime_sdk: {artifact.path}")
             continue
-        if any(part in (".", "..") or not part for part in rel.parts):
+        if any(part in ("", ".", "..") for part in raw_norm.split("/")):
             errors.append(f"unsafe artifact path segment: {artifact.path}")
             continue
-        try: target = (root / rel).resolve()
-        except OSError: errors.append(f"invalid artifact path: {artifact.path}"); continue
+        try:
+            target = (root / rel).resolve()
+        except (OSError, ValueError, RuntimeError):
+            errors.append(f"invalid artifact path: {artifact.path}")
+            continue
         if target != root and root not in target.parents: errors.append(f"artifact path escapes runtime_sdk: {artifact.path}"); continue
-        normalized_path = "/".join(rel.parts)
+        normalized_path = rel.as_posix().casefold()
         if normalized_path in seen_paths:
             errors.append(f"duplicate artifact path: {artifact.path}")
         seen_paths.add(normalized_path)
-        basename = rel.name
-        artifact_basenames.setdefault(basename.lower(), []).append(artifact)
         if any(part.endswith(".") or part.endswith(" ") for part in rel.parts):
             errors.append(f"unsafe Windows artifact segment: {artifact.path}")
         for part in rel.parts:
@@ -249,25 +244,28 @@ def validate_runtime_sdk_manifest(manifest_path: Path | str, *, expected_abi: in
                             errors.append(
                                 f"size mismatch: {artifact.path} (expected {artifact.size_bytes}, actual {actual_size})"
                             )
-        elif effective_require_binaries:
+        elif require_binaries:
             errors.append(f"missing artifact: {artifact.path}")
-    if is_v20:
-        for required in RUNTIME_SDK_V20_REQUIRED_ARTIFACTS:
-            matches = artifact_basenames.get(required.lower(), [])
-            if not matches:
-                errors.append(f"v2 manifest missing required artifact: {required}")
-            elif len(matches) > 1:
-                errors.append(f"v2 manifest has duplicate required artifact: {required}")
-        shader_count = sum(
-            1
-            for artifact in manifest.artifacts
-            if Path(artifact.path.replace("\\", "/")).name.lower().endswith(".hlsl")
-        )
-        if shader_count != RUNTIME_SDK_V20_HLSL_SHADER_COUNT:
-            errors.append(
-                f"v2 manifest requires {RUNTIME_SDK_V20_HLSL_SHADER_COUNT} HLSL shaders, found {shader_count}"
-            )
     return ManifestValidationReport(not errors, errors, manifest)
+
+
+def read_sdk_summary(sdk_dir: Path | str) -> dict[str, Any]:
+    result = dict(ok=False, sdk_version="", abi_version=0, u3d_abi_version=0,
+                  engine_arch="x86", artifact_count=0, engine_dll_sha256="",
+                  has_binaries=False, errors=[])
+    try:
+        root = Path(sdk_dir)
+        report = validate_runtime_sdk_manifest(root / "abi_manifest.json", require_binaries=True)
+        result["errors"] = report.errors
+        result["has_binaries"] = all((root / name).is_file() for name in CORE_ARTIFACTS[:4])
+        m = report.manifest
+        if m:
+            result.update(ok=report.ok, sdk_version=m.sdk_version, abi_version=m.abi_version,
+                          u3d_abi_version=m.u3d_abi_version, engine_arch=m.engine_arch,
+                          artifact_count=len(m.artifacts), engine_dll_sha256=m.engine_dll_sha256)
+    except Exception as exc:
+        result["errors"].append(str(exc))
+    return result
 
 
 def has_capability(manifest: RuntimeSdkManifest, capability: str) -> bool:
@@ -276,11 +274,15 @@ def has_capability(manifest: RuntimeSdkManifest, capability: str) -> bool:
 
 def _render_sdk_file(relative: str, tools_dir: Optional[Path]) -> Optional[Path]:
     root = Path(__file__).resolve().parents[2]
-    roots = [root / "tools", root / "release_app/War3PyStudio_Portable/tools"]
+    override = os.environ.get("WAR3PY_RUNTIME_SDK_DIR", "").strip()
+    roots = [Path(override)] if override else []
     if tools_dir is not None:
-        roots.insert(0, Path(tools_dir))
+        roots.append(Path(tools_dir) / "runtime_sdk")
+    roots.extend(base / "runtime_sdk" for base in (
+        root.parent, root / "tools", root / "release_app/War3PyStudio_Portable/tools"
+    ))
     for base in roots:
-        path = base / "runtime_sdk" / relative
+        path = base / relative
         if path.is_file():
             return path.resolve()
     return None

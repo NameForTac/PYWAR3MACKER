@@ -1,0 +1,64 @@
+# AGENTS.md — War3Py Studio (`PYWAR3MACKER`) AI 开发导航
+
+> 本文件面向在本仓（`War3Py Studio` / `PY作图小助手`）中工作的 AI 编程助手与开发者。本仓为**开放核心（Open-Core）仓库**，严禁混入任何闭源引擎源码、闭源二进制或个人本机路径。
+
+---
+
+## 1. 项目架构与模块地图
+
+- **技术栈**：Python 3.13（桌面端）/ 内置 32 位 Python 3.14.3（魔兽运行时）+ PySide6 (Qt6) + OpenGL + Rust `w3pack.exe` + 32 位统一引擎契约 `tools/runtime_sdk/`（`mmr_engine.dll` U1~U5 DX11 + MMRFX/MMRS + `w3ui_*` + `anim_hook_*`）。
+- **核心入口**：
+  - `main.py` → 无参启动 Qt6 桌面端（`war3py_studio/qt_ui/main_window.py`），带参走 CLI（`war3py_studio/cli.py`）。
+  - `war3py_studio/__init__.py` → 全局版本号 `__version__` 与封存特性开关（`WAR3PY_ENABLE_BLUEPRINT` / `WAR3PY_ENABLE_AI_TERRAIN`）。
+- **子模块职责**：
+  - **工程与发版主链**：`config.py`、`project_meta.py`、`checker.py`、`path_sync.py`、`runner.py`、`blank_map.py`、`w3i_binary.py`、`obfuscation_plugin.py`、`app_updater.py`。
+  - **核心库 (`war3py_studio/core/`)**：
+    - 引擎与打包：`runtime_sdk_manifest.py`、`sdk_stub_enhancer.py`、`mpak_builder.py`、`mmr_importer.py`、`bridge_client.py`、`desync_diagnoser.py`。
+    - 渲染与特效：`render_scene_doc.py`、`render_preset_library.py`、`unit_timeline_doc.py`、`mmrfx_composer.py`、`mmrfx_presets.py`、`vfx_engine.py`、`vfx_ultimate_pack.py`、`efk_baker.py`、`tsubunova_baker.py`。
+    - 3D 资产与图标：`fbx_importer.py`、`gltf_importer.py`、`disbtn_fallback.py`。
+  - **7 大活跃 Qt6 工作台 (`war3py_studio/qt_ui/`)**：
+    1. `workbench_page.py`（项目工作台 + `live_console_dialog.py` + `render_profiler_panel.py` + `update_dialog.py` + `settings_dialog.py` + `map_properties_dialog.py`）
+    2. `object_page.py` + `object_editor/store.py`（7 大物编编辑器）
+    3. `terrain_page.py` + `terrain_gl.py` + `terrain_gl_pipeline.py` + `terrain_editor/ai_bridge.py`（GPU 3D 地形与外部 AI 15680/MCP 桥接）
+    4. `scene_editor_page.py` + `studio_viewport_core.py`（U1~U5 场景与渲染工作台）
+    5. `unit_timeline_workbench.py` + `vfx_composer_widget.py` + `shader_material_editor.py`（动作、MMRFX 特效、HLSL 材质与 TsubuNova 工作台）
+    6. `ui_designer_page.py` + `ui_designer/schema.py` + `ui_designer/live_client.py`（Dear ImGui 可视化设计器 + 15679 实时联调）
+    7. `code_structure_page.py` + `code_structure.py`（6 层项目架构与 AST 交叉诊断）
+  - **工具链与模板 (`tools/`)**：
+    - `tools/runtime_sdk/`：开放契约（`abi_manifest.json`、`sdk/`、`stubs/`、`stubs_zh/`）入 Git；`bin/*`（32 位原生二进制）严格被 `.gitignore` 忽略。
+    - `tools/templates/`：`project_base/`（6 层纯 Python 运行时骨架，直连 `mmr_engine.dll`）与 `defense_rpg/`（完整防守 RPG 模板）。
+    - `tools/w3pack/`：单向同步的零泄露 `w3pack.exe` 与 1.27a 静态元数据。
+  - **脚本 (`scripts/`)**：`scripts/pack_runtime_sdk.py`（32 位 6 产物校验、存根重生成与 SDK 更新 ZIP 打包）。
+
+---
+
+## 2. 硬性红线与架构不变量
+
+1. **已永久移除模块（切勿回流）**：YDWE 编辑器与 `edit`/`config` 子命令、旧 `w3x2lni`、64 位 `x64_renderer/`、LUT 编辑器、`PBR 贴图烘焙器`、LookDev/AssetOverride、新模板 `war3_imgui.dll` & `war3_anim_hook.dll`。
+2. **开放核心防泄密**：严禁向本仓提交 `tools/runtime_sdk/bin/*`、`tools/python314-32/`、`saver/`、`release_app/`、`dist/`、`build/`、任何 `.pdb`/`.c`/`.cpp`/`.rs` 源码或本机用户名/绝对路径。
+3. **发布卫生闸门不变量**：
+   - `tools/runtime_sdk/bin/mmr_boot.tga` 必须与 `mmr_engine.dll` 字节完全一致（`pack_runtime_sdk.py` 自动强制对齐），以确保 `standalone_127a` 发布跳过重复 `mmr_engine.dll` 通过 `w3pack --mode release`。
+   - `target_platform == "kk_platform"` 发布时必须剔除 `callback`、`mmr_boot.tga`、`mmr_engine.dll` 与 `src/native/*.dll`（零 RWX / 零 PE 合规包）。
+4. **`WAR3PY_RUNTIME_SDK_DIR` 严格 Fail-Closed**：当显式设置该环境变量但目标路径无效时，禁止静默回退到默认 `tools/runtime_sdk`。
+5. **PyInstaller 打包红线**：`PY作图小助手.spec` 必须保持 `upx=False`（规避杀软误报）、保持 `ai_terrain`/`blueprint` 与 `QtVirtualKeyboard`/`QtQuick`/`QtQml`/`QtPdf` 在 `excludes` 中；便携 ZIP 内 `saver/` 必须保持为空。
+
+---
+
+## 3. 常用开发、测试与构建命令（PowerShell 5.1）
+
+```powershell
+# 1. 运行全量 43 套 / 359 项自动化测试（无头模式）
+$env:QT_QPA_PLATFORM = "offscreen"
+python -m unittest discover -s tests
+
+# 2. 仅运行引擎 SDK 更新与双平台/双运行时核心测试
+python -m unittest discover -s tests -p "test_unified_sdk_update_e2e.py" -v
+python -m unittest discover -s tests -p "test_p2_06_purity_and_dual_runtime.py" -v
+python -m unittest discover -s tests -p "test_m1_07_transactional_updater.py" -v
+
+# 3. 刷新 32 位 6 产物 abi_manifest.json、中英文存根与离线更新 ZIP
+python scripts\pack_runtime_sdk.py --regen-stubs --out-dist ..\outputs\sdk_releases
+
+# 4. 构建单文件 EXE 与完整绿色便携包（含 SHA-256 与 Windows Defender 0 威胁门禁）
+powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
+```

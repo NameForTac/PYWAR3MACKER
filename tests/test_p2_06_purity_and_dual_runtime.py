@@ -230,9 +230,9 @@ class TestP206PurityAndDualRuntime(unittest.TestCase):
         self.assertIn("bin/mmr_boot.tga", artifact_paths)
         self.assertIn("bin/callback", artifact_paths)
         if has_local_bins:
-            # Verify massive payload shrink vs legacy 25.1 MB tiara.blp (>21 MB reduction; v0.5.0 Next-Gen 352-export signed DLL ~4.05 MiB)
+            # Verify massive payload shrink vs legacy 25.1 MB tiara.blp (32-bit U1~U5 DX11 unified engine ~6.5 MiB)
             boot_size = (TOOLS_DIR / "runtime_sdk" / "bin" / "mmr_boot.tga").stat().st_size
-            self.assertLess(boot_size, 5 * 1024 * 1024)
+            self.assertLess(boot_size, 16 * 1024 * 1024)
             cb_text = (TOOLS_DIR / "runtime_sdk" / "bin" / "callback").read_text(encoding="ascii", errors="strict")
             self.assertIn("$5F726D6D", cb_text)  # "mmr_"
             self.assertIn("$746F6F62", cb_text)  # "boot"

@@ -183,58 +183,6 @@ class RenderBridgeV170Tests(unittest.TestCase):
         self.bridge.poll(max_per_tick=1)
         self.assertEqual(self.bridge._render_control_state["takeover"]["mode"], 1)
 
-    def test_preset_json_round_trip_and_malformed_input(self):
-        _app, panel = _make_panel(self.panel)
-        self.addCleanup(panel.deleteLater)
-        panel.values = dict(panel.DEFAULTS)
-        panel.advanced_values = dict(panel.V050_DEFAULTS)
-        panel.takeover_mode = 2
-        panel.split_compare_x = 0.5
-        panel.intz_depth_capture = True
-        panel.day_night_enabled = True
-        panel.day_night_time = 18.5
-        panel.day_night_fog_density = 0.25
-        panel.bridge = None
-
-        path = STUDIO_ROOT / ".v170_render_round_trip.json"
-        try:
-            self.assertTrue(panel.save_render_preset_json(str(path)))
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(raw["version"], "1.7.0")
-            self.assertTrue(panel.load_render_preset_json(str(path)))
-            self.assertEqual(panel.takeover_mode, 2)
-            self.assertEqual(panel.day_night_time, 18.5)
-            path.write_text("{not-json", encoding="utf-8")
-            self.assertFalse(panel.load_render_preset_json(str(path)))
-
-            path.write_text(json.dumps({"base": {"exposure": "nan"}, "v050": {}, "takeover": {}, "day_night": {}}), encoding="utf-8")
-            before = panel.export_render_preset_dict()
-            self.assertFalse(panel.load_render_preset_json(str(path)))
-            self.assertEqual(panel.export_render_preset_dict(), before)
-        finally:
-            path.unlink(missing_ok=True)
-
-    def test_panel_serializes_specialized_commands(self):
-        sent = []
-
-        class FakeBridge:
-            def send_command(self, payload):
-                sent.append(payload)
-
-        _app, panel = _make_panel(self.panel, FakeBridge())
-        self.addCleanup(panel.deleteLater)
-        panel.takeover_mode = 0
-        panel.split_compare_x = 0.5
-        panel.intz_depth_capture = False
-        panel.advanced_values = dict(panel.V050_DEFAULTS)
-        panel.day_night_enabled = True
-        panel.day_night_time = 12.0
-        panel.day_night_fog_density = 0.18
-        self.assertTrue(panel.trigger_vfx_test("clear_all"))
-        panel._advanced_changed("ssao_strength", 1.5)
-        self.assertEqual(sent[-1]["type"], "v050_render_config_set")
-        self.assertEqual(sent[-1]["config"]["ssao_strength"], 1.5)
-
     def test_telemetry_charts_ingest_rolling_summary_and_nan_resilience(self):
         chart = self.charts.QtRenderTelemetryCharts()
         self.addCleanup(chart.deleteLater)
@@ -265,13 +213,10 @@ class RenderBridgeV170Tests(unittest.TestCase):
         chart.clear()
         self.assertEqual(chart.sample_count(), 0)
 
-    def test_panel_integrates_telemetry_tab_and_feeds_chart(self):
+    def test_panel_integrates_pure_telemetry_and_feeds_chart(self):
         _app, panel = _make_panel(self.panel)
         self.addCleanup(panel.deleteLater)
         self.assertIsNotNone(panel.telemetry_charts)
-        self.assertIn("Telemetry / Overview", [panel.tabs.tabText(i) for i in range(panel.tabs.count())])
-        self.assertIn("3D LUT 工坊", [panel.tabs.tabText(i) for i in range(panel.tabs.count())])
-        self.assertIn("VFX 编排器", [panel.tabs.tabText(i) for i in range(panel.tabs.count())])
         panel.update_profiler({"gpu_pass_us_p50": 120.0, "gpu_pass_us_p95": 240.0, "vfx_active_count": 12})
         self.assertEqual(panel.telemetry_charts.sample_count(), 1)
         self.assertEqual(panel.telemetry_charts.latest_summary()["active_particles"], 12.0)

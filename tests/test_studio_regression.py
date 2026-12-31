@@ -455,6 +455,7 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
             self.assertNotIn("A9Z9", abil_ids)
 
     def test_map_properties_dialog_roundtrip(self) -> None:
+        from unittest.mock import patch
         from PySide6.QtWidgets import QApplication
         from war3py_studio.config import StudioConfig
         from war3py_studio.qt_ui.map_properties_dialog import MapPropertiesDialog
@@ -470,7 +471,8 @@ class TestW3PackAndJsonObjects(unittest.TestCase):
             dlg = MapPropertiesDialog(cfg, on_log=lambda l, m: logs.append(f"[{l}] {m}"))
             dlg.ed_real_name.setText("新属性测试图")
             dlg.ed_author.setText("属性作者")
-            dlg._on_save()
+            with patch("war3py_studio.qt_ui.map_properties_dialog.save_config"):
+                dlg._on_save()
             dlg.close()
 
             self.assertTrue((proj / "project.toml").is_file())

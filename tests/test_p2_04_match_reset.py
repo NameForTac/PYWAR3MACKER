@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import tempfile
 import types
@@ -123,13 +124,30 @@ class P204MatchResetTests(unittest.TestCase):
 
             old_debugpy = sys.modules.get("debugpy")
             old_flag = getattr(sys, "_mmr_debugpy_initialized", None)
+            old_wait_env = os.environ.get("MMR_DEBUGPY_WAIT")
             old_sys_path = list(sys.path)
             sys.modules["debugpy"] = fake_debugpy
+            os.environ.pop("MMR_DEBUGPY_WAIT", None)
             if hasattr(sys, "_mmr_debugpy_initialized"):
                 delattr(sys, "_mmr_debugpy_initialized")
             try:
+                # 1) Default mode: non-blocking listen (must NOT block War3 startup on wait_for_client)
                 for run in range(2):
                     spec = importlib.util.spec_from_file_location(f"_test_dbg_{run}", str(debug_py))
+                    assert spec is not None and spec.loader is not None
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                self.assertEqual(len(listen_calls), 1)
+                self.assertEqual(len(wait_calls), 0)
+                self.assertTrue(getattr(sys, "_mmr_debugpy_initialized", False))
+
+                # 2) Explicit opt-in MMR_DEBUGPY_WAIT=1: calls wait_for_client once on first init, skips on re-entry
+                listen_calls.clear()
+                wait_calls.clear()
+                delattr(sys, "_mmr_debugpy_initialized")
+                os.environ["MMR_DEBUGPY_WAIT"] = "1"
+                for run in range(2):
+                    spec = importlib.util.spec_from_file_location(f"_test_dbg_wait_{run}", str(debug_py))
                     assert spec is not None and spec.loader is not None
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
@@ -138,6 +156,10 @@ class P204MatchResetTests(unittest.TestCase):
                 self.assertTrue(getattr(sys, "_mmr_debugpy_initialized", False))
             finally:
                 sys.path[:] = old_sys_path
+                if old_wait_env is None:
+                    os.environ.pop("MMR_DEBUGPY_WAIT", None)
+                else:
+                    os.environ["MMR_DEBUGPY_WAIT"] = old_wait_env
                 if old_debugpy is None:
                     sys.modules.pop("debugpy", None)
                 else:

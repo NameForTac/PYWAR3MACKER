@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -54,8 +53,6 @@ class QtWorkbenchPage(QWidget):
         self._busy = False
         self._log_buffer: List[Tuple[str, str, str]] = []  # (ts, level, msg)
         self._live_console: Optional[QtLiveConsoleDialog] = None
-        self._asset_override_dialog: Optional[QDialog] = None
-        self._asset_override_editor: Optional[QWidget] = None
         self._env_snapshot: Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]] = ((), ())
 
         self.sig_log.connect(self._append_log_ui)
@@ -121,7 +118,9 @@ class QtWorkbenchPage(QWidget):
         self.lbl_lamp_war3 = QLabel("● 魔兽目录: 检测中")
         self.lbl_lamp_py32 = QLabel("● Python32: 检测中")
         self.lbl_lamp_kkwe = QLabel("● KKWE: 检测中")
-        for lbl in (self.lbl_lamp_map, self.lbl_lamp_war3, self.lbl_lamp_py32, self.lbl_lamp_kkwe):
+        self.lbl_lamp_sdk = QLabel("● 引擎库: 检测中")
+        for lbl in (self.lbl_lamp_map, self.lbl_lamp_war3, self.lbl_lamp_py32,
+                    self.lbl_lamp_kkwe, self.lbl_lamp_sdk):
             row2.addWidget(lbl)
             row2.addSpacing(12)
         row2.addStretch(1)
@@ -180,14 +179,12 @@ class QtWorkbenchPage(QWidget):
         grid = QGridLayout()
         grid.setSpacing(8)
         primary_tools = [
-            ("Asset Override Editor", "Open the v2.0 asset override editor", self.open_asset_override_editor),
-            ("64-bit Dark 4 Preview", "Render a Mode 3 FULL_WORLD_BYPASS Dark Sanctuary preview", self.trigger_64bit_dark4_preview),
             ("🗺 地图属性", "编辑地图名称、版本号、载入图、迷雾环境、12 玩家与队伍设置", self._on_open_map_properties),
             ("📂 解包地图 (JSON)", "使用 w3pack 将 .w3x 高速解包为 map/ + objects/*.json 工程", lambda: self.convert_map("lni")),
-            ("⚡ 增量打包 (.w3x)", "使用 w3pack 增量打包为 1.27a .w3x（兼容 YDWE/KKWE）", lambda: self.convert_map("obj")),
-            ("⚔ 启动 YDWE", "自动同步最新地形/物编并用内置 YDWE 打开地图", self._on_open_ydwe),
+            ("⚡ 增量打包 (.w3x)", "使用 w3pack 增量打包为 1.27a .w3x（兼容 KKWE / 独立 1.27a）", lambda: self.convert_map("obj")),
+            ("🔄 同步引擎库", "将当前 32 位 runtime_sdk 的存根、mmr_render 与自举文件同步到项目", self._on_sync_project_sdk),
             ("💻 VSCode 打开", "在 VS Code 中打开当前项目目录", self._on_open_vscode),
-            ("🖥 实时调试终端", "打开游戏内 Python 实时日志与交互调试终端", self.open_live_console),
+            ("🖥 实时调试终端", "打开游戏内 Python 实时日志与性能遥测终端", self.open_live_console),
             ("📁 打开项目目录", "在文件资源管理器中打开当前项目文件夹", self._on_open_project_dir),
         ]
         for idx, (text, tip, cb) in enumerate(primary_tools):
@@ -198,16 +195,16 @@ class QtWorkbenchPage(QWidget):
             grid.addWidget(btn, idx // 4, idx % 4)
 
         self.btn_more_tools = QPushButton("🛠 更多工具")
-        self.btn_more_tools.setToolTip("同步配表/美术资源、环境体检、触发器校验与 YDWE 配置")
+        self.btn_more_tools.setToolTip("同步配表/美术资源、同步项目路径与环境体检")
         self.btn_more_tools.setMinimumHeight(32)
         more_menu = QMenu(self.btn_more_tools)
+        more_menu.addAction("🔄 同步引擎库到当前项目 (SDK / Stubs / 自举)", self._on_sync_project_sdk)
+        more_menu.addSeparator()
         more_menu.addAction("🔄 解析配表 (tables → src/data)", self._on_parse_tables)
         more_menu.addAction("🖼 同步美术资源 (assets → resource)", self._on_sync_assets)
         more_menu.addAction("🧭 同步项目路径", self._on_sync_paths)
         more_menu.addSeparator()
         more_menu.addAction("🧪 环境体检", self._on_env_check)
-        more_menu.addSeparator()
-        more_menu.addAction("⚙ YDWE 配置", self._on_ydwe_config)
         self.btn_more_tools.setMenu(more_menu)
         grid.addWidget(self.btn_more_tools, 1, 3)
 
@@ -219,6 +216,10 @@ class QtWorkbenchPage(QWidget):
         sw_row = QHBoxLayout()
         self.chk_test = QCheckBox("启用测试模式 (enable_test)")
         self.chk_debug = QCheckBox("启用调试模式 (enable_debug)")
+        self.chk_debug.setToolTip(
+            "开启 debugpy (127.0.0.1:5679) 非阻塞远程调试监听，不阻塞游戏启动；"
+            "可随时在 VSCode 按 F5 附加断点（如需开局阻塞等待断点，可设置环境变量 MMR_DEBUGPY_WAIT=1）"
+        )
         self.chk_auto_obj = QCheckBox("启动前自动增量打包地图")
         self.chk_live_console = QCheckBox("启动时自动打开实时控制台")
         for chk in (self.chk_test, self.chk_debug, self.chk_auto_obj, self.chk_live_console):
@@ -320,6 +321,7 @@ class QtWorkbenchPage(QWidget):
         self.cmb_players.blockSignals(False)
 
         self._refresh_lamps()
+        self._refresh_sdk_lamp(cfg)
         self._env_snapshot = self._compute_env_snapshot()
 
     def _compute_env_snapshot(self) -> Tuple[Tuple[str, ...], Tuple[Tuple[str, int, int], ...]]:
@@ -362,6 +364,62 @@ class QtWorkbenchPage(QWidget):
         self._env_snapshot = cur
         self.refresh_from_cfg()
         return True
+
+    def _refresh_sdk_lamp(self, cfg: StudioConfig) -> None:
+        try:
+            summary = getattr(cfg, "runtime_sdk_manifest", None)
+            if callable(summary):
+                summary = summary()
+            if not summary or isinstance(summary, (str, Path)):
+                try:
+                    from ..runtime_sdk_manifest import read_sdk_summary
+                except ImportError:
+                    from ..core.runtime_sdk_manifest import read_sdk_summary
+
+                sdk = (getattr(cfg, "runtime_sdk_path", None) or getattr(cfg, "runtime_sdk_dir", None)
+                       or getattr(cfg, "runtime_sdk", None))
+                if not sdk:
+                    sdk = Path(summary).parent if summary else Path(cfg.tools_path) / "runtime_sdk"
+                summary = read_sdk_summary(Path(sdk))
+
+            def field(name, default=None):
+                if isinstance(summary, Mapping):
+                    return summary.get(name, default)
+                return getattr(summary, name, default)
+
+            version = str(field("version") or field("engine_sdk_version") or field("sdk_version") or "")
+            version = version.strip().lstrip("vV")
+            digest = str(field("engine_dll_sha256") or field("sha256")
+                         or field("engine_sdk_sha256") or field("sdk_sha256") or "")
+            digest = digest.strip().lower()
+            errors = field("errors")
+            if errors:
+                raise ValueError("；".join(map(str, errors)) if isinstance(errors, (list, tuple)) else str(errors))
+            checks = ("ok", "valid", "verified", "exists", "sha256_ok")
+            if (not version or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                    or not all(field(k, True) for k in checks)):
+                raise ValueError(field("error") or "引擎库版本或校验信息无效")
+        except Exception as exc:
+            self.lbl_lamp_sdk.setToolTip(str(exc))
+            self._set_lamp(self.lbl_lamp_sdk, "● 引擎库: 缺失或校验失败", "#EF4444")
+            return
+
+        self.lbl_lamp_sdk.setToolTip(f"SHA-256: {digest}")
+        label = f"● 引擎库: v{version}"
+        if cfg.project_dir:
+            try:
+                from ..project_meta import load_project_meta
+
+                meta = load_project_meta(Path(cfg.project_dir))
+                synced = (meta.engine_sdk_version.strip().lstrip("vV") == version
+                          and meta.engine_sdk_sha256.strip().lower() == digest)
+            except (ImportError, OSError, ValueError, AttributeError, TypeError):
+                synced = False
+            if not synced:
+                self._set_lamp(self.lbl_lamp_sdk, label + " (待同步到项目)", "#F59E0B")
+                return
+            label += " (已同步)"
+        self._set_lamp(self.lbl_lamp_sdk, label, "#10B981")
 
     def _refresh_lamps(self) -> None:
         cfg = self.get_cfg()
@@ -606,13 +664,6 @@ class QtWorkbenchPage(QWidget):
             if getattr(dlg, "map_resized", False):
                 self._project_changed_sig.emit()
 
-    def _on_open_ydwe(self) -> None:
-        cfg = self.get_cfg()
-        self._run_bg("同步物编/地形并启动 YDWE", lambda: runner.open_ydwe(cfg, with_map=True, on_log=self.log))
-
-    def _on_ydwe_config(self) -> None:
-        runner.open_ydwe_config(self.get_cfg(), on_log=self.log)
-
     def _on_parse_tables(self) -> None:
         cfg = self.get_cfg()
         self._run_bg("解析物编表", lambda: runner.run_parse_tables(cfg, on_log=self.log))
@@ -648,40 +699,21 @@ class QtWorkbenchPage(QWidget):
     def _on_open_vscode(self) -> None:
         runner.open_in_vscode(self.get_cfg().project_path, on_log=self.log)
 
-    def open_asset_override_editor(self) -> None:
-        from .asset_override_editor import AssetOverrideEditorWidget
-
-        if self._asset_override_dialog is not None and self._asset_override_dialog.isVisible():
-            self._asset_override_dialog.raise_()
-            self._asset_override_dialog.activateWindow()
-            return
-        dlg = QDialog(self)
-        dlg.setWindowTitle("v2.0 Asset Override Editor")
-        dlg.resize(960, 620)
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(8, 8, 8, 8)
-        editor = AssetOverrideEditorWidget(dlg)
-        lay.addWidget(editor)
-        self._asset_override_dialog = dlg
-        self._asset_override_editor = editor
-        dlg.show()
-
-    def trigger_64bit_dark4_preview(self) -> None:
-        from ..core.renderer_x64_bridge import RendererX64Bridge
-
+    def _on_sync_project_sdk(self) -> None:
         cfg = self.get_cfg()
+        if not cfg.project_dir:
+            self.log("WARN", "请先选择项目。")
+            return
+        sync = getattr(runner, "sync_project_engine_sdk", None)
+        if not callable(sync):
+            self.log("WARN", "当前版本尚未提供引擎库同步接口。")
+            return
 
         def _task() -> None:
-            bridge = RendererX64Bridge()
-            out_dir = Path(cfg.project_dir or ".") / ".cache" / "x64_preview"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            res = bridge.render_preview(out_dir=out_dir, width=1280, height=720)
-            if getattr(res, "ok", False):
-                self.log("OK", f"64-bit Dark 4 preview rendered to {out_dir}")
-            else:
-                self.log("WARN", f"64-bit Dark 4 preview failed: {getattr(res, 'error', res)}")
+            if sync(cfg, on_log=self.log) is False:
+                self.log("ERROR", "引擎库同步失败，请检查上方日志。")
 
-        self._run_bg("64-bit Dark 4 Preview", _task)
+        self._run_bg("同步引擎库到当前项目", _task)
 
     def _on_open_project_dir(self) -> None:
         runner.open_folder(self.get_cfg().project_path, create_if_missing=False, on_log=self.log)

@@ -317,6 +317,8 @@ class ProjectMeta:
     # 游戏界面 (war3mapSkin.txt)
     use_custom_skin: bool = False
     custom_skin: Dict[str, str] = field(default_factory=dict)
+    engine_sdk_version: str = ""
+    engine_sdk_sha256: str = ""
 
     def __post_init__(self) -> None:
         if self.script_runtime not in ("python314", "lua551"):
@@ -654,7 +656,12 @@ def load_project_meta(project_dir: Path, lni_dir: Optional[Path] = None, default
             raw_tp = str(map_sec.get("target_platform", data.get("target_platform", "standalone_127a")) or "standalone_127a").strip().lower()
             safe_tp = raw_tp if raw_tp in ("standalone_127a", "kk_platform") else "standalone_127a"
 
+            engine = data.get("engine")
+            if not isinstance(engine, dict):
+                engine = {}
             return ProjectMeta(
+                engine_sdk_version=str(engine.get("sdk_version", "")),
+                engine_sdk_sha256=str(engine.get("sdk_sha256", "")),
                 real_name=str(map_sec.get("real_name", default_name)),
                 version=str(map_sec.get("version", "1.0.000")),
                 auto_bump_version=bool(map_sec.get("auto_bump_version", True)),
@@ -786,6 +793,10 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
         f'target_platform = "{_toml_escape(meta.target_platform)}"',
         f'loading_title = "{_toml_escape(meta.loading_title or meta.real_name)}"',
         "",
+        "[engine]",
+        f'sdk_version = "{_toml_escape(meta.engine_sdk_version)}"',
+        f'sdk_sha256 = "{_toml_escape(meta.engine_sdk_sha256)}"',
+        "",
         "[loading]",
         f'mode = "{_toml_escape(meta.loading_mode)}"',
         f"index = {meta.loading_index}",
@@ -879,6 +890,7 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
         }
         preserved_root: List[str] = []
         preserved_map_keys: List[str] = []
+        preserved_engine_keys: List[str] = []
         preserved_tables: List[str] = []
         current: Optional[str] = None
         for line in old.splitlines():
@@ -889,17 +901,19 @@ def save_project_meta(project_dir: Path, meta: ProjectMeta) -> Path:
             if current is None:
                 if stripped and not stripped.startswith("#") and "=" in stripped:
                     preserved_root.append(line)
-            elif current == "map":
+            elif current in ("map", "engine"):
                 if stripped and not stripped.startswith("#") and not stripped.startswith("[") and "=" in stripped:
                     k_name = stripped.split("=", 1)[0].strip()
-                    if k_name not in known_map_keys:
+                    if current == "map" and k_name not in known_map_keys:
                         preserved_map_keys.append(line)
+                    elif current == "engine" and k_name not in {"sdk_version", "sdk_sha256"}:
+                        preserved_engine_keys.append(line)
             elif current not in known:
                 preserved_tables.append(line)
-        if preserved_map_keys:
-            loading_idx = next((idx for idx, ln in enumerate(lines) if ln.strip() == "[loading]"), len(lines))
-            insert_map_at = max(0, loading_idx - 1)
-            lines[insert_map_at:insert_map_at] = preserved_map_keys
+        for header, keys in (("[engine]", preserved_map_keys), ("[loading]", preserved_engine_keys)):
+            if keys:
+                offset = lines.index(header) - 1
+                lines[offset:offset] = keys
         if preserved_root:
             # Root-level keys must appear before the first [table] header in TOML.
             insert_at = next((idx for idx, ln in enumerate(lines) if ln.strip().startswith("[")), len(lines))

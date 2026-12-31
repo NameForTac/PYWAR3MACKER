@@ -361,13 +361,14 @@ class UnitTimelineDocument:
                 sectors.append(dict(mode_id=mode["id"], kind=kind, center=center, radius=radius,
                                     angle_deg=span, dir_deg=yaw, points=[center, *rim, center],
                                     damage_pct=ratio*100))
-                if kind != "fireball_splash":
+                if kind == "cleave" or (kind == "cone_spray" and mode["split_count"] == 1):
                     continue
-            if kind != "split_volley":
+            if kind not in ("split_volley", "cone_spray"):
                 arc(mode, origin, end, ratio)
-            if kind in ("split_volley", "fission_shrapnel"):
+            if kind in ("split_volley", "fission_shrapnel", "cone_spray"):
                 count = mode["split_count"]
-                start, distance = (origin, target_dist) if kind == "split_volley" else (end, radius)
+                start = end if kind == "fission_shrapnel" else origin
+                distance = target_dist if kind == "split_volley" else radius
                 for i in range(count):
                     delta = 0 if count == 1 else angle*(i/(count if angle == 360 else count-1) - .5)
                     arc(mode, start, point(start, distance, yaw + delta), ratio)
@@ -431,6 +432,7 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None, *,
     folder = Path(timelines_dir) if timelines_dir else root / "assets" / "timelines"
     records = {}
     explicit_categories = set()
+    hostile_codes = set()
     parents = {}
 
     def merge(code, data, path=None):
@@ -451,12 +453,8 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None, *,
         if fields.get("category") in _CATEGORIES:
             row["category"] = fields["category"]
             explicit_categories.add(code)
-        elif code in explicit_categories:
-            pass
-        elif _category(code) == "boss" or "boss" in row["name"].lower() or "首领" in row["name"]:
-            row["category"] = "boss"
-        elif fields.get("hostile") in (1, "1", True) or fields.get("race") == "creeps":
-            row["category"] = "enemy"
+        if fields.get("hostile") in (1, "1", True, "true") or fields.get("race") == "creeps":
+            hostile_codes.add(code)
         try:
             scale = float(fields.get("modelscale", fields.get("scale", row["scale"])))
             if _number(scale) and scale > 0:
@@ -509,6 +507,13 @@ def scan_map_units_catalog(project_dir, map_lni_dir=None, timelines_dir=None, *,
         pass
     native = None
     for code, row in records.items():
+        if code not in explicit_categories and not code.startswith("H"):
+            name = row["name"].casefold()
+            if code[0] in "Bb" or any(word in name for word in ("boss", "首领", "魔王", "领主", "泰坦")):
+                row["category"] = "boss"
+            elif (code in hostile_codes or code[0] in "cCrReEmM"
+                  or any(word in name for word in ("怪", "守卫", "巨像", "镜像", "卫队"))):
+                row["category"] = "enemy"
         visited = set()
         while not row["model_path"] and code in parents and code not in visited:
             visited.add(code)
