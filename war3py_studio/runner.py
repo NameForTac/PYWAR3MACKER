@@ -310,6 +310,7 @@ def _run_w3pack_pack(
     scan_dirs: Optional[List[Path]] = None,
     on_log: LogCallback = _default_log,
     incremental_cache: bool = True,
+    bc_replace_source: bool = False,
 ) -> int:
     """调用高速 Rust 内核 w3pack.exe 打包 1.27a .w3x（原生中文路径 + BLAKE3 增量缓存，自动适配 --cache-dir/--cache）。"""
     from .object_editor.store import migrate_lni_table_to_json
@@ -341,6 +342,8 @@ def _run_w3pack_pack(
             for sd in scan_dirs or []:
                 if sd.is_dir():
                     c.extend(["--scan-dir", str(sd)])
+        if bc_replace_source and mode == "release":
+            c.append("--bc-replace-source")
         return c
 
     safe_cache = _validate_safe_cache_dir(cache_dir, base_dir=src_dir.parent) if incremental_cache else None
@@ -2884,6 +2887,7 @@ def build_release(
     cfg: StudioConfig,
     on_log: LogCallback = _default_log,
     out_w3x_holder: Optional[List[Path]] = None,
+    bc_replace_source: bool = False,
 ) -> bool:
     """一键发布流水线：自动滚动版本号 -> 解析表格 -> 同步美术资源 -> 打包业务代码与 resources.dll -> 关闭控制台编译 SLK。"""
     if not (cfg.project_dir or "").strip() or not cfg.project_path.is_dir():
@@ -3169,6 +3173,7 @@ def build_release(
             prune_objects=True,
             scan_dirs=[src_root, cfg.project_path / "tables"],
             on_log=on_log,
+            bc_replace_source=bool(bc_replace_source),
         )
     else:
         rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)

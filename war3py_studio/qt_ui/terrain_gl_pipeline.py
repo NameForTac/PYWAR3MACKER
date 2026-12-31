@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from contextlib import suppress
 
 import numpy as np
@@ -507,6 +508,8 @@ uniform sampler2D src, halfBlur, quarterBlur, classic, sceneDepth, classicDepth;
 uniform vec2 axis;
 uniform float threshold, gain, u_split_x, lineWidthPx, u_vignette_intensity;
 uniform int passId;
+uniform float u_grass_enabled, u_grass_density, u_grass_wind_strength, u_grass_blade_height;
+uniform float u_ssr_enabled, u_ssr_strength, u_wind_phase;
 uniform float u_lut_preset, u_lut_strength, u_cas_sharpness, u_radial_blur, u_aa_mode;
 uniform float u_froxel_fog_enabled, u_volumetric_fog_strength, u_volumetric_fog_density;
 uniform float u_volumetric_fog_anisotropy, u_volumetric_fog_height_falloff, u_volumetric_fog_scatter_gain;
@@ -547,6 +550,25 @@ vec3 volumeFog(vec2 p, vec3 c){
     float phase = min(4., (1.-g*g)/(d*sqrt(d)));
     vec3 scatter = vec3(.22,.30,.42) + vec3(.16,.13,.09)*phase;
     return mix(c, scatter*u_volumetric_fog_scatter_gain, opacity);
+}
+// Screen-space hints: approximate vegetation and wet surfaces from scene colour.
+vec3 surfaceHints(vec2 p, vec3 c){
+    if(texture2D(sceneDepth,p).r >= 1.) return c;
+    float green = smoothstep(.015,.16,c.g-max(c.r,c.b));
+    if(u_grass_enabled>.5 && green>0. && u_grass_density>0.){
+        vec2 cell = p * vec2(320.,90./u_grass_blade_height);
+        float h = fract(cell.y);
+        float wave = sin(p.x*32.+p.y*18.+u_wind_phase);
+        float blade = abs(fract(cell.x+h*h*wave*.17*u_grass_wind_strength)-.5);
+        float mask = 1.-smoothstep(.02,.26-.19*h,blade);
+        c *= 1.+green*u_grass_density*(mask*.28-.07);
+    }
+    if(u_ssr_enabled>.5 && u_ssr_strength>0.){
+        float wet = (1.-green)*(1.-smoothstep(.18,.64,dot(c,lumaWeights)));
+        vec2 reflected = vec2(p.x,clamp(1.08-p.y,0.,1.));
+        c = mix(c,texture2D(src,reflected).rgb,wet*.13*u_ssr_strength);
+    }
+    return c;
 }
 vec3 displayColor(vec2 p, vec3 c){
     if(u_radial_blur>0.){
@@ -609,7 +631,7 @@ void main(){
             gl_FragDepth=texture2D(classicDepth,uv).r;
         }
         else{
-            c=filterLdr(displayColor(uv,c));
+            c=filterLdr(displayColor(uv,surfaceHints(uv,c)));
         }
         if(abs(uv.x-u_split_x)<lineWidthPx) c=vec3(1.,.89,.61);
     }
@@ -651,6 +673,8 @@ class HdrPostProcessPipeline(Resources):
                 self.levels = [[self.target(max(1,w//d),max(1,h//d),fmt) for _ in range(2)]
                                for d in (2,4)]
                 program,self.u = compile_shader(_SCREEN,_POST,GRADE_NAMES+(
+                    "u_grass_enabled","u_grass_density","u_grass_wind_strength","u_grass_blade_height",
+                    "u_ssr_enabled","u_ssr_strength","u_wind_phase",
                     "u_lut_preset","u_lut_strength","u_cas_sharpness","u_radial_blur","u_aa_mode",
                     "u_froxel_fog_enabled","u_volumetric_fog_strength","u_volumetric_fog_density",
                     "u_volumetric_fog_anisotropy","u_volumetric_fog_height_falloff","u_volumetric_fog_scatter_gain",
@@ -675,6 +699,8 @@ class HdrPostProcessPipeline(Resources):
             GL.glUseProgram(self.program)
             u = self.u
             upload_grade(u,env)
+            if "u_wind_phase" in u:
+                GL.glUniform1f(u["u_wind_phase"], (time.monotonic()*2.) % math.tau)
             for i,key in enumerate(("src","halfBlur","quarterBlur","classic","sceneDepth","classicDepth")):
                 GL.glUniform1i(u[key],i)
             GL.glUniform1f(u["threshold"],env["bloom_threshold"])

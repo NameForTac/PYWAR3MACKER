@@ -7,12 +7,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, QRunnable, QThreadPool
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QFormLayout,
+    QProgressBar,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -33,6 +36,100 @@ from .. import checker, runner
 from ..config import StudioConfig, save_config, scan_project_maps
 from ..path_sync import sync_all_paths
 from .live_console_dialog import QtLiveConsoleDialog
+
+
+def bake_report(result, scanned):
+    raw = result["uncompressed_rgba_bytes"]
+    size = result["dds_bytes"]
+    saving = f"{100*(1-size/raw):.1f}%" if raw else "无新增有效产物"
+    errors = result.get("invalid_dds", [])
+    state = "完成" if not result["exit_code"] and not errors else "存在错误"
+    return (f"烘焙{state}（退出码 {result['exit_code']}）\n"
+            f"扫描到 {scanned} 个 DDS，本次新增或更新 {result['baked_count']} 个有效 DDS\n"
+            f"本次 RGBA 显存估算 {raw/1048576:.2f} MiB → DDS 文件 {size/1048576:.2f} MiB\n"
+            f"预计显存节省 {saving}（按文件大小估算）\n"
+            + "\n".join(errors[:20]) + "\n" + result.get("log_summary", ""))
+
+
+class _BakeSignals(QObject):
+    done = Signal(str)
+
+
+class _BakeTask(QRunnable):
+    _running = set()
+    _lock = threading.Lock()
+
+    def __init__(self, assets, options):
+        super().__init__()
+        self.assets = assets
+        self.options = options
+        self.signals = _BakeSignals()
+
+    def run(self):
+        with self._lock:
+            if self.assets in self._running:
+                self.signals.done.emit("该项目已有烘焙任务正在运行。")
+                return
+            self._running.add(self.assets)
+        try:
+            from ..core.bc_texture_baker import bake_project_textures
+            result = bake_project_textures(self.assets, **self.options)
+            scanned = sum(p.is_file() for p in self.assets.rglob("*") if p.suffix.lower() == ".dds")
+            report = bake_report(result, scanned)
+        except Exception as exc:
+            report = f"烘焙失败：{exc}"
+        finally:
+            with self._lock:
+                self._running.discard(self.assets)
+        self.signals.done.emit(report)
+
+
+class BcBakeDialog(QDialog):
+    def __init__(self, project_dir, parent=None):
+        super().__init__(parent)
+        self.assets = Path(project_dir) / "assets"
+        self.setWindowTitle("⚡ 烘焙 BC7/BC5/BC4 纹理")
+        self.resize(490, 360)
+        form = QFormLayout(self)
+        form.addRow(QLabel(str(self.assets)))
+        self.dim = QSpinBox(minimum=1, maximum=16384, value=1024)
+        self.threads = QSpinBox(minimum=0, maximum=1024)
+        self.skip = QCheckBox("跳过已有 DDS", checked=True)
+        form.addRow("最大边长", self.dim)
+        form.addRow("线程数（0 自动）", self.threads)
+        form.addRow(self.skip)
+        self.start = QPushButton("开始烘焙")
+        self.start.clicked.connect(self.bake)
+        self.progress = QProgressBar()
+        self.progress.hide()
+        self.report = QPlainTextEdit(readOnly=True)
+        for item in (self.start, self.progress, self.report):
+            form.addRow(item)
+
+    def bake(self):
+        task = _BakeTask(self.assets, dict(max_dim=self.dim.value(), threads=self.threads.value(),
+                                            skip_existing=self.skip.isChecked()))
+        task.signals.done.connect(self.finished_report, Qt.QueuedConnection)
+        self.start.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self.progress.show()
+        self.report.setPlainText("正在烘焙，关闭窗口后任务仍会继续。")
+        # The application pool owns the job even if the dialog is destroyed.
+        QThreadPool.globalInstance().start(task)
+
+    def finished_report(self, report):
+        self.start.setEnabled(True)
+        self.progress.hide()
+        self.report.setPlainText(report)
+
+
+def show_bc_bake(parent, project_dir):
+    if not project_dir or not Path(project_dir).is_dir():
+        QMessageBox.warning(parent, "纹理烘焙", "请先选择有效项目")
+        return
+    dialog = BcBakeDialog(project_dir, parent)
+    dialog.setAttribute(Qt.WA_DeleteOnClose)
+    dialog.open()
 
 
 class QtWorkbenchPage(QWidget):
@@ -198,6 +295,10 @@ class QtWorkbenchPage(QWidget):
         self.btn_more_tools.setToolTip("同步配表/美术资源、同步项目路径与环境体检")
         self.btn_more_tools.setMinimumHeight(32)
         more_menu = QMenu(self.btn_more_tools)
+        more_menu.addAction("⚡ 一键烘焙 BC7/BC5/BC4 纹理",
+                            lambda: show_bc_bake(self, self.get_cfg().project_dir))
+        self.bc_replace = more_menu.addAction("发布时剥离冗余3D源贴图 (--bc-replace-source)")
+        self.bc_replace.setCheckable(True)
         more_menu.addAction("🔄 同步引擎库到当前项目 (SDK / Stubs / 自举)", self._on_sync_project_sdk)
         more_menu.addSeparator()
         more_menu.addAction("🔄 解析配表 (tables → src/data)", self._on_parse_tables)
@@ -639,10 +740,17 @@ class QtWorkbenchPage(QWidget):
 
     def _on_release(self) -> None:
         cfg = self.get_cfg()
+        options = {}
+        if self.bc_replace.isChecked():
+            from inspect import signature
+            if "bc_replace_source" not in signature(runner.build_release).parameters:
+                QMessageBox.warning(self, "发布", "当前 runner 尚不支持 --bc-replace-source，已取消发布。")
+                return
+            options["bc_replace_source"] = True
 
         def _work() -> None:
             holder: List[Path] = []
-            ok = runner.build_release(cfg, on_log=self.log, out_w3x_holder=holder)
+            ok = runner.build_release(cfg, on_log=self.log, out_w3x_holder=holder, **options)
             if ok and holder and holder[0].is_file():
                 runner.launch_w3x_with_kkwe(holder[0], cfg, on_log=self.log)
 

@@ -62,3 +62,27 @@ python scripts\pack_runtime_sdk.py --regen-stubs --out-dist ..\outputs\sdk_relea
 # 4. 构建单文件 EXE 与完整绿色便携包（含 SHA-256 与 Windows Defender 0 威胁门禁）
 powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 ```
+
+## 4. Phase P3 与 war3py-studio-mcp
+
+入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，首页 30 项，第二页 10 项。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+
+| 工作流 | 工具名（省略前缀） |
+|---|---|
+| 项目、SDK、构建、调试 | workspace_info、sync_sdk、pack_map、live_exec |
+| 物编与配表 | objects_query、objects_edit、tables_parse |
+| 地形与俯视图 | terrain_inspect、terrain_edit、terrain_audit、terrain_render_topdown |
+| 场景、Volume、HLSL | scene_inspect、scene_edit、scene_push、shader_cook |
+| P3 草地、SSR、深度贴花与相机 | p3_environment、depth_decal、camera_sync |
+| 动作时间轴 | timeline_inspect、timeline_edit |
+| MMRFX 与 TsubuNova | vfx_catalog、vfx_author、vfx_import_tsubunova、vfx_render_sheet、vfx_live_push、vfx_capture_dx11、vfx_install_project |
+| UI 设计器 | ui_inspect、ui_edit、ui_audit |
+| 模型与资产 | assets_list、assets_inspect、assets_import |
+| BC7/BC5/BC4 | bc7_bake、bc7_inspect |
+| 过场 Sequencer | sequencer_inspect、sequencer_edit、sequencer_live |
+| DX11 与 15-Pass GPU Profiler | live_capture、live_profiler |
+
+- 烘焙由 `core/bc_texture_baker.py` 调度，subdir 相对 assets。按 mip 链 RGBA8 字节数减 DDS 文件大小估算显存节省。检查 DDS 后仅 release 可用 `bc_replace_source=true` 启用 `w3pack --bc-replace-source`。
+- 60Hz 双向实机视口由 Studio 维护。MCP 仅经回环 15679 NDJSON 请求快照或控制状态。camera_sync 支持 get/set/release。p3_environment 的 config 透传草地、风力、冲击波、SSR、Froxel、Forward+、贴花、GPU 粒子和 FL10 字段。
+- `assets/cinematics/*.cinematic.json` 的 keyframes 按 time 秒递增，编辑时排序并拒绝重复。FOV 1..179°、Roll ±180°、Exposure 0..64。load 传 path 或 document，再 play/pause/seek/stop/status。
+- live_profiler 取 1..5 次快照，gpu_pass_ms 为各项均值（含 grass），VA-Guard、可见三角形和相机取末次，群体命中率按总命中数除以总 LOD 单位数估算。live_capture 默认内联 PNG，保存仅限 `captures/` 或 `assets/captures/`。

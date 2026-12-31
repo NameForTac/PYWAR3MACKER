@@ -13,10 +13,10 @@ from pathlib import Path
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QOpenGLContext, QPixmap, QSurfaceFormat, QVector3D
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QOpenGLContext, QPainter, QPixmap, QSurfaceFormat, QVector3D
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
@@ -171,9 +171,96 @@ class Dx11LiveShmReader:
         return None
 
 
+def _camera_vectors(eye, focus):
+    if not all(isinstance(v, (list, tuple)) and len(v) == 3 and
+               all(type(n) in (float, int) and -3.4e38 <= n <= 3.4e38 for n in v)
+               for v in (eye, focus)) or math.dist(eye, focus) < 1e-8:
+        return None
+    return tuple(map(float, eye)), tuple(map(float, focus))
+
+
+def screen_uv_to_world_pos(u, v, cam_eye, cam_focus, fov_y_deg, aspect,
+                           ground_z=0.0) -> tuple[float, float, float] | None:
+    """Top-left normalized image coordinates, Z up. Reject non-convergent terrain hits."""
+    camera = _camera_vectors(cam_eye, cam_focus)
+    if not camera or not all(type(n) in (float, int) for n in (u, v, fov_y_deg, aspect)):
+        return None
+    if not (0 <= u <= 1 and 0 <= v <= 1 and 0 < fov_y_deg < 180 and 0 < aspect <= 1e6):
+        return None
+    eye, focus = camera
+    forward = np.subtract(focus, eye) / math.dist(focus, eye)
+    right = np.cross(forward, (0., 0., 1.))
+    length = math.hypot(*right)
+    right = right/length if length > 1e-9 else np.array([1., 0., 0.])
+    up = np.cross(right, forward)
+    scale = math.tan(math.radians(fov_y_deg)*.5)
+    ray = forward + scale*((2*u-1)*aspect*right + (1-2*v)*up)
+    dx, dy, dz = map(float, ray)
+    if abs(dz) < 1e-9:
+        return None
+    try:
+        z = float(ground_z(*focus[:2]) if callable(ground_z) else ground_z)
+        for _ in range(16):
+            t = (z-eye[2])/dz
+            x, y = eye[0]+t*dx, eye[1]+t*dy
+            if t <= 0 or not all(math.isfinite(n) for n in (x, y, z, t)):
+                return None
+            height = float(ground_z(x, y)) if callable(ground_z) else z
+            if abs(height-z) < 1e-5:
+                return x, y, height
+            z = height
+    except (ArithmeticError, TypeError, ValueError, LookupError):
+        return None
+    return None
+
+
+class _PickCanvas(QLabel):
+    picked = Signal(float, float, bool)
+    marker = None
+
+    def _pick(self, event, dragging):
+        pix = self.pixmap()
+        if pix is None or pix.isNull():
+            return
+        pos = event.position() - self.contentsRect().center()
+        u, v = .5 + pos.x()/pix.width(), .5 + pos.y()/pix.height()
+        if 0 <= u <= 1 and 0 <= v <= 1:
+            self.picked.emit(u, v, dragging)
+
+    def mousePressEvent(self, event):
+        self.marker = None
+        self.update()
+        if event.button() == Qt.LeftButton:
+            self._pick(event, False)
+
+    def mouseMoveEvent(self, event):
+        if self.marker is not None and event.buttons() & Qt.LeftButton:
+            self._pick(event, True)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.marker is None:
+            return
+        u, v, text = self.marker
+        pix = self.pixmap()
+        center = self.contentsRect().center()
+        x = round(center.x() + (u-.5)*pix.width())
+        y = round(center.y() + (v-.5)*pix.height())
+        with QPainter(self) as painter:
+            painter.setPen(QColor("#7fffd4"))
+            painter.drawLine(x-10, y, x+10, y)
+            painter.drawLine(x, y-10, x, y+10)
+            painter.fillRect(4, 4, self.fontMetrics().horizontalAdvance(text)+14, 25, QColor(0, 0, 0, 175))
+            painter.drawText(10, 22, text)
+
+
 class Dx11LivePreviewHost(QWidget):
+    world_picked = Signal(str, float, float, float, bool)
+    camera_received = Signal(tuple, tuple, float)
+
     def __init__(self, get_bridge, *, on_status=None, extra_action=None,
-                 extra_label="", frame_size=(800, 520), parent=None, shm_reader=None):
+                 extra_label="", frame_size=(800, 520), parent=None, shm_reader=None,
+                 get_camera=None, set_camera=None, ground_z=0.0):
         super().__init__(parent)
         self.setObjectName("dx11Host")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -199,7 +286,25 @@ class Dx11LivePreviewHost(QWidget):
                 self.extra_btn.clicked.connect(extra_action)
             bar.addWidget(self.extra_btn)
         bar.addStretch()
-        self.canvas = QLabel()
+        self.get_camera, self.set_camera = get_camera, set_camera
+        self.ground_z = ground_z
+        self.tool_mode = QComboBox()
+        for label, mode in zip(("查看", "放置灯光", "放置贴花", "放置特效"), ("view", "light", "decal", "vfx")):
+            self.tool_mode.addItem(label, mode)
+        tools = QHBoxLayout()
+        layout.addLayout(tools)
+        tools.addWidget(self.tool_mode)
+        for label, action in (("📷 Studio → 魔兽", self.push_camera), ("🎯 魔兽 → Studio", self.pull_camera),
+                              ("🔓 释放魔兽相机", self.release_camera)):
+            button = QPushButton(label)
+            button.clicked.connect(action)
+            tools.addWidget(button)
+        self.follow = QCheckBox("跟拍")
+        tools.addWidget(self.follow)
+        tools.addStretch()
+        self.canvas = _PickCanvas()
+        self.canvas.picked.connect(self._pick_world)
+        self.tool_mode.currentIndexChanged.connect(self._clear_marker)
         self.canvas.setObjectName("viewportCanvas")
         self.canvas.setAlignment(Qt.AlignCenter)
         self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
@@ -210,6 +315,122 @@ class Dx11LivePreviewHost(QWidget):
         self._timer.setTimerType(Qt.PreciseTimer)
         self._timer.setInterval(16)
         self.reset()
+
+    def _clear_marker(self):
+        self.canvas.marker = None
+        self.canvas.update()
+
+    def _live_camera(self, bridge):
+        stats = getattr(bridge, "get_re_stats", lambda: {})()
+        dx = _field(stats, "dx11", {})
+        camera = _camera_vectors(_field(dx, "cam_eye"), _field(dx, "cam_focus"))
+        fov = _field(dx, "fov_y_deg", self._fov)
+        if not camera:
+            ack = getattr(bridge, "get_last_re_exec_result", lambda op: None)("camera_sync_get")
+            result = _field(ack, "result", {}) if _field(ack, "ok") else {}
+            camera = _camera_vectors(_field(result, "eye"), _field(result, "target"))
+            fov = _field(result, "fov_y_deg", self._fov)
+        if camera:
+            if type(fov) in (float, int) and 15 <= fov <= 110:
+                self._fov = float(fov)
+            return (*camera, self._fov)
+
+    def _studio_view(self):
+        # Prefer the closest loaded 3D host when several workbenches share a window.
+        parent = self.parentWidget()
+        while parent is not None:
+            for host in parent.findChildren(StudioWorld3DPreviewHost):
+                if host.gl_view is not None:
+                    return host.gl_view
+            parent = parent.parentWidget()
+        return None
+
+    def _studio_camera(self):
+        view = self._studio_view()
+        if view is not None:
+            cam = view.cam
+            return (cam.basis()[0].tolist(), list(map(float, (cam.target_x, cam.target_y, cam.target_z))),
+                    float(cam.fov_y_deg))
+
+    def _position_studio(self, eye, target, fov):
+        view = self._studio_view()
+        if view is None:
+            return
+        cam = view.cam
+        dx, dy, dz = (a-b for a, b in zip(target, eye))
+        cam.target_x, cam.target_y, cam.target_z = target
+        cam.distance = math.hypot(dx, dy, dz)
+        cam.yaw_deg = math.degrees(math.atan2(dx, dy))
+        cam.pitch_deg = math.degrees(math.atan2(-dz, math.hypot(dx, dy)))
+        cam.fov_y_deg = fov
+        view.update()
+
+    def push_camera(self):
+        bridge = self._bridge()
+        if not _is_connected(bridge):
+            return self._status("未连接魔兽实机")
+        camera = self.get_camera() if self.get_camera else self._studio_camera()
+        if not camera:
+            return self._status("请先载入 Studio 3D 视口")
+        eye, target, fov = camera
+        if bridge.send_camera_sync(active=True, eye=eye, target=target, fov_y_deg=fov):
+            self._fov = fov
+        else:
+            self._status("推送相机失败")
+
+    def release_camera(self):
+        bridge = self._bridge()
+        if not _is_connected(bridge) or not bridge.send_camera_sync(active=False):
+            self._status("释放相机失败")
+
+    def pull_camera(self):
+        bridge = self._bridge()
+        if not _is_connected(bridge):
+            return self._status("未连接魔兽实机")
+        getattr(bridge, "request_camera_sync", lambda: None)()
+        self._pull_until = time.monotonic()+2.
+        self._apply_camera(bridge)
+
+    def _apply_camera(self, bridge):
+        camera = self._live_camera(bridge)
+        if camera:
+            self._pull_until = 0.
+            if self.set_camera:
+                self.set_camera(*camera)
+            else:
+                self._position_studio(*camera)
+            self.camera_received.emit(*camera)
+
+    def _pick_world(self, u, v, dragging):
+        mode = self.tool_mode.currentData()
+        if mode == "view" or self._pixmap is None or self._pixmap.isNull():
+            return
+        bridge = self._bridge()
+        camera = self._live_camera(bridge)
+        if not camera:
+            self._status("等待实机相机数据")
+            return
+        hit = screen_uv_to_world_pos(u, v, *camera, self._pixmap.width()/self._pixmap.height(), self.ground_z)
+        if hit is None:
+            self._clear_marker()
+            return
+        self.canvas.marker = (u, v, "  ".join(f"{k} {n:.1f}" for k, n in zip("XYZ", hit)))
+        self.canvas.update()
+        if not dragging:
+            self._pick_id = self._pick_id % 0x7ffffffe + 1
+        self.world_picked.emit(mode, *hit, dragging)
+        if not _is_connected(bridge):
+            return
+        tag = f"studio_{mode}_{self._pick_id}"
+        if mode == "decal":
+            sent = bridge.send_depth_decal(self._pick_id, list(hit), [64., 64., 32.])
+        elif mode == "light":
+            sent = bridge.send_re_light_update(tag, dict(type="point", pos=list(hit),
+                                                color=[1., .85, .65], intensity=1.5, range=480.))
+        else:
+            sent = bridge.send_re_mmrfx_reload(tag, {"layers": [{"type": "ring"}]}, pos=list(hit))
+        if sent is False:
+            self._status("实机未接受放置请求")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -234,11 +455,22 @@ class Dx11LivePreviewHost(QWidget):
         self._capture_inflight = False
         self._baseline = self._pixmap = None
         self._last = -math.inf
+        self._fov = 42.
+        self._pick_id = time.monotonic_ns() % 0x7ffffffe + 1
+        self._pull_until = self._next_stats = 0.
+        self._clear_marker()
         self.canvas.setText("等待 1B DX11 实机画面")
 
     def _tick(self):
         bridge = self._bridge()
         connected = _is_connected(bridge)
+        now = time.monotonic()
+        if connected and (self.follow.isChecked() or self._pull_until > now or self.tool_mode.currentIndex()):
+            if now >= self._next_stats:
+                getattr(bridge, "request_re_stats", lambda: None)()
+                self._next_stats = now + (1/60 if self.follow.isChecked() else .05)
+            if self.follow.isChecked() or self._pull_until > now:
+                self._apply_camera(bridge)
         was_live = self._shm.live
         if connected and self.isVisible() and (getattr(bridge, "host", "") or "").strip().lower() in (
                 "", "localhost", "127.0.0.1"):

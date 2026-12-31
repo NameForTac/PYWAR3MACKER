@@ -1,8 +1,8 @@
 {
-    "version":  "1.9.0",
+    "version":  "2.0.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v1.9.0（Runtime SDK v0.10.0）：引擎完整交付 Phase P1（Compute Shader 5.0 算力解锁：Tile-Based Forward+ 256~512 动态光源、深度投影 OBB 贴花、Froxel 3D 体积雾与丁达尔光束、5~10 万 GPU 粒子与深度碰撞反弹、FL 10_x 优雅回退）+ Phase P2（原生多线程 BC7/BC5/BC4 烘焙工具 mmr_tex_cook.exe 与硬件压缩管线直降 50.4% 显存/76.5% 纯贴图显存、VA-Guard 4 GiB LAA 高 2GB 感知与安全 LRU、13-Pass 真实 GPU Timestamp Profiler 零阻塞回读、Local\\MMR_DX11_LIVE_FRAME_V1 60Hz 共享内存 1B 实机视口与 TCP 15679 PNG 无缝回退）；小助手同步升级 P1 体积雾检视器与 OpenGL 4.6 预览、修复 bridge_client 遥测裁剪并直连 13-Pass GPU 火焰条与 VA-Guard 水位监控，实机 S1=715.2 / S2=711.5 / S3=526.5 / S4(133u)=304.8 FPS。",
-    "exe_sha256":  "b946865d37c2b5023d1ad7d4f13407a0e6d00b562754e6e4fdbf1a5a0825d20d",
-    "installer_file":  "War3PyStudio_v1.9.0_Setup.exe",
-    "installer_sha256":  "2573b383043f69ee32fe349e3c2d8bf381e133161b32f9bf1b8cbf32055b146c"
+    "changelog":  "PY作图小助手 v2.0.0（Runtime SDK v0.11.0）：完整交付 Phase P3（GPU 算力翻倍 + 次世代环境交互 + Studio 60Hz 双向实机工作流与统一 MCP 平台）四大支柱：P3.1 8x8 地表/悬崖分块视锥剔除（99.5% 剔除、S4 terrain 0.309ms）、硬件 Early-Z 绘制序、Crowd Dual-LOD 共享骨骼池与 Mode 3 自适应 ScrnPaint 冷却，实机 S1=771.7 / S2=754.4 / S3=580.1 / S4(133u)=473.2 / S5_LEGION300(310u)=355.3 FPS；P3.2 Compute Shader 10.5 万株 GPU 互动草地（0.024~0.087ms）与水面/高湿砖面 Hi-Z SSR 实时倒影（+0.059/+0.077ms）；P3.3 1B 60.4 FPS 双向实机视口（相机同步+世界拾取）、一键 BC7 烘焙 UI + w3pack 零刷屏 INFO 与 --bc-replace-source 瘦身 -46.75%（229 MiB -\u003e 121.94 MiB）、统一 40 工具 war3py-studio-mcp；P3.4 Catmull-Rom 电影级过场运镜引擎与 Studio 时间轴编辑器。",
+    "exe_sha256":  "dba20a06782277e1a907273bc447956b0758e67cb60e9a0c58233ab90a897b38",
+    "installer_file":  "War3PyStudio_v2.0.0_Setup.exe",
+    "installer_sha256":  "39d30c4cd6e5c488a20413a5eb51f2ade954753c4874889d2c59dd83f90f2343"
 }

@@ -9,7 +9,8 @@ import math
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtGui import QColor, QPainter
 from war3py_studio.core.bridge_client import dx11_fields, profiler_fields
 from PySide6.QtWidgets import (
     QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
@@ -116,7 +117,29 @@ def _va_warning(row):
             or row.get("va_largest_low_mb", 192) < 192)
 
 
+class _PassBar(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedHeight(12)
+        self.timings = {}
+
+    def paintEvent(self, event):
+        total = sum(self.timings.values())
+        if total <= 0:
+            return
+        with QPainter(self) as painter:
+            left = 0
+            elapsed = 0.
+            for i, (name, us) in enumerate(self.timings.items()):
+                elapsed += us
+                right = round(self.width() * elapsed / total)
+                color = QColor("#84cc16") if name == "grass" else QColor.fromHsv(180 + i*47 % 170, 155, 225)
+                painter.fillRect(left, 0, right-left, self.height(), color)
+                left = right
+
+
 class QtRenderProfilerPanel(QWidget):
+    _incoming = Signal(dict)
     telemetry = Signal(dict)
     bridge_status = Signal(str)
 
@@ -139,6 +162,7 @@ class QtRenderProfilerPanel(QWidget):
         layout.addLayout(top)
 
         grid = QGridLayout()
+        self._incoming.connect(self.update_telemetry, Qt.QueuedConnection)
         self.cards = {}
         for i, (key, title) in enumerate((
             ("fps", "FPS"), ("frame_ms", "帧耗时"), ("draw_calls", "DrawCall"),
@@ -153,6 +177,8 @@ class QtRenderProfilerPanel(QWidget):
             QVBoxLayout(box).addWidget(value)
             self.cards[key] = value
             if key == "passes":
+                self.pass_bar = _PassBar(box)
+                box.layout().insertWidget(0, self.pass_bar)
                 grid.addWidget(box, 0, 2, 4, 1)
             elif key == "va":
                 grid.addWidget(box, 3, 0, 1, 2)
@@ -202,6 +228,9 @@ class QtRenderProfilerPanel(QWidget):
     def update_telemetry(self, payload):
         if self._closed or not isinstance(payload, dict):
             return
+        if QThread.currentThread() != self.thread():
+            self._incoming.emit(payload)
+            return
         row = _sample(payload)
         if not row:
             return
@@ -243,11 +272,21 @@ class QtRenderProfilerPanel(QWidget):
         stats = [f"{title} {row[key]:,.0f}" for key, title in (
             ("units_rendered", "单位"), ("triangles", "三角形"), ("lights_active", "灯光"),
             ("csm_casters", "投影体"), ("grass_instances", "草地实例"), ("va_mb", "VA (MB)"),
+            ("terrain_tris_visible", "地形可见面"), ("cliff_tris_visible", "悬崖可见面"),
+            ("terrain_chunks_culled", "裁剪地块"), ("terrain_chunks_total", "总地块"),
+            ("crowd_lod_units", "群体 LOD 单位"), ("crowd_pose_hits", "姿态命中"),
+            ("grass_blade_total", "GPU草地株数"), ("grass_bender_count", "草地扰动源"),
         ) if key in row]
+        for key, title in (("ssr_active", "SSR"), ("grass_active", "GPU草地"), ("sequencer_playing", "序列播放")):
+            if key in row:
+                stats.append(title + (" 开" if row[key] else " 关"))
         if stats:
             self.cards["stats"].setText(" · ".join(stats))
         passes = row.get("pass_timings_us", {})
-        details = [f"{name} {us / 1000:.3f} ms" for name, us in sorted(
+        if "pass_timings_us" in row or row.get("gpu_timer_valid") is False:
+            self.pass_bar.timings = {} if row.get("gpu_timer_valid") is False else passes
+            self.pass_bar.update()
+        details = [f"{'GPU草地 (grass)' if name == 'grass' else name} {us / 1000:.3f} ms" for name, us in sorted(
             passes.items(), key=lambda pair: -pair[1])]
         if row.get("gpu_timer_valid") is False:
             details = ["GPU 计时无效"]

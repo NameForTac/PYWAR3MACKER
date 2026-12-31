@@ -16,7 +16,7 @@
 ---@field aa_mode integer AA mode 0..3
 ---@field grass_instances integer Grass instance count >= 0
 
--- MMR Engine SDK v0.10.0 (ABI v1) LuaLS 中文类型提示包
+-- MMR Engine SDK v0.11.0 (ABI v1) LuaLS 中文类型提示包
 ---@class mmr_engine
 ---@field SDK_VERSION string
 ---@field ABI_VERSION integer

@@ -22,7 +22,7 @@ UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "ri
 WEATHER_MODES = ("none", "rain", "snow", "ash")
 TONE_MAPPERS = ("d4_neutral", "agx", "aces")
 VOLUME_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
-                   "froxel_fog_enabled", "gpu_particles_enabled")
+                   "froxel_fog_enabled", "gpu_particles_enabled", "grass_enabled", "ssr_enabled")
 VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode") + VOLUME_SWITCHES
 # Default, minimum, maximum. Missing overrides must inherit from lower volumes.
 VOLUME_FIELDS = {
@@ -35,6 +35,8 @@ VOLUME_FIELDS = {
     "volumetric_fog_anisotropy": (.62, -.8, .95),
     "volumetric_fog_height_falloff": (.0022, .0001, .05),
     "volumetric_fog_scatter_gain": (1., 0., 4.),
+    "grass_density": (.75, 0., 1.), "grass_wind_strength": (1., 0., 3.),
+    "grass_blade_height": (1., .35, 2.2), "ssr_strength": (.75, 0., 2.),
     **dict.fromkeys(VOLUME_SWITCHES, (1., 0., 1.)),
 }
 VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}

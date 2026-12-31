@@ -7,6 +7,7 @@ import queue
 import select
 import socket
 import threading
+from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional
 
 from .render_scene_doc import (INDICATOR_SHAPES, TELEGRAPH_SHAPES, UNIT_SHADER_FX_MODES,
@@ -124,6 +125,8 @@ _V20_TELEMETRY64_KEYS = (
 )
 _UINT64_MAX = (1 << 64) - 1
 _COUNTERS = (
+    "terrain_tris_visible", "cliff_tris_visible", "terrain_chunks_total", "terrain_chunks_culled",
+    "crowd_lod_units", "crowd_pose_hits", "grass_blade_total", "grass_bender_count",
     "draw_calls", "units_rendered", "triangles", "lights_active", "active_particles",
     "bc_tex_count", "va_trim_events", "live_shm_seq", "forward_light_count",
     "depth_decal_count", "gpu_particle_count", "va_guard_level",
@@ -133,7 +136,9 @@ _MEASUREMENTS = (
     "va_largest_low_mb", "gpu_total_us", "bc_vram_mb", "bc_vram_saved_mb", "live_shm_fps",
 )
 _FLAGS = ("gpu_timer_valid", "live_shm_active", "froxel_active", "forward_plus_active", "cs50_supported")
-_EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, "resolution", "pass_timings_us", "gpu_pass_us")
+_FLAGS += ("grass_active", "ssr_active", "sequencer_playing")
+_CAMERA_KEYS = ("cam_eye", "cam_focus")
+_EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, *_CAMERA_KEYS, "resolution", "pass_timings_us", "gpu_pass_us")
 
 
 def _measurement(value):
@@ -143,6 +148,9 @@ def _measurement(value):
 
 def profiler_fields(source: dict) -> dict:
     result = {}
+    for key in _CAMERA_KEYS:
+        if StudioBridgeClient._re_vector(source.get(key), 3):
+            result[key] = list(map(float, source[key]))
     for key in _COUNTERS:
         value = source.get(key)
         if type(value) is int and 0 <= value <= (3 if key == "va_guard_level" else _UINT64_MAX):
@@ -210,6 +218,7 @@ class StudioBridgeClient:
         self._v060_telemetry: Dict[str, Any] = {}
         self._v20_telemetry64: Dict[str, int] = {}
         self._re_stats: dict = {}
+        self._exec_results: dict[str, dict] = {}
         self._dx11_frame: Optional[dict] = None
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
@@ -469,6 +478,102 @@ class StudioBridgeClient:
     def _re_vector(cls, value, size) -> bool:
         return (isinstance(value, (tuple, list)) and len(value) == size
                 and all(cls._re_number(x) for x in value))
+
+    def send_re_exec_json(self, cmd: dict) -> bool:
+        return (_bounded_document(cmd) and _preview_text(cmd.get("op"), 128)
+                and self._send_bounded({"type": "re_exec_json", "cmd": cmd}))
+
+    def get_last_re_exec_result(self, op: Optional[str] = None) -> Optional[dict]:
+        with self._telemetry_lock:
+            if op is None:
+                op = next(reversed(self._exec_results), None)
+            return deepcopy(self._exec_results.get(op))
+
+    def send_p3_config(self, config: dict) -> bool:
+        if not isinstance(config, dict):
+            return False
+        limits = {"grass_density": (0, 1), "grass_wind": (0, 3),
+                  "grass_height": (.35, 2.2), "ssr_strength": (0, 2)}
+        switches = {"grass", "clear_grass_shockwaves", "clear_grass_override", "ssr",
+                    "clear_ssr_override", "froxel_fog", "forward_plus", "depth_decals",
+                    "gpu_particles", "force_fl10"}
+        for key, value in config.items():
+            if key in limits:
+                lo, hi = limits[key]
+                if not self._re_number(value) or not lo <= value <= hi:
+                    return False
+            elif key == "grass_shockwaves":
+                if not isinstance(value, list) or not all(self._re_vector(w, 4) for w in value):
+                    return False
+            elif key not in switches or type(value) is not bool:
+                return False
+        return self.send_re_exec_json(dict(config, op="set_p3_config"))
+
+    def send_depth_decal(self, decal_id: int, pos, half_extents, **kwargs) -> bool:
+        if (type(decal_id) is not int or not 1 <= decal_id <= 0xffffffff
+                or not self._re_vector(pos, 3) or not self._re_vector(half_extents, 3)
+                or min(half_extents) <= 0):
+            return False
+        for key, value in kwargs.items():
+            if key in ("color", "emissive"):
+                if not self._re_vector(value, 4):
+                    return False
+                kwargs[key] = list(value)
+            elif key == "shape":
+                if type(value) is not int or not 0 <= value <= 2:
+                    return False
+            elif key not in ("yaw_rad", "roughness_override", "wetness_override", "feather") or not self._re_number(value):
+                return False
+        return self.send_re_exec_json(dict(op="upsert_depth_decal", id=decal_id,
+                                           pos=list(pos), half_extents=list(half_extents), **kwargs))
+
+    def send_camera_sync(self, *, active: bool = True, eye=None, target=None, up=None,
+                         fov_y_deg: float = 42.0) -> bool:
+        if type(active) is not bool:
+            return False
+        cmd = dict(op="camera_sync_set", active=active)
+        if active:
+            up = [0, 0, 1] if up is None else up
+            if (not all(self._re_vector(v, 3) for v in (eye, target, up))
+                    or math.dist(eye, target) < 1e-8 or not any(up)
+                    or not self._re_number(fov_y_deg) or not 15 <= fov_y_deg <= 110):
+                return False
+            cmd.update(eye=list(eye), target=list(target), up=list(up), fov_y_deg=fov_y_deg)
+        return self.send_re_exec_json(cmd)
+
+    def request_camera_sync(self) -> bool:
+        return self.send_re_exec_json({"op": "camera_sync_get"})
+
+    def send_sequencer_load(self, doc: dict, *, auto_play: bool = False) -> bool:
+        return (isinstance(doc, dict) and type(auto_play) is bool
+                and isinstance(doc.get("keyframes"), list) and bool(doc["keyframes"])
+                and all(isinstance(k, dict) for k in doc["keyframes"])
+                and self.send_re_exec_json(dict(doc, op="sequencer_load", auto_play=auto_play)))
+
+    def send_sequencer_play(self, *, from_t: Optional[float] = None, loop: Optional[bool] = None) -> bool:
+        cmd = {"op": "sequencer_play"}
+        if from_t is not None:
+            if not self._re_number(from_t) or from_t < 0:
+                return False
+            cmd["from_t"] = from_t
+        if loop is not None:
+            if type(loop) is not bool:
+                return False
+            cmd["loop"] = loop
+        return self.send_re_exec_json(cmd)
+
+    def send_sequencer_pause(self, paused: bool = True) -> bool:
+        return type(paused) is bool and self.send_re_exec_json(dict(op="sequencer_pause", paused=paused))
+
+    def send_sequencer_seek(self, t: float, *, keep_active: bool = True, paused: bool = True) -> bool:
+        return (self._re_number(t) and t >= 0 and type(keep_active) is bool and type(paused) is bool
+                and self.send_re_exec_json(dict(op="sequencer_seek", t=t, keep_active=keep_active, paused=paused)))
+
+    def send_sequencer_stop(self) -> bool:
+        return self.send_re_exec_json({"op": "sequencer_stop"})
+
+    def request_sequencer_status(self) -> bool:
+        return self.send_re_exec_json({"op": "sequencer_status"})
 
     def send_re_scene_apply(self, scene_dict: dict, scene_key: str = "studio_live", base_dir: str = "") -> bool:
         return isinstance(scene_dict, dict) and isinstance(base_dir, str) and self._send_re(
@@ -787,6 +892,16 @@ class StudioBridgeClient:
                 pass
 
     def _dispatch_msg(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "re_exec_json_ack":
+            op = msg.get("op")
+            if (_bounded_document(msg) and _preview_text(op, 128) and type(msg.get("ok")) is bool
+                    and isinstance(msg.get("result", {}), dict)):
+                snapshot = deepcopy(msg)
+                with self._telemetry_lock:
+                    self._exec_results.pop(op, None)
+                    self._exec_results[op] = snapshot
+                    if len(self._exec_results) > 64:
+                        del self._exec_results[next(iter(self._exec_results))]
         if msg.get("type") == "re_dx11_preview_frame":
             png, ts = msg.get("png_b64"), msg.get("ts_ms")
             if not (_frame_size(msg.get("width"), msg.get("height"))

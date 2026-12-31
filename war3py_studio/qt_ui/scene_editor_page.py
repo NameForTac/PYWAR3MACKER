@@ -21,6 +21,7 @@ from war3py_studio.core.render_scene_doc import (
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
 from .studio_viewport_core import StudioWorld3DPreviewHost
+from .cinematic_sequencer_widget import CinematicDocument, CinematicSequencerWidget, frame
 from .theme import get_workbench_paint_palette, set_save_state
 
 
@@ -38,6 +39,9 @@ VOLUME_LABELS = {
     "depth_decals_enabled": "深度贴花",
     "froxel_fog_enabled": "Froxel 体积雾",
     "gpu_particles_enabled": "GPU 粒子",
+    "grass_enabled": "GPU 互动草地", "grass_density": "草地密度",
+    "grass_wind_strength": "草地风力", "grass_blade_height": "草叶高度",
+    "ssr_enabled": "水面 / 湿砖 SSR 倒影", "ssr_strength": "SSR 强度",
 }
 VOLUME_CHOICES = {
     "tone_mapper": ("D4 PBR Neutral", "AgX", "ACES"),
@@ -317,6 +321,7 @@ class QtRenderEnginePage(QWidget):
         header.setStretch(1, 1)
         header.insertSpacing(2, 6)
         header.addWidget(button("刷新资产", self.refresh_assets))
+        header.addWidget(button("⚡ 烘焙 BC7 贴图", self.bake_textures))
         bar.addLayout(header)
         self.host = QLineEdit("127.0.0.1")
         self.host.setFixedWidth(96)
@@ -334,6 +339,10 @@ class QtRenderEnginePage(QWidget):
         live = row(self.host,self.port,self.connect_btn,self.status,self.auto,
                    button("推送全场景", self.push), button("卸载预览",self.unload),self.stats)
         live.setStretch(7,1)
+        self.camera_sync = button("📷 相机同步 (Studio ↔ 魔兽)")
+        self.camera_sync.setCheckable(True)
+        self.camera_sync.toggled.connect(self.sync_camera)
+        live.addWidget(self.camera_sync)
         bar.addLayout(live)
         self.show_stats({})
         split = QSplitter()
@@ -405,6 +414,9 @@ class QtRenderEnginePage(QWidget):
         self.tabs.addTab(source,"📄 Scene JSON")
         self._json_tab = source
         self._ground_preview = self._unit_fx_preview = None
+        self.sequencer = CinematicSequencerWidget(
+            bridge=lambda: self.client if self.connected else None, camera_sampler=self.sample_camera)
+        self.tabs.addTab(self.sequencer, "🎬 过场运镜 Sequencer")
         self._effects_tab()
         self.tabs.currentChanged.connect(self.tab_changed)
         right, inspector = panel()
@@ -421,8 +433,10 @@ class QtRenderEnginePage(QWidget):
         self.reload(True)
 
     def _effects_tab(self):
+        from .vfx_workbench_page import VfxWorkbenchToolbar
         scroll = QScrollArea(widgetResizable=True)
         content, layout = panel()
+        layout.addWidget(VfxWorkbenchToolbar(lambda: getattr(self.cfg(), "project_dir", self.root)))
         scroll.setWidget(content)
         self.tabs.addTab(scroll, "⚔ 指示器 / 预警 / 单位特效")
 
@@ -605,6 +619,61 @@ class QtRenderEnginePage(QWidget):
         self.log("ERROR", str(message))
         QMessageBox.warning(self, "Render Engine", str(message))
 
+    def bake_textures(self):
+        from .workbench_page import show_bc_bake
+        show_bc_bake(self, getattr(self.cfg(), "project_dir", self.root))
+
+    def sample_camera(self):
+        keys = ("eye", "target", "up", "fov_y_deg")
+        for source in (self.world_3d, getattr(self.world_3d, "gl_view", None)):
+            if source is None:
+                continue
+            for name in ("camera_state", "get_camera_state", "camera_snapshot", "camera", None):
+                camera = getattr(source, name, None) if name else source
+                if callable(camera):
+                    camera = camera()
+                if camera is None:
+                    continue
+                values = {}
+                for key in keys:
+                    v = camera.get(key) if isinstance(camera, dict) else getattr(camera, key, None)
+                    if callable(v):
+                        v = v()
+                    if v is None:
+                        continue
+                    if hasattr(v, "toList"):
+                        v = v.toList()
+                    elif hasattr(v, "tolist"):
+                        v = v.tolist()
+                    elif all(callable(getattr(v, axis, None)) for axis in "xyz"):
+                        v = [v.x(), v.y(), v.z()]
+                    values[key] = v
+                if {"eye", "target"} <= values.keys():
+                    data = frame(values)
+                    if math.dist(data["eye"], data["target"]) < 1e-8 or not any(data["up"]):
+                        raise ValueError("相机方向无效")
+                    return {k: data[k] for k in keys}
+        raise ValueError("3D 视口未提供相机数据")
+
+    def sync_camera(self, active):
+        try:
+            if not self.connected:
+                if active:
+                    raise ValueError("请先连接魔兽")
+                return
+            params = self.sample_camera() if active else {}
+            if not self.client.send_camera_sync(active=active, **params):
+                raise RuntimeError("相机同步失败")
+        except Exception as exc:
+            if active and self.connected:
+                try:
+                    self.client.send_camera_sync(active=False)
+                except Exception as error:
+                    self.log("ERROR", str(error))
+            with QSignalBlocker(self.camera_sync):
+                self.camera_sync.setChecked(False)
+            self.status.setText(str(exc))
+
     def reload(self, force=False):
         cfg = self.cfg()
         root = Path(cfg.project_path or ".").resolve()
@@ -615,6 +684,9 @@ class QtRenderEnginePage(QWidget):
             return
         self.shutdown()
         self.root = root
+        if self.sequencer.project_dir != root:
+            self.sequencer.project_dir = root
+            self.sequencer.reset(CinematicDocument())
         self.texture_paths.clear()
         if self.ide:
             self.tabs.removeTab(1)
@@ -1111,9 +1183,11 @@ class QtRenderEnginePage(QWidget):
         if client is not self.client:
             return
         if client is self.bridge and not ok:
+            self.connected = False
+            self.camera_sync.setChecked(False)
+            self.sequencer.loaded = None
             self.timer.stop()
             self.cancel_pending()
-            self.connected = False
             self.status.setText("● 离线")
             self.connect_btn.setText("连接魔兽")
             self.show_stats({})
@@ -1130,6 +1204,8 @@ class QtRenderEnginePage(QWidget):
         self.poll()
 
     def disconnect_link(self):
+        self.camera_sync.setChecked(False)
+        self.sequencer.loaded = None
         self.timer.stop()
         self.cancel_pending()
         self.connected = False
@@ -1147,6 +1223,8 @@ class QtRenderEnginePage(QWidget):
         if self.connected:
             try:
                 self.client.request_re_stats()
+                if self.camera_sync.isChecked():
+                    self.sync_camera(True)
                 self.show_stats(self.client.get_re_stats() or {})
             except Exception as exc:
                 self.log("ERROR",str(exc))
@@ -1468,6 +1546,18 @@ class QtRenderEnginePage(QWidget):
                 widget.setButtonSymbols(QSpinBox.UpDownArrows)
                 widget.valueChanged.connect(commit)
             widget.setObjectName("volume_" + key)
+            if key.startswith(("grass_", "ssr_")) and key not in VOLUME_SWITCHES:
+                slider = QSlider(Qt.Horizontal)
+                slider.setObjectName("slider_" + key)
+                slider.setRange(round(widget.minimum()*100), round(widget.maximum()*100))
+                slider.setValue(round(value*100))
+                spin = widget
+                slider.valueChanged.connect(lambda n: spin.setValue(n/100))
+                def update_slider(v):
+                    with QSignalBlocker(slider):
+                        slider.setValue(round(v*100))
+                spin.valueChanged.connect(update_slider)
+                widget = row(slider, spin)
         elif choices is not None:
             widget = combo(choices, path[0]=="textures" or key=="texture")
             if widget.findText(str(value))<0:

@@ -11,13 +11,15 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
+import time
 
 NAME = "war3py-studio"
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
-DOMAINS = ("工作台与构建测试", "物编与配表", "地形与 3D 视口", "场景光照与 HLSL",
-           "动作时间轴与特效工坊", "UI 设计器", "3D 模型与资产管理")
+DOMAINS = ("工作台、构建与实机性能", "物编与配表", "地形与 3D 视口", "场景光照、P3 与 HLSL",
+           "动作、过场与特效工坊", "UI 设计器", "3D 模型、资产与 BC 烘焙")
 HOSTS = ("localhost", "127.0.0.1", "::1")
 STR = {"type": "string", "minLength": 1}
 OBJ = {"type": "object"}
@@ -40,8 +42,9 @@ def _register(domain, name, description, /, required="", **fields):
 
 
 _register(1, "workspace_info", "查看项目、地图和 SDK", **MAP)
-_register(1, "pack_map", "解包 lni 或构建 obj/slk 地图", "mode", **MAP,
-          mode={**STR, "enum": ["lni", "obj", "slk"]})
+_register(1, "pack_map", "解包或构建地图，bc_replace_source 仅 release 生效", "mode", **MAP,
+          mode={**STR, "enum": ["lni", "obj", "slk", "dev", "release"]},
+          bc_replace_source={"type": "boolean"})
 _register(1, "sync_sdk", "同步当前引擎 SDK 到项目")
 _register(1, "live_exec", "经本机 15679 查询状态或执行代码", **LIVE,
           action={**STR, "enum": ["ping", "status", "exec"]}, code=STR)
@@ -73,6 +76,28 @@ _register(6, "ui_audit", "审计布局几何问题", "path", **FILE)
 _register(7, "assets_list", "列举 assets 下的资产", limit=LIMIT)
 _register(7, "assets_inspect", "读取 GLB 摘要或图片尺寸", "path", **FILE)
 _register(7, "assets_import", "将项目内 GLB/FBX 导入 assets/models", "path", **FILE)
+_register(7, "bc7_bake", "烘焙 assets 下 BC7/BC5/BC4，subdir 相对 assets", subdir=STR,
+          max_dim={"type": "integer", "minimum": 1, "maximum": 16384},
+          threads={"type": "integer", "minimum": 0, "maximum": 1024},
+          skip_existing={"type": "boolean"})
+_register(7, "bc7_inspect", "检查指定 DDS 或汇总项目全部 DDS", **FILE)
+_register(4, "p3_environment", "set_p3_config，config 传草地、冲击波、SSR、Froxel、Forward+、贴花、粒子或 FL10 字段",
+          "config", config=OBJ, **LIVE)
+_register(4, "depth_decal", "upsert 传 decal 字段，remove 传 id，clear 清空",
+          "action", action={**STR, "enum": ["upsert", "remove", "clear"]}, decal=OBJ, id=STR, **LIVE)
+_register(4, "camera_sync", "get 读取相机，set 传 camera 字段，release 解除同步",
+          "action", action={**STR, "enum": ["get", "set", "release"]}, camera=OBJ, **LIVE)
+_register(5, "sequencer_inspect", "校验并读取 assets/cinematics/*.cinematic.json", "path", **FILE)
+_register(5, "sequencer_edit", "排序并保存过场，document.keyframes 为含 time 秒的关键帧数组",
+          "path document", **FILE, document=OBJ)
+_register(5, "sequencer_live", "load 传 path 或 document，play 可先加载，seek 传 time 秒",
+          "action", action={**STR, "enum": ["load", "play", "pause", "seek", "stop", "status"]},
+          time={"type": "number", "minimum": 0, "maximum": 86400}, **FILE, document=OBJ, **LIVE)
+_register(1, "live_profiler", "采样 DX11 GPU 各 Pass 均值(ms)、VA、几何、群体与视角",
+          samples={"type": "integer", "minimum": 1, "maximum": 5}, **LIVE)
+_register(1, "live_capture", "内联 DX11 PNG，或以 path 保存到 captures/ 或 assets/captures/",
+          width={"type": "integer", "minimum": 1, "maximum": 4096},
+          height={"type": "integer", "minimum": 1, "maximum": 4096}, **FILE, **LIVE)
 
 
 def get_mcp_server_catalog():
@@ -99,7 +124,8 @@ def build_mcp_client_config(client_kind):
 
 def _check(value, schema):
     typ = schema["type"]
-    types = {"object": (dict,), "array": (list,), "integer": (int,), "number": (float, int), "string": (str,)}
+    types = {"object": (dict,), "array": (list,), "integer": (int,), "number": (float, int),
+             "string": (str,), "boolean": (bool,)}
     if type(value) not in types[typ] or ("enum" in schema and value not in schema["enum"]):
         raise ValueError(f"参数应符合 {schema}")
     if typ in ("integer", "number"):
@@ -360,9 +386,256 @@ def _vfx(name, args, root):
         return reply["result"]
 
 
+def _safe_child(root, raw):
+    path = _local(raw, root)
+    current = root
+    for part in Path(raw).parts:
+        current /= part
+        if current.is_symlink() or current.is_junction():
+            raise ValueError("拒绝符号链接或目录联接")
+    return path
+
+
+def _tree(folder):
+    def fail(exc):
+        raise exc
+
+    for directory, dirs, files in os.walk(folder, onerror=fail):
+        for name in dirs + files:
+            path = Path(directory) / name
+            if path.is_symlink() or path.is_junction():
+                raise ValueError(f"拒绝链接: {name}")
+        for name in files:
+            yield Path(directory) / name
+
+
+def _textures(root, name, args):
+    from .core.bc_texture_baker import bake_project_textures, inspect_dds_header
+
+    if name == "bc7_bake":
+        assets = _safe_child(root, "assets")
+        folder = _safe_child(assets, args["subdir"]) if "subdir" in args else assets
+        if not folder.is_dir():
+            raise ValueError("纹理目录不存在")
+        for path in _tree(folder):
+            if path.suffix.lower() == ".dds" and path.stat().st_nlink > 1:
+                raise ValueError("拒绝覆盖硬链接 DDS")
+        report = bake_project_textures(folder, max_dim=args.get("max_dim", 1024),
+                                       skip_existing=args.get("skip_existing", True),
+                                       threads=args.get("threads", 0))
+        if report.get("exit_code"):
+            raise RuntimeError(report.get("log_summary") or "纹理烘焙失败")
+    else:
+        single = "path" in args
+        paths = [_safe_child(root, args["path"])] if single else _tree(root)
+        files, invalid = [], []
+        for path in paths:
+            if path.suffix.lower() != ".dds":
+                if single:
+                    raise ValueError("需要 .dds 文件")
+                continue
+            rel = path.relative_to(root).as_posix()
+            try:
+                files.append(dict(path=rel, **inspect_dds_header(path)))
+            except (ValueError, OSError) as exc:
+                if single:
+                    raise
+                invalid.append(f"{rel}: {exc}")
+        total = sum(f["file_bytes"] for f in files)
+        rgba = sum(f["uncompressed_rgba_bytes"] for f in files)
+        report = dict(files=files, count=len(files), invalid_dds=invalid, dds_bytes=total,
+                      uncompressed_rgba_bytes=rgba, compression_ratio=rgba / total if total else 0)
+    report["estimated_vram_saved_bytes"] = report["uncompressed_rgba_bytes"] - report["dds_bytes"]
+    return report
+
+
+def _number(value, label, low, high):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ValueError(f"{label} 必须是 {low}..{high} 的有限数")
+    return value
+
+
+def _sequence(root, args):
+    path = None
+    if "path" in args:
+        path = _safe_child(root, args["path"])
+        if path.parent != root / "assets/cinematics" or not path.name.endswith(".cinematic.json"):
+            raise ValueError("需要 assets/cinematics/*.cinematic.json")
+    if "document" in args:
+        doc = args["document"]
+    else:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    _json(doc)
+    if not isinstance(doc, dict):
+        raise ValueError("过场文档应为对象")
+    frames = doc.get("keyframes")
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("需要非空 keyframes")
+    duration = _number(doc.get("duration", 86400), "duration", 0, 86400)
+    limits = {"fov": (1, 179), "roll": (-180, 180), "exposure": (0, 64)}
+    for frame in frames:
+        if not isinstance(frame, dict):
+            raise ValueError("关键帧应为对象")
+        _number(frame.get("time"), "time", 0, duration)
+        for key, value in frame.items():
+            if key.lower() in limits:
+                _number(value, key, *limits[key.lower()])
+            if key in ("eye", "focus", "target", "position"):
+                if not isinstance(value, list) or len(value) != 3:
+                    raise ValueError(f"{key} 需要三维坐标")
+                for component in value:
+                    _number(component, key, -1e9, 1e9)
+    ordered = sorted(frames, key=lambda f: f["time"])
+    if any(a["time"] == b["time"] for a, b in zip(ordered, ordered[1:])):
+        raise ValueError("关键帧时间重复")
+    if "document" not in args and frames != ordered:
+        raise ValueError("文件中关键帧时间必须递增")
+    return path, dict(doc, keyframes=ordered)
+
+
+def _exchange(args, packet, expected):
+    host = args.get("host", "127.0.0.1")
+    if host not in HOSTS:
+        raise ValueError("仅允许本机连接")
+    timeout = args.get("timeout_sec", 3)
+    address = "::1" if host == "::1" else "127.0.0.1"
+    deadline = time.monotonic() + timeout
+    with socket.create_connection((address, 15679), timeout) as sock:
+        sock.sendall((_json(packet) + "\n").encode())
+        buf = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"等待 {expected} 超时")
+            sock.settimeout(remaining)
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise ConnectionError(f"15679 未返回 {expected}")
+            buf.extend(chunk)
+            if len(buf) > 96 << 20:
+                raise ValueError("15679 回包过大")
+            if b"\n" not in chunk:
+                continue
+            while b"\n" in buf:
+                line, _, buf = buf.partition(b"\n")
+                if not line.strip():
+                    continue
+                reply = json.loads(line)
+                if not isinstance(reply, dict) or reply.get("type") != expected:
+                    continue
+                _json(reply)
+                if reply.get("ok", expected == "re_dx11_preview_frame") is not True:
+                    raise RuntimeError(reply.get("error") or f"{expected} 请求失败")
+                return reply
+
+
+def _command(args, op, fields=None):
+    if fields is not None and (not fields or "op" in fields):
+        raise ValueError("命令参数不能为空或包含 op")
+    ack = _exchange(args, {"type": "re_exec_json", "cmd": dict(fields or {}, op=op)},
+                    "re_exec_json_ack")
+    if ack.get("op") != op or not isinstance(ack.get("result"), dict):
+        raise ValueError(f"无效的 {op} 回执")
+    return ack["result"]
+
+
+def _profile(args):
+    count = args.get("samples", 1)
+    timings = {}
+    hits = units = 0
+    for i in range(count):
+        if i:
+            time.sleep(1 / 60)
+        reply = _exchange(args, {"type": "re_stats_request"}, "re_stats")
+        dx = reply["stats"]["dx11"]
+        for key, value in dx["gpu_pass_us"].items():
+            timings.setdefault(key, []).append(_number(value, key, 0, 1e12))
+        hits += _number(dx.get("crowd_pose_hits", 0), "crowd_pose_hits", 0, 1e18)
+        units += _number(dx.get("crowd_lod_units", 0), "crowd_lod_units", 0, 1e18)
+    return dict(dx, samples=count, crowd_pose_hit_rate=hits / units if units else None,
+                gpu_pass_ms={k: sum(v) / len(v) / 1000 for k, v in timings.items()})
+
+
+def _capture(root, args):
+    path = None
+    if "path" in args:
+        path = _safe_child(root, args["path"])
+        if path.suffix.lower() != ".png" or not any(
+                path.is_relative_to(root / folder) for folder in ("captures", "assets/captures")):
+            raise ValueError("仅允许 captures/ 或 assets/captures/ 下的 PNG")
+    packet = dict(type="re_dx11_preview_capture", width=args.get("width", 1280),
+                  height=args.get("height", 720), async_encode=False)
+    frame = _exchange(args, packet, "re_dx11_preview_frame")
+    data = base64.b64decode(frame["png_b64"], validate=True)
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("无效 PNG")
+    result = {k: frame[k] for k in ("width", "height", "ts_ms")}
+    if path:
+        with atomic_target(path) as tmp:
+            tmp.write_bytes(data)
+        result["path"] = path.relative_to(root).as_posix()
+    else:
+        result["png_b64"] = frame["png_b64"]
+    return result
+
+
+def _p3_live(root, name, args):
+    action = args.get("action")
+    if name == "live_profiler":
+        return _profile(args)
+    if name == "live_capture":
+        return _capture(root, args)
+    if name == "p3_environment":
+        return _command(args, "set_p3_config", args["config"])
+    if name == "camera_sync":
+        if action == "get":
+            return _command(args, "camera_sync_get")
+        return _command(args, "camera_sync_set", args["camera"] if action == "set" else {"enabled": False})
+    if name == "depth_decal":
+        if action == "clear":
+            return _command(args, "clear_depth_decals")
+        if action == "remove":
+            return _command(args, "remove_depth_decal", {"id": args["id"]})
+        return _command(args, "upsert_depth_decal", args["decal"])
+    sources = len(args.keys() & {"path", "document"})
+    if sources > 1 or (action == "load" and not sources) or (sources and action not in ("load", "play")):
+        raise ValueError("load 需要 path 或 document 二选一，play 可选其一")
+    if sources:
+        _, doc = _sequence(root, args)
+        loaded = _command(args, "sequencer_load", {"document": doc})
+        if action == "load":
+            return loaded
+    return _command(args, "sequencer_" + action, {"time": args["time"]} if action == "seek" else None)
+
+
+def _pack_w3pack(cfg, mode, replace):
+    """Build from the staged LNI tree without passing new flags to convert_map."""
+    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    exe = base / "tools/w3pack/w3pack.exe"
+    stage = Path(cfg.project_dir)
+    source = _safe_child(stage, Path(cfg.map_lni_dir).relative_to(stage))
+    output = _safe_child(stage, Path(cfg.map_w3x_path).relative_to(stage))
+    if not source.is_dir():
+        raise ValueError("缺少 LNI 地图目录")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [str(exe), "--mode", mode, "--input", str(source), "--output", str(output)]
+    if mode == "release" and replace:
+        cmd.append("--bc-replace-source")
+    output.unlink(missing_ok=True)  # Only the isolated copy can be removed.
+    result = subprocess.run(cmd, cwd=stage, timeout=300, capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
+    if result.returncode or not output.is_file() or not output.stat().st_size:
+        raise RuntimeError((result.stderr or result.stdout)[-4096:] or "w3pack 未生成地图")
+    return _safe_child(stage, output.relative_to(stage))
+
+
 def _run(name, args):
     if name == "live_exec":
         return _live(args)
+    live = name in ("live_profiler", "live_capture", "p3_environment", "depth_decal",
+                    "camera_sync", "sequencer_live")
+    if live and "path" not in args and "project_dir" not in args:
+        return _p3_live(None, name, args)
     from .config import StudioConfig, load_config
     cfg = StudioConfig() if "project_dir" in args else load_config()
     root = _local(args.get("project_dir", cfg.project_dir))
@@ -370,6 +643,15 @@ def _run(name, args):
         raise ValueError("项目目录不存在")
     cfg.project_dir = str(root)
     cfg.map_name = args.get("map_name", cfg.map_name)
+    if live:
+        return _p3_live(root, name, args)
+    if name.startswith("bc7_"):
+        return _textures(root, name, args)
+    if name in ("sequencer_edit", "sequencer_inspect"):
+        path, document = _sequence(root, args)
+        if name == "sequencer_edit":
+            _save(path, document)
+        return {"path": args["path"], "document": document}
     if name.startswith("objects_"):
         return _objects(root, name, args)
     if name.startswith(("ui_", "scene_", "timeline_")):
@@ -418,6 +700,16 @@ def _run(name, args):
                 return {"content": [{"type": "image", "mimeType": "image/png",
                                      "data": base64.b64encode(data).decode()}]}
             return result
+    if name == "pack_map" and args["mode"] in ("dev", "release"):
+        inputs = [maps, "assets", "src"]
+        for folder in inputs:
+            _safe_child(root, folder)
+        with _stage(root, inputs, publish=False) as stage:
+            cfg.project_dir = str(stage)
+            output = _pack_w3pack(cfg, args["mode"], args.get("bc_replace_source", False))
+            with atomic_target(_safe_child(root, output.relative_to(stage))) as tmp:
+                shutil.copyfile(output, tmp)
+        return 0
     from . import runner
     folders = {"pack_map": [maps], "sync_sdk": ["src", "dist"], "tables_parse": ["tables", "src"]}
     with _stage(root, folders[name]) as stage:
@@ -438,6 +730,9 @@ def _call(params):
     args = params.get("arguments", {})
     _check(args, TOOLS[name]["inputSchema"])
     key = name.removeprefix("studio_")
+    if key.startswith(("bc7_", "sequencer_")) or key in (
+            "live_profiler", "live_capture", "p3_environment", "depth_decal", "camera_sync"):
+        _json(args)
     if key.startswith("vfx_"):
         root = _local(args.get("project_dir", Path.cwd()))
         if not root.is_dir():
@@ -467,7 +762,15 @@ def dispatch(req):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": list(TOOLS.values())}
+            # Preserve the original catalog as page one for legacy clients.
+            cursor = params.get("cursor")
+            tools = list(TOOLS.values())
+            if cursor is None:
+                result = {"tools": tools[:30], "nextCursor": "p3"}
+            elif cursor == "p3":
+                result = {"tools": tools[30:]}
+            else:
+                return dict(reply, error={"code": -32602, "message": "Invalid cursor"})
         elif method == "tools/call":
             try:
                 result = _call(params)
