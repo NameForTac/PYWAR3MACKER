@@ -16,11 +16,25 @@ from PySide6.QtWidgets import (
 )
 from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
 from war3py_studio.core.render_scene_doc import (
+    VOLUME_FIELDS, clean_volume_profile, volume_value,
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
 from .studio_viewport_core import StudioWorld3DPreviewHost
 from .theme import get_workbench_paint_palette, set_save_state
+
+
+VOLUME_LABELS = {
+    "temperature": "色温（冷 → 暖）", "tone_mapper": "色调映射",
+    "lut_preset": "LUT 预设", "lut_strength": "LUT 强度",
+    "cas_sharpness": "CAS 锐化强度", "radial_blur": "径向模糊",
+    "csm_shadow_strength": "实时太阳阴影强度", "aa_mode": "抗锯齿模式",
+}
+VOLUME_CHOICES = {
+    "tone_mapper": ("D4 PBR Neutral", "AgX", "ACES"),
+    "lut_preset": ("关闭", "暗黑圣域", "血月", "寒霜裂隙", "经典暖调"),
+    "aa_mode": ("关闭", "仅 CAS", "SMAA 1x", "SMAA 1x + CAS"),
+}
 
 
 def button(title, action=None):
@@ -1178,7 +1192,7 @@ class QtRenderEnginePage(QWidget):
 
     def push(self):
         self.cancel_pending()
-        self.send("scene_apply",self.doc.data,base_dir=str(self.root))
+        self.send("scene_apply",self.doc.export_data(),base_dir=str(self.root))
 
     def unload(self):
         self.cancel_pending()
@@ -1212,7 +1226,7 @@ class QtRenderEnginePage(QWidget):
                             b[bk] = item[bk]
                     kw["bounds"] = b
                 if "profile" in keys and isinstance(item.get("profile"), dict):
-                    kw["profile"] = item["profile"]
+                    kw["profile"] = clean_volume_profile(item["profile"])
                 if "weight" in keys:
                     kw["weight"] = item["weight"]
                 if "enabled" in keys:
@@ -1428,7 +1442,21 @@ class QtRenderEnginePage(QWidget):
             choices = self.enums["particle_shape"]
         if path[0]=="textures":
             choices = self.options["texture"]
-        if choices is not None:
+        if path == ("profile", key) and key in VOLUME_FIELDS:
+            label = VOLUME_LABELS[key]
+            value = volume_value(key, value)
+            if key in VOLUME_CHOICES:
+                widget = combo(f"{i} = {name}" for i, name in enumerate(VOLUME_CHOICES[key]))
+                widget.setCurrentIndex(int(value))
+                widget.activated.connect(lambda index: commit(float(index)))
+            else:
+                widget = self.number(value)
+                widget.setRange(*VOLUME_FIELDS[key][1:])
+                widget.setSingleStep(.01)
+                widget.setButtonSymbols(QSpinBox.UpDownArrows)
+                widget.valueChanged.connect(commit)
+            widget.setObjectName("volume_" + key)
+        elif choices is not None:
             widget = combo(choices, path[0]=="textures" or key=="texture")
             if widget.findText(str(value))<0:
                 widget.addItem(str(value))

@@ -20,6 +20,41 @@ INDICATOR_SHAPES = ("circle", "ring", "cone", "line", "arrow", "rect", "self_aoe
 TELEGRAPH_SHAPES = ("ring", "cone", "line", "arrow", "rect")
 UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "rim_glow", "sheen")
 WEATHER_MODES = ("none", "rain", "snow", "ash")
+TONE_MAPPERS = ("d4_neutral", "agx", "aces")
+VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode")
+# Default, minimum, maximum. Missing overrides must inherit from lower volumes.
+VOLUME_FIELDS = {
+    "temperature": (0., -1., 1.), "tone_mapper": (0., 0., 2.),
+    "lut_preset": (0., 0., 4.), "lut_strength": (0., 0., 1.),
+    "cas_sharpness": (.32, 0., 1.), "radial_blur": (0., 0., 1.),
+    "csm_shadow_strength": (1., 0., 1.), "aa_mode": (3., 0., 3.),
+}
+VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
+
+
+def volume_value(key, value):
+    default, low, high = VOLUME_FIELDS[key]
+    if key == "tone_mapper" and isinstance(value, str):
+        name = value.strip().lower()
+        return float(TONE_MAPPERS.index(name)) if name in TONE_MAPPERS else default
+    if type(value) not in (int, float) or (isinstance(value, float) and not math.isfinite(value)):
+        return default
+    value = float(min(high, max(low, value)))
+    return float(math.floor(value + .5)) if key in VOLUME_ENUMS else value
+
+
+def clean_volume_profile(profile):
+    return {key: volume_value(key, value) if key in VOLUME_FIELDS else value
+            for key, value in profile.items()}
+
+
+def _normalize_volumes(data):
+    for volume in data.get("volumes") or ():
+        if isinstance(volume, dict) and isinstance(volume.get("profile"), dict):
+            volume["profile"] = clean_volume_profile(volume["profile"])
+    return data
+
+
 INDICATOR_STYLES = ("diablo4_gothic", "sanctuary_gold", "arcane_azure", "blood_ember")
 TELEGRAPH_STYLES = ("boss_hellfire", "void_violet", "frost_abyss")
 DEFAULT_GROUND_THEME = dict(indicator_style="diablo4_gothic", telegraph_style="boss_hellfire",
@@ -412,7 +447,7 @@ def _defaults(section, kind):
             name="Volume", enabled=True, **{"global": (shape == "global")}, shape=shape,
             priority=10, weight=1.0, center=[0.0, -9344.0, 0.0], half_extents=[512.0, 512.0, 256.0],
             radius=512.0, blend_distance=160.0,
-            profile=dict(main_light_color=[1.15, 0.96, 0.82], main_light_intensity=1.35,
+            profile=dict(**VOLUME_DEFAULTS, main_light_color=[1.15, 0.96, 0.82], main_light_intensity=1.35,
                          sky_ambient=[0.12, 0.16, 0.24], ground_ambient=[0.07, 0.05, 0.04],
                          fog_color=[0.032, 0.042, 0.058], fog_density=0.0, fog_start=900.0, fog_end=4200.0,
                          fog_height_datum=0.0, fog_height_falloff=0.0028, fog_max_opacity=0.68,
@@ -452,6 +487,7 @@ def _decode_scene(text):
         items = data.get(key, [])
         if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
             raise ValueError(f"{key} must be an array of objects")
+    _normalize_volumes(data)
     json.dumps(data, allow_nan=False)
     return data
 
@@ -486,7 +522,7 @@ def _ensure_ids(data: dict) -> dict:
 
 class RenderSceneDocument:
     def __init__(self, data=None, file_path=None):
-        self.data = _ensure_ids(deepcopy(data)) if data is not None else {key: [] for key in SECTION_KEYS}
+        self.data = _normalize_volumes(_ensure_ids(deepcopy(data))) if data is not None else {key: [] for key in SECTION_KEYS}
         self.file_path = Path(file_path) if file_path is not None else None
         self._undo = []
         self._redo = []
@@ -554,8 +590,14 @@ class RenderSceneDocument:
         self.file_path = target
         return target
 
+    def export_data(self):
+        data = self.data.copy()
+        if "volumes" in data:
+            data["volumes"] = [v.copy() for v in data["volumes"]]
+        return _normalize_volumes(data)
+
     def to_json_str(self, indent=2):
-        return json.dumps(self.data, ensure_ascii=False, indent=indent, allow_nan=False)
+        return json.dumps(self.export_data(), ensure_ascii=False, indent=indent, allow_nan=False)
 
     def load_json_str(self, text) -> tuple[bool, str]:
         try:
@@ -601,6 +643,8 @@ class RenderSceneDocument:
         return next((item for item in self.list_items(section) if item.get("id") == item_id), None)
 
     def _insert(self, section, item, prefix):
+        if section == "volumes" and isinstance(item.get("profile"), dict):
+            item["profile"] = clean_volume_profile(item["profile"])
         ids = {row.get("id") for row in self.list_items(section) if isinstance(row.get("id"), str)}
         if "id" not in item:
             n = 1
@@ -654,6 +698,8 @@ class RenderSceneDocument:
         if item is None or not isinstance(patch, dict):
             return False
         updated = _merge(deepcopy(item), patch)
+        if section == "volumes" and isinstance(updated.get("profile"), dict):
+            updated["profile"] = clean_volume_profile(updated["profile"])
         if record_undo:
             self.push_undo("Update " + item_id)
         else:
@@ -730,6 +776,8 @@ class RenderSceneDocument:
             radius = float(volume.get("radius", bounds.get("radius", 256.0)))
             blend_dist = float(volume.get("blend_distance", bounds.get("blend_distance", 0.0)))
             vid = volume.get("id", "")
+            profile = volume.get("profile")
+            profile = clean_volume_profile(profile) if isinstance(profile, dict) else {}
             snapshot["volumes"].append({
                 "id": vid, "name": volume.get("name", vid), "global": (shape == "global" or is_glob),
                 "shape": shape, "enabled": volume.get("enabled", True),
@@ -737,7 +785,9 @@ class RenderSceneDocument:
                 "radius": radius, "blend_distance": blend_dist,
                 "priority": int(volume["priority"]) if type(volume.get("priority")) in (int, float)
                             and -2**31 <= volume["priority"] < 2**31 else 0,
-                "profile": deepcopy(volume["profile"]) if isinstance(volume.get("profile"), dict) else {},
+                # Older snapshots omitted weight; preserve their calibrated blend.
+                "weight": volume.get("weight", 1.0) if profile.keys() & VOLUME_FIELDS.keys() else 1.0,
+                "profile": deepcopy(profile),
                 "selected": (selected_section == "volumes" and selected_id == vid),
             })
         for obj in self.list_items("game_objects"):

@@ -1,8 +1,8 @@
 {
-    "version": "1.7.0",
-    "app": "PY作图小助手",
-    "changelog": "PY作图小助手 v1.7.0：统一收口至 32 位 mmr_engine.dll（U1~U5 DX11 + MMRFX/MMRS + 内建 Dear ImGui/AnimHook），移除 YDWE 与冗余旧面板；新增 Windows 签名安装包（Inno Setup 6）与 GitHub Releases 增量更新闭环、引擎库 4 跳原子升级、后台 3D 渲染器预热、统一 1~7 一站式 MCP 服务（30 工具）、3D 模型粒子发射器与 FBM 冲击波着色器、TsubuNova 离线烘焙、以及实机 DX11 全视口（地形/场景/单位工作台/1A 特效）1:1 视觉与光影对齐。",
-    "exe_sha256": "a7e14ed7c93f2e5dcd5247f88a581f20edf9ccf0d23c69b752e201d334c3dd65",
-    "installer_file": "War3PyStudio_v1.7.0_Setup.exe",
-    "installer_sha256": "e9e0c5e5dce61cd629a8c583253f52364df37c422a9a55e34cd04b428c993ebd"
+    "version":  "1.8.0",
+    "app":  "PY作图小助手",
+    "changelog":  "PY作图小助手 v1.8.0（Runtime SDK v0.9.0）：引擎升级 Phase P0 次世代 DX11 管线（3-Cascade PCSS CSM、SMAA 1x、AMD CAS 锐化、Split-Sum IBL、GLB 自发光、3D LUT 与白平衡色温），并同步到小助手场景检视器与 OpenGL 预览；完成引擎 10 轮全模块审计（修复非递归锁自死锁、TDR/DeviceReset 纹理重建、InlineHook 非 LIFO 卸载、Python 宿主停机竞态与 VFX/光束/GTAO/头像热点，S4 133 单位重载 331.1 FPS）；同步修复小助手 10 轮审计的蓝图/地形 VRAM/定时器与拖拽性能问题。",
+    "exe_sha256":  "d9da992135d427976107f0f60677302c9ab15b25b3cf065cf8b50c44f5a75cd1",
+    "installer_file":  "War3PyStudio_v1.8.0_Setup.exe",
+    "installer_sha256":  "6341f83d19ffce18f9b7ac79064706cf9d86ae24a72d6033e8ca5fbc55dd52c5"
 }

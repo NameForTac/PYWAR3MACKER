@@ -8,6 +8,10 @@ from contextlib import suppress
 import numpy as np
 from OpenGL import GL
 
+from war3py_studio.core.render_scene_doc import (
+    TONE_MAPPERS, VOLUME_DEFAULTS, VOLUME_ENUMS, VOLUME_FIELDS, volume_value,
+)
+
 
 def number(x, default=0., low=0., high=1e12):
     try:
@@ -112,6 +116,8 @@ def resolve_scene_volume_environment(gizmos, cam_xyz, lighting, custom_fog, look
                exposure=1., contrast=1., color_tint=(1.,)*3, bloom_threshold=1.,
                bloom_intensity=.22, vignette_intensity=.2, tone_mapper="agx",
                mist_density=0., ember_intensity=0., rain_intensity=0., snow_intensity=0.)
+    for key, default in VOLUME_DEFAULTS.items():
+        env.setdefault(key, default)
     bounds = dict(fog_height_datum=(-1e12,1e12), fog_density=(0,1), fog_max_opacity=(0,.92),
                   water_clarity=(.1,4), water_wave_scale=(0,3), water_foam_scale=(0,3),
                   contrast=(0,4), exposure=(0,32), vignette_intensity=(0,1))
@@ -123,9 +129,15 @@ def resolve_scene_volume_environment(gizmos, cam_xyz, lighting, custom_fog, look
             if key not in profile:
                 continue
             value = profile[key]
-            if key == "tone_mapper":
-                if weight >= .5:
-                    env[key] = str(value).lower()
+            if key in VOLUME_FIELDS:
+                if profile is look and key == "tone_mapper" and isinstance(value, str):
+                    env[key] = value.lower()
+                    continue
+                new = volume_value(key, value)
+                if key not in VOLUME_ENUMS:
+                    env[key] = new if weight == 1. else old+(new-old)*weight
+                elif weight >= .5:
+                    env[key] = TONE_MAPPERS[int(new)] if key == "tone_mapper" else new
             elif isinstance(old, tuple):
                 env[key] = tuple(a+(b-a)*weight for a,b in zip(old, vector(value, old)))
             else:
@@ -163,12 +175,15 @@ def resolve_scene_volume_environment(gizmos, cam_xyz, lighting, custom_fog, look
         local = not v.get("global") and str(v.get("shape","global")).lower() != "global"
         return local, number(v.get("priority"), 0, -1e12)
 
+    # Legacy profiles had no sharpening pass, even though new profiles default to CAS.
+    aa_explicit = False
     for v in sorted(active, key=priority):
         profile = v.get("profile")
         w = volume_weight(v, cam_xyz)
         if not w or not isinstance(profile, dict):
             continue
         blend(profile, w)
+        aa_explicit |= "cas_sharpness" in profile or ("aa_mode" in profile and w >= .5)
         name = str(v.get("name") or v.get("id") or "")
         lit |= any(k in profile for k in ("main_light_direction","main_light_color",
                                          "main_light_intensity","sky_ambient","ground_ambient"))
@@ -177,7 +192,7 @@ def resolve_scene_volume_environment(gizmos, cam_xyz, lighting, custom_fog, look
     env["main_light_direction"] = unit_vector(env["main_light_direction"], base_sun)
     for key in ("main_light_color", "sky_ambient", "ground_ambient"):
         env[key] = tuple(c*t for c, t in zip(env[key], env["color_tint"]))
-    env.update(scene_name=scene_name,
+    env.update(scene_name=scene_name, aa_explicit=aa_explicit,
                volume_name=name, volume_has_lighting=lit, terrain_layers=layers)
     return env
 
@@ -202,8 +217,9 @@ def layer_parameters(base, layers):
 
 
 GRADE = """
-uniform float u_exposure, u_contrast, u_mapper;
+uniform float u_exposure, u_contrast, u_mapper, u_temperature;
 vec3 grade(vec3 x){
+    x *= vec3(1.0) + vec3(0.18, 0.02, -0.20) * u_temperature;
     x = max(vec3(0.0), x * u_exposure);
     if(u_mapper > 2.5){
         float toe = min(min(x.r, x.g), x.b);
@@ -249,31 +265,40 @@ SHADOW = """
 uniform sampler2D u_shadow_map, u_shd;
 uniform mat4 u_light_vp;
 uniform vec4 u_shd_bounds;
-uniform float u_shadow_step, u_hdr_output;
+uniform float u_shadow_step, u_hdr_output, u_csm_shadow_strength;
 float visibility(vec3 pos){
     float vis=1.;
     if(u_shd_bounds.z>0.)
         vis-=texture2D(u_shd,(pos.xy-u_shd_bounds.xy)*u_shd_bounds.zw).a;
-    if(u_shadow_step>0.){
+    if(u_shadow_step>0. && u_csm_shadow_strength>0.){
         vec3 q=(u_light_vp*vec4(pos,1.)).xyz*.5+.5;
         if(all(greaterThan(q,vec3(0.))) && all(lessThan(q,vec3(1.)))){
             float lit=0.;
             for(int i=0;i<2;i++) for(int j=0;j<2;j++)
                 lit+=step(q.z-.0012,texture2D(u_shadow_map,q.xy+(vec2(i,j)-.5)*u_shadow_step).r);
             float edge=max(abs(q.x-.5),abs(q.y-.5));
-            vis=min(vis,mix(.18+.205*lit,1.,smoothstep(.44,.5,edge)));
+            float realtime=mix(.18+.205*lit,1.,smoothstep(.44,.5,edge));
+            vis=min(vis,mix(1.,realtime,u_csm_shadow_strength));
         }
     }
     return vis;
 }
 """
-GRADE_NAMES = ("u_mapper","u_exposure","u_contrast")
-LIGHT_NAMES = GRADE_NAMES + ("u_shadow_map","u_light_vp","u_shadow_step","u_shd","u_shd_bounds",
+GRADE_NAMES = ("u_mapper","u_exposure","u_contrast","u_temperature")
+LIGHT_NAMES = GRADE_NAMES + ("u_csm_shadow_strength","u_shadow_map","u_light_vp","u_shadow_step","u_shd","u_shd_bounds",
                              "u_hdr_output","u_sun_color","u_sky_ambient","u_ground_ambient")
 
 
 def upload_grade(u, env):
-    mode = env["tone_mapper"].lower()
+    mode = env.get("tone_mapper", 0.)
+    mode = mode.lower() if isinstance(mode, str) else TONE_MAPPERS[int(volume_value("tone_mapper", mode))]
+    for key in VOLUME_FIELDS:
+        uniform = "u_" + key
+        if uniform in u:
+            value = volume_value(key, env.get(key))
+            if key == "aa_mode" and not env.get("aa_explicit", True):
+                value = 0.
+            GL.glUniform1f(u[uniform], value)
     mapper = 3.0 if mode == "d4_neutral" else 2.0 if "aces" in mode else float("punch" in mode)
     GL.glUniform1f(u["u_mapper"], mapper)
     GL.glUniform1f(u["u_exposure"], env["exposure"])
@@ -482,7 +507,69 @@ uniform sampler2D src, halfBlur, quarterBlur, classic, sceneDepth, classicDepth;
 uniform vec2 axis;
 uniform float threshold, gain, u_split_x, lineWidthPx, u_vignette_intensity;
 uniform int passId;
+uniform float u_lut_preset, u_lut_strength, u_cas_sharpness, u_radial_blur, u_aa_mode;
 """ + GRADE + """
+const vec3 lumaWeights = vec3(.2126,.7152,.0722);
+vec3 applyLut(vec3 c){
+    if(u_lut_preset<.5 || u_lut_strength<=0.) return c;
+    float lum=dot(c,lumaWeights);
+    float shd=1.-smoothstep(.05,.45,lum);
+    float hi=smoothstep(.45,.92,lum);
+    float mid=max(0.,1.-shd-hi);
+    vec3 f=c;
+    if(u_lut_preset<1.5){
+        f+=vec3(-.015,-.004,.022)*shd+vec3(.032,.012,-.024)*hi;
+        f=mix(vec3(dot(f,lumaWeights)),f,vec3(1.06,1.04,1.05));
+    }else if(u_lut_preset<2.5){
+        f+=vec3(.038,-.022,.016)*shd+vec3(.024,-.018,-.028)*mid+vec3(.048,-.010,-.035)*hi;
+    }else if(u_lut_preset<3.5){
+        f+=vec3(-.026,.008,.042)*shd+vec3(-.018,.012,.036)*mid+vec3(.005,.016,.024)*hi;
+    }else{
+        f+=vec3(0.,0.,-.010)*shd+vec3(.022,.018,-.018)*mid+vec3(.036,.020,-.024)*hi;
+        f=mix(vec3(dot(f,lumaWeights)),f,vec3(1.14,1.12,1.10));
+    }
+    return mix(c,clamp(f,0.,1.),u_lut_strength);
+}
+vec3 displayColor(vec2 p, vec3 c){
+    if(u_radial_blur>0.){
+        vec2 delta=(vec2(.5)-p)*(.025*u_radial_blur);
+        for(int i=1;i<=4;i++) c+=texture2D(src,p+float(i)*delta).rgb;
+        c*=.2;
+    }
+    if(gain>0.) c += (1.08 * max(0.0, gain)) *
+        (0.6 * texture2D(halfBlur,p).rgb + 0.4 * texture2D(quarterBlur,p).rgb);
+    c = grade(c);
+    vec2 r = p * 2.0 - 1.0;
+    c *= 1.0 - 0.18 * clamp(u_vignette_intensity, 0.0, 1.0) * smoothstep(0.22, 1.92, dot(r, r));
+    c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    return applyLut(c);
+}
+vec3 neighbor(vec2 p){
+    return displayColor(p,texture2D(src,p).rgb);
+}
+vec3 filterLdr(vec3 c){
+    bool sharpen=(u_aa_mode==1. || u_aa_mode==3.) && u_cas_sharpness>.001;
+    if(!sharpen && u_aa_mode<2.) return c;
+    vec3 a=neighbor(uv-vec2(axis.x,0.));
+    vec3 b=neighbor(uv+vec2(axis.x,0.));
+    vec3 d=neighbor(uv-vec2(0.,axis.y));
+    vec3 e=neighbor(uv+vec2(0.,axis.y));
+    vec3 lo=min(c,min(min(a,b),min(d,e)));
+    vec3 hi=max(c,max(max(a,b),max(d,e)));
+    vec3 avg=.25*(a+b+d+e);
+    // Single-pass edge smoothing for the compatibility preview.
+    if(u_aa_mode>=2.){
+        vec2 gradient=abs(vec2(dot(a-b,lumaWeights),dot(d-e,lumaWeights)));
+        float edge=smoothstep(.06,.28,max(gradient.x,gradient.y));
+        vec3 along=gradient.x>gradient.y ? .5*(d+e) : .5*(a+b);
+        c=mix(c,along,.4*edge);
+    }
+    if(sharpen){
+        vec3 amp=sqrt(max(vec3(0.),min(lo,1.-hi)/max(hi,vec3(.0001))));
+        c+=u_cas_sharpness*amp*(c-avg);
+    }
+    return clamp(c,0.,1.);
+}
 void main(){
     vec3 c=texture2D(src,uv).rgb;
     gl_FragDepth=gl_FragCoord.z;
@@ -504,12 +591,7 @@ void main(){
             gl_FragDepth=texture2D(classicDepth,uv).r;
         }
         else{
-            if(gain>0.) c += (1.08 * max(0.0, gain)) *
-                (0.6 * texture2D(halfBlur,uv).rgb + 0.4 * texture2D(quarterBlur,uv).rgb);
-            c = grade(c);
-            vec2 r = uv * 2.0 - 1.0;
-            c *= 1.0 - 0.18 * clamp(u_vignette_intensity, 0.0, 1.0) * smoothstep(0.22, 1.92, dot(r, r));
-            c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+            c=filterLdr(displayColor(uv,c));
         }
         if(abs(uv.x-u_split_x)<lineWidthPx) c=vec3(1.,.89,.61);
     }
@@ -551,6 +633,7 @@ class HdrPostProcessPipeline(Resources):
                 self.levels = [[self.target(max(1,w//d),max(1,h//d),fmt) for _ in range(2)]
                                for d in (2,4)]
                 program,self.u = compile_shader(_SCREEN,_POST,GRADE_NAMES+(
+                    "u_lut_preset","u_lut_strength","u_cas_sharpness","u_radial_blur","u_aa_mode",
                     "src","halfBlur","quarterBlur","classic","sceneDepth","classicDepth","axis","passId",
                     "threshold","gain","u_split_x","lineWidthPx","u_vignette_intensity"))
                 self.program = self.own(program,GL.glDeleteProgram)
@@ -610,7 +693,7 @@ class HdrPostProcessPipeline(Resources):
             GL.glEnable(GL.GL_DEPTH_TEST)
             GL.glDepthFunc(GL.GL_ALWAYS)
             GL.glDepthMask(True)
-            draw((default_fbo,None,*self.size),self.scene[1],0)
+            draw((default_fbo,None,*self.size),self.scene[1],0,1,1)
         finally:
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER,default_fbo)
             GL.glUseProgram(0)

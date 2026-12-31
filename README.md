@@ -1,4 +1,4 @@
-# PY作图小助手 (War3Py Studio) v1.7.0
+# PY作图小助手 (War3Py Studio) v1.8.0
 
 面向 **魔兽争霸 III 1.27a（独立纯净 / KK 平台双兼容）+ Python 作图** 的一站式现代桌面开发工作站。  
 基于 **PySide6 (Qt6) + OpenGL 硬件加速 + 自研 Rust 高速打包内核 `w3pack` + 唯一 32 位统一引擎 `mmr_engine.dll`（U1~U5 DX11 + MMRFX/MMRS）** 构建，彻底淘汰老旧 YDWE 与 `w3x2lni`，开箱即用。
@@ -73,7 +73,7 @@ studio/
 ## 🚀 快速开始
 
 ### 方式一：直接使用完整绿色便携版（推荐）
-1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载最新 `War3PyStudio_v1.7.0_Portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载最新 `War3PyStudio_v1.8.0_Setup.exe` 或 `War3PyStudio_v1.8.0_Portable.zip`。
 2. 解压到本地纯英文无空格目录（如 `D:\War3PyStudio\`），内置 **`w3pack`、32 位签名 `runtime_sdk` (`mmr_engine.dll` + `mmr_shader_cook.exe`)、项目模板与 32 位 Python 3.14.3**（已彻底移除 YDWE 与 `w3x2lni`）。
 3. 双击 **`PY作图小助手.exe`** 启动，按需点击「✨ 新建项目」或「📂 选择目录」。
 4. 首次打开若未自动识别魔兽 1.27a 目录，在「系统设置」中指定包含 `war3.exe` 的目录即可。

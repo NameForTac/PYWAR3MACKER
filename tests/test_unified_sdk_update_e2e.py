@@ -17,8 +17,9 @@ from war3py_studio.runner import sync_project_engine_sdk
 
 STUDIO_ROOT = Path(__file__).resolve().parents[1]
 REAL_SDK_DIR = STUDIO_ROOT / "tools" / "runtime_sdk"
-RELEASE_ZIP = STUDIO_ROOT.parent / "outputs" / "sdk_releases" / "runtime_sdk_v0.8.0.zip"
 RELEASE_INDEX = STUDIO_ROOT.parent / "outputs" / "sdk_releases" / "sdk_packages.json"
+_SDK_VER = json.loads((REAL_SDK_DIR / "abi_manifest.json").read_text(encoding="utf-8")).get("sdk_version", "0.9.0")
+RELEASE_ZIP = STUDIO_ROOT.parent / "outputs" / "sdk_releases" / f"runtime_sdk_v{_SDK_VER}.zip"
 
 
 class UnifiedSdkUpdateE2ETests(unittest.TestCase):
@@ -47,15 +48,15 @@ class UnifiedSdkUpdateE2ETests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "runtime_sdk"
             manifest = install_local_sdk_package(RELEASE_ZIP, target, expected_abi=1)
-            self.assertEqual(manifest.sdk_version, "0.8.0")
+            self.assertEqual(manifest.sdk_version, _SDK_VER)
             self.assertTrue((target / "bin" / "mmr_engine.dll").is_file())
             self.assertTrue((target / "bin" / "mmr_shader_cook.exe").is_file())
             self.assertTrue((target / "sdk" / "python" / "mmr_render.py").is_file())
             self.assertTrue((target / "sdk" / "lua" / "mmr_render.lua").is_file())
 
             # Same-version reinstall via sdk_packages.json index succeeds cleanly
-            manifest2 = install_local_sdk_package(RELEASE_INDEX, target, expected_abi=1, current_sdk_version="0.8.0")
-            self.assertEqual(manifest2.sdk_version, "0.8.0")
+            manifest2 = install_local_sdk_package(RELEASE_INDEX, target, expected_abi=1, current_sdk_version=_SDK_VER)
+            self.assertEqual(manifest2.sdk_version, _SDK_VER)
 
             # Strict downgrade must be rejected without corrupting target
             with self.assertRaises(ValueError):
