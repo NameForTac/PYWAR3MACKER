@@ -22,8 +22,9 @@ UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "ri
 WEATHER_MODES = ("none", "rain", "snow", "ash")
 TONE_MAPPERS = ("d4_neutral", "agx", "aces")
 VOLUME_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
-                   "froxel_fog_enabled", "gpu_particles_enabled", "grass_enabled", "ssr_enabled")
-VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode") + VOLUME_SWITCHES
+                   "froxel_fog_enabled", "gpu_particles_enabled", "grass_enabled", "ssr_enabled",
+                   "local_shadow_enabled", "footprint_decals")
+VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode", "reverb_preset") + VOLUME_SWITCHES
 # Default, minimum, maximum. Missing overrides must inherit from lower volumes.
 VOLUME_FIELDS = {
     "temperature": (0., -1., 1.), "tone_mapper": (0., 0., 2.),
@@ -37,6 +38,9 @@ VOLUME_FIELDS = {
     "volumetric_fog_scatter_gain": (1., 0., 4.),
     "grass_density": (.75, 0., 1.), "grass_wind_strength": (1., 0., 3.),
     "grass_blade_height": (1., .35, 2.2), "ssr_strength": (.75, 0., 2.),
+    "local_shadow_strength": (.85, 0., 1.), "sscs_strength": (.62, 0., 1.),
+    "rain_puddle_strength": (0., 0., 1.), "snow_cover_strength": (0., 0., 1.),
+    "reverb_preset": (0., 0., 4.), "reverb_wet": (0., 0., .65),
     **dict.fromkeys(VOLUME_SWITCHES, (1., 0., 1.)),
 }
 VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
@@ -608,6 +612,12 @@ class RenderSceneDocument:
             data["volumes"] = [v.copy() for v in data["volumes"]]
         return _normalize_volumes(data)
 
+    def to_engine_ops(self):
+        """Export profile updates for existing volumes, preserving sparse overrides."""
+        return [dict(op="volume_set_profile", id=v["id"], profile=deepcopy(v["profile"]))
+                for v in self.export_data().get("volumes", ())
+                if v.get("id") and isinstance(v.get("profile"), dict)]
+
     def to_json_str(self, indent=2):
         return json.dumps(self.export_data(), ensure_ascii=False, indent=indent, allow_nan=False)
 
@@ -742,6 +752,10 @@ class RenderSceneDocument:
                     errors.append(f"{section}: duplicate id {key}")
                 else:
                     table[key] = row
+                    if section == "volumes" and isinstance(row.get("profile"), dict):
+                        for field, value in row["profile"].items():
+                            if field in VOLUME_FIELDS and value != volume_value(field, value):
+                                errors.append(f"volumes.{key}: invalid {field}")
 
         for section, field, targets in (
             ("materials", "shader", set(tables["shaders"]).union(BUILTIN_SHADERS)),

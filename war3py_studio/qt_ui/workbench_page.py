@@ -295,6 +295,8 @@ class QtWorkbenchPage(QWidget):
         self.btn_more_tools.setToolTip("同步配表/美术资源、同步项目路径与环境体检")
         self.btn_more_tools.setMinimumHeight(32)
         more_menu = QMenu(self.btn_more_tools)
+        more_menu.addAction("地图发布体检台", self.open_map_health)
+        more_menu.addAction("联机 Desync 对比", self.open_desync_diff)
         more_menu.addAction("⚡ 一键烘焙 BC7/BC5/BC4 纹理",
                             lambda: show_bc_bake(self, self.get_cfg().project_dir))
         self.bc_replace = more_menu.addAction("发布时剥离冗余3D源贴图 (--bc-replace-source)")
@@ -651,6 +653,16 @@ class QtWorkbenchPage(QWidget):
         self._live_console.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._live_console.destroyed.connect(self._on_live_console_destroyed)
         self._live_console.show()
+
+    def open_map_health(self) -> None:
+        from .map_health_dialog import MapHealthDialog
+        project = self.get_cfg().project_dir
+        if not project or not Path(project).is_dir():
+            QMessageBox.warning(self, "地图发布体检台", "请先选择有效项目")
+            return
+        dialog = MapHealthDialog(project, self, bake=show_bc_bake)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.open()
 
     def open_desync_diff(self) -> None:
         from .desync_diff_dialog import QtDesyncDiffDialog

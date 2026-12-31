@@ -130,13 +130,16 @@ _COUNTERS = (
     "draw_calls", "units_rendered", "triangles", "lights_active", "active_particles",
     "bc_tex_count", "va_trim_events", "live_shm_seq", "forward_light_count",
     "depth_decal_count", "gpu_particle_count", "va_guard_level",
+    "local_shadow_lights", "gpu_combat_hud_count", "footprint_count", "spring_bone_units",
 )
 _MEASUREMENTS = (
+    "rain_puddle_strength", "snow_cover_strength", "sscs_strength", "reverb_wet", "reverb_preset",
     "fps", "frame_ms", "vram_mb", "vram_budget_mb", "va_mb", "va_avail_mb",
     "va_largest_low_mb", "gpu_total_us", "bc_vram_mb", "bc_vram_saved_mb", "live_shm_fps",
 )
 _FLAGS = ("gpu_timer_valid", "live_shm_active", "froxel_active", "forward_plus_active", "cs50_supported")
 _FLAGS += ("grass_active", "ssr_active", "sequencer_playing")
+_FLAGS += ("local_shadow_active", "gpu_combat_hud_active")
 _CAMERA_KEYS = ("cam_eye", "cam_focus")
 _EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, *_CAMERA_KEYS, "resolution", "pass_timings_us", "gpu_pass_us")
 
@@ -170,6 +173,9 @@ def profiler_fields(source: dict) -> dict:
             timings = {}
             for name, us in raw.items():
                 if isinstance(name, str) and 0 < len(name) <= 48 and _measurement(us):
+                    if name == "gpu_total_us":
+                        result.setdefault(name, float(us))
+                        continue
                     timings[name] = float(us)
                     if len(timings) == 32:
                         break
@@ -488,6 +494,23 @@ class StudioBridgeClient:
             if op is None:
                 op = next(reversed(self._exec_results), None)
             return deepcopy(self._exec_results.get(op))
+
+    def set_p4_config(self, config=None, **kwargs) -> bool:
+        if config is not None and not isinstance(config, dict):
+            return False
+        fields = {**(config or {}), **kwargs}
+        if not fields or "op" in fields:
+            return False
+        return self.send_re_exec_json(dict(fields, op="set_p4_config"))
+
+    def sample_surface_material(self, x, y) -> bool:
+        return (self._re_number(x) and self._re_number(y)
+                and self.send_re_exec_json(dict(op="sample_surface_material", x=x, y=y)))
+
+    def set_audio_reverb(self, preset, wet) -> bool:
+        return (self._re_number(preset) and preset in range(5)
+                and self._re_number(wet) and 0 <= wet <= .65
+                and self.send_re_exec_json(dict(op="audio_reverb_set", preset=int(preset), wet=wet)))
 
     def send_p3_config(self, config: dict) -> bool:
         if not isinstance(config, dict):

@@ -1,8 +1,8 @@
 {
-    "version":  "2.0.0",
+    "version":  "2.1.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v2.0.0（Runtime SDK v0.11.0）：完整交付 Phase P3（GPU 算力翻倍 + 次世代环境交互 + Studio 60Hz 双向实机工作流与统一 MCP 平台）四大支柱：P3.1 8x8 地表/悬崖分块视锥剔除（99.5% 剔除、S4 terrain 0.309ms）、硬件 Early-Z 绘制序、Crowd Dual-LOD 共享骨骼池与 Mode 3 自适应 ScrnPaint 冷却，实机 S1=771.7 / S2=754.4 / S3=580.1 / S4(133u)=473.2 / S5_LEGION300(310u)=355.3 FPS；P3.2 Compute Shader 10.5 万株 GPU 互动草地（0.024~0.087ms）与水面/高湿砖面 Hi-Z SSR 实时倒影（+0.059/+0.077ms）；P3.3 1B 60.4 FPS 双向实机视口（相机同步+世界拾取）、一键 BC7 烘焙 UI + w3pack 零刷屏 INFO 与 --bc-replace-source 瘦身 -46.75%（229 MiB -\u003e 121.94 MiB）、统一 40 工具 war3py-studio-mcp；P3.4 Catmull-Rom 电影级过场运镜引擎与 Studio 时间轴编辑器。",
-    "exe_sha256":  "dba20a06782277e1a907273bc447956b0758e67cb60e9a0c58233ab90a897b38",
-    "installer_file":  "War3PyStudio_v2.0.0_Setup.exe",
-    "installer_sha256":  "39d30c4cd6e5c488a20413a5eb51f2ade954753c4874889d2c59dd83f90f2343"
+    "changelog":  "PY作图小助手 v2.1.0（Runtime SDK v0.12.0）：完整交付 Phase P4 四大支柱与画质校准——P4.1 局部光源 2048x2048 PCF Shadow Atlas（0.021ms）、动态雨夜水洼涟漪/积雪覆白/深度脚印贴花、轻量 SSCS 接触阴影；P4.2 DX11 GPU Instanced 血条 Pass（300u CPU ImGui 降 189x 至 0.130ms）、500 单位超大规模军团合批（S5=453.9 FPS / S6 508u=250.8 FPS）与长局 0.00 MiB 零泄漏验证；P4.3 纯表现层弹簧骨骼物理/斜坡贴地微调与零分配 5 预设立体声混响/地表材质采样；P4.4 可视化资产与 PBR 材质工坊、46 工具 AI 导演 MCP 闭环、地图发布体检台与 17-Pass GPU Profiler；同步修复 mmr_tex_cook BLP1 JPEG WIC CMYK 反转导致的树冠贴图异常并深度校准 Froxel 体积雾消除画面发白。",
+    "exe_sha256":  "4437ae2dd01e9155152f2ce2bf057f61e2f12016be9dcda01977d351f9077750",
+    "installer_file":  "War3PyStudio_v2.1.0_Setup.exe",
+    "installer_sha256":  "900cb8863c42f05f6b234e8fb3cfd045d818346e9beface793ff47ce4963d997"
 }

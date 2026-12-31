@@ -63,7 +63,7 @@ class UnifiedTests(unittest.TestCase):
             page = rpc("tools/list", cursor=page["nextCursor"])
             tools.extend(page["tools"])
         names = {t["name"] for t in tools}
-        self.assertEqual(len(names), 40)
+        self.assertEqual(len(names), 46)
         self.assertEqual(names, {n for group in server.get_mcp_server_catalog().values() for n in group})
         for t in tools:
             schema = t["inputSchema"]

@@ -63,9 +63,13 @@ python scripts\pack_runtime_sdk.py --regen-stubs --out-dist ..\outputs\sdk_relea
 powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 ```
 
-## 4. Phase P3 与 war3py-studio-mcp
+## 4. Phase P4 与 war3py-studio-mcp（SDK v0.12.0）
 
-入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，首页 30 项，第二页 10 项。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，共 46 项，分页 30 / 10 / 6。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+
+- **`studio_ai_director_stage`** 用 climate_preset 选择气候，可覆盖草地、SSR、P4 字段，lights 传含 id、position、color、intensity 等属性的对象数组，camera_track 传 keyframes 文档。默认预演，dry_run=false 时顺序热推，可用 capture_live 和 profile_live 自审。status=degraded 时先查 results，已执行步骤不会自动回滚。
+- **`studio_map_health_audit`** 由 `core/map_health_auditor.py` 提供，工作台「更多工具 → 地图发布体检台」打开 `qt_ui/map_health_dialog.py`。静态检查结果需结合实机 Desync 对比复核。PBR 资产浏览入口为 `qt_ui/asset_pbr_browser_widget.py`。
+- ReVolume 新增 `local_shadow_enabled`、`local_shadow_strength`、`rain_puddle_strength`、`snow_cover_strength`、`footprint_decals`、`sscs_strength`、`reverb_preset`（none / open_field / cathedral / cavern / forest 依次为 0..4）、`reverb_wet`（0..0.65）。环境和混响写入须传 dry_run=false。15679 的 re_exec_json 新增 set_p4_config、sample_surface_material、audio_reverb_set。
 
 | 工作流 | 工具名（省略前缀） |
 |---|---|
@@ -80,7 +84,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 | 模型与资产 | assets_list、assets_inspect、assets_import |
 | BC7/BC5/BC4 | bc7_bake、bc7_inspect |
 | 过场 Sequencer | sequencer_inspect、sequencer_edit、sequencer_live |
-| DX11 与 15-Pass GPU Profiler | live_capture、live_profiler |
+| DX11 与 17-Pass GPU Profiler（新增 local_shadow、combat_hud） | live_capture、live_profiler |
+| P4 导演与环境音效 | ai_director_stage、p4_set_environment、p4_sample_surface、p4_set_reverb |
+| P4 体检与资产 | map_health_audit、p4_asset_catalog |
 
 - 烘焙由 `core/bc_texture_baker.py` 调度，subdir 相对 assets。按 mip 链 RGBA8 字节数减 DDS 文件大小估算显存节省。检查 DDS 后仅 release 可用 `bc_replace_source=true` 启用 `w3pack --bc-replace-source`。
 - 60Hz 双向实机视口由 Studio 维护。MCP 仅经回环 15679 NDJSON 请求快照或控制状态。camera_sync 支持 get/set/release。p3_environment 的 config 透传草地、风力、冲击波、SSR、Froxel、Forward+、贴花、GPU 粒子和 FL10 字段。

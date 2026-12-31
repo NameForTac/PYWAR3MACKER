@@ -100,6 +100,41 @@ _register(1, "live_capture", "内联 DX11 PNG，或以 path 保存到 captures/ 
           height={"type": "integer", "minimum": 1, "maximum": 4096}, **FILE, **LIVE)
 
 
+BOOL = {"type": "boolean"}
+UNIT = {"type": "number", "minimum": 0, "maximum": 1}
+COORD = {**UNIT, "minimum": -1e9, "maximum": 1e9}
+WET = {**UNIT, "maximum": .65}
+PRESET = {"anyOf": [{**STR, "enum": ["none", "open_field", "cathedral", "cavern", "forest"]},
+                    {"type": "integer", "minimum": 0, "maximum": 4}]}
+P4_FIELDS = dict(local_shadow_enabled=BOOL, local_shadow_strength=UNIT, rain_puddle_strength=UNIT,
+                 snow_cover_strength=UNIT, footprint_decals=BOOL, sscs_strength=UNIT,
+                 reverb_preset=PRESET, reverb_wet=WET, gpu_combat_hud=BOOL, spring_bones=BOOL, slope_ik=BOOL)
+P3_FIELDS = dict(grass=BOOL, grass_density=UNIT, grass_wind={**UNIT, "maximum": 3},
+                 grass_height={**UNIT, "minimum": .35, "maximum": 2.2},
+                 ssr=BOOL, ssr_strength={**UNIT, "maximum": 2})
+CLIMATES = {
+    # shadow, puddles, snow, SSCS, reverb, wet, grass density, SSR
+    "rainy_sanctuary": (.8, .9, 0, .6, "cathedral", .38, .55, 1.2),
+    "blizzard_citadel": (.6, 0, .95, .45, "cavern", .3, 0, .35),
+    "cathedral_boss": (1, 0, 0, .9, "cathedral", .55, 0, .7),
+    "forest_dawn": (.65, .15, 0, .4, "forest", .2, .95, .45),
+}
+P4_LIVE = dict(**LIVE, dry_run={**BOOL, "default": True})
+P4_CONFIG = dict(type="object", properties=P4_FIELDS, required=[], additionalProperties=False)
+_register(4, "ai_director_stage", "预演气候、灯光和运镜。lights 每项包含 id 和灯光属性，"
+          "camera_track 为含 keyframes 的过场文档。dry_run=false 热推并按需截图、剖析",
+          "climate_preset", climate_preset={**STR, "enum": [*CLIMATES, "custom"]},
+          lights=dict(type="array", items=OBJ, minItems=0, maxItems=128), camera_track=OBJ,
+          capture_live=BOOL, profile_live=BOOL, **P4_FIELDS, **P3_FIELDS, **P4_LIVE)
+_register(4, "p4_set_environment", "设置 P4 环境、GPU 血条、弹簧骨骼、斜坡 IK 和混响",
+          "config", config=P4_CONFIG, **P4_LIVE)
+_register(4, "p4_sample_surface", "查询世界坐标的材质、湿润度和高度", "x y", x=COORD, y=COORD,
+          **LIVE, dry_run=BOOL)
+_register(4, "p4_set_reverb", "设置空间混响", "preset wet", preset=PRESET, wet=WET, **P4_LIVE)
+_register(1, "map_health_audit", "发布体检、资源瘦身估算与联机 Desync 风险定位")
+_register(7, "p4_asset_catalog", "列出模型、纹理、特效和场景资产，统计 BC7 覆盖率")
+
+
 def get_mcp_server_catalog():
     return {d: [t["name"] for t in TOOLS.values() if t["domain"] == d] for d in DOMAINS}
 
@@ -123,6 +158,13 @@ def build_mcp_client_config(client_kind):
 
 
 def _check(value, schema):
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                return _check(value, option)
+            except ValueError:
+                continue
+        raise ValueError(f"参数应符合 {schema}")
     typ = schema["type"]
     types = {"object": (dict,), "array": (list,), "integer": (int,), "number": (float, int),
              "string": (str,), "boolean": (bool,)}
@@ -629,7 +671,113 @@ def _pack_w3pack(cfg, mode, replace):
     return _safe_child(stage, output.relative_to(stage))
 
 
+def _director_commands(args):
+    climate = args["climate_preset"]
+    p3, p4 = {}, {}
+    if climate != "custom":
+        shadow, rain, snow, sscs, preset, wet, density, ssr = CLIMATES[climate]
+        p4.update(local_shadow_enabled=True, local_shadow_strength=shadow, rain_puddle_strength=rain,
+                  snow_cover_strength=snow, footprint_decals=True, sscs_strength=sscs,
+                  reverb_preset=preset, reverb_wet=wet)
+        p3.update(grass=bool(density), grass_density=density, ssr=True, ssr_strength=ssr)
+    p3.update({k: args[k] for k in P3_FIELDS if k in args})
+    p4.update({k: args[k] for k in P4_FIELDS if k in args})
+    commands = []
+    if p3:
+        commands.append(dict(op="set_p3_config", **p3))
+    if p4:
+        commands.append(dict(op="set_p4_config", **p4))
+    seen = set()
+    for item in args.get("lights", []):
+        light = item.copy()
+        uid = light.pop("id", None)
+        _check(uid, STR)
+        if len(uid) > 256 or uid in seen or not light:
+            raise ValueError("灯光需要唯一 id 和属性")
+        seen.add(uid)
+        for key, value in light.items():
+            if key in ("position", "pos", "direction", "color"):
+                _check(value, dict(type="array", minItems=3, maxItems=3,
+                                   items=COORD if key != "color" else UNIT))
+            elif key in ("intensity", "radius", "range"):
+                _number(value, key, 0, 1e9)
+            elif key in ("enabled", "cast_shadow"):
+                _check(value, BOOL)
+            elif key == "type":
+                _check(value, {**STR, "enum": ["point", "spot", "directional"]})
+            else:
+                raise ValueError(f"未知灯光属性 {key}")
+        commands.append(dict(op="re_light_update", object_id=uid, light=light, scene_key="studio_live"))
+    if "camera_track" in args:
+        _, doc = _sequence(None, {"document": args["camera_track"]})
+        commands.extend([dict(op="sequencer_load", document=doc), dict(op="sequencer_play")])
+    return commands
+
+
+def _p4_live(name, args):
+    _json(args)
+    if name == "ai_director_stage":
+        commands = _director_commands(args)
+    elif name == "p4_set_environment":
+        if not args["config"]:
+            raise ValueError("config 不能为空")
+        commands = [dict(op="set_p4_config", **args["config"])]
+    elif name == "p4_sample_surface":
+        commands = [dict(op="sample_surface_material", x=args["x"], y=args["y"])]
+    else:
+        commands = [dict(op="audio_reverb_set", preset=args["preset"], wet=args["wet"])]
+    for command in commands:
+        for key in ("preset", "reverb_preset"):
+            if isinstance(command.get(key), str):
+                command[key] = PRESET["anyOf"][0]["enum"].index(command[key])
+    dry = args.get("dry_run", name != "p4_sample_surface")
+    result = dict(dry_run=dry, commands=commands, results=[], status="dry_run" if dry else "ok",
+                  capture_live=args.get("capture_live", False), profile_live=args.get("profile_live", False))
+    if dry:
+        return result
+    try:
+        for command in commands:
+            fields = command.copy()
+            op = fields.pop("op")
+            if op == "re_light_update":
+                from .core.bridge_client import StudioBridgeClient
+                host = "::1" if args.get("host") == "::1" else "127.0.0.1"
+                client = StudioBridgeClient(host, 15679)
+                try:
+                    fields["light_dict"] = fields.pop("light")
+                    if not client.connect(args.get("timeout_sec", 3)) or not client.send_re_light_update(**fields):
+                        raise ConnectionError("灯光推送失败")
+                    reply = {"sent": True}
+                finally:
+                    client.close()
+            else:
+                reply = _command(args, op, fields or None)
+                if reply.get("ok") is False:
+                    raise RuntimeError(reply.get("error") or op)
+            result["results"].append(dict(op=op, result=reply))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return dict(result, status="degraded", failed_step=op, error=str(exc))
+    for step in ("capture", "profile"):
+        if not result[step + "_live"]:
+            continue
+        try:
+            if step == "capture":
+                result[step] = _capture(None, args)
+            else:
+                profile = _profile(args)
+                timings = profile["gpu_pass_ms"]
+                result[step] = dict(profile, pass_count=len(timings), expected_pass_count=17,
+                                    slowest_pass=max(timings, key=timings.get, default=None),
+                                    missing_p4=sorted({"local_shadow", "combat_hud"} - timings.keys()))
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+            result.update(status="degraded")
+            result[step] = {"error": str(exc)}
+    return result
+
+
 def _run(name, args):
+    if name in ("ai_director_stage", "p4_set_environment", "p4_sample_surface", "p4_set_reverb"):
+        return _p4_live(name, args)
     if name == "live_exec":
         return _live(args)
     live = name in ("live_profiler", "live_capture", "p3_environment", "depth_decal",
@@ -642,6 +790,9 @@ def _run(name, args):
     if not root.is_dir():
         raise ValueError("项目目录不存在")
     cfg.project_dir = str(root)
+    if name in ("map_health_audit", "p4_asset_catalog"):
+        from .core.map_health_auditor import audit_project_health, asset_catalog
+        return audit_project_health(root) if name == "map_health_audit" else asset_catalog(root)
     cfg.map_name = args.get("map_name", cfg.map_name)
     if live:
         return _p3_live(root, name, args)
@@ -768,7 +919,9 @@ def dispatch(req):
             if cursor is None:
                 result = {"tools": tools[:30], "nextCursor": "p3"}
             elif cursor == "p3":
-                result = {"tools": tools[30:]}
+                result = {"tools": tools[30:40], "nextCursor": "p4"}
+            elif cursor == "p4":
+                result = {"tools": tools[40:]}
             else:
                 return dict(reply, error={"code": -32602, "message": "Invalid cursor"})
         elif method == "tools/call":

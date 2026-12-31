@@ -109,6 +109,9 @@ def _sample(payload):
             if passes:
                 row["pass_timings_us"] = passes
                 break
+    passes = row.get("pass_timings_us", {})
+    if "gpu_total_us" in passes:
+        row.setdefault("gpu_total_us", passes.pop("gpu_total_us"))
     return row
 
 
@@ -276,7 +279,16 @@ class QtRenderProfilerPanel(QWidget):
             ("terrain_chunks_culled", "裁剪地块"), ("terrain_chunks_total", "总地块"),
             ("crowd_lod_units", "群体 LOD 单位"), ("crowd_pose_hits", "姿态命中"),
             ("grass_blade_total", "GPU草地株数"), ("grass_bender_count", "草地扰动源"),
+            ("local_shadow_lights", "局部阴影灯"), ("gpu_combat_hud_count", "GPU 血条"),
+            ("footprint_count", "脚印"), ("spring_bone_units", "弹簧骨骼单位"),
         ) if key in row]
+        for key, title in (("rain_puddle_strength", "雨水积水"), ("snow_cover_strength", "积雪")):
+            if key in row:
+                stats.append(f"{title} {row[key]:.0%}")
+        if "reverb_preset" in row:
+            preset = row["reverb_preset"]
+            names = ("none", "open_field", "cathedral", "cavern", "forest")
+            stats.append("混响 " + (names[int(preset)] if preset in range(5) else "未知"))
         for key, title in (("ssr_active", "SSR"), ("grass_active", "GPU草地"), ("sequencer_playing", "序列播放")):
             if key in row:
                 stats.append(title + (" 开" if row[key] else " 关"))
@@ -286,7 +298,9 @@ class QtRenderProfilerPanel(QWidget):
         if "pass_timings_us" in row or row.get("gpu_timer_valid") is False:
             self.pass_bar.timings = {} if row.get("gpu_timer_valid") is False else passes
             self.pass_bar.update()
-        details = [f"{'GPU草地 (grass)' if name == 'grass' else name} {us / 1000:.3f} ms" for name, us in sorted(
+        labels = {"grass": "GPU草地 (grass)", "local_shadow": "局部阴影 (local_shadow)",
+                  "combat_hud": "GPU 血条 (combat_hud)"}
+        details = [f"{labels.get(name, name)} {us / 1000:.3f} ms" for name, us in sorted(
             passes.items(), key=lambda pair: -pair[1])]
         if row.get("gpu_timer_valid") is False:
             details = ["GPU 计时无效"]

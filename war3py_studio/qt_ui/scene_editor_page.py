@@ -20,10 +20,16 @@ from war3py_studio.core.render_scene_doc import (
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
+from .asset_pbr_browser_widget import AssetPbrBrowserWidget, ENVIRONMENT, PBR
 from .studio_viewport_core import StudioWorld3DPreviewHost
 from .cinematic_sequencer_widget import CinematicDocument, CinematicSequencerWidget, frame
 from .theme import get_workbench_paint_palette, set_save_state
 
+
+P4_FIELDS = {
+    **ENVIRONMENT, "footprint_decals": ("足迹贴花", False),
+    "reverb_preset": ("混响预设", 0), "reverb_wet": ("混响湿度", 0.),
+}
 
 VOLUME_LABELS = {
     "temperature": "色温（冷 → 暖）", "tone_mapper": "色调映射",
@@ -418,6 +424,10 @@ class QtRenderEnginePage(QWidget):
             bridge=lambda: self.client if self.connected else None, camera_sampler=self.sample_camera)
         self.tabs.addTab(self.sequencer, "🎬 过场运镜 Sequencer")
         self._effects_tab()
+        self.asset_browser = AssetPbrBrowserWidget()
+        self.tabs.addTab(self.asset_browser, "资产与 PBR 工坊")
+        self.asset_browser.asset_selected.connect(self._asset_selected)
+        self.asset_browser.p4_config_pushed.connect(self._push_workshop)
         self.tabs.currentChanged.connect(self.tab_changed)
         right, inspector = panel()
         split.addWidget(right)
@@ -692,6 +702,10 @@ class QtRenderEnginePage(QWidget):
             self.tabs.removeTab(1)
             self.ide.deleteLater()
         self.ide = ShaderMaterialEditorWidget(cfg.tools_path, root)
+        self.asset_browser.set_project_dir(root if cfg.project_path else None,
+                                           lazy=self.tabs.currentWidget() is not self.asset_browser)
+        self.ide.pbr_pushed.connect(self._push_workshop)
+        self.ide.bc7_requested.connect(self._bake_assets)
         self.ide.sig_log.connect(self.log)
         self.ide.sig_shader_cooked.connect(self.cooked)
         self.tabs.insertTab(1,self.ide,"⚡ HLSL IDE && AOT")
@@ -849,6 +863,50 @@ class QtRenderEnginePage(QWidget):
     def validate(self, doc=None):
         problems = (doc or self.doc).validate()
         QMessageBox.information(self,"场景校验","\n".join(problems) or "校验通过")
+
+    def _bake_assets(self):
+        self.tabs.setCurrentWidget(self.asset_browser)
+        self.asset_browser.bake()
+
+    def _asset_selected(self, asset):
+        section = {".glb": "meshes", ".mmrs": "shaders"}.get(asset["extension"])
+        if asset["category"] == "贴图":
+            section = "textures"
+        if section:
+            for item in self.doc.list_items(section):
+                path = item.get("glb" if section == "meshes" else "path")
+                if path and self.root / str(path) == Path(asset["path"]):
+                    self.select(section, item["id"])
+                    break
+
+    def _push_workshop(self, values):
+        section, key = self.selection
+        item = self.current()
+        config = {k: values[k] for k in ENVIRONMENT if k in values}
+        if item and section == "volumes" and config:
+            self.edit(("profile",), {**item.get("profile", {}), **config})
+            self.inspect_item()
+        elif item and section == "materials":
+            floats = dict(item.get("floats", {}))
+            for name in PBR:
+                if name in values:
+                    floats[name] = values[name]
+            self.edit(("floats",), floats)
+            self.inspect_item()
+            if self.connected:
+                self.send("material_update", key, floats=floats)
+        elif not config:
+            self.status.setText("请先选择材质")
+            return
+        if self.connected and config:
+            if hasattr(self.client, "send_re_set_p4_config"):
+                self.send("set_p4_config", config)
+            elif hasattr(self.client, "send_re_p4_config"):
+                self.send("p4_config", config)
+            else:
+                self.send("exec_json", {"op": "set_p4_config", "config": config})
+        elif not self.connected:
+            self.status.setText("实机未连接")
 
     def tab_changed(self, index):
         if self.tabs.widget(index) is self._json_tab and self.doc and not self.json.document().isModified():
@@ -1122,6 +1180,14 @@ class QtRenderEnginePage(QWidget):
             patch[path[0]] = {**deepcopy(getattr(self, "defaults", {}).get(path[0], {})), "enabled":True, **patch[path[0]]}
             QTimer.singleShot(0,self.inspect_item)
         self.doc.update_item(*self.selection,patch,record_undo=record)
+        if self.selection[0] == "volumes" and path[0] == "profile":
+            ab = getattr(self, "asset_browser", None)
+            if ab is not None:
+                ab.params.load_values(ENVIRONMENT, self.current()["profile"])
+        elif self.selection[0] == "materials" and path[0] == "floats":
+            sync_fn = getattr(self, "_sync_material", None)
+            if sync_fn is not None:
+                sync_fn(self.current())
         self.nodes[self.selection].setText(0,self.node_label(self.current()))
         self.changed()
         self.queue(path[0])
@@ -1437,11 +1503,22 @@ class QtRenderEnginePage(QWidget):
         parents = {o["id"]:o.get("parent") for o in self.doc.list_items("game_objects")}
         self.options["parent"] = [""]+[p for p in parents if not self.cycle(key,p,parents)]
         self.build_fields((),self.defaults,item)
+        if section == "volumes":
+            form = self.group("P4 局部阴影 · 动态雨雪 · 空间混响")
+            profile = item.get("profile", {})
+            self.asset_browser.params.load_values(ENVIRONMENT, profile)
+            for name, (_, default) in P4_FIELDS.items():
+                self.control(form, ("profile", name), profile.get(name, default))
         if section == "materials":
+            self._sync_material(item)
             self.material_fields(item)
         if section == "shaders":
             self.fields.addWidget(button("⚡ 在 HLSL IDE 中打开",self.open_shader))
         self.fields.addStretch()
+
+    def _sync_material(self, item):
+        for panel in (self.asset_browser.params, self.ide.pbr_panel):
+            panel.load_values(PBR, item.get("floats", {}))
 
     def open_shader(self):
         self.tabs.setCurrentWidget(self.ide)
@@ -1456,6 +1533,8 @@ class QtRenderEnginePage(QWidget):
         form = self.group(title,not path or path[0] != "profile" or len(path)==1)
         groups = []
         for key,value in {**defaults,**actual}.items():
+            if path == ("profile",) and key in P4_FIELDS:
+                continue
             if not path and (key=="id" or section=="materials" and key in ("colors","floats","vec4s","textures")):
                 continue
             sub = path+(key,)
@@ -1529,7 +1608,24 @@ class QtRenderEnginePage(QWidget):
             choices = self.enums["particle_shape"]
         if path[0]=="textures":
             choices = self.options["texture"]
-        if path == ("profile", key) and key in VOLUME_FIELDS:
+        if path == ("profile", key) and key in P4_FIELDS:
+            label, default = P4_FIELDS[key]
+            if not isinstance(value, (float, int)) or not 0 <= value <= 4:
+                value = default
+            if isinstance(default, bool):
+                widget = QCheckBox(checked=bool(value))
+                widget.toggled.connect(commit)
+            elif key == "reverb_preset":
+                widget = combo(["关闭", "旷野", "大教堂", "洞穴", "森林"])
+                widget.setCurrentIndex(int(value))
+                widget.currentIndexChanged.connect(commit)
+            else:
+                widget = self.number(value)
+                widget.setRange(0, .65 if key == "reverb_wet" else 1.)
+                widget.setSingleStep(.01)
+                widget.valueChanged.connect(commit)
+            widget.setObjectName("volume_" + key)
+        elif path == ("profile", key) and key in VOLUME_FIELDS:
             label = VOLUME_LABELS[key]
             value = volume_value(key, value)
             if key in VOLUME_SWITCHES:
@@ -1674,3 +1770,6 @@ class QtRenderEnginePage(QWidget):
         spin.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
         spin.setKeyboardTracking(False)
         return spin
+
+
+SceneEditorPage = QtRenderEnginePage

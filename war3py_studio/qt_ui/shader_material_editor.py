@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QPlainTextEdit, QTextEdit,
                                QAbstractItemView, QMessageBox, QMenu, QLabel, QCheckBox)
 
 from .theme import get_workbench_paint_palette
+from .asset_pbr_browser_widget import PBR, ParameterPanel
 
 
 class _SourceWriter(QThread):
@@ -207,6 +208,8 @@ def append_row(view, values):
 
 
 class ShaderMaterialEditorWidget(QWidget):
+    bc7_requested = Signal()
+    pbr_pushed = Signal(dict)
     sig_shader_cooked = Signal(str, str, bytes, object)
     sig_log = Signal(str, str)
 
@@ -263,6 +266,19 @@ class ShaderMaterialEditorWidget(QWidget):
         self.tabs.addTab(logs, "编译日志 / 诊断")
         self.reflection = table(["属性", "类型", "偏移 / 槽", "默认值"])
         self.tabs.addTab(self.reflection, "MMRS02 反射")
+        presets = QWidget()
+        preset_layout = QVBoxLayout(presets)
+        self.pbr_panel = ParameterPanel(PBR)
+        preset_layout.addWidget(self.pbr_panel)
+        actions = QHBoxLayout()
+        bake = QPushButton("烘焙 BC7（资产目录）")
+        bake.clicked.connect(self.bc7_requested.emit)
+        actions.addWidget(bake)
+        push = QPushButton("热推选中材质")
+        push.clicked.connect(lambda: self.pbr_pushed.emit(self.pbr_panel.values()))
+        actions.addWidget(push)
+        preset_layout.addLayout(actions)
+        self.tabs.addTab(presets, "P4 PBR 材质预设")
         split.setSizes([420, 190])
 
     def confirm_leave(self):

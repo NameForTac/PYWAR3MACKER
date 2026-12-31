@@ -295,7 +295,7 @@ def upload_grade(u, env):
     mode = mode.lower() if isinstance(mode, str) else TONE_MAPPERS[int(volume_value("tone_mapper", mode))]
     for key in VOLUME_FIELDS:
         uniform = "u_" + key
-        if uniform in u:
+        if u.get(uniform) is not None and u[uniform] >= 0:
             value = volume_value(key, env.get(key))
             if key == "aa_mode" and not env.get("aa_explicit", True):
                 value = 0.
@@ -502,6 +502,27 @@ _SCREEN = """#version 120
 varying vec2 uv;
 void main(){uv=gl_Vertex.xy*.5+.5;gl_Position=gl_Vertex;}
 """
+P4_SURFACE = """
+uniform float u_rain_puddle_strength, u_snow_cover_strength;
+uniform float u_sscs_strength, u_local_shadow_strength, u_local_shadow_enabled;
+vec3 p4World(vec2 p, float depth, mat4 invVP){
+    vec4 h = invVP * vec4(vec3(p,depth)*2.-1.,1.);
+    return h.xyz / max(h.w, .000001);
+}
+vec3 p4Surface(vec3 c, vec3 pos, vec3 dx, vec3 dy){
+    vec3 n = cross(dx,dy);
+    n *= inversesqrt(max(dot(n,n),1.e-16));
+    float up = smoothstep(.55,.96,n.z);
+    float shade = 1.-.16*u_sscs_strength-.18*u_local_shadow_strength*u_local_shadow_enabled;
+    float ripple = sin(pos.x*.043+sin(pos.y*.035))*sin(pos.y*.027);
+    float wet = up*u_rain_puddle_strength*smoothstep(-.65,.15,ripple);
+    float glint = pow(max(0.,dot(n,normalize(vec3(.15,.12,1.)))),32.);
+    c = mix(c,c*.68+vec3(.66,.81,1.)*glint*shade,wet);
+    vec3 snow = vec3(.83,.91,1.)*shade*(.65+.35*clamp(dot(c,vec3(.3,.6,.1)),0.,1.));
+    return mix(c,snow,up*u_snow_cover_strength);
+}
+"""
+
 _POST = """#version 120
 varying vec2 uv;
 uniform sampler2D src, halfBlur, quarterBlur, classic, sceneDepth, classicDepth;
@@ -513,7 +534,7 @@ uniform float u_ssr_enabled, u_ssr_strength, u_wind_phase;
 uniform float u_lut_preset, u_lut_strength, u_cas_sharpness, u_radial_blur, u_aa_mode;
 uniform float u_froxel_fog_enabled, u_volumetric_fog_strength, u_volumetric_fog_density;
 uniform float u_volumetric_fog_anisotropy, u_volumetric_fog_height_falloff, u_volumetric_fog_scatter_gain;
-""" + GRADE + """
+""" + GRADE + P4_SURFACE + """
 const vec3 lumaWeights = vec3(.2126,.7152,.0722);
 vec3 applyLut(vec3 c){
     if(u_lut_preset<.5 || u_lut_strength<=0.) return c;
@@ -553,7 +574,18 @@ vec3 volumeFog(vec2 p, vec3 c){
 }
 // Screen-space hints: approximate vegetation and wet surfaces from scene colour.
 vec3 surfaceHints(vec2 p, vec3 c){
-    if(texture2D(sceneDepth,p).r >= 1.) return c;
+    float depth = texture2D(sceneDepth,p).r;
+    if(depth >= 1.) return c;
+    if(u_rain_puddle_strength>0. || u_snow_cover_strength>0.){
+        // The full-screen vertex shader writes clip coordinates directly,
+        // leaving the compatibility camera matrices available for unprojection.
+        mat4 invVP = gl_ModelViewProjectionMatrixInverse;
+        vec2 px = p+vec2(axis.x,0.), py = p+vec2(0.,axis.y);
+        vec3 pos = p4World(p,depth,invVP);
+        vec3 dx = p4World(px,texture2D(sceneDepth,px).r,invVP)-pos;
+        vec3 dy = p4World(py,texture2D(sceneDepth,py).r,invVP)-pos;
+        c = p4Surface(c,pos,dx,dy);
+    }
     float green = smoothstep(.015,.16,c.g-max(c.r,c.b));
     if(u_grass_enabled>.5 && green>0. && u_grass_density>0.){
         vec2 cell = p * vec2(320.,90./u_grass_blade_height);
@@ -673,6 +705,8 @@ class HdrPostProcessPipeline(Resources):
                 self.levels = [[self.target(max(1,w//d),max(1,h//d),fmt) for _ in range(2)]
                                for d in (2,4)]
                 program,self.u = compile_shader(_SCREEN,_POST,GRADE_NAMES+(
+                    "u_rain_puddle_strength","u_snow_cover_strength","u_sscs_strength",
+                    "u_local_shadow_strength","u_local_shadow_enabled",
                     "u_grass_enabled","u_grass_density","u_grass_wind_strength","u_grass_blade_height",
                     "u_ssr_enabled","u_ssr_strength","u_wind_phase",
                     "u_lut_preset","u_lut_strength","u_cas_sharpness","u_radial_blur","u_aa_mode",
