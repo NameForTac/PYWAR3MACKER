@@ -2558,16 +2558,27 @@ def run_vat_bake_preflight(
         glb_tmp.write_bytes(glb_bytes)
         env = dict(os.environ)
         env["PYTHONHASHSEED"] = "0"
-        proc = subprocess.run(
-            [str(py32), "-s", "-S", "-B", "-c", _VAT_CHECK_SCRIPT, str(dll), str(glb_tmp)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            timeout=timeout_sec,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [str(py32), "-s", "-S", "-B", "-c", _VAT_CHECK_SCRIPT, str(dll), str(glb_tmp)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=timeout_sec,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "available": True,
+                "parsed": False,
+                "vert_count": 0,
+                "index_count": 0,
+                "pose_bones": 0,
+                "vat_bake_ok": False,
+                "error": f"preflight timed out after {timeout_sec}s",
+            }
         if proc.returncode != 0:
             return {
                 "available": True,

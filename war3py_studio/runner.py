@@ -62,11 +62,30 @@ def run_process_stream(
         creationflags=creationflags,
     )
     assert proc.stdout is not None
-    for raw_line in iter(proc.stdout.readline, b""):
-        line = _decode_bytes(raw_line).rstrip("\r\n")
-        if line:
-            on_log("OUT", line)
-    proc.stdout.close()
+    aborted = False
+    try:
+        for raw_line in iter(proc.stdout.readline, b""):
+            line = _decode_bytes(raw_line).rstrip("\r\n")
+            if line:
+                on_log("OUT", line)
+    except BaseException:
+        aborted = True
+        raise
+    finally:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        if aborted and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
     rc = proc.wait()
     on_log("INFO" if rc == 0 else "ERROR", f"进程结束，退出码: {rc}")
     return rc

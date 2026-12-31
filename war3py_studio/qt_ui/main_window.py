@@ -728,7 +728,11 @@ class War3PyMainWindow(QMainWindow):
                 pass
         if "terrain" in self._pages:
             try:
-                self._pages["terrain"].stop_ai_bridge()  # type: ignore[attr-defined]
+                tp = self._pages["terrain"]
+                if hasattr(tp, "shutdown"):
+                    tp.shutdown()  # type: ignore[attr-defined]
+                else:
+                    tp.stop_ai_bridge()  # type: ignore[attr-defined]
             except Exception:
                 pass
         if "ai_terrain" in self._pages:

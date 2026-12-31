@@ -1004,11 +1004,15 @@ def bake_vat_data(
                 elif t >= times[-1]:
                     offset = tuple(values[-1])
                 else:
-                    for idx in range(1, len(times)):
-                        if t <= times[idx]:
-                            alpha = (t - times[idx - 1]) / max(1.0e-12, times[idx] - times[idx - 1])
-                            offset = tuple(values[idx - 1][k] * (1.0 - alpha) + values[idx][k] * alpha for k in range(3))
-                            break
+                    import bisect
+                    idx = bisect.bisect_left(times, t)
+                    if idx <= 0:
+                        offset = tuple(values[0])
+                    elif idx >= len(times):
+                        offset = tuple(values[-1])
+                    else:
+                        alpha = (t - times[idx - 1]) / max(1.0e-12, times[idx] - times[idx - 1])
+                        offset = tuple(values[idx - 1][k] * (1.0 - alpha) + values[idx][k] * alpha for k in range(3))
         rows.append([(point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]) for point in vertices])
     all_points = [point for row in rows for point in row]
     bounds_min = [min(point[k] for point in all_points) for k in range(3)]

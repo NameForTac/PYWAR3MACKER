@@ -1395,7 +1395,7 @@ class UIDesignerCanvasView(QGraphicsView):
         )
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate)
         self.setStyleSheet("QGraphicsView { background: #0B0E14; border: 1px solid rgba(148,163,184,0.28); }")
         self.set_zoom(self._zoom)
 
@@ -2208,6 +2208,8 @@ class QtUIDesignerPage(QWidget):
         self._dirty: bool = False
         self._undo_stack: List[Dict[str, Any]] = []
         self._redo_stack: List[Dict[str, Any]] = []
+        self._last_edit_key = None
+        self._last_edit_at = 0.0
         self._clipboard_node: Optional[Dict[str, Any]] = None
         self._clipboard_nodes: List[Dict[str, Any]] = []
         self._items_by_id: Dict[str, UIWidgetGraphicsItem] = {}
@@ -2800,6 +2802,7 @@ class QtUIDesignerPage(QWidget):
             self._doc = load_layout_file(path)
             self._current_file = path
             self._undo_stack.clear()
+            self._last_edit_key = None
             self._redo_stack.clear()
             self._selected_id = ""
             self._selected_ids = []
@@ -3101,13 +3104,26 @@ class QtUIDesignerPage(QWidget):
         self._dirty = bool(dirty)
         self.btn_save.setText("💾 保存*" if self._dirty else "💾 保存")
 
+    def _push_edit_undo(self, wids: List[str], section: str, key: str, value: Any) -> None:
+        if isinstance(value, bool):
+            self._push_undo()
+            return
+        edit_key = (id(self._doc), tuple(sorted(wids)), section, key)
+        now = time.monotonic()
+        if self._last_edit_key != edit_key or now - self._last_edit_at >= 0.5:
+            self._push_undo()
+        self._last_edit_key = edit_key
+        self._last_edit_at = now
+
     def _push_undo(self) -> None:
+        self._last_edit_key = None
         self._undo_stack.append(copy.deepcopy(self._doc))
         if len(self._undo_stack) > 60:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
 
     def undo(self) -> None:
+        self._last_edit_key = None
         if not self._undo_stack:
             return
         self._redo_stack.append(copy.deepcopy(self._doc))
@@ -3117,6 +3133,7 @@ class QtUIDesignerPage(QWidget):
         self._schedule_live_push()
 
     def redo(self) -> None:
+        self._last_edit_key = None
         if not self._redo_stack:
             return
         self._undo_stack.append(copy.deepcopy(self._doc))
@@ -3995,15 +4012,16 @@ class QtUIDesignerPage(QWidget):
                 if child is not None and cit is not None and cid in new_all_rects:
                     cit.sync_from_node(child, new_all_rects[cid])
         self._set_dirty(True)
-        if self._audit_enabled:
-            self.run_geometry_audit(show_summary=False)
         self._schedule_code_preview()
         self._schedule_live_push()
 
     def _on_item_drag_finished(self, wid: str) -> None:
+        changed = self._drag_undo_pushed
         self._drag_undo_pushed = False
         self._drag_snap_cache = None
         self.canvas_view.clear_smart_guides()
+        if changed and self._audit_enabled:
+            self.run_geometry_audit(show_summary=False)
         self._rebuild_inspector()
 
     def _on_canvas_zoom_changed(self, z: float) -> None:
@@ -4660,7 +4678,7 @@ class QtUIDesignerPage(QWidget):
                     wrap.addWidget(b_ap)
                     pform.addRow(label, wrap)
                 else:
-                    te.textChanged.connect(lambda: self._edit_nodes_prop(target_ids, key, te.toPlainText(), record_undo=False))
+                    te.textChanged.connect(lambda: self._edit_nodes_prop(target_ids, key, te.toPlainText()))
                     pform.addRow(label, te)
             else:
                 le = _fit_w(QLineEdit(init_val))
@@ -4675,7 +4693,7 @@ class QtUIDesignerPage(QWidget):
 
                     le.editingFinished.connect(_commit_str)
                 else:
-                    le.textChanged.connect(lambda txt, k=key: self._edit_nodes_prop(target_ids, k, txt, record_undo=False))
+                    le.textChanged.connect(lambda txt, k=key: self._edit_nodes_prop(target_ids, k, txt))
                 pform.addRow(label, le)
 
         _QUICK_SWATCHES = ("#FFE066", "#F2EAD9", "#FF5555", "#28AA55", "#38BDF8", "#C084FC", "#FF9922", "#111318")
@@ -5235,7 +5253,7 @@ class QtUIDesignerPage(QWidget):
                         act = parts[1] if len(parts) > 1 and parts[1] else f"{node['id']}:b{idx}"
                         col = parts[2] if len(parts) > 2 and parts[2] else "#38527A"
                         parsed.append({"id": f"{node['id']}_b{idx}", "label": lbl, "action": act, "color": col})
-                    self._edit_nodes_prop(target_ids, "buttons", parsed, record_undo=False)
+                    self._edit_nodes_prop(target_ids, "buttons", parsed)
 
                 te.textChanged.connect(_apply_brow)
                 pform.addRow("按钮列表:", te)
@@ -5278,7 +5296,7 @@ class QtUIDesignerPage(QWidget):
                         except ValueError:
                             tw = 110.0
                         parsed.append({"id": f"{node['id']}_t{idx}", "label": lbl, "action": act, "w": tw})
-                    self._edit_nodes_prop(target_ids, "items", parsed, record_undo=False)
+                    self._edit_nodes_prop(target_ids, "items", parsed)
 
                 te.textChanged.connect(_apply_tabs)
                 pform.addRow("页签列表:", te)
@@ -5332,7 +5350,7 @@ class QtUIDesignerPage(QWidget):
                             "action": parts[3] if len(parts) > 3 and parts[3] else f"{node['id']}:pick:{idx}",
                             "accent_color": "#D9A844",
                         })
-                    self._edit_nodes_prop(target_ids, "cards", parsed, record_undo=False)
+                    self._edit_nodes_prop(target_ids, "cards", parsed)
 
                 te.textChanged.connect(_apply_grid)
                 pform.addRow("示例卡片:", te)
@@ -5589,7 +5607,7 @@ class QtUIDesignerPage(QWidget):
         changed = [n for n in nodes if n.get(key) != value]
         if not changed:
             return
-        self._push_undo()
+        self._push_edit_undo(wids, "field", key, value)
         has_parent_with_kids = False
         for node in changed:
             node[key] = value
@@ -5618,7 +5636,7 @@ class QtUIDesignerPage(QWidget):
         if not changed:
             return
         if record_undo:
-            self._push_undo()
+            self._push_edit_undo(wids, "props", prop_key, value)
         for node in changed:
             props = node.setdefault("props", {})
             props[prop_key] = copy.deepcopy(value)

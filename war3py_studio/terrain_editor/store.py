@@ -672,22 +672,48 @@ def load_w3e(w3e_path: Path) -> W3eMap:
     off += 16
 
     total = grid_w * grid_h
-    ground_heights = [0x2000] * total
-    water_raws = [0x2000] * total
-    flags_and_texs = [0x04] * total
-    details = [0] * total
-    cliff_and_layers = [0xF2] * total
-
-    for i in range(total):
-        if off + 7 > len(raw):
-            break
-        gh, wr, ft, dt, cl = struct.unpack_from("<HHBBB", raw, off)
-        ground_heights[i] = gh
-        water_raws[i] = wr
-        flags_and_texs[i] = ft
-        details[i] = dt
-        cliff_and_layers[i] = cl
-        off += 7
+    try:
+        import numpy as np
+    except Exception:
+        np = None  # type: ignore[assignment]
+    avail_verts = max(0, min(total, (len(raw) - off) // 7))
+    if np is not None and avail_verts > 0:
+        dt_rec = np.dtype([
+            ("gh", "<u2"),
+            ("wr", "<u2"),
+            ("ft", "u1"),
+            ("dt", "u1"),
+            ("cl", "u1"),
+        ])
+        arr = np.frombuffer(raw, dtype=dt_rec, count=avail_verts, offset=off)
+        if avail_verts == total:
+            ground_heights = arr["gh"].tolist()
+            water_raws = arr["wr"].tolist()
+            flags_and_texs = arr["ft"].tolist()
+            details = arr["dt"].tolist()
+            cliff_and_layers = arr["cl"].tolist()
+        else:
+            pad = total - avail_verts
+            ground_heights = arr["gh"].tolist() + [0x2000] * pad
+            water_raws = arr["wr"].tolist() + [0x2000] * pad
+            flags_and_texs = arr["ft"].tolist() + [0x04] * pad
+            details = arr["dt"].tolist() + [0] * pad
+            cliff_and_layers = arr["cl"].tolist() + [0xF2] * pad
+        off += avail_verts * 7
+    else:
+        ground_heights = [0x2000] * total
+        water_raws = [0x2000] * total
+        flags_and_texs = [0x04] * total
+        details = [0] * total
+        cliff_and_layers = [0xF2] * total
+        for i in range(avail_verts):
+            gh, wr, ft, dt, cl = struct.unpack_from("<HHBBB", raw, off)
+            ground_heights[i] = gh
+            water_raws[i] = wr
+            flags_and_texs[i] = ft
+            details[i] = dt
+            cliff_and_layers[i] = cl
+            off += 7
 
     w3e_obj = W3eMap(
         version=version,
@@ -828,9 +854,15 @@ def load_units_doo(doo_path: Path) -> List[PlacedUnit]:
         (item_sets,) = struct.unpack_from("<i", raw, off)
         off += 4
         for _ in range(max(0, item_sets)):
+            if off + 4 > len(raw):
+                break
             (items_in_set,) = struct.unpack_from("<i", raw, off)
             off += 4
-            off += max(0, items_in_set) * 8
+            skip_bytes = max(0, items_in_set) * 8
+            if off + skip_bytes > len(raw):
+                off = len(raw)
+                break
+            off += skip_bytes
 
         (gold,) = struct.unpack_from("<i", raw, off)
         off += 4

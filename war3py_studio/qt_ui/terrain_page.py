@@ -178,6 +178,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._w3e: Optional[W3eMap] = None
         self._units: List[PlacedUnit] = []
         self._doodads: List[PlacedDoodad] = []
+        self._next_unit_cid = 1
+        self._next_doodad_cid = 1
         self._regions: List[MapRegion] = []
         self._unit_catalog: List[Tuple[str, str, bool]] = []
         self._unit_name_map: Dict[str, str] = {}
@@ -338,6 +340,25 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         QShortcut(QKeySequence("Enter"), self).activated.connect(self._on_shortcut_finish_lasso)
         QShortcut(QKeySequence("Backspace"), self).activated.connect(self._on_shortcut_undo_lasso_point)
         QShortcut(QKeySequence("Escape"), self).activated.connect(self._on_shortcut_escape)
+
+    def shutdown(self) -> None:
+        for timer in (self._ext_poll_timer, self._autosync_timer, self._ext_debounce_timer,
+                      self._scene_search_timer, self._hud_hint_timer):
+            timer.stop()
+        paths = self._fs_watcher.files() + self._fs_watcher.directories()
+        if paths:
+            self._fs_watcher.removePaths(paths)
+        self.stop_ai_bridge()
+        if self._live_preview is not None:
+            self._live_preview.close()
+
+    def closeEvent(self, event) -> None:
+        self.shutdown()
+        super().closeEvent(event)
+
+    def _reset_creation_ids(self) -> None:
+        self._next_unit_cid = max((u.creation_id for u in self._units), default=0) + 1
+        self._next_doodad_cid = max((d.creation_id for d in self._doodads), default=0) + 1
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -2735,6 +2756,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         lni_dir = cfg.map_lni_dir
         self._units = load_units_doo(lni_dir / "map" / "war3mapUnits.doo")
         self._doodads = load_doodads_doo(lni_dir / "map" / "war3map.doo")
+        self._reset_creation_ids()
         self._regions = load_w3r(lni_dir / "map" / "war3map.w3r")
         self._load_scene_folders()
         self._selected_unit_idx = None
@@ -2769,6 +2791,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self._w3e = None
             self._units = []
             self._doodads = []
+            self._reset_creation_ids()
             self._regions = []
             self.gl_view.set_scene(None, [], [], {}, {}, self._asset_loader)
             self._reload_re_scenes()
@@ -2788,6 +2811,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             self.on_log("ERROR", f"读取 war3map.w3e 失败: {exc}")
             self._reload_re_scenes()
             self._w3e = None
+            self.gl_view.set_scene(None, [], [], {}, {}, self._asset_loader)
+            self.gl_view.set_doodads([], {})
             return
 
         if self._w3e.ground_tiles:
@@ -2801,6 +2826,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
 
         self._units = load_units_doo(lni_dir / "map" / "war3mapUnits.doo")
         self._doodads = load_doodads_doo(lni_dir / "map" / "war3map.doo")
+        self._reset_creation_ids()
         self._regions = load_w3r(lni_dir / "map" / "war3map.w3r")
         self._asset_loader.configure(cfg.war3_dir, lni_dir, cfg.project_path)
         self._asset_loader.invalidate_resource_caches()
@@ -2876,7 +2902,15 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         shape = self._brush_shape
         strength = max(0.1, min(1.0, float(self._brush_strength)))
         changed = False
-        orig_h = list(self._w3e.ground_heights) if (self._tool == "height" and self._height_mode == "smooth") else None
+        orig_h = None
+        if self._tool == "height" and self._height_mode == "smooth":
+            # Include a one-cell halo for the 3x3 smoothing kernel.
+            x0, x1 = max(0, cx - rad - 1), min(self._w3e.grid_w, cx + rad + 2)
+            y0, y1 = max(0, cy - rad - 1), min(self._w3e.grid_h, cy + rad + 2)
+            orig_h = [
+                self._w3e.ground_heights[y * self._w3e.grid_w + x0:y * self._w3e.grid_w + x1]
+                for y in range(y0, y1)
+            ]
 
         for dy in range(-rad, rad + 1):
             for dx in range(-rad, rad + 1):
@@ -2957,7 +2991,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                             changed = True
                     elif self._height_mode == "smooth" and orig_h is not None:
                         vals = [
-                            orig_h[self._w3e.idx(nx, ny)]
+                            orig_h[ny - y0][nx - x0]
                             for ny in (gy - 1, gy, gy + 1)
                             for nx in (gx - 1, gx, gx + 1)
                             if self._w3e.in_bounds(nx, ny)
@@ -3176,7 +3210,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if override_ang is None:
                 dang = round(random.uniform(0.0, 360.0), 1)
             dsc = round(dsc * random.uniform(0.85, 1.15), 2)
-        next_cid = max((d.creation_id for d in self._doodads), default=0) + 1
+        next_cid = self._next_doodad_cid
+        self._next_doodad_cid += 1
         return PlacedDoodad(
             type_id=did, variation=dvar, x=round(wx, 1), y=round(wy, 1), z=round(wz, 1),
             angle_deg=round(dang, 1), scale_x=round(dsc, 2), scale_y=round(dsc, 2), scale_z=round(dsc, 2),
@@ -3468,9 +3503,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             tx, ty = cx + 128.0, cy - 128.0
         dx, dy = tx - cx, ty - cy
 
-        self._push_undo()
-        next_u_cid = max((u.creation_id for u in self._units), default=0) + 1
-        next_d_cid = max((d.creation_id for d in self._doodads), default=0) + 1
+        self._push_undo(include_terrain=False, include_regions=False)
         new_u_idxs: List[int] = []
         new_d_idxs: List[int] = []
         for u0 in u_src:
@@ -3480,8 +3513,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if not self._keep_height_on_copy:
                 gx, gy = self._w3e.world_to_grid(u.x, u.y)
                 u.z = round(self.gl_view.sample_ground_z(gx, gy), 1)
-            u.creation_id = next_u_cid
-            next_u_cid += 1
+            u.creation_id = self._next_unit_cid
+            self._next_unit_cid += 1
             self._units.append(u)
             new_u_idxs.append(len(self._units) - 1)
         for d0 in d_src:
@@ -3491,8 +3524,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if not self._keep_height_on_copy:
                 gx, gy = self._w3e.world_to_grid(d.x, d.y)
                 d.z = round(self.gl_view.sample_ground_z(gx, gy), 1)
-            d.creation_id = next_d_cid
-            next_d_cid += 1
+            d.creation_id = self._next_doodad_cid
+            self._next_doodad_cid += 1
             self._doodads.append(d)
             new_d_idxs.append(len(self._doodads) - 1)
 
@@ -3845,7 +3878,8 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             except ValueError:
                 sc = 1.0
             owner = self._owner_label_to_id(self._place_owner)
-            next_cid = max((u.creation_id for u in self._units), default=0) + 1
+            next_cid = self._next_unit_cid
+            self._next_unit_cid += 1
             self._push_undo(include_terrain=False, include_regions=False, include_doodads=False)
             self._units.append(
                 PlacedUnit(
@@ -4619,7 +4653,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             deg, ok = QInputDialog.getDouble(self, "自定义整体旋转", "输入绕群组中心旋转的角度（逆时针为正，如 45 / -45 / 180）：", 45.0, -360.0, 360.0, 1)
             if not ok or abs(deg) < 1e-4:
                 return
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             _tr_rotate(objs, deg, self._w3e, sample_z, keep_z=keep_z)
             desc = f"已整体旋转 {deg:.1f}°（{len(objs)} 个对象）"
         elif action == "batch_replace_id":
@@ -4628,7 +4662,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             new_id = (new_id or "").strip()[:4]
             if not ok or len(new_id) != 4:
                 return
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             for ui in u_idxs:
                 self._units[ui].type_id = new_id
                 self._units[ui].name_hint = self._unit_name_map.get(new_id, new_id)
@@ -4644,7 +4678,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if not ok or not picked:
                 return
             pid = self._owner_label_to_id(picked)
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             for ui in u_idxs:
                 self._units[ui].player = pid
             desc = f"已将 {len(u_idxs)} 个单位归属改为 {picked}"
@@ -4652,7 +4686,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             val, ok = QInputDialog.getDouble(self, "批量统一缩放", f"将选中的 {len(objs)} 个对象统一设为缩放倍率（0.2~4.0）：", 1.0, 0.2, 4.0, 2)
             if not ok:
                 return
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             for o in objs:
                 if isinstance(o, PlacedUnit):
                     o.scale = round(max(0.2, min(4.0, val)), 2)
@@ -4670,7 +4704,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
                 fac = 1.25
             else:
                 fac = 0.0
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             for o in objs:
                 f = random.uniform(0.85, 1.15) if action == "bscale_rand" else fac
                 if isinstance(o, PlacedUnit):
@@ -4684,7 +4718,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             deg, ok = QInputDialog.getDouble(self, "批量统一朝向", f"将选中的 {len(objs)} 个对象朝向统一设为（0~360°）：", 270.0, -360.0, 360.0, 1)
             if not ok:
                 return
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             ang = round(deg % 360.0, 1)
             for o in objs:
                 o.angle_deg = ang
@@ -4694,30 +4728,31 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             nz, ok = QInputDialog.getDouble(self, "批量设置高度 Z", f"将选中的 {len(objs)} 个对象高度 Z 统一设为：", cur_z, -2000.0, 5000.0, 1)
             if not ok:
                 return
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             for o in objs:
                 o.z = round(nz, 1)
             desc = f"已将 {len(objs)} 个对象高度 Z 统一设为 {nz:.1f}"
         elif action.startswith("clone_"):
             cmode = action[len("clone_"):]
-            self._push_undo()
-            next_u = max((u.creation_id for u in self._units), default=0) + 1
-            next_d = max((d.creation_id for d in self._doodads), default=0) + 1
+            self._push_undo(include_terrain=False, include_regions=False)
             new_u, new_d = _tr_mirror_clone(
                 [self._units[i] for i in u_idxs],
                 [self._doodads[i] for i in d_idxs],
-                cmode, next_u, next_d, self._w3e, sample_z, pivot=(map_cx, map_cy), keep_z=keep_z,
+                cmode, self._next_unit_cid, self._next_doodad_cid, self._w3e, sample_z,
+                pivot=(map_cx, map_cy), keep_z=keep_z,
             )
             u_start, d_start = len(self._units), len(self._doodads)
             self._units.extend(new_u)
             self._doodads.extend(new_d)
+            self._next_unit_cid += len(new_u)
+            self._next_doodad_cid += len(new_d)
             self._selected_unit_idxs = set(range(u_start, len(self._units)))
             self._selected_doodad_idxs = set(range(d_start, len(self._doodads)))
             self._selected_unit_idx = u_start if new_u else None
             self._selected_doodad_idx = d_start if (not new_u and new_d) else None
             desc = f"已对称克隆新增 {len(new_u)} 个单位、{len(new_d)} 个装饰物"
         else:
-            self._push_undo()
+            self._push_undo(include_terrain=False, include_regions=False)
             if action == "mirror_x":
                 _tr_mirror(objs, "x", self._w3e, sample_z, keep_z=keep_z)
                 desc = f"已水平镜像翻转 {len(objs)} 个对象"
@@ -5223,6 +5258,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self.gl_view.set_dragging_doodads(None)
         self._set_dirty(True, parts=dirty_p or None)
         if units is not None or doodads is not None:
+            self._reset_creation_ids()
             self._refresh_unit_tree()
         if doodads is not None:
             self.gl_view.set_doodads(self._doodads, self._doodad_meta_map)
@@ -5780,6 +5816,7 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._w3e = copy.deepcopy(compiled.w3e)
         self._doodads = copy.deepcopy(list(compiled.doodads))
         self._units = copy.deepcopy(list(compiled.units))
+        self._reset_creation_ids()
         self._regions = copy.deepcopy(list(compiled.regions))
         self.gl_view.set_scene(
             self._w3e, self._units, self._regions, self._unit_name_map, self._unit_meta_map, self._asset_loader,

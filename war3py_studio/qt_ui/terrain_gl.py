@@ -2899,7 +2899,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self.invalidate_terrain_textures()
 
     def invalidate_terrain_textures(self) -> None:
-        self._gl_tex_cache.clear()
+        self._clear_gl_texture_dict(self._gl_tex_cache)
         self._gl_tex_meta.clear()
         self._mesh_dirty = True
         self._minimap_dirty = True
@@ -6271,19 +6271,22 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         GL.glPopMatrix()
 
     def _collect_visible_units(self) -> List[Tuple[int, PlacedUnit, float]]:
-        visible = []
-        if self._w3e is None:
-            return visible
+        if self._w3e is None or not self._units:
+            return []
         vw, vh = self.width(), self.height()
+        candidates = []
+        positions = np.empty((len(self._units), 3), dtype=np.float32)
         for idx, u in enumerate(self._units):
             if self._hidden_scene_keys and f"unit:{u.creation_id if u.creation_id > 0 else idx + 1}" in self._hidden_scene_keys:
                 continue
             gz = self.sample_ground_z(*self._w3e.world_to_grid(u.x, u.y))
             z = u.z if abs(u.z - gz) > 1.5 and abs(u.z) > 1e-3 else gz
-            proj = self.project_world(u.x, u.y, z + 40)
-            if proj and -220 <= proj[0] <= vw + 220 and -220 <= proj[1] <= vh + 220:
-                visible.append((idx, u, z))
-        return visible
+            positions[len(candidates)] = (u.x, u.y, z + 40)
+            candidates.append((idx, u, z))
+        sx, sy, depth = self._project_world_batch(positions[:len(candidates)])
+        inside = ((depth > 25.0) & (sx >= -220) & (sx <= vw + 220)
+                  & (sy >= -220) & (sy <= vh + 220))
+        return [candidates[i] for i in np.flatnonzero(inside)]
 
     def _visible_fx_sources(self):
         if self._fx_doodad_idxs:

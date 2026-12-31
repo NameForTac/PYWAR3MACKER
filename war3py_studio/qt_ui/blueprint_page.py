@@ -1216,8 +1216,7 @@ class BlueprintCommentBoxItem(QGraphicsItem):
             return
         self._contained_nodes = []
         super().mouseReleaseEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.sig_drag_finished.emit()
+        # BlueprintGraphView emits sig_drag_finished after dispatching this release.
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene() is not None:
@@ -1754,7 +1753,7 @@ class BlueprintGraphView(QGraphicsView):
         super().__init__(scene, parent)
         self.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate)
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -2518,6 +2517,9 @@ class QtBlueprintEditorPage(QWidget):
         self._dirty: bool = False
         self._rebuilding: bool = False
         self._suppress_watcher: bool = False
+        self._watcher_resume = QTimer(self)
+        self._watcher_resume.setSingleShot(True)
+        self._watcher_resume.timeout.connect(self._resume_watcher)
 
         self._undo_stack: List[Dict[str, Any]] = []
         self._redo_stack: List[Dict[str, Any]] = []
@@ -2527,6 +2529,7 @@ class QtBlueprintEditorPage(QWidget):
 
         self._node_items: Dict[str, BlueprintNodeItem] = {}
         self._edge_items: Dict[str, BlueprintEdgeItem] = {}
+        self._edges_by_node: Dict[str, List[BlueprintEdgeItem]] = {}
         self._comment_items: Dict[str, BlueprintCommentBoxItem] = {}
         self._unreachable_ids: Set[str] = set()
         self._breakpoints: Set[str] = set()
@@ -2766,7 +2769,10 @@ class QtBlueprintEditorPage(QWidget):
         self.palette_search = QLineEdit()
         self.palette_search.setPlaceholderText("🔍 多词搜中英文：如「单位 生命」「伤害 目标」「BJ」「MHUnit」...")
         self.palette_search.setClearButtonEnabled(True)
-        self.palette_search.textChanged.connect(self._rebuild_palette)
+        self._palette_timer = QTimer(self)
+        self._palette_timer.setSingleShot(True)
+        self._palette_timer.timeout.connect(self._rebuild_palette)
+        self.palette_search.textChanged.connect(lambda _: self._palette_timer.start(150))
         pal_l.addWidget(self.palette_search)
 
         self.palette_tree = DraggablePaletteTree()
@@ -3331,6 +3337,9 @@ class QtBlueprintEditorPage(QWidget):
         self._refresh_file_list(select_first=True)
         self._set_status(f"已删除蓝图：{bp_id}")
 
+    def _resume_watcher(self) -> None:
+        self._suppress_watcher = False
+
     def save_now(self) -> bool:
         if self._bp_dir is None:
             QMessageBox.information(self, "未选择项目", "请先在「项目工作台」选择一个项目目录后再保存蓝图。")
@@ -3343,7 +3352,7 @@ class QtBlueprintEditorPage(QWidget):
         try:
             self._doc = save_blueprint_file(self._current_file, self._doc)
         finally:
-            self._suppress_watcher = False
+            self._watcher_resume.start(250)
         self.ext_banner.setVisible(False)
         self._set_dirty(False)
         self._rewatch_current_file()
@@ -3526,6 +3535,8 @@ class QtBlueprintEditorPage(QWidget):
 
     def stop_watcher(self) -> None:
         self._suppress_watcher = True
+        self._watcher_resume.stop()
+        self._palette_timer.stop()
         self._compile_timer.stop()
         self._frame_all_timer.stop()
         existing = self._watcher.files()
@@ -4041,6 +4052,7 @@ class QtBlueprintEditorPage(QWidget):
             self.scene.clear()
             self._node_items.clear()
             self._edge_items.clear()
+            self._edges_by_node.clear()
             self._comment_items.clear()
 
             # 1. 绘制 UE5 注释分组框（位于底层 z=-20）
@@ -4121,6 +4133,8 @@ class QtBlueprintEditorPage(QWidget):
                 e_item.update_endpoints(p1, p2)
                 self.scene.addItem(e_item)
                 self._edge_items[e["id"]] = e_item
+                for endpoint in {e_item.from_node, e_item.to_node}:
+                    self._edges_by_node.setdefault(endpoint, []).append(e_item)
         finally:
             self._rebuilding = False
 
@@ -4143,15 +4157,14 @@ class QtBlueprintEditorPage(QWidget):
                 n["x"] = round(float(x), 1)
                 n["y"] = round(float(y), 1)
                 break
-        for e_item in self._edge_items.values():
-            if e_item.from_node == node_id or e_item.to_node == node_id:
-                fn_item = self._node_items.get(e_item.from_node)
-                tn_item = self._node_items.get(e_item.to_node)
-                if fn_item is not None and tn_item is not None:
-                    e_item.update_endpoints(
-                        fn_item.pin_scene_pos(e_item.from_pin, is_input=False),
-                        tn_item.pin_scene_pos(e_item.to_pin, is_input=True),
-                    )
+        for e_item in self._edges_by_node.get(node_id, ()):
+            fn_item = self._node_items.get(e_item.from_node)
+            tn_item = self._node_items.get(e_item.to_node)
+            if fn_item is not None and tn_item is not None:
+                e_item.update_endpoints(
+                    fn_item.pin_scene_pos(e_item.from_pin, is_input=False),
+                    tn_item.pin_scene_pos(e_item.to_pin, is_input=True),
+                )
         self._set_dirty(True)
         if hasattr(self, "minimap"):
             self.minimap.update()
@@ -5365,8 +5378,9 @@ class QtBlueprintEditorPage(QWidget):
         try:
             if cfg is not None and cfg.map_lni_dir and Path(cfg.map_lni_dir).is_dir():
                 custom_objs = load_map_objects(Path(cfg.map_lni_dir), obj_cat)
-                for oid, data in sorted(custom_objs.items()):
-                    nm = str(data.get("Name") or data.get("Tip") or oid)
+                for e in sorted(custom_objs, key=lambda entry: entry.obj_id):
+                    oid = e.obj_id
+                    nm = str(e.fields.get("Name") or e.fields.get("Tip") or oid)
                     entries.append((oid, nm, True))
                     seen.add(oid)
         except Exception:
