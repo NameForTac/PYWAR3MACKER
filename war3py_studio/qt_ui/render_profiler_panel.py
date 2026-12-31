@@ -112,6 +112,8 @@ def _sample(payload):
     passes = row.get("pass_timings_us", {})
     if "gpu_total_us" in passes:
         row.setdefault("gpu_total_us", passes.pop("gpu_total_us"))
+    if "frame_total" in passes:
+        row.setdefault("gpu_total_us", passes.pop("frame_total"))
     return row
 
 
@@ -121,6 +123,8 @@ def _va_warning(row):
 
 
 class _PassBar(QWidget):
+    COLORS = {"grass": "#84cc16", "float_text": "#f59e0b", "distortion": "#a855f7"}
+
     def __init__(self, parent):
         super().__init__(parent)
         self.setFixedHeight(12)
@@ -136,7 +140,7 @@ class _PassBar(QWidget):
             for i, (name, us) in enumerate(self.timings.items()):
                 elapsed += us
                 right = round(self.width() * elapsed / total)
-                color = QColor("#84cc16") if name == "grass" else QColor.fromHsv(180 + i*47 % 170, 155, 225)
+                color = QColor(self.COLORS[name]) if name in self.COLORS else QColor.fromHsv(180 + i*47 % 170, 155, 225)
                 painter.fillRect(left, 0, right-left, self.height(), color)
                 left = right
 
@@ -281,6 +285,9 @@ class QtRenderProfilerPanel(QWidget):
             ("grass_blade_total", "GPU草地株数"), ("grass_bender_count", "草地扰动源"),
             ("local_shadow_lights", "局部阴影灯"), ("gpu_combat_hud_count", "GPU 血条"),
             ("footprint_count", "脚印"), ("spring_bone_units", "弹簧骨骼单位"),
+            ("floating_text_active", "战斗飘字"), ("distortion_active_count", "屏幕扭曲"),
+            ("unit_fx_active_count", "单位状态"), ("grass_near_count", "草丛近 LOD"),
+            ("grass_far_count", "草丛远 LOD"),
         ) if key in row]
         for key, title in (("rain_puddle_strength", "雨水积水"), ("snow_cover_strength", "积雪")):
             if key in row:
@@ -289,7 +296,8 @@ class QtRenderProfilerPanel(QWidget):
             preset = row["reverb_preset"]
             names = ("none", "open_field", "cathedral", "cavern", "forest")
             stats.append("混响 " + (names[int(preset)] if preset in range(5) else "未知"))
-        for key, title in (("ssr_active", "SSR"), ("grass_active", "GPU草地"), ("sequencer_playing", "序列播放")):
+        for key, title in (("ssgi_active", "SSGI"), ("cloud_shadow_active", "云影"),
+                           ("ssr_active", "SSR"), ("grass_active", "GPU草地"), ("sequencer_playing", "序列播放")):
             if key in row:
                 stats.append(title + (" 开" if row[key] else " 关"))
         if stats:
@@ -299,7 +307,8 @@ class QtRenderProfilerPanel(QWidget):
             self.pass_bar.timings = {} if row.get("gpu_timer_valid") is False else passes
             self.pass_bar.update()
         labels = {"grass": "GPU草地 (grass)", "local_shadow": "局部阴影 (local_shadow)",
-                  "combat_hud": "GPU 血条 (combat_hud)"}
+                  "combat_hud": "GPU 血条 (combat_hud)", "float_text": "战斗飘字 (float_text)",
+                  "distortion": "屏幕扭曲 (distortion)"}
         details = [f"{labels.get(name, name)} {us / 1000:.3f} ms" for name, us in sorted(
             passes.items(), key=lambda pair: -pair[1])]
         if row.get("gpu_timer_valid") is False:

@@ -13,6 +13,15 @@ PRESETS = {
     "迷雾水芦": (0.20, 0.31, 0.28),
     "霜原寒草": (0.32, 0.40, 0.38),
 }
+VEG_KINDS = {0: "短苔草", 1: "高荒草", 2: "沼泽芦苇", 3: "林地蕨类", 4: "暗黑野花"}
+KIND_DEFAULT_COLORS = {
+    0: PRESETS["索格伦深苔"],
+    1: PRESETS["枯黄荒草"],
+    2: PRESETS["迷雾水芦"],
+    3: (0.17, 0.33, 0.17),
+    4: (0.23, 0.34, 0.20),
+}
+_DEFAULT_COLOR = object()
 
 
 def brush_radius(tiles):
@@ -33,18 +42,36 @@ class GrassPatch:
     density: float
     height: float
     color: tuple[float, float, float]
+    kind: int = 0
+    ground_blend: float = .35
+    jitter: float = .35
 
-    @classmethod
-    def make(cls, x, y, radius, density, height, color):
+    def __post_init__(self):
+        if type(self.kind) is not int:
+            raise ValueError("Invalid grass kind")
+        kind = min(4, max(0, self.kind))
+        color = KIND_DEFAULT_COLORS[kind] if self.color is _DEFAULT_COLOR else self.color
         if not isinstance(color, (list, tuple)) or len(color) != 3:
             raise ValueError("Invalid grass color")
-        return cls(_number(x), _number(y), _number(radius, 16, 2048),
-                   _number(density, .05, 4), _number(height, .3, 2.5),
-                   tuple(_number(c, 0, 1) for c in color))
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "color", tuple(_number(c, 0, 1) for c in color))
+        object.__setattr__(self, "x", _number(self.x))
+        object.__setattr__(self, "y", _number(self.y))
+        object.__setattr__(self, "radius", _number(self.radius, 16, 2048))
+        object.__setattr__(self, "density", _number(self.density, .05, 4))
+        object.__setattr__(self, "height", _number(self.height, .3, 2.5))
+        object.__setattr__(self, "ground_blend", _number(self.ground_blend, 0, 1))
+        object.__setattr__(self, "jitter", _number(self.jitter, 0, 1))
+
+    @classmethod
+    def make(cls, x, y, radius, density, height, color=_DEFAULT_COLOR,
+             kind=0, ground_blend=.35, jitter=.35):
+        return cls(x, y, radius, density, height, color, kind, ground_blend, jitter)
 
     def as_dict(self):
         return dict(x=self.x, y=self.y, radius=self.radius, density=self.density,
-                    height=self.height, color=list(self.color))
+                    height=self.height, color=list(self.color), kind=self.kind,
+                    ground_blend=self.ground_blend, jitter=self.jitter)
 
 
 class GrassPatchStore:
@@ -64,7 +91,8 @@ class GrassPatchStore:
         source = primary if primary and primary.is_file() else local
         if source and source.is_file():
             doc = json.loads(source.read_text(encoding="utf-8-sig"))
-            if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("patches"), list):
+            if (not isinstance(doc, dict) or type(doc.get("version")) is not int
+                    or doc["version"] not in (1, 2) or not isinstance(doc.get("patches"), list)):
                 raise ValueError("Invalid grass document")
             for row in doc["patches"]:
                 if len(store.patches) >= MAX_PATCHES:
@@ -84,16 +112,19 @@ class GrassPatchStore:
         self.patches = list(snapshot[:MAX_PATCHES])
         self.dirty = True
 
-    def paint(self, x, y, radius, density=1.0, height=1.0, color=PRESETS["索格伦深苔"]):
+    def paint(self, x, y, radius, density=1.0, height=1.0, color=_DEFAULT_COLOR,
+              kind=0, ground_blend=.35, jitter=.35):
         if len(self.patches) >= MAX_PATCHES:
             return False
         try:
-            p = GrassPatch.make(x, y, radius, density, height, color)
+            p = GrassPatch.make(x, y, radius, density, height, color, kind, ground_blend, jitter)
         except (ValueError, TypeError, OverflowError):
             return False
         if self.patches:
             last = self.patches[-1]
             if (math.hypot(last.x - p.x, last.y - p.y) < p.radius * .35
+                    and last.kind == p.kind and last.ground_blend == p.ground_blend
+                    and last.jitter == p.jitter
                     and math.isclose(last.radius, p.radius, rel_tol=.02)
                     and abs(last.height - p.height) < .05 and abs(last.density - p.density) < .05
                     and math.dist(last.color, p.color) < .02):
@@ -127,7 +158,7 @@ class GrassPatchStore:
     def save(self):
         if not self.dirty or not self.path:
             return
-        data = json.dumps({"version": 1, "patches": [p.as_dict() for p in self.patches]},
+        data = json.dumps({"version": 2, "patches": [p.as_dict() for p in self.patches]},
                           allow_nan=False, indent=2)
         for path in (self._mirror, self.path):
             if path is None:

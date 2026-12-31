@@ -10,7 +10,7 @@ import numpy as np
 from OpenGL import GL
 
 from war3py_studio.core.render_scene_doc import (
-    TONE_MAPPERS, VOLUME_DEFAULTS, VOLUME_ENUMS, VOLUME_FIELDS, volume_value,
+    P5_FIELDS, TONE_MAPPERS, VOLUME_DEFAULTS, VOLUME_ENUMS, VOLUME_FIELDS, volume_value,
 )
 
 
@@ -503,6 +503,34 @@ varying vec2 uv;
 void main(){uv=gl_Vertex.xy*.5+.5;gl_Position=gl_Vertex;}
 """
 P4_SURFACE = """
+uniform float u_cloud_shadow_strength, u_cloud_shadow_scale, u_cloud_shadow_speed;
+uniform float u_ssgi_strength, u_water_caustics_strength, u_water_ripple_strength;
+uniform float u_distortion_strength, u_preview_seconds;
+float cloudLayer(vec2 q){
+    return sin(q.x+sin(q.y))*cos(q.y+.6*sin(q.x));
+}
+vec3 p5Surface(vec2 p, vec3 c, vec3 pos, float depth){
+    vec2 q = pos.xy*u_cloud_shadow_scale + vec2(1.,.43)*u_preview_seconds*u_cloud_shadow_speed;
+    float clouds = cloudLayer(q)+.45*cloudLayer(q*2.13+vec2(1.2,3.7));
+    c *= 1.-u_cloud_shadow_strength*smoothstep(-.55,1.,clouds);
+    float nearFade = 1.-smoothstep(.985,1.,depth);
+    if(u_ssgi_strength>0. && nearFade>0.){
+        vec2 offsetUV = axis*vec2(3.,2.);
+        vec3 bounce = .5*(texture2D(src,p+offsetUV).rgb+texture2D(src,p-offsetUV).rgb);
+        vec3 tint = mix(vec3(.65,.82,1.),vec3(1.,.78,.54),smoothstep(-.1,.1,bounce.r-bounce.b));
+        c += .12*u_ssgi_strength*nearFade*tint*clamp(bounce,0.,1.);
+    }
+    // Approximate shallow water from blue-green surfaces in the color buffer.
+    float shallow = smoothstep(.02,.18,min(c.g,c.b)-c.r)*nearFade;
+    if(shallow>0.){
+        vec2 waves = sin(pos.xy*.041+u_preview_seconds*vec2(1.4,-1.1));
+        vec2 shift = waves*axis*u_water_ripple_strength*u_distortion_strength;
+        c += shallow*.45*(texture2D(src,p+shift).rgb-texture2D(src,p).rgb);
+        float focus = 1.-smoothstep(.0,.26,abs(waves.x+waves.y));
+        c += vec3(.18,.32,.36)*shallow*focus*u_water_caustics_strength;
+    }
+    return max(c,vec3(0.));
+}
 uniform float u_rain_puddle_strength, u_snow_cover_strength;
 uniform float u_sscs_strength, u_local_shadow_strength, u_local_shadow_enabled;
 vec3 p4World(vec2 p, float depth, mat4 invVP){
@@ -576,7 +604,9 @@ vec3 volumeFog(vec2 p, vec3 c){
 vec3 surfaceHints(vec2 p, vec3 c){
     float depth = texture2D(sceneDepth,p).r;
     if(depth >= 1.) return c;
-    if(u_rain_puddle_strength>0. || u_snow_cover_strength>0.){
+    if(u_rain_puddle_strength>0. || u_snow_cover_strength>0. ||
+       u_cloud_shadow_strength>0. || u_ssgi_strength>0. || u_water_caustics_strength>0. ||
+       u_water_ripple_strength*u_distortion_strength>0.){
         // The full-screen vertex shader writes clip coordinates directly,
         // leaving the compatibility camera matrices available for unprojection.
         mat4 invVP = gl_ModelViewProjectionMatrixInverse;
@@ -585,6 +615,7 @@ vec3 surfaceHints(vec2 p, vec3 c){
         vec3 dx = p4World(px,texture2D(sceneDepth,px).r,invVP)-pos;
         vec3 dy = p4World(py,texture2D(sceneDepth,py).r,invVP)-pos;
         c = p4Surface(c,pos,dx,dy);
+        c = p5Surface(p,c,pos,depth);
     }
     float green = smoothstep(.015,.16,c.g-max(c.r,c.b));
     if(u_grass_enabled>.5 && green>0. && u_grass_density>0.){
@@ -705,6 +736,7 @@ class HdrPostProcessPipeline(Resources):
                 self.levels = [[self.target(max(1,w//d),max(1,h//d),fmt) for _ in range(2)]
                                for d in (2,4)]
                 program,self.u = compile_shader(_SCREEN,_POST,GRADE_NAMES+(
+                    *("u_"+key for key in P5_FIELDS), "u_preview_seconds",
                     "u_rain_puddle_strength","u_snow_cover_strength","u_sscs_strength",
                     "u_local_shadow_strength","u_local_shadow_enabled",
                     "u_grass_enabled","u_grass_density","u_grass_wind_strength","u_grass_blade_height",
@@ -733,6 +765,8 @@ class HdrPostProcessPipeline(Resources):
             GL.glUseProgram(self.program)
             u = self.u
             upload_grade(u,env)
+            if "u_preview_seconds" in u:
+                GL.glUniform1f(u["u_preview_seconds"], time.monotonic() % 86400.)
             if "u_wind_phase" in u:
                 GL.glUniform1f(u["u_wind_phase"], (time.monotonic()*2.) % math.tau)
             for i,key in enumerate(("src","halfBlur","quarterBlur","classic","sceneDepth","classicDepth")):

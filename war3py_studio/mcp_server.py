@@ -134,6 +134,31 @@ _register(4, "p4_set_reverb", "设置空间混响", "preset wet", preset=PRESET,
 _register(1, "map_health_audit", "发布体检、资源瘦身估算与联机 Desync 风险定位")
 _register(7, "p4_asset_catalog", "列出模型、纹理、特效和场景资产，统计 BC7 覆盖率")
 
+P5_FIELDS = dict(cloud_shadows=BOOL, cloud_shadow_strength=UNIT, cloud_shadow_scale=COORD,
+                 cloud_shadow_speed=COORD, ssgi=BOOL, ssgi_strength=UNIT, water_caustics=BOOL,
+                 water_caustics_strength=UNIT, water_ripples=BOOL, water_ripple_strength=UNIT,
+                 distortion=BOOL, distortion_strength=UNIT, floating_texts=BOOL, crowd_fast_path=BOOL)
+P5_ACTIONS = ["spawn_floating_texts", "clear_floating_texts", "spawn_distortion_wave",
+              "clear_distortions", "set_unit_visual_fx", "clear_unit_visual_fx"]
+PATCH_FIELDS = dict(x=COORD, y=COORD, radius={**COORD, "minimum": 0}, density=UNIT,
+                    height={**COORD, "minimum": 0}, kind=dict(type="integer", minimum=0, maximum=4),
+                    color=dict(type="array", items=UNIT, minItems=3, maxItems=4),
+                    ground_blend=UNIT, jitter=UNIT)
+PATCH = dict(type="object", properties=PATCH_FIELDS, required=["x", "y", "radius"],
+             additionalProperties=False)
+_register(3, "grass_brush", "草斑绘制、按圆内中心擦除、清空、列出或推送。默认离线预演",
+          "action", action={**STR, "enum": ["paint", "erase", "clear", "list", "push"]},
+          patches=dict(type="array", items=PATCH, minItems=0, maxItems=4096),
+          push={**BOOL, "default": False}, **P4_LIVE)
+_register(4, "p5_environment", "预演或设置 P5 环境", "config",
+          config=dict(type="object", properties=P5_FIELDS, required=[], additionalProperties=False),
+          **P4_LIVE)
+_register(4, "p5_combat_fx", "预演或执行 P5 战斗特效", "action",
+          action={**STR, "enum": P5_ACTIONS}, payload=OBJ, **P4_LIVE)
+_register(7, "bg_live_capture", "后台检查或抓帧，实跑需要 WAR3PY_WAR3_EXE 绝对路径",
+          action={**STR, "enum": ["health", "capture"]}, map_path=STR, **FILE,
+          timeout_sec=LIVE["timeout_sec"], dry_run=P4_LIVE["dry_run"])
+
 
 def get_mcp_server_catalog():
     return {d: [t["name"] for t in TOOLS.values() if t["domain"] == d] for d in DOMAINS}
@@ -598,13 +623,18 @@ def _profile(args):
                 gpu_pass_ms={k: sum(v) / len(v) / 1000 for k, v in timings.items()})
 
 
+def _capture_path(root, raw):
+    path = _safe_child(root, raw)
+    if path.suffix.lower() != ".png" or not any(
+            path.is_relative_to(root / folder) for folder in ("captures", "assets/captures")):
+        raise ValueError("仅允许 captures/ 或 assets/captures/ 下的 PNG")
+    return path
+
+
 def _capture(root, args):
     path = None
     if "path" in args:
-        path = _safe_child(root, args["path"])
-        if path.suffix.lower() != ".png" or not any(
-                path.is_relative_to(root / folder) for folder in ("captures", "assets/captures")):
-            raise ValueError("仅允许 captures/ 或 assets/captures/ 下的 PNG")
+        path = _capture_path(root, args["path"])
     packet = dict(type="re_dx11_preview_capture", width=args.get("width", 1280),
                   height=args.get("height", 720), async_encode=False)
     frame = _exchange(args, packet, "re_dx11_preview_frame")
@@ -718,15 +748,21 @@ def _p4_live(name, args):
     _json(args)
     if name == "ai_director_stage":
         commands = _director_commands(args)
-    elif name == "p4_set_environment":
+    elif name in ("p4_set_environment", "p5_environment"):
         if not args["config"]:
             raise ValueError("config 不能为空")
-        commands = [dict(op="set_p4_config", **args["config"])]
+        commands = [dict(op="set_p5_config" if name == "p5_environment" else "set_p4_config",
+                         **args["config"])]
+    elif name == "p5_combat_fx":
+        payload = args.get("payload", {})
+        if "op" in payload or (not payload and not args["action"].startswith("clear_")):
+            raise ValueError("payload 缺失或包含 op")
+        commands = [dict(payload, op=args["action"])]
     elif name == "p4_sample_surface":
         commands = [dict(op="sample_surface_material", x=args["x"], y=args["y"])]
     else:
         commands = [dict(op="audio_reverb_set", preset=args["preset"], wet=args["wet"])]
-    for command in commands:
+    for command in commands if name != "p5_combat_fx" else ():
         for key in ("preset", "reverb_preset"):
             if isinstance(command.get(key), str):
                 command[key] = PRESET["anyOf"][0]["enum"].index(command[key])
@@ -766,7 +802,10 @@ def _p4_live(name, args):
             else:
                 profile = _profile(args)
                 timings = profile["gpu_pass_ms"]
-                result[step] = dict(profile, pass_count=len(timings), expected_pass_count=17,
+                p5 = {"float_text", "distortion"}
+                result[step] = dict(profile, pass_count=len(timings),
+                                    expected_pass_count=17 + len(p5 & timings.keys()),
+                                    missing_p5=sorted(p5 - timings.keys()),
                                     slowest_pass=max(timings, key=timings.get, default=None),
                                     missing_p4=sorted({"local_shadow", "combat_hud"} - timings.keys()))
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
@@ -775,8 +814,77 @@ def _p4_live(name, args):
     return result
 
 
+def _grass_brush(root, args):
+    path = _safe_child(root, "assets/d4_pbr/d4_grass_patches.json")
+    doc = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {"patches": []}
+    if not isinstance(doc, dict) or not isinstance(doc.get("patches"), list):
+        raise ValueError("无效草斑文件")
+    doc.setdefault("version", 1)
+    _json(doc)
+    patches = doc["patches"]
+    for patch in patches:
+        if not isinstance(patch, dict):
+            raise ValueError("无效草斑")
+        _check({k: v for k, v in patch.items() if k in PATCH_FIELDS}, PATCH)
+    action = args["action"]
+    brushes = args.get("patches", [])
+    if action in ("paint", "erase") and (not brushes or any(b["radius"] <= 0 for b in brushes)):
+        raise ValueError("需要正半径草刷")
+    if action == "paint":
+        patches.extend(dict({"density": 1, "height": 1, "color": [1, 1, 1], "kind": 0,
+                             "ground_blend": 0, "jitter": 0}, **b) for b in brushes)
+    elif action == "erase":
+        patches[:] = [p for p in patches if not any(
+            math.hypot(p["x"] - b["x"], p["y"] - b["y"]) <= b["radius"] for b in brushes)]
+    elif action == "clear":
+        patches.clear()
+    dry = args.get("dry_run", True)
+    push = action == "push" or args.get("push", False)
+    result = dict(dry_run=dry, action=action, push=push, count=len(patches), patches=patches,
+                  version=doc["version"], path=path.relative_to(root).as_posix(), saved=False)
+    if not dry and action in ("paint", "erase", "clear"):
+        _save(path, doc)
+        result["saved"] = True
+    if push and not dry:
+        try:
+            ack = (_command(args, "set_grass_patches", {"patches": patches}) if patches
+                   else _command(args, "clear_grass_patches"))
+            if ack.get("ok") is False:
+                raise RuntimeError(ack.get("error") or "草斑推送失败")
+            result["live"] = ack
+        except (OSError, ValueError, RuntimeError) as exc:
+            result.update(status="degraded", error=str(exc))
+    return result
+
+
+def _bg_capture(root, args):
+    from .core.bg_war3_runner import BackgroundWar3Runner
+    path = _capture_path(root, args.get("path", "captures/war3.png"))
+    map_path = _safe_child(root, args["map_path"]) if "map_path" in args else None
+    if map_path and map_path.suffix.lower() not in (".w3x", ".w3m"):
+        raise ValueError("需要 w3x 或 w3m 地图")
+    exe = os.getenv("WAR3PY_WAR3_EXE")
+    plan = dict(action=args.get("action", "capture"), dry_run=args.get("dry_run", True),
+                path=path.relative_to(root).as_posix(), map_path=args.get("map_path"),
+                war3_exe=exe, no_activate=True, wShowWindow=4, z_order="HWND_BOTTOM",
+                ex_style="WS_EX_NOACTIVATE", print_window_flags=3, terminate_child_only=True)
+    if plan["dry_run"]:
+        return plan
+    if not exe or not Path(exe).is_absolute() or (map_path and not map_path.is_file()):
+        raise ValueError("请设置 WAR3PY_WAR3_EXE 绝对路径并检查地图")
+    with BackgroundWar3Runner(_local(exe), map_path, args.get("timeout_sec", 20)) as runner:
+        if not runner.is_war3_in_background():
+            raise RuntimeError("War3 未处于后台")
+        if plan["action"] == "capture":
+            data = runner.capture()
+            with atomic_target(path) as tmp:
+                tmp.write_bytes(data)
+    return dict(plan, background=True)
+
+
 def _run(name, args):
-    if name in ("ai_director_stage", "p4_set_environment", "p4_sample_surface", "p4_set_reverb"):
+    if name in ("ai_director_stage", "p4_set_environment", "p4_sample_surface", "p4_set_reverb",
+                "p5_environment", "p5_combat_fx"):
         return _p4_live(name, args)
     if name == "live_exec":
         return _live(args)
@@ -790,6 +898,10 @@ def _run(name, args):
     if not root.is_dir():
         raise ValueError("项目目录不存在")
     cfg.project_dir = str(root)
+    if name == "grass_brush":
+        return _grass_brush(root, args)
+    if name == "bg_live_capture":
+        return _bg_capture(root, args)
     if name in ("map_health_audit", "p4_asset_catalog"):
         from .core.map_health_auditor import audit_project_health, asset_catalog
         return audit_project_health(root) if name == "map_health_audit" else asset_catalog(root)
@@ -921,7 +1033,9 @@ def dispatch(req):
             elif cursor == "p3":
                 result = {"tools": tools[30:40], "nextCursor": "p4"}
             elif cursor == "p4":
-                result = {"tools": tools[40:]}
+                result = {"tools": tools[40:46], "nextCursor": "p5"}
+            elif cursor == "p5":
+                result = {"tools": tools[46:]}
             else:
                 return dict(reply, error={"code": -32602, "message": "Invalid cursor"})
         elif method == "tools/call":

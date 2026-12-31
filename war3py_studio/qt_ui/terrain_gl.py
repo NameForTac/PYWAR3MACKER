@@ -1239,7 +1239,9 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._asset_loader: Optional[War3AssetLoader] = None
         self._d4_splat_bundle = None
         self._grass_patches = ()
-        self._grass_points = {}
+        self._grass_meshes = {}
+        self._grass_batch = None
+        self._grass_ground = None
         self._fog_sample = None
         self._volcanic_transition = None
         self._d4_atlas_tex = self._d4_splat_tex = 0
@@ -1472,7 +1474,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
         self._water_anim_loaded = False
         self._shore_tex_loaded = False
         self._Z_grid = self._N_grid = self._water_grid = None
-        self._grass_points.clear()
+        self._invalidate_grass_mesh()
         self._re_ground_paths = None
         self._release_all_vbos()
         self._grid_512_verts = None
@@ -2777,7 +2779,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
     ) -> None:
         if mesh_dirty:
             self._mesh_dirty = True
-            self._grass_points.clear()
+            self._invalidate_grass_mesh()
         self._wpm_grid_cache = None
         self._wpm_vbo_cache = None
         self._wpm_lines_cache = None
@@ -3213,7 +3215,7 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         Z = (gh_arr - 8192.0) * 0.25 + (layer.astype(np.float32) - 2.0) * 128.0 + ramp_mid_lift
         self._Z_grid = Z
-        self._grass_points.clear()
+        self._invalidate_grass_mesh()
         self._re_ground_paths = None
         self._release_terrain_vbos()
         self._grid_512_verts = None
@@ -3493,6 +3495,8 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
 
         # 2. 魔兽原版 4 角 16 格透明混合地表（基底层 + 按 tileset 优先级升序透明叠加过渡层）
         normal_mask = ~cell_cliff
+        palette = [np.asarray(tile_label_and_rgb(key, 0)[1]) / 255 for key in render_tiles]
+        self._grass_ground = (eff_tex, palette)
         t_bl = eff_tex[:-1, :-1]
         t_br = eff_tex[:-1, 1:]
         t_tl = eff_tex[1:, :-1]
@@ -7261,44 +7265,96 @@ class TerrainGLWidget(QOpenGLWidget, TerrainGLHudMixin):
             GL.glPopAttrib()
             GL.glUseProgram(program)
 
+    def _invalidate_grass_mesh(self):
+        self._grass_meshes.clear()
+        self._grass_batch = None
+        self._grass_ground = None
+
     def set_grass_patches(self, patches):
-        self._grass_patches = tuple(patches)
-        self._grass_points = {p: self._grass_points[p] for p in self._grass_patches if p in self._grass_points}
+        patches = tuple(patches)
+        if patches != self._grass_patches:
+            self._grass_patches = patches
+            self._grass_meshes = {p: self._grass_meshes[p] for p in patches if p in self._grass_meshes}
+            self._grass_batch = None
         self.update()
 
-    def _draw_grass_patches(self):
-        if not self._grass_patches or self._w3e is None or self._Z_grid is None:
-            return
-        for p in self._grass_patches:
-            if p in self._grass_points:
+    def _build_grass_mesh(self, p):
+        # Height, half-width and outward lean in world units.
+        height, width, lean = ((23, 4, 10), (56, 3, 14), (76, 2.5, 7),
+                               (34, 8, 24), (40, 4, 12))[p.kind]
+        count = max(3, min(96, round(p.density * (p.radius / 24) ** 2)))
+        i = np.arange(count)
+        angle = i * (math.pi * (3 - math.sqrt(5))) + (p.x % 31 + p.y % 23)
+        noise = np.sin(angle * 17.13)
+        radius = p.radius * np.sqrt(i / count) * (1 + .18 * p.jitter * noise)
+        angle += .32 * p.jitter * np.cos(angle * 7)
+        roots, indices, soil = [], [], []
+        for j, (x, y) in enumerate(zip(p.x + radius * np.cos(angle), p.y + radius * np.sin(angle))):
+            gx, gy = self._w3e.world_to_grid(float(x), float(y))
+            if not (0 <= gx <= self._gw - 1 and 0 <= gy <= self._gh - 1):
                 continue
-            points = []
-            for i in range(17):
-                angle = i * math.tau / 16
-                r = p.radius if i < 16 else 0
-                x, y = p.x + r * math.cos(angle), p.y + r * math.sin(angle)
-                gx, gy = self._w3e.world_to_grid(x, y)
-                if 0 <= gx < self._gw and 0 <= gy < self._gh:
-                    points.append((x, y, self.sample_ground_z(gx, gy) + 8))
-            self._grass_points[p] = points
+            roots.append((x, y, self.sample_ground_z(gx, gy)))
+            indices.append(j)
+            rgb = (.32, .27, .18)
+            if self._grass_ground is not None:
+                tiles, palette = self._grass_ground
+                tile = int(tiles[round(gy), round(gx)])
+                if tile < len(palette):
+                    rgb = palette[tile]
+            soil.append(rgb)
+        if not roots:
+            return np.empty((0, 6), dtype=np.float32)
 
-        GL.glPushAttrib(GL.GL_ENABLE_BIT | GL.GL_COLOR_BUFFER_BIT | GL.GL_CURRENT_BIT |
-                        GL.GL_POINT_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        # Three crossed blades per root, interleaved RGB + XYZ for fixed-function GL.
+        a = angle[indices, None] + np.arange(3) * (math.tau / 3)
+        dx, dy = np.cos(a), np.sin(a)
+        mesh = np.empty((len(roots), 3, 3, 6), dtype=np.float32)
+        xyz = mesh[..., 3:]
+        xyz[:] = np.asarray(roots)[:, None, None, :]
+        xyz[:, :, 0, 0] -= width * dy
+        xyz[:, :, 0, 1] += width * dx
+        xyz[:, :, 1, 0] += width * dy
+        xyz[:, :, 1, 1] -= width * dx
+        xyz[:, :, 2, 0] += lean * dx
+        xyz[:, :, 2, 1] += lean * dy
+        xyz[:, :, 2, 2] += height * p.height * (1 + .18 * noise[indices, None] + .13 * dx)
+        base = np.asarray(p.color)
+        mixed = base * (1 - p.ground_blend) + np.asarray(soil) * p.ground_blend
+        mesh[:, :, :2, :3] = .68 * mixed[:, None, None, :]
+        mesh[:, :, 2, :3] = np.minimum(1, base * (1.35 + .15 * dy[..., None]))
+        if p.kind == 4:
+            mesh[::2, 0, 2, :3] = (.55, .19, .64)
+            mesh[1::2, 0, 2, :3] = (.94, .57, .14)
+        return mesh.reshape(-1, 6)
+
+    def _draw_grass_patches(self):
+        if (not self._grass_patches or self._w3e is None or self._Z_grid is None
+                or min(self._gw, self._gh) < 2):
+            return
+        if self._grass_batch is None:
+            for p in self._grass_patches:
+                if p not in self._grass_meshes:
+                    self._grass_meshes[p] = self._build_grass_mesh(p)
+            self._grass_batch = np.concatenate([self._grass_meshes[p] for p in self._grass_patches])
+        if not len(self._grass_batch):
+            return
+
+        GL.glPushAttrib(GL.GL_ENABLE_BIT | GL.GL_CURRENT_BIT | GL.GL_DEPTH_BUFFER_BIT)
         try:
             GL.glDisable(GL.GL_LIGHTING)
             GL.glDisable(GL.GL_TEXTURE_2D)
-            GL.glEnable(GL.GL_BLEND)
-            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
-            GL.glDepthMask(GL.GL_FALSE)
-            GL.glPointSize(4.0)
-            GL.glBegin(GL.GL_POINTS)
+            GL.glDisable(GL.GL_CULL_FACE)
+            GL.glDisable(GL.GL_BLEND)
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glDepthFunc(GL.GL_LEQUAL)
+            GL.glDepthMask(GL.GL_TRUE)
+            GL.glPushClientAttrib(GL.GL_CLIENT_VERTEX_ARRAY_BIT)
             try:
-                for p, points in self._grass_points.items():
-                    GL.glColor4f(*p.color, 0.75)
-                    for point in points:
-                        GL.glVertex3f(*point)
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
+                GL.glInterleavedArrays(GL.GL_C3F_V3F, 0, self._grass_batch)
+                GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(self._grass_batch))
             finally:
-                GL.glEnd()
+                GL.glPopClientAttrib()
         finally:
             GL.glPopAttrib()
 

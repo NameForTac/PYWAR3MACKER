@@ -50,7 +50,9 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import StudioConfig
-from ..terrain_editor.grass_patch_store import GrassPatchStore, PRESETS, brush_radius
+from ..terrain_editor.grass_patch_store import (
+    GrassPatchStore, KIND_DEFAULT_COLORS, PRESETS, VEG_KINDS, brush_radius,
+)
 from ..object_editor.store import load_base_templates, load_map_objects, unquote_lni_value
 from ..terrain_editor.ai_bridge import DEFAULT_TERRAIN_AI_PORT, TerrainAIBridgeServer
 from ..terrain_editor.ai_ops import (
@@ -170,7 +172,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
         self._grass_count = None
         self._grass_mode = "涂抹"
         self._grass_density = self._grass_height = 1.0
-        self._grass_preset = next(iter(PRESETS))
+        self._grass_kind = 0
+        self._grass_ground_blend = self._grass_jitter = .35
+        self._grass_preset = "形态默认色"
         self._live_preview = None
         self._re_doc = self._re_snapshot = self._re_root = None
         self._engine_scene = False
@@ -1439,15 +1443,16 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             combo.currentTextChanged.connect(lambda text: setattr(self, attr, text))
             lay.addWidget(combo)
 
-        def slider(attr, title, low, high):
+        def slider(attr, title, low, high, scale=10):
             label = QLabel()
             control = QSlider(Qt.Orientation.Horizontal)
+            control.setObjectName(attr)
             control.setRange(low, high)
-            control.setValue(round(getattr(self, attr) * 10))
+            control.setValue(round(getattr(self, attr) * scale))
 
             def changed(value):
-                setattr(self, attr, value / 10)
-                label.setText(f"{title}  {value / 10:.1f}")
+                setattr(self, attr, value / scale)
+                label.setText(f"{title}  {value / scale:.2f}")
 
             changed(control.value())
             control.valueChanged.connect(changed)
@@ -1455,9 +1460,18 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             lay.addWidget(control)
 
         choice("_grass_mode", ("涂抹", "擦除"))
+        lay.addWidget(QLabel("植被形态"))
+        kinds = QComboBox()
+        kinds.setObjectName("_grass_kind")
+        kinds.addItems(list(VEG_KINDS.values()))
+        kinds.setCurrentIndex(self._grass_kind)
+        kinds.currentIndexChanged.connect(lambda index: setattr(self, "_grass_kind", index))
+        lay.addWidget(kinds)
         slider("_grass_density", "密度", 2, 30)
         slider("_grass_height", "高度", 5, 20)
-        choice("_grass_preset", PRESETS)
+        choice("_grass_preset", ("形态默认色", *PRESETS))
+        slider("_grass_ground_blend", "底色融合 (0.0~1.0)", 0, 100, 100)
+        slider("_grass_jitter", "边缘打散 (0.0~1.0)", 0, 100, 100)
         self._grass_count = QLabel()
         lay.addWidget(self._grass_count)
         self._refresh_grass()
@@ -2972,7 +2986,9 @@ class QtTerrainEditorPage(QWidget, TerrainTextureOpsMixin):
             if self._grass_mode == "擦除":
                 return self._grass.erase(wx, wy, radius)
             return self._grass.paint(wx, wy, radius, self._grass_density, self._grass_height,
-                                     PRESETS[self._grass_preset])
+                                     PRESETS.get(self._grass_preset, KIND_DEFAULT_COLORS[self._grass_kind]),
+                                     kind=self._grass_kind, ground_blend=self._grass_ground_blend,
+                                     jitter=self._grass_jitter)
         if self._tool == "d4_splat":
             bundle = self.gl_view._d4_splat_bundle
             if bundle is None or (self._d4_brush_mode == "replace" and self._d4_slice is None):

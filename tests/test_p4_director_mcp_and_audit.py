@@ -86,13 +86,13 @@ def test_clean_and_scope(tmp_path):
 def test_catalog():
     names = []
     params = {}
-    for count in (30, 10, 6):
+    for count in (30, 10, 6, 4):
         page = server.dispatch(dict(jsonrpc="2.0", method="tools/list", id=1, params=params))["result"]
         assert len(page["tools"]) == count
         names.extend(t["name"] for t in page["tools"])
         params["cursor"] = page.get("nextCursor")
     assert params["cursor"] is None
-    assert len(set(names)) == len(server.TOOLS) == 46
+    assert len(set(names)) == len(server.TOOLS) == 50
 
 
 @pytest.mark.parametrize("name,args,op", [

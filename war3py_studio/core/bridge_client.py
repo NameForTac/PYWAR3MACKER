@@ -11,6 +11,7 @@ from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional
 
 from .render_scene_doc import (INDICATOR_SHAPES, TELEGRAPH_SHAPES, UNIT_SHADER_FX_MODES,
+                               VOLUME_FIELDS,
                                INDICATOR_STYLES, TELEGRAPH_STYLES, bounded_number, clean_ground_theme)
 
 
@@ -131,6 +132,8 @@ _COUNTERS = (
     "bc_tex_count", "va_trim_events", "live_shm_seq", "forward_light_count",
     "depth_decal_count", "gpu_particle_count", "va_guard_level",
     "local_shadow_lights", "gpu_combat_hud_count", "footprint_count", "spring_bone_units",
+    "floating_text_active", "distortion_active_count", "unit_fx_active_count",
+    "grass_near_count", "grass_far_count",
 )
 _MEASUREMENTS = (
     "rain_puddle_strength", "snow_cover_strength", "sscs_strength", "reverb_wet", "reverb_preset",
@@ -140,6 +143,7 @@ _MEASUREMENTS = (
 _FLAGS = ("gpu_timer_valid", "live_shm_active", "froxel_active", "forward_plus_active", "cs50_supported")
 _FLAGS += ("grass_active", "ssr_active", "sequencer_playing")
 _FLAGS += ("local_shadow_active", "gpu_combat_hud_active")
+_FLAGS += ("ssgi_active", "cloud_shadow_active")
 _CAMERA_KEYS = ("cam_eye", "cam_focus")
 _EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, *_CAMERA_KEYS, "resolution", "pass_timings_us", "gpu_pass_us")
 
@@ -495,13 +499,81 @@ class StudioBridgeClient:
                 op = next(reversed(self._exec_results), None)
             return deepcopy(self._exec_results.get(op))
 
-    def set_p4_config(self, config=None, **kwargs) -> bool:
+    def _send_config(self, operation, config, kwargs):
         if config is not None and not isinstance(config, dict):
             return False
         fields = {**(config or {}), **kwargs}
-        if not fields or "op" in fields:
+        if not fields or "op" in fields or "config" in fields:
             return False
-        return self.send_re_exec_json(dict(fields, op="set_p4_config"))
+        for key, value in fields.items():
+            if not isinstance(key, str) or not key.strip():
+                return False
+            if key in VOLUME_FIELDS:
+                _, low, high = VOLUME_FIELDS[key]
+                if type(value) is bool and (key.endswith("_enabled") or key == "footprint_decals"):
+                    continue
+                if not self._re_number(value) or not low <= value <= high:
+                    return False
+                if key == "reverb_preset" and value not in range(5):
+                    return False
+            elif type(value) is not bool and not self._re_number(value):
+                return False
+        return self.send_re_exec_json(dict(fields, op=operation))
+
+    def set_p4_config(self, config=None, **kwargs) -> bool:
+        return self._send_config("set_p4_config", config, kwargs)
+
+    send_re_set_p4_config = set_p4_config
+
+    def send_re_set_p5_config(self, config=None, **kwargs) -> bool:
+        return self._send_config("set_p5_config", config, kwargs)
+
+    set_p5_config = send_re_set_p5_config
+
+    @classmethod
+    def _valid_fx_fields(cls, fields):
+        if not isinstance(fields, dict) or not fields or "op" in fields:
+            return False
+        for key, value in fields.items():
+            if not isinstance(key, str) or not key.strip() or value is None:
+                return False
+            if isinstance(value, str) and not value.strip():
+                return False
+            if isinstance(value, (list, dict)) and not value:
+                return False
+            if key in ("x", "y", "z", "strength", "radius", "duration", "size"):
+                if not cls._re_number(value) or (key in ("radius", "duration", "size") and value <= 0):
+                    return False
+            if key == "text" and not isinstance(value, str):
+                return False
+        return True
+
+    def send_re_spawn_floating_texts(self, items: list[dict]) -> bool:
+        return (isinstance(items, list) and 0 < len(items) <= 16384
+                and all(self._valid_fx_fields(item) for item in items)
+                and self.send_re_exec_json(dict(op="spawn_floating_texts", items=items)))
+
+    def send_re_clear_floating_texts(self) -> bool:
+        return self.send_re_exec_json(dict(op="clear_floating_texts"))
+
+    def send_re_spawn_distortion_wave(self, x, y, z, radius=240., strength=1., duration=.9,
+                                      kind="shockwave") -> bool:
+        if not (all(self._re_number(v) for v in (x, y, z, radius, strength, duration))
+                and radius > 0 and duration > 0 and strength >= 0
+                and _preview_text(kind, 64) and kind.strip()):
+            return False
+        return self.send_re_exec_json(dict(op="spawn_distortion_wave", x=x, y=y, z=z,
+                                           radius=radius, strength=strength, duration=duration, kind=kind))
+
+    def send_re_clear_distortions(self) -> bool:
+        return self.send_re_exec_json(dict(op="clear_distortions"))
+
+    def send_re_set_unit_visual_fx(self, **fields) -> bool:
+        return (self._valid_fx_fields(fields)
+                and self.send_re_exec_json(dict(fields, op="set_unit_visual_fx")))
+
+    def send_re_clear_unit_visual_fx(self) -> bool:
+        return self.send_re_exec_json(dict(op="clear_unit_visual_fx"))
 
     def sample_surface_material(self, x, y) -> bool:
         return (self._re_number(x) and self._re_number(y)

@@ -1,8 +1,8 @@
 {
-    "version":  "2.1.1",
+    "version":  "2.2.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v2.1.1（Runtime SDK v0.12.1）：1) 修复非前台窗口 VK_F6 绕过黑名单触发原生 QuickSave 空指针崩溃（Game.dll 0x6F261C58）；2) 彻底移除自动生草并升级为纯手工刷草管线（d4_grass_patches.json + 3 叶片扇形立体草丛 + 小助手地形编辑器「🌿 草地」画笔/擦除/4色预设/15679 实时热推/清空）；3) 修复 V-1（2/3 色 MMRFX v3 渐变过早透明消失）、V-2（VFX 层上限 12→16 解锁 13 层 frost_rift_ultimate）、V-4（俯视角水面 Hi-Z SSR 倒影增强）；4) 同步项目模板 studio_bridge.py 放行 set_grass_patches / clear_grass_patches。",
-    "exe_sha256":  "d022e7130f635e940dbab97e51235f10d885fbf6bcbb523844bcffd278b5b09d",
-    "installer_file":  "War3PyStudio_v2.1.1_Setup.exe",
-    "installer_sha256":  "849e06f17c6d7f4a13e02a419c169eb2b684b69610da1707d1b4b9df3d4c33ad"
+    "changelog":  "PY作图小助手 v2.2.0（Runtime SDK v0.13.0 / Phase P5）：1) 5 形态手工植被微生态 + 地表底色融合 + 2 级 LOD（6,862 丛仅 0.082 ms）+ 贴花焦痕/冰霜压草 + 3D 立体草丛集群预览；2) ARPG 打击感三件套：单 DrawCall GPU 实例化 SDF 战斗飘字（1,050 并发仅 0.008 ms）、Screen-Space 热浪/冲击波/传送门扭曲折射（0.009 ms，空闲 0.000 ms）、单位 PBR 四态（受击闪白/冰冻/毒脉/霸体）与三色溶解；3) 电影级活光影与水体交互：零额外 Pass 动态云影、半分率 2-MRT SSGI 间接光漫反射（+0.018 ms）、浅水解析菱形焦散与涉水同心涟漪（+0.000 ms）；4) 500 单位大军团专属 1-Bone 超轻管线（S6_LEGION500 497 单位达 602.7 FPS / units=0.119 ms）；5) 沉淀纯后台无焦点真机运行/抓帧器（bg_war3_runner.py）、19-Pass GPU 剖析面板与 50 工具一站式统一 MCP。",
+    "exe_sha256":  "d595fa6f3399c9b62b0ec12748d50c5f286d08aa81bbb840c507fa58f7d279b3",
+    "installer_file":  "War3PyStudio_v2.2.0_Setup.exe",
+    "installer_sha256":  "32c5adbcd706188bbf0192906216146e5ad0f706c764bd87875090b1206465f2"
 }

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
 from war3py_studio.core.render_scene_doc import (
-    VOLUME_FIELDS, VOLUME_SWITCHES, clean_volume_profile, volume_value,
+    P5_FIELDS, VOLUME_FIELDS, VOLUME_SWITCHES, clean_volume_profile, volume_value,
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
@@ -32,6 +32,10 @@ P4_FIELDS = {
 }
 
 VOLUME_LABELS = {
+    "cloud_shadow_strength": "云影强度", "cloud_shadow_scale": "云影缩放",
+    "cloud_shadow_speed": "云影速度", "ssgi_strength": "SSGI 间接光强度",
+    "water_caustics_strength": "浅水焦散强度", "water_ripple_strength": "水面涟漪强度",
+    "distortion_strength": "屏幕扭曲强度",
     "temperature": "色温（冷 → 暖）", "tone_mapper": "色调映射",
     "lut_preset": "LUT 预设", "lut_strength": "LUT 强度",
     "cas_sharpness": "CAS 锐化强度", "radial_blur": "径向模糊",
@@ -520,6 +524,10 @@ class QtRenderEnginePage(QWidget):
         unit.addRow("特效色", self._fx_color)
         unit.addRow(row(button("▶ 实机触发单位特效", lambda: self.send("unit_shader_fx", self._fx_values())),
                         button("✕ 清除特效", self.clear_unit_fx_preview)))
+        unit.addRow("P5 · 沿用指示器中心", row(
+            button("飘字测试", self._test_floating_text),
+            button("冲击波扭曲", lambda: self.send("spawn_distortion_wave", *self._test_position())),
+            button("清除 P5 战斗表现", self._clear_p5)))
         for widget in (self._effect, self._target):
             widget.currentTextChanged.connect(self._preview_fx)
         for spin in (self._intensity, self._duration, self._dissolve):
@@ -879,10 +887,21 @@ class QtRenderEnginePage(QWidget):
                     self.select(section, item["id"])
                     break
 
+    def _test_position(self):
+        return self._center[0].value(), self._center[1].value(), 80.
+
+    def _test_floating_text(self):
+        x, y, z = self._test_position()
+        self.send("spawn_floating_texts", [dict(text="-128", x=x, y=y, z=z)])
+
+    def _clear_p5(self):
+        for operation in ("clear_floating_texts", "clear_distortions", "clear_unit_visual_fx"):
+            self.send(operation)
+
     def _push_workshop(self, values):
         section, key = self.selection
         item = self.current()
-        config = {k: values[k] for k in ENVIRONMENT if k in values}
+        config = clean_volume_profile({k: v for k, v in values.items() if k in P4_FIELDS or k in P5_FIELDS})
         if item and section == "volumes" and config:
             self.edit(("profile",), {**item.get("profile", {}), **config})
             self.inspect_item()
@@ -899,12 +918,14 @@ class QtRenderEnginePage(QWidget):
             self.status.setText("请先选择材质")
             return
         if self.connected and config:
-            if hasattr(self.client, "send_re_set_p4_config"):
-                self.send("set_p4_config", config)
-            elif hasattr(self.client, "send_re_p4_config"):
-                self.send("p4_config", config)
-            else:
-                self.send("exec_json", {"op": "set_p4_config", "config": config})
+            for op, keys in (("set_p4_config", P4_FIELDS), ("set_p5_config", P5_FIELDS)):
+                fields = {k: bool(config[k]) if k in VOLUME_SWITCHES else config[k]
+                          for k in keys if k in config}
+                if fields:
+                    if hasattr(self.client, "send_re_" + op):
+                        self.send(op, **fields)
+                    else:
+                        self.send("exec_json", {"op": op, **fields})
         elif not self.connected:
             self.status.setText("实机未连接")
 
@@ -1509,12 +1530,20 @@ class QtRenderEnginePage(QWidget):
             self.asset_browser.params.load_values(ENVIRONMENT, profile)
             for name, (_, default) in P4_FIELDS.items():
                 self.control(form, ("profile", name), profile.get(name, default))
+            form = self.group("P5 云影 · 间接光 · 水面与扭曲")
+            for name, (default, _, _) in P5_FIELDS.items():
+                self.control(form, ("profile", name), profile.get(name, default))
+            form.addRow(button("推送 P5 参数", self._push_p5_profile))
         if section == "materials":
             self._sync_material(item)
             self.material_fields(item)
         if section == "shaders":
             self.fields.addWidget(button("⚡ 在 HLSL IDE 中打开",self.open_shader))
         self.fields.addStretch()
+
+    def _push_p5_profile(self):
+        profile = self.current().get("profile", {})
+        self._push_workshop({k: profile.get(k, spec[0]) for k, spec in P5_FIELDS.items()})
 
     def _sync_material(self, item):
         for panel in (self.asset_browser.params, self.ide.pbr_panel):
@@ -1533,7 +1562,7 @@ class QtRenderEnginePage(QWidget):
         form = self.group(title,not path or path[0] != "profile" or len(path)==1)
         groups = []
         for key,value in {**defaults,**actual}.items():
-            if path == ("profile",) and key in P4_FIELDS:
+            if path == ("profile",) and (key in P4_FIELDS or key in P5_FIELDS):
                 continue
             if not path and (key=="id" or section=="materials" and key in ("colors","floats","vec4s","textures")):
                 continue
@@ -1610,7 +1639,9 @@ class QtRenderEnginePage(QWidget):
             choices = self.options["texture"]
         if path == ("profile", key) and key in P4_FIELDS:
             label, default = P4_FIELDS[key]
-            if not isinstance(value, (float, int)) or not 0 <= value <= 4:
+            if key in VOLUME_FIELDS:
+                value = volume_value(key, value)
+            elif not isinstance(value, (float, int)) or not 0 <= value <= 4:
                 value = default
             if isinstance(default, bool):
                 widget = QCheckBox(checked=bool(value))
@@ -1637,8 +1668,12 @@ class QtRenderEnginePage(QWidget):
                 widget.activated.connect(lambda index: commit(float(index)))
             else:
                 widget = self.number(value)
+                if key == "cloud_shadow_scale":
+                    widget.setDecimals(6)
+                    widget.setValue(value)
                 widget.setRange(*VOLUME_FIELDS[key][1:])
-                widget.setSingleStep(.0001 if key == "volumetric_fog_height_falloff" else .01)
+                widget.setSingleStep({"cloud_shadow_scale": .00001, "cloud_shadow_speed": .001,
+                                      "volumetric_fog_height_falloff": .0001}.get(key, .01))
                 widget.setButtonSymbols(QSpinBox.UpDownArrows)
                 widget.valueChanged.connect(commit)
             widget.setObjectName("volume_" + key)

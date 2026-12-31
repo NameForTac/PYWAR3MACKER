@@ -63,9 +63,12 @@ python scripts\pack_runtime_sdk.py --regen-stubs --out-dist ..\outputs\sdk_relea
 powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 ```
 
-## 4. Phase P4 与 war3py-studio-mcp（SDK v0.12.0）
+## 4. Phase P4 / P5 与 war3py-studio-mcp
 
-入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，共 46 项，分页 30 / 10 / 6。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，共 50 项，分页 30 / 10 / 6 / 4（游标 p3、p4、p5）。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+
+- P5 四项均默认预演。`studio_grass_brush` 离线编辑 assets/d4_pbr/d4_grass_patches.json，显式 push 才热推。`studio_p5_environment` 与 `studio_p5_combat_fx` 经 15679 设置环境与战斗特效。Profiler 识别 float_text 和 distortion，共 17–19 Pass。
+- `studio_bg_live_capture` 支持 health / capture。实跑需设置 WAR3PY_WAR3_EXE 为本机 War3.exe 绝对路径并传 dry_run=false。`core/bg_war3_runner.py` 必须无激活启动、持续置底、失焦时恢复原前台，仅向子窗口发送 WM_ACTIVATEAPP，使用 PrintWindow 抓取客户区。退出只终止本次子进程，禁止按进程名清理。
 
 - **`studio_ai_director_stage`** 用 climate_preset 选择气候，可覆盖草地、SSR、P4 字段，lights 传含 id、position、color、intensity 等属性的对象数组，camera_track 传 keyframes 文档。默认预演，dry_run=false 时顺序热推，可用 capture_live 和 profile_live 自审。status=degraded 时先查 results，已执行步骤不会自动回滚。
 - **`studio_map_health_audit`** 由 `core/map_health_auditor.py` 提供，工作台「更多工具 → 地图发布体检台」打开 `qt_ui/map_health_dialog.py`。静态检查结果需结合实机 Desync 对比复核。PBR 资产浏览入口为 `qt_ui/asset_pbr_browser_widget.py`。

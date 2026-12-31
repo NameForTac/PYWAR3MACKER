@@ -26,6 +26,17 @@ VOLUME_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
                    "local_shadow_enabled", "footprint_decals")
 VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode", "reverb_preset") + VOLUME_SWITCHES
 # Default, minimum, maximum. Missing overrides must inherit from lower volumes.
+P5_FIELDS = {
+    "cloud_shadow_strength": (.32, 0., 1.),
+    "cloud_shadow_scale": (.00055, .0001, .003),
+    "cloud_shadow_speed": (.025, 0., .25),
+    "ssgi_strength": (.38, 0., 1.5),
+    "water_caustics_strength": (.55, 0., 1.5),
+    "water_ripple_strength": (.75, 0., 2.),
+    "distortion_strength": (1., 0., 2.5),
+}
+REVERB_PRESETS = ("none", "open_field", "cathedral", "cavern", "forest")
+
 VOLUME_FIELDS = {
     "temperature": (0., -1., 1.), "tone_mapper": (0., 0., 2.),
     "lut_preset": (0., 0., 4.), "lut_strength": (0., 0., 1.),
@@ -41,6 +52,7 @@ VOLUME_FIELDS = {
     "local_shadow_strength": (.85, 0., 1.), "sscs_strength": (.62, 0., 1.),
     "rain_puddle_strength": (0., 0., 1.), "snow_cover_strength": (0., 0., 1.),
     "reverb_preset": (0., 0., 4.), "reverb_wet": (0., 0., .65),
+    **P5_FIELDS,
     **dict.fromkeys(VOLUME_SWITCHES, (1., 0., 1.)),
 }
 VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
@@ -48,6 +60,9 @@ VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
 
 def volume_value(key, value):
     default, low, high = VOLUME_FIELDS[key]
+    if key == "reverb_preset" and isinstance(value, str):
+        name = value.strip().lower()
+        return float(REVERB_PRESETS.index(name)) if name in REVERB_PRESETS else default
     if key in VOLUME_SWITCHES and isinstance(value, bool):
         return float(value)
     if key == "tone_mapper" and isinstance(value, str):

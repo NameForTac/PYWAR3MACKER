@@ -1017,6 +1017,9 @@ def _handle_re_exec_json(msg: Dict[str, Any]) -> None:
         op = cmd["op"].strip()
         allowed_ops = {
             "set_p1_config", "set_p3_config", "set_p4_config",
+            "set_p5_config", "spawn_floating_texts", "clear_floating_texts",
+            "spawn_distortion_wave", "clear_distortions",
+            "set_unit_visual_fx", "clear_unit_visual_fx",
             "sample_surface_material", "audio_reverb_set",
             "upsert_depth_decal", "remove_depth_decal", "clear_depth_decals",
             "set_grass_patches", "clear_grass_patches",
