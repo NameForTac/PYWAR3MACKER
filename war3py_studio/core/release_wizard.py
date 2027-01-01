@@ -105,6 +105,17 @@ def _pack(cfg, mode, replace, output_path, runner):
     exe = cfg.w3pack_exe
     if runner is None and not exe.is_file():
         raise FileNotFoundError(f"找不到 w3pack：{exe}")
+    if replace and mode == "release":
+        from ..runner import _is_kk_project, _sync_baked_dds_to_lni, maybe_auto_bake_bc_textures
+
+        if _is_kk_project(cfg):
+            replace = False
+        elif runner is None and (root / "assets").is_dir():
+            bake = maybe_auto_bake_bc_textures(cfg, force=True)
+            if bake.get("failed_count"):
+                replace = False
+            if not bake.get("skipped"):
+                _sync_baked_dds_to_lni(cfg)
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as work:
         tmp = Path(work) / target.name

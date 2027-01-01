@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -157,6 +158,121 @@ class TestBaker(unittest.TestCase):
     def inspect(self, data):
         with patch.object(Path, "open", return_value=io.BytesIO(data)):
             return baker.inspect_dds_header(Path("test.dds"))
+
+    def test_protected_sources(self):
+        names = ("ui/btn.png", "ReplaceableTextures/CommandButtons/BTN.blp",
+                 "d4_pbr/d4_world_splat.png", "war3mapPreview.tga", "mmr_boot.tga",
+                 "LoadingScreen.png", "models/UI/card.jpg")
+        self.assertFalse(baker.is_protected_bc_source("gui/building.png"))
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp)
+            for name in names:
+                self.assertTrue(baker.is_protected_bc_source(name.upper().replace("/", "\\")))
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).touch()
+            result = baker.auto_bake_project_textures_incremental(root)
+            self.assertEqual(result["protected_skipped"], len(names))
+            self.assertTrue(result["skipped_no_work"])
+            run.assert_not_called()
+
+    def test_incremental_and_rollback(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp).resolve()
+            exe = root / "mock-tool"
+            exe.touch()
+            src = root / "a.png"
+            src.touch()
+            (root / "b.jpeg").touch()
+            dst = src.with_suffix(".dds")
+
+            def cook(cmd, **kwargs):
+                self.assertFalse(kwargs["shell"])
+                self.assertEqual(cmd[1::2], ["--in", "--out", "--max-dim"])
+                Path(cmd[4]).write_bytes(self.header(98))
+                return Mock(returncode=0)
+
+            run.side_effect = cook
+            bake = baker.auto_bake_project_textures_incremental
+            self.assertEqual(bake(root, exe_path=exe)["baked_count"], 2)
+            run.reset_mock()
+            result = bake(root, exe_path=root / "missing")
+            self.assertTrue(result["skipped_no_work"])
+            self.assertEqual(result["up_to_date_count"], 2)
+            run.assert_not_called()
+            later = dst.stat().st_mtime_ns + 1_000_000_000
+            os.utime(src, ns=(later, later))
+            self.assertEqual(bake(root, exe_path=exe)["baked_count"], 1)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0][2], str(src))
+            dst.write_bytes(b"bad")
+            os.utime(src, ns=(later - 2_000_000_000,) * 2)
+
+            def corrupt(cmd, **kwargs):
+                dst.write_bytes(b"bad")
+                return Mock(returncode=1)
+
+            run.side_effect = corrupt
+            result = bake(root, exe_path=exe)
+            self.assertEqual(result["failed_count"], 1)
+            self.assertEqual(result["invalid_dds"], ["a.dds"])
+            self.assertFalse(dst.exists())
+            self.assertTrue(src.exists())
+
+    def test_glb_companions(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp).resolve()
+            src = root / "hero.glb"
+            src.touch()
+            exe = root / "mock-tool"
+            exe.touch()
+            dst = root / "hero_img0.dds"
+            old = root / "hero_img1.dds"
+
+            def cook(cmd, **kw):
+                self.assertEqual(cmd, [str(exe), "--glb", str(src), "--out-dir", str(root),
+                                       "--max-dim", "1024"])
+                self.assertFalse(dst.exists() or old.exists())
+                dst.write_bytes(self.header(83))
+                return Mock(returncode=0)
+
+            run.side_effect = cook
+            bake = baker.auto_bake_project_textures_incremental
+            self.assertEqual(bake(root, exe_path=exe)["baked_count"], 1)
+            self.assertTrue(bake(root)["skipped_no_work"])
+            old.write_bytes(b"bad")
+            self.assertEqual(bake(root, exe_path=exe)["baked_count"], 1)
+            self.assertEqual(run.call_count, 2)
+
+    def test_dds_sync_and_imports(self):
+        from war3py_studio.config import StudioConfig
+        from war3py_studio.runner import _sync_baked_dds_to_lni, _parse_imp_ini_entries
+
+        with TemporaryDirectory() as tmp:
+            cfg = StudioConfig(project_dir=tmp, map_name="test")
+            for rel in ("vfx/a.dds", "models/b.dds", "ui/c.dds", "models/bad.dds"):
+                src = Path(tmp) / "assets" / rel
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_bytes(b"bad" if "bad" in rel else self.header(80))
+            self.assertEqual(_sync_baked_dds_to_lni(cfg, Mock()), 2)
+            self.assertEqual(_sync_baked_dds_to_lni(cfg, Mock()), 0)
+            imp = cfg.map_lni_dir / "table/imp.ini"
+            self.assertCountEqual(_parse_imp_ini_entries(imp.read_text(encoding="utf-8")),
+                                  ["vfx\\a.dds", "models\\b.dds"])
+
+    def test_bc_config(self):
+        from war3py_studio.config import StudioConfig, load_config, save_config
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "workspaces.toml"
+            for enabled in (False, True):
+                save_config(StudioConfig(auto_bc_bake_on_pack=enabled,
+                                         bc_replace_source_on_pack=not enabled), path)
+                cfg = load_config(path)
+                self.assertIs(cfg.auto_bc_bake_on_pack, enabled)
+                self.assertIs(cfg.bc_replace_source_on_pack, not enabled)
+            path.write_text('auto_bc_bake_on_pack = "false"', encoding="utf-8")
+            cfg = load_config(path)
+            self.assertTrue(cfg.auto_bc_bake_on_pack and cfg.bc_replace_source_on_pack)
 
     def test_formats(self):
         for fmt, name in ((98, "BC7"), (83, "BC5"), (80, "BC4")):

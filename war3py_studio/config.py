@@ -486,6 +486,8 @@ class StudioConfig:
         "https://ghfast.top/", "https://gh-proxy.com/",
     ])
     auto_check_updates: bool = True
+    auto_bc_bake_on_pack: bool = True
+    bc_replace_source_on_pack: bool = True
 
     @classmethod
     def default(cls) -> "StudioConfig":
@@ -701,6 +703,8 @@ def save_config(cfg: StudioConfig, path: Optional[Path] = None) -> Path:
         f"enable_debug = {'true' if cfg.enable_debug else 'false'}",
         f"enable_test = {'true' if cfg.enable_test else 'false'}",
         f"auto_obj_before_run = {'true' if cfg.auto_obj_before_run else 'false'}",
+        f"auto_bc_bake_on_pack = {'true' if cfg.auto_bc_bake_on_pack else 'false'}",
+        f"bc_replace_source_on_pack = {'true' if cfg.bc_replace_source_on_pack else 'false'}",
         f"multiplayer_count = {max(2, min(12, int(cfg.multiplayer_count or 2)))}",
         f"auto_open_live_console = {'true' if cfg.auto_open_live_console else 'false'}",
         f"debug_bridge_port = {max(1024, min(65535, int(cfg.debug_bridge_port or 15679)))}",
@@ -764,6 +768,9 @@ def load_config(path: Optional[Path] = None) -> StudioConfig:
         data = tomllib.loads(source.read_text(encoding="utf-8"))
         valid_keys = asdict(base).keys()
         merged = {k: data.get(k, getattr(base, k)) for k in valid_keys}
+        for key in ("auto_bc_bake_on_pack", "bc_replace_source_on_pack"):
+            if not isinstance(merged[key], bool):
+                merged[key] = getattr(base, key)
         prefixes = merged["release_mirror_prefixes"]
         if not isinstance(prefixes, list) or not all(isinstance(p, str) for p in prefixes):
             merged["release_mirror_prefixes"] = base.release_mirror_prefixes

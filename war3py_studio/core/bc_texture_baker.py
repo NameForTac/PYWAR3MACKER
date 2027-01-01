@@ -70,10 +70,7 @@ def _snapshot(root):
     return files
 
 
-def bake_project_textures(assets_dir: Path, *, max_dim: int = 1024,
-                          skip_existing: bool = True, threads: int = 0,
-                          exe_path: Path | None = None, timeout_sec: float = 300.0) -> dict:
-    """Count new/changed 2D DDS files, including all mip levels in the RGBA estimate."""
+def _validate_root(assets_dir, max_dim, threads, skip_existing, timeout_sec):
     if type(max_dim) is not int or not 1 <= max_dim <= 16384:
         raise ValueError("max_dim must be an integer in 1..16384")
     if type(threads) is not int or not 0 <= threads <= 1024:
@@ -85,6 +82,14 @@ def bake_project_textures(assets_dir: Path, *, max_dim: int = 1024,
     root = Path(assets_dir).resolve()
     if not root.is_dir():
         raise NotADirectoryError(root)
+    return root
+
+
+def bake_project_textures(assets_dir: Path, *, max_dim: int = 1024,
+                          skip_existing: bool = True, threads: int = 0,
+                          exe_path: Path | None = None, timeout_sec: float = 300.0) -> dict:
+    """Count new/changed 2D DDS files, including all mip levels in the RGBA estimate."""
+    root = _validate_root(assets_dir, max_dim, threads, skip_existing, timeout_sec)
     exe = Path(exe_path).resolve() if exe_path is not None else resolve_tex_cook_exe()
     if exe is None or not exe.is_file():
         raise FileNotFoundError(exe or "mmr_tex_cook.exe")
@@ -113,3 +118,109 @@ def bake_project_textures(assets_dir: Path, *, max_dim: int = 1024,
                 uncompressed_rgba_bytes=rgba, compression_ratio=rgba / total if total else 0.0,
                 log_summary=(result.stdout + "\n" + result.stderr).strip()[-4096:],
                 invalid_dds=invalid)
+
+
+def is_protected_bc_source(rel_path: str | Path) -> bool:
+    path = Path(str(rel_path).replace("\\", "/").lower()).as_posix()
+    name = path.rsplit("/", 1)[-1]
+    return ("/ui/" in "/" + path
+            or "/replaceabletextures/commandbuttons" in "/" + path
+            or name in {"d4_world_splat.png", "mmr_boot.tga"}
+            or name.startswith(("war3map", "loadingscreen")))
+
+
+def _outputs(src: Path) -> list[Path]:
+    if src.suffix.lower() != ".glb":
+        return [src.with_suffix(".dds")]
+    # Literal prefix: brackets in model names must not become glob patterns.
+    prefix = src.stem.lower() + "_img"
+    return [p for p in src.parent.iterdir()
+            if p.name.lower().startswith(prefix) and p.suffix.lower() == ".dds"]
+
+
+def _current_dds(path, modified):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_mtime_ns < modified:
+            return False
+        inspect_dds_header(path)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def auto_bake_project_textures_incremental(
+    assets_dir: Path, *, max_dim: int = 1024, threads: int = 0,
+    exe_path: Path | None = None, timeout_sec: float = 300.0,
+) -> dict:
+    """Count unchanged sources separately from newly cooked DDS outputs."""
+    root = _validate_root(assets_dir, max_dim, threads, True, timeout_sec)
+    pending = []
+    current = protected = 0
+    for src in root.rglob("*"):
+        if src.suffix.lower() not in {".png", ".jpg", ".jpeg", ".tga", ".blp", ".glb"}:
+            continue
+        if src.is_symlink() or not src.is_file():
+            continue
+        if is_protected_bc_source(src.relative_to(root)):
+            protected += 1
+            continue
+        outputs = _outputs(src)
+        modified = src.stat().st_mtime_ns
+        if outputs and all(_current_dds(p, modified) for p in outputs):
+            current += 1
+        else:
+            pending.append(src)
+
+    report = dict(exit_code=0, baked_count=0, up_to_date_count=current,
+                  protected_skipped=protected, failed_count=0, dds_bytes=0,
+                  uncompressed_rgba_bytes=0, compression_ratio=0.0,
+                  invalid_dds=[], skipped_no_work=not pending)
+    if not pending:
+        return report
+    exe = Path(exe_path).resolve() if exe_path is not None else resolve_tex_cook_exe()
+    if exe is None or not exe.is_file():
+        raise FileNotFoundError(exe or "mmr_tex_cook.exe")
+
+    # Serialize jobs because different extensions can share a destination.
+    for src in pending:
+        old = _outputs(src)
+        if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in old):
+            report["failed_count"] += 1
+            continue
+        glb = src.suffix.lower() == ".glb"
+        args = (["--glb", str(src), "--out-dir", str(src.parent)] if glb else
+                ["--in", str(src), "--out", str(old[0])])
+        try:
+            for p in old:
+                p.unlink(missing_ok=True)
+            proc = subprocess.run([str(exe), *args, "--max-dim", str(max_dim)],
+                                  shell=False, timeout=timeout_sec, capture_output=True, check=False)
+            code = proc.returncode
+        except (OSError, subprocess.TimeoutExpired):
+            code = 1
+        outputs = [p for p in _outputs(src) if not p.is_symlink() and p.is_file()]
+        valid = []
+        for p in outputs:
+            try:
+                valid.append((p, inspect_dds_header(p)))
+            except (ValueError, OSError):
+                p.unlink(missing_ok=True)
+                report["invalid_dds"].append(p.relative_to(root).as_posix())
+                report["failed_count"] += 1
+        # A partial GLB set would incorrectly pass the next freshness check.
+        if code or (not glb and not outputs) or len(valid) != len(outputs):
+            report["exit_code"] = report["exit_code"] or code or 1
+            if len(valid) == len(outputs):
+                report["failed_count"] += 1
+            for p, _ in valid:
+                p.unlink(missing_ok=True)
+            continue
+        for _, info in valid:
+            report["baked_count"] += 1
+            report["dds_bytes"] += info["file_bytes"]
+            report["uncompressed_rgba_bytes"] += info["uncompressed_rgba_bytes"]
+    if report["failed_count"]:
+        report["exit_code"] = report["exit_code"] or 1
+    if report["dds_bytes"]:
+        report["compression_ratio"] = report["uncompressed_rgba_bytes"] / report["dds_bytes"]
+    return report

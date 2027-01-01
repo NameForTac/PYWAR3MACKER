@@ -148,7 +148,7 @@ class ReleaseWizardDialog(QDialog):
         self.audit = QCheckBox("健康与联机同步体检")
         self.sdk = QCheckBox("Runtime SDK 校验")
         self.pack = QCheckBox("生成 Release 地图")
-        self.bc = QCheckBox("Release 瘦身打包 (--bc-replace-source)")
+        self.bc = QCheckBox("自动增量烘焙 .dds 并跳过冗余原 PNG (--bc-replace-source)")
         for option in (self.audit, self.sdk, self.pack, self.bc):
             option.setChecked(True)
             layout.addWidget(option)
@@ -398,7 +398,7 @@ class QtWorkbenchPage(QWidget):
         more_menu.addAction("联机 Desync 对比", self.open_desync_diff)
         more_menu.addAction("⚡ 一键烘焙 BC7/BC5/BC4 纹理",
                             lambda: show_bc_bake(self, self.get_cfg().project_dir))
-        self.bc_replace = more_menu.addAction("发布时剥离冗余3D源贴图 (--bc-replace-source)")
+        self.bc_replace = more_menu.addAction("打包时自动烘焙 .dds 并跳过冗余原 PNG (--bc-replace-source)")
         self.bc_replace.setCheckable(True)
         more_menu.addAction("🔄 同步引擎库到当前项目 (SDK / Stubs / 自举)", self._on_sync_project_sdk)
         more_menu.addSeparator()
@@ -434,7 +434,14 @@ class QtWorkbenchPage(QWidget):
         )
         self.chk_auto_obj = QCheckBox("启动前自动增量打包地图")
         self.chk_live_console = QCheckBox("启动时自动打开实时控制台")
-        for chk in (self.chk_test, self.chk_debug, self.chk_auto_obj, self.chk_live_console):
+        self.chk_auto_bc_slim = QCheckBox("打包自动烘焙 .dds 并跳过冗余原 PNG")
+        self.chk_auto_bc_slim.setToolTip(
+            "仅补烘缺失、损坏或源图已改动的贴图。自动保护 ui/、CommandButtons、"
+            "d4_world_splat.png、war3map* 和载入图。kk_platform 零 PE 包自动跳过并保留原图。"
+        )
+        self.bc_replace.toggled.connect(self.chk_auto_bc_slim.setChecked)
+        for chk in (self.chk_test, self.chk_debug, self.chk_auto_obj, self.chk_live_console,
+                    self.chk_auto_bc_slim):
             chk.toggled.connect(self._on_switch_changed)
             sw_row.addWidget(chk)
         sw_row.addStretch(1)
@@ -511,7 +518,10 @@ class QtWorkbenchPage(QWidget):
             self.cmb_map.setCurrentText(cfg.map_name)
         self.cmb_map.blockSignals(False)
 
+        bc_enabled = cfg.auto_bc_bake_on_pack and cfg.bc_replace_source_on_pack
         for w, val in (
+            (self.chk_auto_bc_slim, bc_enabled),
+            (self.bc_replace, bc_enabled),
             (self.chk_test, cfg.enable_test),
             (self.chk_debug, cfg.enable_debug),
             (self.chk_auto_obj, cfg.auto_obj_before_run),
@@ -693,6 +703,12 @@ class QtWorkbenchPage(QWidget):
         cfg.enable_test = self.chk_test.isChecked()
         cfg.enable_debug = self.chk_debug.isChecked()
         cfg.auto_obj_before_run = self.chk_auto_obj.isChecked()
+        if self.sender() is self.chk_auto_bc_slim:
+            enabled = self.chk_auto_bc_slim.isChecked()
+            blocked = self.bc_replace.blockSignals(True)
+            self.bc_replace.setChecked(enabled)
+            self.bc_replace.blockSignals(blocked)
+            cfg.auto_bc_bake_on_pack = cfg.bc_replace_source_on_pack = enabled
         cfg.auto_open_live_console = self.chk_live_console.isChecked()
         cfg.multiplayer_count = int(self.cmb_players.currentData() or 2)
         save_config(cfg)

@@ -342,7 +342,7 @@ def _run_w3pack_pack(
             for sd in scan_dirs or []:
                 if sd.is_dir():
                     c.extend(["--scan-dir", str(sd)])
-        if bc_replace_source and mode == "release":
+        if bc_replace_source:
             c.append("--bc-replace-source")
         return c
 
@@ -363,6 +363,92 @@ def _run_w3pack_pack(
             shutil.rmtree(safe_cache, ignore_errors=True)
             rc = run_process_stream(_build_cmd(safe_cache, cache_flag), cwd=w3pack_exe.parent, on_log=on_log)
     return rc
+
+
+def _is_kk_project(cfg: StudioConfig, meta=None) -> bool:
+    if _read_project_target_platform(cfg.project_path) == "kk_platform":
+        return True
+    if meta is None:
+        meta = load_project_meta(cfg.project_path, getattr(cfg, "map_lni_dir", None),
+                                 default_name=getattr(cfg, "map_name", cfg.project_path.name))
+    return getattr(meta, "target_platform", "") == "kk_platform"
+
+
+def maybe_auto_bake_bc_textures(cfg: StudioConfig, on_log: LogCallback = _default_log,
+                                *, force: bool = False) -> dict:
+    from .core import bc_texture_baker as baker
+
+    if _is_kk_project(cfg):
+        on_log("INFO", "kk_platform 零 PE 合规包不含 DX11 引擎，跳过 BC 烘焙并保留原始贴图。")
+        return dict(skipped=True, reason="kk_platform")
+    if not force and not getattr(cfg, "auto_bc_bake_on_pack", True):
+        return dict(skipped=True, reason="disabled")
+    assets = cfg.project_path / "assets"
+    if not assets.is_dir():
+        return dict(skipped=True, reason="no_assets")
+    exe = cfg.runtime_sdk_dir / "bin" / "mmr_tex_cook.exe"
+    if not exe.is_file():
+        exe = baker.resolve_tex_cook_exe()
+    try:
+        if exe is None:
+            raise FileNotFoundError("mmr_tex_cook.exe")
+        result = baker.auto_bake_project_textures_incremental(assets, exe_path=exe)
+    except FileNotFoundError as exc:
+        on_log("WARN", f"BC 烘焙工具或输入缺失，跳过烘焙并继续打包：{exc}")
+        return dict(skipped=True, reason="missing_tool")
+    saved = max(0, result["uncompressed_rgba_bytes"] - result["dds_bytes"])
+    on_log("INFO", f"BC 新烘焙 {result['baked_count']} 张，跳过最新 {result['up_to_date_count']}，"
+           f"保护路径 {result['protected_skipped']}，预计节省显存 {saved / 1048576:.2f} MiB。")
+    if result["failed_count"]:
+        on_log("WARN", f"BC 烘焙失败 {result['failed_count']} 项，保留原 PNG。")
+    return result
+
+
+def _sync_baked_dds_to_lni(cfg: StudioConfig, on_log: LogCallback = _default_log) -> int:
+    from .core.bc_texture_baker import inspect_dds_header, is_protected_bc_source
+
+    assets = cfg.project_path / "assets"
+    lni = cfg.map_lni_dir
+    entries = []
+    copied = 0
+    for src in assets.rglob("*"):
+        if src.suffix.lower() != ".dds" or src.is_symlink() or not src.is_file():
+            continue
+        rel = src.relative_to(assets)
+        if any(is_protected_bc_source(rel.with_suffix(ext)) for ext in (".png", ".tga")):
+            continue
+        try:
+            inspect_dds_header(src)
+        except (OSError, ValueError) as exc:
+            on_log("WARN", f"跳过无效 DDS {rel}：{exc}")
+            continue
+        dst = lni / "resource" / rel
+        if dst.is_symlink() or not dst.resolve().is_relative_to(lni.resolve()):
+            raise ValueError(f"DDS 同步路径无效：{rel}")
+        entries.append(rel.as_posix().replace("/", "\\"))
+        if dst.is_file():
+            a, b = src.stat(), dst.stat()
+            if a.st_size == b.st_size and a.st_mtime_ns == b.st_mtime_ns:
+                try:
+                    inspect_dds_header(dst)
+                    continue
+                except (ValueError, OSError):
+                    pass
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied += 1
+    if entries:
+        imp = lni / "table" / "imp.ini"
+        if not imp.resolve().is_relative_to(lni.resolve()):
+            raise ValueError("imp.ini 路径超出地图目录")
+        imp.parent.mkdir(parents=True, exist_ok=True)
+        if not imp.exists():
+            _write_imp_ini_entries(imp, sorted(entries))
+        else:
+            _ensure_imp_entries(imp, sorted(entries))
+    if copied:
+        on_log("INFO", f"已增量同步 {copied} 张 DDS 到地图资源目录。")
+    return copied
 
 
 def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log) -> int:
@@ -389,12 +475,22 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
             cwd=cfg.w2l_exe.parent,
             on_log=on_log,
         )
-    elif mode == "obj":
+    if mode in ("obj", "slk", "release"):
         if not cfg.map_lni_dir.is_dir():
             on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
             return 1
+        bake = maybe_auto_bake_bc_textures(cfg, on_log=on_log)
+        is_kk_platform = _is_kk_project(cfg)
+        effective_bc_replace = bool(getattr(cfg, "bc_replace_source_on_pack", True)) and not is_kk_platform
+        if not is_kk_platform:
+            _sync_baked_dds_to_lni(cfg, on_log=on_log)
+            # A previous sync may still contain DDS files from failed jobs.
+            if isinstance(bake, dict) and bake.get("failed_count"):
+                effective_bc_replace = False
         _stage_d4_assets(cfg)
         _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
+
+    if mode == "obj":
         if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
             on_log("INFO", "开始 w3pack 增量打包 [dev]（1.27a，兼容 KKWE / 独立 1.27a）...")
             return _run_w3pack_pack(
@@ -403,6 +499,7 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
                 cfg.map_w3x_path,
                 mode="dev",
                 cache_dir=cfg.w3pack_cache_dir,
+                bc_replace_source=effective_bc_replace,
                 on_log=on_log,
             )
         if not cfg.w2l_exe.is_file():
@@ -411,11 +508,6 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
         on_log("INFO", "开始 w3x2lni [OBJ] 转换（旧版无 w3i 二进制目录回退）...")
         return _run_w2l_to_w3x(cfg.w2l_exe, "obj", cfg.map_lni_dir, cfg.map_w3x_path, on_log=on_log)
     elif mode in ("slk", "release"):
-        if not cfg.map_lni_dir.is_dir():
-            on_log("ERROR", f"找不到地图工程目录: {cfg.map_lni_dir}（请先执行解包地图）")
-            return 1
-        _stage_d4_assets(cfg)
-        _auto_ensure_hd_minimap(cfg.map_lni_dir, cfg.project_path / "assets", on_log=on_log)
         if use_w3pack and (cfg.map_lni_dir / "map" / "war3map.w3i").is_file():
             on_log("INFO", "开始 w3pack 高压缩精简打包 [release]（1.27a）...")
             return _run_w3pack_pack(
@@ -424,6 +516,7 @@ def convert_map(cfg: StudioConfig, mode: str, on_log: LogCallback = _default_log
                 cfg.map_slk_path,
                 mode="release",
                 cache_dir=cfg.w3pack_cache_dir,
+                bc_replace_source=effective_bc_replace,
                 on_log=on_log,
             )
         if not cfg.w2l_exe.is_file():
@@ -1063,6 +1156,8 @@ def smart_run_map(
         return False
 
     # 检测美术资源源目录 (assets/) 是否有新增或更新，若有则在启动测试前自动同步至地图 resource/
+    if cfg.auto_obj_before_run:
+        maybe_auto_bake_bc_textures(cfg, on_log=on_log)
     if cfg.auto_obj_before_run and _is_assets_newer_than_resource(cfg):
         on_log("INFO", "检测到美术资源目录 (assets/) 有更新，启动测试前先自动同步至地图 resource/...")
         if run_sync_assets(cfg, on_log=on_log) != 0:
@@ -2888,6 +2983,7 @@ def build_release(
     on_log: LogCallback = _default_log,
     out_w3x_holder: Optional[List[Path]] = None,
     bc_replace_source: bool = False,
+    auto_bake_bc: Optional[bool] = None,
 ) -> bool:
     """一键发布流水线：自动滚动版本号 -> 解析表格 -> 同步美术资源 -> 打包业务代码与 resources.dll -> 关闭控制台编译 SLK。"""
     if not (cfg.project_dir or "").strip() or not cfg.project_path.is_dir():
@@ -2969,6 +3065,17 @@ def build_release(
         return False
 
     # 步骤 3：发布前同步美术资源
+    is_kk_platform = _is_kk_project(cfg, meta)
+    effective_bc_replace = bool(bc_replace_source) and not is_kk_platform
+    should_bake = (auto_bake_bc if auto_bake_bc is not None else
+                   (getattr(cfg, "auto_bc_bake_on_pack", True) or bool(bc_replace_source)))
+    if should_bake and not is_kk_platform:
+        bake_cfg = cfg
+        if auto_bake_bc is True and not getattr(cfg, "auto_bc_bake_on_pack", True):
+            bake_cfg = dc_replace(cfg, auto_bc_bake_on_pack=True)
+        bake = maybe_auto_bake_bc_textures(bake_cfg, on_log=on_log, force=bool(bc_replace_source))
+        if isinstance(bake, dict) and bake.get("failed_count"):
+            effective_bc_replace = False
     if (cfg.project_path / "assets").is_dir() or (cfg.project_path / "scripts" / "sync_assets.py").is_file():
         if run_sync_assets(cfg, on_log=on_log) != 0:
             on_log("ERROR", "发布中止：美术资源同步失败。")
@@ -2996,9 +3103,7 @@ def build_release(
     _prune_imp_entries(temp_lni / "table" / "imp.ini", legacy_names)
 
     # 写入或剔除无宿主自举文件：standalone_127a 打入 callback + mmr_boot.tga；kk_platform 严禁打入 callback 引导器
-    target_platform = _read_project_target_platform(cfg.project_path)
-    if target_platform == "standalone_127a" and getattr(meta, "target_platform", "standalone_127a") == "kk_platform":
-        target_platform = "kk_platform"
+    target_platform = "kk_platform" if is_kk_platform else "standalone_127a"
     imp_additions: List[str] = []
     boot_tga_packed_path: Optional[Path] = None
     jass_boot_f = map_dir / "war3map.j"
@@ -3173,7 +3278,7 @@ def build_release(
             prune_objects=True,
             scan_dirs=[src_root, cfg.project_path / "tables"],
             on_log=on_log,
-            bc_replace_source=bool(bc_replace_source),
+            bc_replace_source=effective_bc_replace,
         )
     else:
         rc = _run_w2l_to_w3x(cfg.w2l_exe, "slk", temp_lni, slk_out, on_log=on_log)
