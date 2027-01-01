@@ -1,8 +1,8 @@
 {
-    "version":  "3.0.1",
+    "version":  "3.0.2",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v3.0.1（Runtime SDK v0.15.1，465 PE 导出）：1) 新增零主线程阻塞异步 HTTPS 客户端（14 个 mmr_http_* 原生 WinHTTP TLS 接口 + 退局保底 mmr_http_flush）与模板层 utils.http_client（HttpClient + 断网/闪退不丢单的持久化发件箱 DurableOutbox，原子落盘、自动剥离 Token 敏感头、指数退避重试与 64 位离线 Mock 单测）；2) 全面重写面向地图作者的通俗文档（README、5 分钟上手、8 大场景开发指南含自定义 HLSL/MMRS Shader 管线与联网 HTTPS，以及自动生成的 463 个底层 C API 速查表）；3) 补全 73 个现代渲染引擎函数中文存根参数说明，并完善模板 combat/core 顶层包导出。",
-    "exe_sha256":  "dd347dbab5d7fd4ff6dbe1b0a37a6472941cb0fb9ced28d8d2eb0d552d645076",
-    "installer_file":  "War3PyStudio_v3.0.1_Setup.exe",
-    "installer_sha256":  "83ad01ad6b4117c16df8bcd7775a6e5d2ba702ec1957e8a4050410d532155f8e"
+    "changelog":  "PY作图小助手 v3.0.2（Runtime SDK v0.15.2，465 PE 导出）：1) 32 位引擎接入 DXGI 1.4 真实显存预算监控（80%/90%/96% 迟滞压力）、冷 GLB/MDX 原型与 VFX 贴图真 LRU 淘汰、上传后即释死 CPU VA 及自适应预热上限，并在性能监控面板实时展示；2) 新增 GLB/MDX 后台异步 CPU 预解析 + 1.5ms/帧 GPU 上传预算（消除进战首帧卡顿），并将千人军团骨骼姿势共享与错峰动画 LOD 全覆盖到 GLB+MDX；3) 升级打包期多线程并行增量 BC7/BC5/BC4 .dds 烘焙、w3pack --bc-replace-source 跳过冗余原图与 .glb 内嵌图安全瘦身，新增基于清单的零误删无源孤儿 .dds 自动与手动清理；4) 修复 3D 视口干地垂直镜像假象与特效 3D 预览连续逐像素 GLSL 渲染。",
+    "exe_sha256":  "aa97e96a1d00c1a0e5c78ed0f19a92217cdec46b24bee3ac95cea71d9fa6e8bc",
+    "installer_file":  "War3PyStudio_v3.0.2_Setup.exe",
+    "installer_sha256":  "03e26588ceacc949b026079e4d11e8962aa56c5d08d2561d496c21f48af25e4b"
 }

@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "sdk_version": "0.15.1",
+  "sdk_version": "0.15.2",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2027-01-01T08:19:42Z",
+  "generated_at_utc": "2027-01-01T11:54:08Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -75,15 +75,15 @@
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "c3a71279da06eeebd57cebbaab13f7161c87f54747136526622d034924ee8adb",
-      "size_bytes": 7982160,
+      "sha256": "6c8d883cf508d6f43109ec85d125984d317d38ce71f9d1d0af69531d62955887",
+      "size_bytes": 8015440,
       "signer": "CN=MMR",
       "timestamped": true
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "c3a71279da06eeebd57cebbaab13f7161c87f54747136526622d034924ee8adb",
-      "size_bytes": 7982160,
+      "sha256": "6c8d883cf508d6f43109ec85d125984d317d38ce71f9d1d0af69531d62955887",
+      "size_bytes": 8015440,
       "signer": "CN=MMR",
       "timestamped": true
     },
@@ -96,7 +96,7 @@
     },
     {
       "path": "bin/mmr_shader_cook.exe",
-      "sha256": "4ccada68d11f3f00d8e95dad278cdbcd8f8f9fedd5d6700ce339777acf02d308",
+      "sha256": "6f8438f392306676b3df73925af23a008040c41add251b14aa30db88630c51ee",
       "size_bytes": 342016,
       "signer": "",
       "timestamped": false

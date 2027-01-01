@@ -3,7 +3,7 @@
 import os
 
 __app_name__ = "PY作图小助手"
-__version__ = "3.0.1"
+__version__ = "3.0.2"
 
 
 def is_blueprint_enabled() -> bool:
