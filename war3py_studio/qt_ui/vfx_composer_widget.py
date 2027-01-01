@@ -21,7 +21,7 @@ from array import array
 from itertools import groupby
 
 from PySide6.QtCore import QFileSystemWatcher, QSignalBlocker, QUrl
-from PySide6.QtGui import QDesktopServices, QImage, QPixmap
+from PySide6.QtGui import QDesktopServices, QImage, QLinearGradient, QPixmap
 from PySide6.QtWidgets import QDialog, QTreeWidget, QTreeWidgetItem
 from ..core import tsubunova_baker as baker
 from .studio_viewport_core import Dx11LivePreviewHost, _is_connected
@@ -625,6 +625,50 @@ _RING_GLSL = """
     float fbm(vec2 p){
         return (.5*noise2d(p)+.25*noise2d(2.*p)+.125*noise2d(4.*p))/.875;
     }
+    vec4 beamEnergy(vec2 coord){
+        float d=abs(2.0*coord.y-1.0);
+        float plasma=fbm(vec2(coord.x*15.-u_time*3.,coord.y*3.+u_time*.4));
+        float core=exp(-85.*d*d);
+        float halo=exp(-4.*d*d)*(1.-smoothstep(.72,1.,d));
+        float ends=smoothstep(0.,.05,min(coord.x,1.-coord.x));
+        return vec4(vec3(.8+.55*core+.3*plasma),
+                    ends*(.6*core+(.21+.19*plasma)*halo));
+    }
+    // Wrap both lattice corners before hashing. Cubic interpolation has
+    // zero slope at cell boundaries, including the periodic boundary.
+    float periodicNoise(vec2 p, float period){
+        vec2 i=floor(p), f=fract(p);
+        f=f*f*(3.-2.*f);
+        vec2 a=vec2(mod(i.x,period),i.y);
+        vec2 b=vec2(mod(i.x+1.,period),i.y);
+        vec2 dy=vec2(0.,1.);
+        return mix(mix(hash2(a),hash2(b),f.x),
+                   mix(hash2(a+dy),hash2(b+dy),f.x),f.y);
+    }
+    float periodicFbm(vec2 p, float period){
+        return (4.*periodicNoise(p,period)+2.*periodicNoise(2.*p,2.*period)
+                +periodicNoise(4.*p,4.*period))/7.;
+    }
+    vec4 meshEnergy(vec2 coord, float cut, bool fire){
+        float v=clamp(coord.y,0.,1.);
+        float flow=periodicFbm(vec2(6.*coord.x,4.*v-u_time*.85),6.);
+        float detail=periodicFbm(vec2(12.*coord.x+flow*1.7,9.*v-u_time*1.6+flow),12.);
+        // Collapse angular variation at the pole without opening a hole.
+        float pole=smoothstep(.82,1.,v);
+        float mist=mix(.55*flow+.45*detail,.52,pole);
+        float silk=(1.-pole)*(1.-smoothstep(.01,.11,abs(detail+.35*flow-.68)));
+        float mask=1., rim=0.;
+        if(cut>0.001){
+            float fade=.65*v+.35*mist-cut;
+            mask=smoothstep(0.0, 0.06, fade);
+            rim=1.-smoothstep(.025,.105,fade);
+        }
+        float envelope=smoothstep(0.,.12,v)*(1.-.42*pole);
+        vec3 energy=fire ? mix(vec3(1.,.24,.04),vec3(1.8,1.1,.55),mist)
+                         : vec3(.82+.38*mist);
+        return vec4(energy+.55*silk+rim*vec3(1.6,.88,.36),
+                    envelope*mask*(.08+.28*mist+.24*silk+.32*rim));
+    }
     vec2 clouds(vec2 fp){
         float n1=fbm(fp);
         float n2=fbm(fp*2.15+vec2(n1*1.4,-u_time*.8));
@@ -773,7 +817,7 @@ class _Scene:
             self.ring(base, max(0, inner), r, color, .72 if kind == "ring" else .32,
                       4 if layer.get("blackbody") else 3)
         elif kind in ("ribbon", "beam", "chain", "chain_lightning"):
-            previous = None
+            points = []
             for i in range(33):
                 t = i/32
                 if kind == "ribbon":
@@ -781,15 +825,27 @@ class _Scene:
                     pos = base + QVector3D(65*math.cos(angle), 65*math.sin(angle), 8+40*t)
                     width = (1-t)*_finite(layer.get("width"), 12)
                 else:
-                    noise = math.sin(i*131+int(age*19))*math.sin(math.pi*t)
+                    noise = math.sin(i*131+int(age*19))*math.sin(math.pi*t) if kind != "beam" else 0.
                     pos = base + _vec(layer.get("end_offset"), (92, 0, 55))*t + QVector3D(0, noise*11, noise*6)
                     width = _finite(layer.get("width"), 6)*.35
-                if previous is not None:
-                    start, w = previous
-                    for gain, opacity in ((2., .15), (.6, .85)):
-                        a, b = self.up*(w*gain), self.up*(width*gain)
-                        self.surface((start-a, pos-b, pos+b, start+a), color, opacity)
-                previous = pos, width
+                points.append((pos, width))
+            sides = []
+            for i, (pos, _) in enumerate(points):
+                tangent = points[min(32, i+1)][0] - points[max(0, i-1)][0]
+                side = QVector3D.crossProduct(tangent, self.eye - pos)
+                if side.lengthSquared() < 1e-6:
+                    side = self.right if abs(QVector3D.dotProduct(tangent.normalized(), self.up)) > .9 else self.up
+                else:
+                    side.normalize()
+                if sides and QVector3D.dotProduct(side, sides[-1]) < 0:
+                    side = -side
+                sides.append(side)
+            for i in range(1, 33):
+                start, w = points[i-1]
+                pos, width = points[i]
+                a, b = sides[i-1]*(w*2.2), sides[i]*(width*2.2)
+                self.surface((start-a, pos-b, pos+b, start+a), color, 1., 2.25,
+                             uv=((i-1)/32, 0., i/32, 1.))
         else:
             mode = layer.get("render_mode")
             faces = preview_mesh(layer, self.canvas.roots()) if mode in ("mesh", "mesh_3d") else None
@@ -922,11 +978,10 @@ class _Scene:
                                 False, p*5, color, 1-p*.5, layer.get("blackbody") and shape == "rock_chunk")
             return
         uv_scroll = layer.get("uv_scroll", [.6, 0.])
-        scroll = _range_value(uv_scroll, 0, .6)*self.time
-        vertical = _range_value(uv_scroll, 1, 0.)*self.time
+        scroll_u = -_range_value(uv_scroll, 0, .6)*self.time
+        cut = min(.98, max(.01, p)) if layer.get("dissolve") else 0.
+        soft = (6. if layer.get("blackbody") else 5.) + cut
         heat = _finite(layer.get("heat_distortion"), 0, 0, 1)
-        edge = _finite(layer.get("dissolve_width", layer.get("dissolve_edge_width")), .1, 0, .35)
-        glow = _tint(layer.get("dissolve_color", color))
 
         def vertex(u, v):
             a = math.tau*u
@@ -947,21 +1002,30 @@ class _Scene:
                 r, z = 23, 95*v
             else:
                 raise ValueError("Unsupported mesh shape")
-            r += heat*3*math.sin(5*a+v*12+p*17)
+            if shape in ("dome", "icicle"):
+                r = 0. if v == 1. else r
+                r += heat*3*(1-v)*math.sin(5*a+v*12+p*17)
+            else:
+                r += heat*3*math.sin(5*a+v*12+p*17)
             return base + QVector3D(r*math.cos(a), r*math.sin(a), z)
 
-        n = 36
-        rows = [[vertex(i/n, j/10) for i in range(n+1)] for j in range(11)]
-        for j in range(10):
+        n, m = 48, 16
+        rows = [[vertex(i/n, j/m) for i in range(n)] for j in range(m+1)]
+        for j, row in enumerate(rows):
+            row.append(vertex(1., j/m) if shape == "crescent_arc" else row[0])
+        for j in range(m):
+            a, b = rows[j], rows[j+1]
             for i in range(n):
-                uv = i/n*5 + j*.15 - scroll
-                wave = .5+.5*math.cos(math.tau*uv + .8*math.sin(math.tau*(j/10-vertical)))
-                threshold = (.65*j/10 + .35*wave) - p if layer.get("dissolve") else 1
-                if threshold < 0:
-                    continue
-                a, b = rows[j], rows[j+1]
-                self.surface((a[i], a[i+1], b[i+1], b[i]), glow if threshold < edge else color,
-                             (.16+.62*wave**3)*(1-p*.55))
+                self.surface((a[i], a[i+1], b[i+1], b[i]), color, 1-p*.55, soft,
+                             uv=(i/n+scroll_u, j/m, (i+1)/n+scroll_u, (j+1)/m))
+
+
+def _surface_uv(soft, l, t, r, b):
+    if soft >= 4.5:
+        return ((l, t), (r, t), (r, b), (l, b))
+    if soft in (3, 4):
+        return ((l, t), (l, b), (r, b), (r, t))
+    return ((l, b), (r, b), (r, t), (l, t))
 
 try:
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -1017,7 +1081,7 @@ class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
                 out vec4 tint;
                 out vec2 coord;
                 out vec2 cell_uv;
-                out float kernel;
+                flat out float kernel;
                 void main(){
                     gl_Position=camera*vec4(pos,1);
                     tint=color; coord=uv; kernel=soft;
@@ -1033,7 +1097,7 @@ class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
                 in vec4 tint;
                 in vec2 coord;
                 in vec2 cell_uv;
-                in float kernel;
+                flat in float kernel;
                 out vec4 frag;
                 """ + _RING_GLSL + """
                 void main(){
@@ -1045,7 +1109,9 @@ class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
                         tex.a*=smoothstep(0.,.08,min(edge.x,edge.y));
                         frag*=tex;
                     }
+                    else if(kernel >= 4.5) frag*=meshEnergy(coord,fract(kernel),kernel>=6.);
                     else if(kernel>2.5) frag*=shockwave(coord,kernel>3.5);
+                    else if(kernel > 2.05 && kernel < 2.5) frag*=beamEnergy(coord);
                     else if(kernel>0.5){
                         float a=max(0.,1.-length(2.*coord-1.));
                         frag.a*=kernel>1.5?a:a*a;
@@ -1303,8 +1369,7 @@ class Vfx3DPreviewGLWidget(QOpenGLWidget or QWidget):
                     image = self.canvas.images[path]
                     dx, dy = .5/image.width(), .5/image.height()
                     l, t, r, b = l+dx, t+dy, r-dx, b-dy
-                uv = (((l, t), (l, b), (r, b), (r, t)) if soft in (3, 4)
-                      else ((l, b), (r, b), (r, t), (l, t)))
+                uv = _surface_uv(soft, l, t, r, b)
                 for i in (0, 1, 2, 0, 2, 3):
                     data.extend((*vertices[i].toTuple(), *color, *uv[i], soft))
             draw(data, GL.GL_TRIANGLES, path, blend)
@@ -1514,7 +1579,25 @@ class VfxPreviewCanvas(QWidget):
                     painter.setOpacity(1.)
                     continue
                 tint = QColor.fromRgbF(*(min(1., max(0., v)) for v in color))
-                if soft in (1, 2):
+                if soft == 2.25 or soft >= 4.5:
+                    # Approximate the transverse profile or vertical envelope.
+                    gradient = QLinearGradient((points[0]+points[1])*.5, (points[3]+points[2])*.5)
+                    l, t, r, b = uv
+                    if soft == 2.25:
+                        end = min(1., 20*min((l+r)*.5, 1.-(l+r)*.5))
+                        stops = ((0., 0.), (.36, .24*end), (.5, end), (.64, .24*end), (1., 0.))
+                    else:
+                        cut = soft % 1.
+                        def opacity(v):
+                            fade = min(1., max(0., (.65*v+.18-cut)/.12))
+                            return .3*min(1., v/.12)*(1-.4*v**4)*fade*fade*(3-2*fade)
+                        stops = ((0., opacity(t)), (1., opacity(b)))
+                    for offset, gain in stops:
+                        stop = QColor(tint)
+                        stop.setAlphaF(tint.alphaF()*gain)
+                        gradient.setColorAt(offset, stop)
+                    painter.setBrush(gradient)
+                elif soft in (1, 2):
                     center = (points[0]+points[2])*.5
                     delta = points[0]-points[1]
                     length = points[1]-points[2]

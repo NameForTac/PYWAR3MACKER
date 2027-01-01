@@ -2,7 +2,7 @@
     "version":  "3.0.1",
     "app":  "PY作图小助手",
     "changelog":  "PY作图小助手 v3.0.1（Runtime SDK v0.15.1，465 PE 导出）：1) 新增零主线程阻塞异步 HTTPS 客户端（14 个 mmr_http_* 原生 WinHTTP TLS 接口 + 退局保底 mmr_http_flush）与模板层 utils.http_client（HttpClient + 断网/闪退不丢单的持久化发件箱 DurableOutbox，原子落盘、自动剥离 Token 敏感头、指数退避重试与 64 位离线 Mock 单测）；2) 全面重写面向地图作者的通俗文档（README、5 分钟上手、8 大场景开发指南含自定义 HLSL/MMRS Shader 管线与联网 HTTPS，以及自动生成的 463 个底层 C API 速查表）；3) 补全 73 个现代渲染引擎函数中文存根参数说明，并完善模板 combat/core 顶层包导出。",
-    "exe_sha256":  "53971ce0376c56264af60df22ec279dab12e51f41955fa6ef0cb7a6581f22963",
+    "exe_sha256":  "793f2b2518e7cd53585cb9ecbd72c84cbfff6a6fadeb027d56f982424cc1527d",
     "installer_file":  "War3PyStudio_v3.0.1_Setup.exe",
-    "installer_sha256":  "4547383ebed392cebdb928ad48ae701787710a597e757da70a07a81cb3dac65b"
+    "installer_sha256":  "886cb185b71d57ce13ac244a2d0300ae8ddbf7c5a44c7777f628fd38693b27f7"
 }

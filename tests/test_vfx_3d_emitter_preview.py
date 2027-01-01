@@ -120,6 +120,99 @@ class PreviewTests(unittest.TestCase):
                 self.assertAlmostEqual(face[1][0].length(), 50, places=4)
                 self.assertAlmostEqual(face[1][1].length(), 90, places=4)
 
+    def test_energy_mesh_shared_edges(self):
+        canvas = ui.VfxPreviewCanvas()
+        self.addCleanup(canvas.close)
+        canvas.set_time(.5)
+        for shape in ("dome", "pillar", "vortex_funnel", "shockwave_cone", "crescent_arc", "icicle"):
+            with self.subTest(shape=shape):
+                fire = shape == "pillar"
+                canvas.document = document(type="mesh", mesh_shape=shape, dissolve=True,
+                                           uv_scroll=[.75, 0], blackbody=fire, heat_distortion=1.)
+                faces = sorted(ui._Scene(canvas).surfaces, key=lambda f: (f[6][1], f[6][0]))
+                self.assertEqual(len(faces), 48*16)
+                corners = {}
+                for k, face in enumerate(faces):
+                    j, i = divmod(k, 48)
+                    self.assertEqual(face[3], 6.5 if fire else 5.5)
+                    self.assertEqual(face[6], (i/48-.375, j/16, (i+1)/48-.375, (j+1)/16))
+                    uv = ui._surface_uv(face[3], *face[6])
+                    self.assertLess(uv[0][0], uv[1][0])
+                    self.assertLess(uv[0][1], uv[3][1])
+                    for key, vertex, coord in zip(((i,j), (i+1,j), (i+1,j+1), (i,j+1)), face[1], uv):
+                        self.assertEqual(corners.setdefault(key, (vertex, coord)), (vertex, coord))
+                if shape != "crescent_arc":
+                    for j in range(17):
+                        self.assertEqual(corners[0,j][0], corners[48,j][0])
+                if shape in ("dome", "icicle"):
+                    self.assertEqual(len({corners[i,16][0].toTuple() for i in range(49)}), 1)
+
+    def test_continuous_beams(self):
+        canvas = ui.VfxPreviewCanvas()
+        self.addCleanup(canvas.close)
+        canvas.set_time(.35)
+        for kind in ("beam", "ribbon", "chain", "chain_lightning"):
+            canvas.document = document(type=kind)
+            faces = sorted(ui._Scene(canvas).surfaces, key=lambda f: f[6])
+            self.assertEqual(len(faces), 32)
+            for i, face in enumerate(faces):
+                self.assertEqual(face[3], 2.25)
+                self.assertEqual(face[6], (i/32, 0., (i+1)/32, 1.))
+                uv = ui._surface_uv(face[3], *face[6])
+                self.assertEqual(uv, ((i/32, 1.), ((i+1)/32, 1.), ((i+1)/32, 0.), (i/32, 0.)))
+                if i:
+                    self.assertEqual(faces[i-1][1][1:3], (face[1][0], face[1][3]))
+
+    def test_painter_energy_fallback(self):
+        canvas = ui.VfxPreviewCanvas()
+        self.addCleanup(canvas.close)
+        canvas.render_backend = "painter"
+        canvas.document = document(type="mesh", mesh_shape="dome", dissolve=True)
+        canvas.document["layers"].append(dict(type="beam"))
+        canvas.set_time(.35)
+        self.assertFalse(canvas.grab().isNull())
+
+    def _scene_sources(self):
+        widget = MagicMock()
+        with patch.object(ui, "GL") as gl, patch.object(ui, "_attach_shader") as attach:
+            ui.Vfx3DPreviewGLWidget.initializeGL(widget)
+            widget.canvas.fallback.assert_not_called()
+            sources = {call.args[1]: call.args[2] for call in attach.call_args_list}
+            return sources[gl.GL_VERTEX_SHADER], sources[gl.GL_FRAGMENT_SHADER]
+
+    def test_scene_shader_sources(self):
+        vertex, fragment = self._scene_sources()
+        for source in (vertex, fragment):
+            self.assertTrue(source.startswith("#version 330 core"))
+        self.assertIn("meshEnergy(coord,", fragment)
+        self.assertIn("beamEnergy(coord)", fragment)
+        self.assertIn("mod(i.x,period)", fragment)
+
+    def test_scene_shader_link(self):
+        from PySide6.QtGui import QOffscreenSurface, QOpenGLContext, QSurfaceFormat
+        from PySide6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
+        fmt = QSurfaceFormat()
+        fmt.setVersion(3, 3)
+        fmt.setProfile(QSurfaceFormat.CoreProfile)
+        ctx = QOpenGLContext()
+        ctx.setFormat(fmt)
+        if not ctx.create() or ctx.isOpenGLES() or ctx.format().profile() != QSurfaceFormat.CoreProfile:
+            self.skipTest("Desktop OpenGL Core context unavailable")
+        if (ctx.format().majorVersion(), ctx.format().minorVersion()) < (3, 3):
+            self.skipTest("OpenGL 3.3 unavailable")
+        surface = QOffscreenSurface()
+        surface.setFormat(ctx.format())
+        surface.create()
+        self.addCleanup(surface.destroy)
+        if not surface.isValid() or not ctx.makeCurrent(surface):
+            self.skipTest("Offscreen GL surface unavailable")
+        self.addCleanup(ctx.doneCurrent)
+        vertex, fragment = self._scene_sources()
+        program = QOpenGLShaderProgram()
+        self.assertTrue(program.addShaderFromSourceCode(QOpenGLShader.Vertex, vertex), program.log())
+        self.assertTrue(program.addShaderFromSourceCode(QOpenGLShader.Fragment, fragment), program.log())
+        self.assertTrue(program.link(), program.log())
+
     def test_stage_defaults(self):
         from war3py_studio.qt_ui.studio_viewport_core import StudioStageRenderer, DX11_SUN
         env = StudioStageRenderer().resolve_stage_env()
