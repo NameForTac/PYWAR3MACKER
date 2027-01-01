@@ -1,8 +1,8 @@
 {
-    "version":  "3.0.0",
+    "version":  "3.0.1",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v3.0.0（Runtime SDK v0.15.0，纯 MMR JAPI 统一与 L2 确定性战斗内核架构升级）：1) 32 位 mmr_engine.dll 升级至 451 PE 导出（449 C API + call/get）：全面统一纯净 1.27a mmr_japi 接口，新增原生 0x6B 二进制同步通道、50 帧多槽位信标哨兵与异步定位、CUnit 32B 批量零拷贝快照、对象池动画原子重置，以及 Spatial v2.5 确定性 Q16.16 扫掠 CCD 弹幕 / OBB / 扇形查询 / 扫掠移动与无锁双缓冲渲染插值；2) 开放核心模板重塑（project_base）：新增 core.m25_engine_ports 五大标准解耦端口与三套适配器（HeadlessSimAdapter / War3MmrAdapter / War3KkAdapter）、零引擎耦合 L2 确定性战斗内核（combat.c21_l2_combat_kernel，64 位无头 3,000 帧双机位级对拍 100% 一致）；3) F8 状态机与 10ms 动画机：STUN 彻底废除 PauseUnit 改用可插拔禁移动端口 + 解控技放行 + 150ms 预输入 + 300ms 保底韧性；10ms 单时钟动画机（CANCELABLE 降级 managed + 40ms 顿帧联锁 + reset_for_pool）；4) F7 双平台同步通道（core.m07_sync，兼容独立 1.27a 原生 0x6B 与 KK 平台零 PE 合规包）与全新中英文 451 导出存根。",
-    "exe_sha256":  "5f81c74a7e04fad655a03e0e05b4ded37eada2bd4da5f6d4d25d423bebebb9df",
-    "installer_file":  "War3PyStudio_v3.0.0_Setup.exe",
-    "installer_sha256":  "803c646687b39d89c9a0f58946e0786150760ba0b7ec08ee85bb7d242f0ae132"
+    "changelog":  "PY作图小助手 v3.0.1（Runtime SDK v0.15.1，465 PE 导出）：1) 新增零主线程阻塞异步 HTTPS 客户端（14 个 mmr_http_* 原生 WinHTTP TLS 接口 + 退局保底 mmr_http_flush）与模板层 utils.http_client（HttpClient + 断网/闪退不丢单的持久化发件箱 DurableOutbox，原子落盘、自动剥离 Token 敏感头、指数退避重试与 64 位离线 Mock 单测）；2) 全面重写面向地图作者的通俗文档（README、5 分钟上手、8 大场景开发指南含自定义 HLSL/MMRS Shader 管线与联网 HTTPS，以及自动生成的 463 个底层 C API 速查表）；3) 补全 73 个现代渲染引擎函数中文存根参数说明，并完善模板 combat/core 顶层包导出。",
+    "exe_sha256":  "df936d5f0891435c2377d6d0039e4efca9878fe08dbe5b9fb08fd9d9cd140ddb",
+    "installer_file":  "War3PyStudio_v3.0.1_Setup.exe",
+    "installer_sha256":  "d5113d546d7d05b003b73a348ea17f7cab41400f331ab237145e7986d206c54a"
 }

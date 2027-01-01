@@ -1,4 +1,4 @@
-# PY作图小助手 (War3Py Studio) v3.0.0
+# PY作图小助手 (War3Py Studio) v3.0.1
 
 面向 **魔兽争霸 III 1.27a** 的现代桌面作图工具箱，支持用 **Python** 或 **Lua** 写地图，同时兼容 **独立 1.27a** 与 **KK 对战平台**，开箱即用，不再需要老旧的 YDWE 或 `w3x2lni`。
 
@@ -6,7 +6,7 @@
 
 ## 快速开始（3 步跑起来）
 
-1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载 `War3PyStudio_v3.0.0_Setup.exe`（安装包）或 `War3PyStudio_v3.0.0_Portable.zip`（免安装绿色版）。
+1. 前往 [GitHub Releases](https://github.com/NameForTac/PYWAR3MACKER/releases) 下载 `War3PyStudio_v3.0.1_Setup.exe`（安装包）或 `War3PyStudio_v3.0.1_Portable.zip`（免安装绿色版）。
 2. 安装或解压到纯英文路径（例如 `D:\War3PyStudio\`），双击 **`PY作图小助手.exe`**。
 3. 在左侧「系统设置」确认魔兽 1.27a 目录后，点击「✨ 新建项目」，按 **`F5`** 即可直接启动魔兽测试。
 
