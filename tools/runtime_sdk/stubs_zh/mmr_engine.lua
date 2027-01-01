@@ -16,7 +16,7 @@
 ---@field aa_mode integer AA mode 0..3
 ---@field grass_instances integer Grass instance count >= 0
 
--- MMR Engine SDK v0.14.0 (ABI v1) LuaLS 中文类型提示包
+-- MMR Engine SDK v0.15.0 (ABI v1) LuaLS 中文类型提示包
 ---@class mmr_engine
 ---@field SDK_VERSION string
 ---@field ABI_VERSION integer
@@ -220,48 +220,108 @@ function mmr_engine.mmr_py_host_get_mem_stats_json(buf, cap) end
 ---@return integer
 function mmr_engine.mmr_py_host_trim_memory(pressure_level) end
 
---- ==================== MHCompat：1.27a MH 兼容层、KK 共存与二进制 SLK ====================
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return number of supported MH* compatibility APIs.（调用约定：cdecl）
+--- ==================== MmrJapi：1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK ====================
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return total number of unified pure MMR JAPI functions (838).（调用约定：cdecl）
 ---@return integer
-function mmr_engine.mmr_engine_mh_api_count() end
+function mmr_engine.mmr_engine_japi_api_count() end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return calibrated MH tick interval in seconds (default 0.01).（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return calibrated deterministic game tick interval in seconds (default 0.01).（调用约定：cdecl）
 ---@return number
-function mmr_engine.mmr_engine_mh_get_tick_interval() end
+function mmr_engine.mmr_engine_japi_get_tick_interval() end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when an MH* API name is supported.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return 1 when a pure MMR JAPI name is supported.（调用约定：cdecl）
 ---@param func_name string
 ---@return integer
-function mmr_engine.mmr_engine_mh_has_api(func_name) end
+function mmr_engine.mmr_engine_japi_has_api(func_name) end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Install verified 1.27a MH* and match-teardown hooks.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Install verified 1.27a pure MMR JAPI, 0x6B sync and match-teardown hooks.（调用约定：cdecl）
 ---@return integer
-function mmr_engine.mmr_engine_mh_install_127a() end
+function mmr_engine.mmr_engine_japi_install_127a() end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store.（调用约定：cdecl）
 ---@param buf integer
 ---@param size integer
 ---@param has_level_col integer
 ---@return integer
-function mmr_engine.mmr_engine_mh_slk_load_binary(buf, size, has_level_col) end
+function mmr_engine.mmr_engine_japi_slk_load_binary(buf, size, has_level_col) end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return KK platform coexistence mode.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return active host sovereignty policy (0=dominant, 1=standalone, 2=defer).（调用约定：cdecl）
 ---@return integer
-function mmr_engine.mmr_mh_get_kk_compat_mode() end
+function mmr_engine.mmr_japi_get_host_policy() end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when KK coexistence policy is effective (explicit or auto-detected).（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return 1 only when explicit conservative host defer policy (mode 2) is active; 0 in default MMR-dominant mode.（调用约定：cdecl）
 ---@return integer
-function mmr_engine.mmr_mh_is_kk_coexist_effective() end
+function mmr_engine.mmr_japi_is_defer_effective() end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Set host sovereignty policy (0=MMR dominant default, 1=force standalone, 2=conservative defer); 0 ok, -1 invalid.（调用约定：cdecl）
 ---@param mode integer
 ---@return integer
-function mmr_engine.mmr_mh_set_kk_compat_mode(mode) end
+function mmr_engine.mmr_japi_set_host_policy(mode) end
 
---- [MHCompat | 1.27a MH 兼容层、KK 共存与二进制 SLK] Return 1 when an MH* API should defer to the KK host native implementation.（调用约定：cdecl）
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return 1 when an API should defer to the host platform under mode 2.（调用约定：cdecl）
 ---@param func_name string
 ---@return integer
-function mmr_engine.mmr_mh_should_defer_to_kk(func_name) end
+function mmr_engine.mmr_japi_should_defer_to_host(func_name) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Batch zero-copy read of War3 1.27a CUnit state into 32-byte mmr_unit_snapshot_pod_t array.（调用约定：cdecl）
+---@param handles integer
+---@param count integer
+---@param out_buf integer
+---@param out_cap integer
+---@return integer
+function mmr_engine.mmr_japi_snapshot_collect_units(handles, count, out_buf, out_cap) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Extended batch 32-byte CUnit snapshot collector additionally reporting valid unit count.（调用约定：cdecl）
+---@param handles integer
+---@param count integer
+---@param out_buf integer
+---@param out_cap integer
+---@param out_valid_count integer
+---@return integer
+function mmr_engine.mmr_japi_snapshot_collect_units_ex(handles, count, out_buf, out_cap, out_valid_count) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Return 1 when verified live War3 1.27a CUnit memory snapshot mode is active, 0 otherwise.（调用约定：cdecl）
+---@return integer
+function mmr_engine.mmr_japi_snapshot_is_live_mode() end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Register or clear offline CUnit snapshot mock reader callback (ignored when live 1.27a memory is active).（调用约定：cdecl）
+---@param reader integer
+---@param user_data integer
+---@return nil
+function mmr_engine.mmr_japi_snapshot_set_mock_reader(reader, user_data) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Query native 0x6B sync TX/RX/CRC/queue telemetry counters as JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_japi_sync_get_stats_json(buf, cap) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Feed raw 0x6B wire fields directly into the C reassembler path (offline/self-test injection).（调用约定：cdecl）
+---@param sender_slot integer
+---@param cache_name string
+---@param mission_key string
+---@param key string
+---@param val integer
+---@return integer
+function mmr_engine.mmr_japi_sync_rx_packet_raw(sender_slot, cache_name, mission_key, key, val) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Queue a NUL-safe raw binary payload (up to 65535B) for native 0x6B sync broadcast.（调用约定：cdecl）
+---@param key string
+---@param data integer
+---@param byte_len integer
+---@param priority integer
+---@return integer
+function mmr_engine.mmr_japi_sync_send_bytes(key, data, byte_len, priority) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Register or clear direct zero-copy binary RX callback invoked on 0x6B reassembly completion.（调用约定：cdecl）
+---@param cb integer
+---@param user_data integer
+---@return nil
+function mmr_engine.mmr_japi_sync_set_rx_callback(cb, user_data) end
+
+--- [MmrJapi | 1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK] Drain queued 0x6B priority TX chunks under <=512B wire-byte tick budget and dual token buckets.（调用约定：cdecl）
+---@return integer
+function mmr_engine.mmr_japi_sync_tick_flush() end
 
 --- ==================== InlineHook：x86 链式内联钩子与非 LIFO 兼容诊断 ====================
 --- [InlineHook | x86 链式内联钩子与非 LIFO 兼容诊断] Return count of cooperative chained E9/hotpatch inline hook installations.（调用约定：cdecl）
@@ -761,25 +821,39 @@ function mmr_engine.mmr_fx_adv_set_point_light(light) end
 ---@return nil
 function mmr_engine.mmr_fx_adv_shutdown() end
 
---- ==================== SyncDiag：联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断 ====================
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase.（调用约定：cdecl）
+--- ==================== SyncDiag：联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断 ====================
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase.（调用约定：cdecl）
 ---@param op_name string
 ---@return integer
 function mmr_engine.mmr_sync_assert_sim_thread(op_name) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Start recording a deterministic tick frame with initial RNG seed.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Decode an exact 16-byte little-endian sync checkpoint beacon into mmr_sync_beacon_t (returns 1 on success).（调用约定：cdecl）
+---@param in_buf integer
+---@param in_len integer
+---@param out_beacon integer
+---@return integer
+function mmr_engine.mmr_sync_beacon_decode(in_buf, in_len, out_beacon) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Encode a 16-byte deterministic sync checkpoint beacon into little-endian wire bytes (returns 16 on success).（调用约定：cdecl）
+---@param beacon integer
+---@param out_buf integer
+---@param out_cap integer
+---@return integer
+function mmr_engine.mmr_sync_beacon_encode(beacon, out_buf, out_cap) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Start recording a deterministic tick frame with initial RNG seed.（调用约定：cdecl）
 ---@param tick integer
 ---@param rng_seed integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_begin_frame(tick, rng_seed) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Compare buffered tick combined hash against peer digest (1=match, 0=desync latched, -1=evicted).（调用约定：cdecl）
 ---@param tick integer
 ---@param peer_combined_hash64 integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_compare_peer_frame(tick, peer_combined_hash64) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Compare peer frame digest and classify RNG_DIVERGENCE vs HASH_MISMATCH.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Compare peer frame digest and classify RNG_DIVERGENCE vs HASH_MISMATCH.（调用约定：cdecl）
 ---@param tick integer
 ---@param peer_combined_hash64 integer
 ---@param peer_rng_hash64 integer
@@ -787,45 +861,68 @@ function mmr_engine.mmr_sync_diag_compare_peer_frame(tick, peer_combined_hash64)
 ---@return integer
 function mmr_engine.mmr_sync_diag_compare_peer_frame_ex(tick, peer_combined_hash64, peer_rng_hash64, peer_rng_calls) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Finalize the active frame, store in the 256-frame ring and return combined FNV-1a 64-bit hash.（调用约定：cdecl）
 ---@param game_checksum32 integer
 ---@param spatial_checksum64 integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_end_frame(game_checksum32, spatial_checksum64) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small).（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
 ---@param last_n_frames integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_export_snapshot_json(buf, cap, last_n_frames) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query sync diagnostic frame count, total events and first diverged tick.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Query 64-byte latched multi-slot beacon divergence summary with struct_size ABI handshake.（调用约定：cdecl）
+---@param out_info integer
+---@param struct_size integer
+---@return integer
+function mmr_engine.mmr_sync_diag_get_divergence_info(out_info, struct_size) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Export latched multi-slot beacon divergence and frozen diagnostic ring report as compact JSON.（调用约定：cdecl）
+---@param buf integer
+---@param cap integer
+---@return integer
+function mmr_engine.mmr_sync_diag_get_divergence_json(buf, cap) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Return configured local player slot index (0..11) for desync beacon sentinel.（调用约定：cdecl）
+---@return integer
+function mmr_engine.mmr_sync_diag_get_local_slot() end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Query sync diagnostic frame count, total events and first diverged tick.（调用约定：cdecl）
 ---@param out_stats integer
 ---@return nil
 function mmr_engine.mmr_sync_diag_get_stats(out_stats) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query 56-byte extended sync diagnostics (fpu_drift_count, render_mutation_violations, root cause).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Query 56-byte extended sync diagnostics (fpu_drift_count, render_mutation_violations, root cause).（调用约定：cdecl）
 ---@param out_stats integer
 ---@param struct_size integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_get_stats_ex(out_stats, struct_size) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Query sync diagnostic telemetry counters as JSON.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Query sync diagnostic telemetry counters as JSON.（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_get_stats_json(buf, cap) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Initialize 256-frame multiplayer desync diagnostic ring buffer.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Ingest a peer 16-byte checkpoint beacon and detect out-of-order frame divergence (2=matched, 1=stored, 0=diverged, -1=err).（调用约定：cdecl）
+---@param sender_slot integer
+---@param buf16 integer
+---@param byte_len integer
+---@return integer
+function mmr_engine.mmr_sync_diag_ingest_peer_beacon(sender_slot, buf16, byte_len) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Initialize 256-frame multiplayer desync diagnostic ring buffer.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_sync_diag_init() end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 when multiplayer desync recording is enabled.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Return 1 when multiplayer desync recording is enabled.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_sync_diag_is_enabled() end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Record one sanitized sync event (up to 32 per frame) into the active frame.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Record one sanitized sync event (up to 32 per frame) into the active frame.（调用约定：cdecl）
 ---@param tag string
 ---@param arg0 integer
 ---@param arg1 integer
@@ -833,143 +930,177 @@ function mmr_engine.mmr_sync_diag_is_enabled() end
 ---@return integer
 function mmr_engine.mmr_sync_diag_record_event(tag, arg0, arg1, arg2) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Record local player checkpoint beacon into 12-slot x 16-frame sentinel (2=matched, 1=stored, 0=diverged, -1=err).（调用约定：cdecl）
+---@param frame_idx integer
+---@param state_hash integer
+---@param rng_lo integer
+---@param entity_count integer
+---@param flags integer
+---@return integer
+function mmr_engine.mmr_sync_diag_record_local_beacon(frame_idx, state_hash, rng_lo, entity_count, flags) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Fold one sampled random value into the current frame FNV-1a 64-bit RNG stream hash.（调用约定：cdecl）
 ---@param rng_value integer
 ---@return integer
 function mmr_engine.mmr_sync_diag_record_rng(rng_value) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Clear buffered sync frames, events and divergence latches on match reset.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Clear buffered sync frames, events and divergence latches on match reset.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_sync_diag_reset_match() end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return canonical root-cause identifier (NONE/FPU_CW_DRIFT/RENDER_THREAD_MUTATION/HASH_MISMATCH/RNG_DIVERGENCE).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Return canonical root-cause identifier (NONE/FPU_CW_DRIFT/RENDER_THREAD_MUTATION/HASH_MISMATCH/RNG_DIVERGENCE).（调用约定：cdecl）
 ---@param cause_code integer
 ---@return string
 function mmr_engine.mmr_sync_diag_root_cause_name(cause_code) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Enable or disable per-frame desync diagnostic recording (zero-impact when disabled).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Enable or disable per-frame desync diagnostic recording (zero-impact when disabled).（调用约定：cdecl）
 ---@param enabled integer
 ---@return nil
 function mmr_engine.mmr_sync_diag_set_enabled(enabled) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Shut down multiplayer desync diagnostic subsystem.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Configure local player slot index (0..11) for multi-slot desync beacon sentinel.（调用约定：cdecl）
+---@param local_slot integer
+---@return integer
+function mmr_engine.mmr_sync_diag_set_local_slot(local_slot) end
+
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Shut down multiplayer desync diagnostic subsystem.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_sync_diag_shutdown() end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Lock x87 53-bit RN-even and canonical MXCSR for a deterministic tick; records drift.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Lock x87 53-bit RN-even and canonical MXCSR for a deterministic tick; records drift.（调用约定：cdecl）
 ---@param out_prev integer
 ---@return integer
 function mmr_engine.mmr_sync_enter_det_tick(out_prev) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Return 1 when the current thread is inside render phase.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Return 1 when the current thread is inside render phase.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_sync_is_render_thread_phase() end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Restore caller x87/MXCSR state saved by mmr_sync_enter_det_tick.（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Restore caller x87/MXCSR state saved by mmr_sync_enter_det_tick.（调用约定：cdecl）
 ---@param prev integer
 ---@return nil
 function mmr_engine.mmr_sync_leave_det_tick(prev) end
 
---- [SyncDiag | 联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断] Enter/leave render phase on the current thread (nesting-aware TLS).（调用约定：cdecl）
+--- [SyncDiag | 联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断] Enter/leave render phase on the current thread (nesting-aware TLS).（调用约定：cdecl）
 ---@param in_render integer
 ---@return nil
 function mmr_engine.mmr_sync_set_render_thread_phase(in_render) end
 
---- ==================== Spatial：C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕 ====================
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Transactionally replace unit positions from a flat array and rebuild the spatial grid.（调用约定：cdecl）
+--- ==================== Spatial：C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕 ====================
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Transactionally replace unit positions from a flat array and rebuild the spatial grid.（调用约定：cdecl）
 ---@param units integer
 ---@param count integer
 ---@return integer
 function mmr_engine.mmr_spatial_bulk_sync_units(units, count) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Destroy an active zero-Handle projectile by ID.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Destroy an active zero-Handle projectile by ID.（调用约定：cdecl）
 ---@param id integer
 ---@return integer
 function mmr_engine.mmr_spatial_destroy_projectile(id) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Copy strictly read-only render instance snapshot (never mutates simulation).（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Copy strictly read-only render instance snapshot (never mutates simulation).（调用约定：cdecl）
 ---@param out_instances integer
 ---@param max_instances integer
 ---@return integer
 function mmr_engine.mmr_spatial_export_render_instances(out_instances, max_instances) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim).（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim).（调用约定：cdecl）
 ---@param out_pod32 integer
 ---@param max_count integer
 ---@param archetype_filter integer
 ---@return integer
 function mmr_engine.mmr_spatial_export_render_instances_32b(out_pod32, max_count, archetype_filter) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Wait-free unaligned-safe 32-byte POD interpolated render export with archetype filter and teleport snap.（调用约定：cdecl）
+---@param out_pod32 integer
+---@param max_count integer
+---@param archetype_filter integer
+---@param alpha number
+---@return integer
+function mmr_engine.mmr_spatial_export_render_instances_32b_interp(out_pod32, max_count, archetype_filter, alpha) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Wait-free read-only logic-render interpolated snapshot export with shortest-arc yaw and teleport anti-streaking.（调用约定：cdecl）
+---@param out_instances integer
+---@param max_instances integer
+---@param alpha number
+---@return integer
+function mmr_engine.mmr_spatial_export_render_instances_interp(out_instances, max_instances, alpha) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_spatial_get_api_table() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat hit-event POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Expose persistent flat hit-event POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
 ---@param out_ptr integer
 ---@param out_stride integer
 ---@param out_capacity integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_hit_event_buffer(out_ptr, out_stride, out_capacity) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query 96-byte spatial v2 performance and determinism telemetry struct.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Query 96-byte spatial v2 performance and determinism telemetry struct.（调用约定：cdecl）
 ---@param out_stats integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_perf_stats(out_stats) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query spatial v2 throughput, SIMD state and 64-bit state hash as JSON.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Query spatial v2 throughput, SIMD state and 64-bit state hash as JSON.（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_perf_stats_json(buf, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat projectile POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Expose persistent flat projectile POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
 ---@param out_ptr integer
 ---@param out_stride integer
 ---@param out_capacity integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_projectile_buffer(out_ptr, out_stride, out_capacity) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose zero-copy read-only render instance mailbox buffer.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Expose zero-copy read-only render instance mailbox buffer.（调用约定：cdecl）
 ---@param out_ptr integer
 ---@param out_count integer
 ---@param out_stride integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_render_instance_buffer(out_ptr, out_count, out_stride) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return 1 when SSE2 batch path is active.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Return 1 when SSE2 batch path is active.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_spatial_get_simd_mode() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Query spatial engine telemetry and sync checksum as JSON.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Query spatial engine telemetry and sync checksum as JSON.（调用约定：cdecl）
 ---@param buf integer
 ---@param cap integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_stats_json(buf, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS).（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Return deterministic 64-bit FNV-1a spatial sync checksum (low 32 bits in JASS).（调用约定：cdecl）
 ---@return integer
 function mmr_engine.mmr_spatial_get_sync_checksum() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Expose persistent flat unit POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Expose persistent flat unit POD buffer for zero-copy Python memoryview.（调用约定：cdecl）
 ---@param out_ptr integer
 ---@param out_stride integer
 ---@param out_capacity integer
 ---@return integer
 function mmr_engine.mmr_spatial_get_unit_buffer(out_ptr, out_stride, out_capacity) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Initialize deterministic 2D spatial grid and zero-Handle projectile engine.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Initialize deterministic 2D spatial grid and zero-Handle projectile engine.（调用约定：cdecl）
 ---@param cfg integer
 ---@return integer
 function mmr_engine.mmr_spatial_init(cfg) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Local read-only nearest unit pick that never mutates sync state.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Mark a spatial entity as teleported so next logic-render interpolation snaps cleanly without streaking.（调用约定：cdecl）
+---@param entity_id integer
+---@return integer
+function mmr_engine.mmr_spatial_mark_unit_teleport(entity_id) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Local read-only nearest unit pick that never mutates sync state.（调用约定：cdecl）
 ---@param x number
 ---@param y number
 ---@param out_handle integer
 ---@return integer
 function mmr_engine.mmr_spatial_pick_nearest_local(x, y, out_handle) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync circle query returning ascending HandleID list.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic sync circle query returning ascending HandleID list.（调用约定：cdecl）
 ---@param x number
 ---@param y number
 ---@param radius number
@@ -978,7 +1109,21 @@ function mmr_engine.mmr_spatial_pick_nearest_local(x, y, out_handle) end
 ---@return integer
 function mmr_engine.mmr_spatial_query_circle_sync(x, y, radius, out_handles, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync cone query returning ascending HandleID list.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic Q16.16/int64 circular sector (cone) query sorted by (dist_sq_q16, entity_id).（调用约定：cdecl）
+---@param cx_q16 integer
+---@param cy_q16 integer
+---@param radius_q16 integer
+---@param yaw_q16 integer
+---@param half_angle_q16 integer
+---@param team_mask integer
+---@param exclude_entity integer
+---@param filter_flags integer
+---@param out_hits integer
+---@param max_hits integer
+---@return integer
+function mmr_engine.mmr_spatial_query_cone(cx_q16, cy_q16, radius_q16, yaw_q16, half_angle_q16, team_mask, exclude_entity, filter_flags, out_hits, max_hits) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic sync cone query returning ascending HandleID list.（调用约定：cdecl）
 ---@param x number
 ---@param y number
 ---@param radius number
@@ -989,7 +1134,7 @@ function mmr_engine.mmr_spatial_query_circle_sync(x, y, radius, out_handles, cap
 ---@return integer
 function mmr_engine.mmr_spatial_query_cone_sync(x, y, radius, angle, arc, out_handles, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Local read-only circle query for UI/hover that never mutates sync state.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Local read-only circle query for UI/hover that never mutates sync state.（调用约定：cdecl）
 ---@param x number
 ---@param y number
 ---@param radius number
@@ -998,7 +1143,21 @@ function mmr_engine.mmr_spatial_query_cone_sync(x, y, radius, angle, arc, out_ha
 ---@return integer
 function mmr_engine.mmr_spatial_query_local_readonly(x, y, radius, out_handles, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic batch AoE radius queries emitting (query_idx, entity_id, dist_sq_q16).（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic Q16.16/int64 rotated rectangle (OBB) query sorted by (dist_sq_q16, entity_id).（调用约定：cdecl）
+---@param cx_q16 integer
+---@param cy_q16 integer
+---@param half_len_q16 integer
+---@param half_wid_q16 integer
+---@param yaw_q16 integer
+---@param team_mask integer
+---@param exclude_entity integer
+---@param filter_flags integer
+---@param out_hits integer
+---@param max_hits integer
+---@return integer
+function mmr_engine.mmr_spatial_query_obb(cx_q16, cy_q16, half_len_q16, half_wid_q16, yaw_q16, team_mask, exclude_entity, filter_flags, out_hits, max_hits) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic batch AoE radius queries emitting (query_idx, entity_id, dist_sq_q16).（调用约定：cdecl）
 ---@param queries integer
 ---@param query_count integer
 ---@param out_hits integer
@@ -1006,7 +1165,7 @@ function mmr_engine.mmr_spatial_query_local_readonly(x, y, radius, out_handles, 
 ---@return integer
 function mmr_engine.mmr_spatial_query_radius_batch(queries, query_count, out_hits, max_total_hits) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic sync AABB query returning ascending HandleID list.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic sync AABB query returning ascending HandleID list.（调用约定：cdecl）
 ---@param x0 number
 ---@param y0 number
 ---@param x1 number
@@ -1016,41 +1175,41 @@ function mmr_engine.mmr_spatial_query_radius_batch(queries, query_count, out_hit
 ---@return integer
 function mmr_engine.mmr_spatial_query_rect_sync(x0, y0, x1, y1, out_handles, cap) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Rebuild the uniform 2D spatial grid explicitly.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Rebuild the uniform 2D spatial grid explicitly.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_spatial_rebuild_grid() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Remove a unit from the spatial index by HandleID.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Remove a unit from the spatial index by HandleID.（调用约定：cdecl）
 ---@param handle_id integer
 ---@return integer
 function mmr_engine.mmr_spatial_remove_unit(handle_id) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Clear all spatial units, projectiles, hit rings and sync checksum on match reset.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Clear all spatial units, projectiles, hit rings and sync checksum on match reset.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_spatial_reset_match() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Enable or disable SSE2 batch path (bit-exact with scalar path).（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Enable or disable SSE2 batch path (bit-exact with scalar path).（调用约定：cdecl）
 ---@param enable integer
 ---@return integer
 function mmr_engine.mmr_spatial_set_simd_mode(enable) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Shut down spatial and projectile engine.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Shut down spatial and projectile engine.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.mmr_spatial_shutdown() end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Spawn a zero-Handle projectile into the C simulation pool.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Spawn a zero-Handle projectile into the C simulation pool.（调用约定：cdecl）
 ---@param proj integer
 ---@return integer
 function mmr_engine.mmr_spatial_spawn_projectile(proj) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Step all projectiles deterministically and emit sorted collision events.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Step all projectiles deterministically and emit sorted collision events.（调用约定：cdecl）
 ---@param dt number
 ---@param out_hits integer
 ---@param max_hits integer
 ---@return integer
 function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic batch projectile/homing step with grid collision; returns hit count.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic batch projectile/homing step with grid collision; returns hit count.（调用约定：cdecl）
 ---@param projs integer
 ---@param proj_count integer
 ---@param dt_q16 integer
@@ -1060,7 +1219,17 @@ function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
 ---@return integer
 function mmr_engine.mmr_spatial_step_projectiles_batch(projs, proj_count, dt_q16, out_hits, max_hits, out_state_hash) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic Q16.16 swept-capsule CCD projectile step sorted by (t_hit_q16, entity_id, proj_idx) with zero tunneling.（调用约定：cdecl）
+---@param projs integer
+---@param proj_count integer
+---@param dt_q16 integer
+---@param out_hits integer
+---@param max_hits integer
+---@param out_state_hash integer
+---@return integer
+function mmr_engine.mmr_spatial_step_projectiles_ccd(projs, proj_count, dt_q16, out_hits, max_hits, out_state_hash) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count.（调用约定：cdecl）
 ---@param units integer
 ---@param count integer
 ---@param params integer
@@ -1068,7 +1237,24 @@ function mmr_engine.mmr_spatial_step_projectiles_batch(projs, proj_count, dt_q16
 ---@return integer
 function mmr_engine.mmr_spatial_step_units_kinematics_batch(units, count, params, out_state_hash) end
 
---- [Spatial | C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕] Insert or update a unit in the deterministic spatial index.（调用约定：cdecl）
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Deterministic Q16.16 swept-circle movement against obstacles, units, bounds and optional terrain blocker.（调用约定：cdecl）
+---@param mover_entity_id integer
+---@param start_x_q16 integer
+---@param start_y_q16 integer
+---@param dx_q16 integer
+---@param dy_q16 integer
+---@param radius_q16 integer
+---@param unit_team_mask integer
+---@param sweep_flags integer
+---@param obstacles integer
+---@param obstacle_count integer
+---@param terrain_cb integer
+---@param terrain_user_data integer
+---@param out_result integer
+---@return integer
+function mmr_engine.mmr_spatial_sweep_move(mover_entity_id, start_x_q16, start_y_q16, dx_q16, dy_q16, radius_q16, unit_team_mask, sweep_flags, obstacles, obstacle_count, terrain_cb, terrain_user_data, out_result) end
+
+--- [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Insert or update a unit in the deterministic spatial index.（调用约定：cdecl）
 ---@param unit integer
 ---@return integer
 function mmr_engine.mmr_spatial_upsert_unit(unit) end
@@ -1429,63 +1615,63 @@ function mmr_engine.mmr_skin_chunk_free(result) end
 ---@return integer
 function mmr_engine.mmr_skin_chunk_mesh(verts, vcount, indices, icount, max_bones_per_chunk, out_result) end
 
---- ==================== AnimHook：单位骨骼动画接管钩子 ====================
---- [AnimHook | 单位骨骼动画接管钩子] Increment thread-local animation hook bypass depth.（调用约定：cdecl）
+--- ==================== AnimHook：单位骨骼动画接管、视觉插值与对象池原子重置钩子 ====================
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Increment thread-local animation hook bypass depth.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_begin_bypass() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Bind a unit handle directly to a sprite pointer.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Bind a unit handle directly to a sprite pointer.（调用约定：cdecl）
 ---@param handle_id integer
 ---@param sprite_ptr integer
 ---@return nil
 function mmr_engine.anim_hook_bind_handle_sprite(handle_id, sprite_ptr) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Clear all managed unit handles and sprite pointers.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Clear all managed unit handles and sprite pointers.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_clear_all() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Clear all active CSprite visual interpolation entries and reset applied counter.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Clear all active CSprite visual interpolation entries and reset applied counter.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_clear_all_visual_interps() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Clear active visual interpolation state for a single unit handle.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Clear active visual interpolation state for a single unit handle.（调用约定：cdecl）
 ---@param unit_handle integer
 ---@return integer
 function mmr_engine.anim_hook_clear_visual_interp(unit_handle) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Decrement thread-local animation hook bypass depth.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Decrement thread-local animation hook bypass depth.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_end_bypass() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return number of blocked engine animation calls.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return number of blocked engine animation calls.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_blocked_count() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return base address of Game.dll if loaded.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return base address of Game.dll if loaded.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_game_base() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return cumulative number of CSprite frames updated by visual interpolation.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return cumulative number of CSprite frames updated by visual interpolation.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_interp_applied_count() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return current number of active CSprite visual interpolation entries.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return current number of active CSprite visual interpolation entries.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_interp_count() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return number of passed engine animation calls.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return number of passed engine animation calls.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_get_passed_count() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Initialize animation hook runtime and TLS state.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Initialize animation hook runtime and TLS state.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_init() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Install verified 1.27a animation suppression hooks.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Install verified 1.27a animation suppression hooks.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_install_127a() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Install animation suppression hooks with explicit RVAs.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Install animation suppression hooks with explicit RVAs.（调用约定：cdecl）
 ---@param rva_set_anim_idx integer
 ---@param rva_set_anim_tag integer
 ---@param rva_handle_to_unit integer
@@ -1493,27 +1679,38 @@ function mmr_engine.anim_hook_install_127a() end
 ---@return integer
 function mmr_engine.anim_hook_install_rvas(rva_set_anim_idx, rva_set_anim_tag, rva_handle_to_unit, sprite_offset) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return 1 when animation suppression hooks are active.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return 1 when animation suppression hooks are active.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_is_active() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active.（调用约定：cdecl）
 ---@return integer
 function mmr_engine.anim_hook_is_interp_active() end
 
---- [AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a unit handle.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Atomically clear managed animation lock, visual interp slot and cached CSprite binding for pooled unit recycle.（调用约定：cdecl）
+---@param handle_id integer
+---@return integer
+function mmr_engine.anim_hook_reset_unit_for_pool(handle_id) end
+
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Batch-clear animation lock, visual interp and CSprite bindings for recycled pooled unit handles.（调用约定：cdecl）
+---@param handle_ids integer
+---@param count integer
+---@return integer
+function mmr_engine.anim_hook_reset_units_for_pool_batch(handle_ids, count) end
+
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Enable or disable animation suppression for a unit handle.（调用约定：cdecl）
 ---@param handle_id integer
 ---@param managed integer
 ---@return integer
 function mmr_engine.anim_hook_set_managed_handle(handle_id, managed) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Enable or disable animation suppression for a sprite pointer.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Enable or disable animation suppression for a sprite pointer.（调用约定：cdecl）
 ---@param sprite_ptr integer
 ---@param managed integer
 ---@return integer
 function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Set a 144/240Hz Render-Only CSprite visual position interpolation segment for a unit handle.（调用约定：cdecl）
 ---@param unit_handle integer
 ---@param x0 number
 ---@param y0 number
@@ -1526,13 +1723,13 @@ function mmr_engine.anim_hook_set_managed_sprite(sprite_ptr, managed) end
 ---@return integer
 function mmr_engine.anim_hook_set_visual_interp(unit_handle, x0, y0, z0, x1, y1, z1, duration_sec, use_z) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Batch-submit 48-byte mmr_anim_visual_interp_bin_t quadratic CSprite visual interpolation items.（调用约定：cdecl）
 ---@param items integer
 ---@param count integer
 ---@return integer
 function mmr_engine.anim_hook_set_visual_interp_batch(items, count) end
 
---- [AnimHook | 单位骨骼动画接管钩子] Uninstall animation hooks and clear managed sprites.（调用约定：cdecl）
+--- [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Uninstall animation hooks and clear managed sprites.（调用约定：cdecl）
 ---@return nil
 function mmr_engine.anim_hook_shutdown() end
 

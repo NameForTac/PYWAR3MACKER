@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Set, Tuple
 
-# 最长前缀优先匹配，防止 mmr_engine_ 吞噬 mmr_engine_d3d9_ / jass_ / py_ / mh_
+# 最长前缀优先匹配，防止 mmr_engine_ 吞噬 mmr_engine_d3d9_ / jass_ / py_ / japi_
 PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_engine_d3d9_", "D3D9Hub"),
     ("mmr_d3d9_hub_", "D3D9Hub"),
@@ -20,8 +20,10 @@ PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_engine_jass_", "JASS"),
     ("mmr_engine_py_", "PyHost"),
     ("mmr_py_host_", "PyHost"),
-    ("mmr_engine_mh_", "MHCompat"),
-    ("mmr_mh_", "MHCompat"),
+    ("mmr_engine_japi_", "MmrJapi"),
+    ("mmr_japi_snapshot_", "MmrJapi"),
+    ("mmr_japi_sync_", "MmrJapi"),
+    ("mmr_japi_", "MmrJapi"),
     ("mmr_inline_hook_", "InlineHook"),
     ("mmr_env_", "EnvCompat"),
     ("mmr_va_vault_", "VaVault"),
@@ -29,6 +31,7 @@ PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_mdx_", "MdxAlgo"),
     ("mmr_vfx_", "VfxSystem"),
     ("mmr_fx_adv_", "AdvancedLighting"),
+    ("mmr_sync_beacon_", "SyncDiag"),
     ("mmr_sync_diag_", "SyncDiag"),
     ("mmr_sync_", "SyncDiag"),
     ("mmr_spatial_", "Spatial"),
@@ -55,17 +58,17 @@ GROUP_LABELS_ZH: Dict[str, str] = {
     "VfxSystem": "四合一现代化 GPU 特效系统（软粒子 / 3D 刀光丝带 / 闪电链 / .mmrfx & .efk）",
     "JASS": "JASS 虚拟机桥接",
     "PyHost": "嵌入式 Python 3.14 宿主、高 2GB Arena 与零拷贝批处理桥",
-    "MHCompat": "1.27a MH 兼容层、KK 共存与二进制 SLK",
+    "MmrJapi": "1.27a 纯净 MMR JAPI、原生 0x6B 二进制同步、CUnit 批量快照与二进制 SLK",
     "InlineHook": "x86 链式内联钩子与非 LIFO 兼容诊断",
-    "AnimHook": "单位骨骼动画接管钩子",
+    "AnimHook": "单位骨骼动画接管、视觉插值与对象池原子重置钩子",
     "ImGui": "Dear ImGui 现代界面叠加层",
     "ModernFX": "现代地表预警、合批飘字与后处理栈",
     "AdvancedLighting": "高级光影（INTZ 分级景深 / 热浪 / 阴影 / 昼夜光雾）",
     "Audio": "独立 5 轨无锁 SPSC 流式音频与 3D 空间音效",
     "AssetLoader": "高速资源流式解码与多厂商 GPU 纹理格式适配",
-    "Spatial": "C/SSE2 万倍确定性空间网格、批处理仿真与零 Handle 弹幕",
+    "Spatial": "C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕",
     "Instancing": "D3D9Ex SM3.0 硬件实例化与千怪 VAT",
-    "SyncDiag": "联机零异步 FPU 锁帧、渲染隔离与 Diff 诊断",
+    "SyncDiag": "联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断",
     "Other": "扩展接口",
 }
 

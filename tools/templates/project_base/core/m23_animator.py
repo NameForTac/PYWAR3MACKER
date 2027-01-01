@@ -32,10 +32,30 @@ from core.m05_timer import FrameTimer, loop as timer_loop
 
 TakeoverMode = Literal["hybrid", "full"]
 LockMode = Literal["none", "managed", "soft", "hard"]
+ActionPhase = Literal["IDLE", "STARTUP", "ACTIVE", "CANCELABLE", "RECOVERY"]
 SpeedValue = Union[float, Callable[["AnimContext"], float]]
 ConditionFn = Callable[["AnimBlackboard", "AnimContext"], bool]
 HookFn = Callable[["AnimContext"], None]
 StateChangeFn = Callable[["AnimContext", Optional[str], str], None]
+HitstopHookFn = Callable[[bool, float], None]
+
+# 10ms 单时钟对齐与分层过渡混合时长（秒）
+ANIM_TICK_INTERVAL_MS: int = 10
+BLEND_ENTER_ACTION: float = 0.04
+BLEND_CANCEL_COMBO: float = 0.03
+BLEND_RETURN_IDLE: float = 0.15
+
+
+def resolve_phase_lock_mode(phase: str, *, can_move_during_startup: bool = False) -> LockMode:
+    """四阶段防抢占控制锁映射（全链路禁用 hard/PauseUnit，CANCELABLE 降级为 managed）。"""
+    key = str(phase or "IDLE").strip().upper()
+    if key == "IDLE":
+        return "none"
+    if key in ("STARTUP", "WINDUP", "ACTIVE", "RELEASE"):
+        return "managed" if can_move_during_startup else "soft"
+    if key in ("CANCELABLE", "BACKSWING", "RECOVERY"):
+        return "managed"
+    return "managed"
 
 
 # =============================================================================
@@ -287,6 +307,7 @@ class AnimTarget(Protocol):
     def set_progress(self, progress: float) -> bool: ...
     def set_tag(self, tag: str, enabled: bool) -> None: ...
     def set_control_lock(self, mode: LockMode) -> None: ...
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None: ...
     def release_native_resources(self) -> None: ...
     def sample_motion(self, dt_ms: int) -> Optional[Dict[str, Any]]: ...
 
@@ -361,37 +382,57 @@ class UnitAnimTarget:
             get_backend().add_unit_animation_properties(self._unit.game_ref, str(tag), bool(enabled))
 
     def set_control_lock(self, mode: LockMode) -> None:
-        """同步防抢占控制锁切换（确保各模式成对释放，零泄漏）。"""
-        if mode == self._active_lock:
+        """同步防抢占控制锁切换（F8 规范：禁用 PauseUnit 硬锁，hard 自动降级为 soft，确保成对释放）。"""
+        effective: LockMode = "soft" if mode == "hard" else mode
+        if effective == self._active_lock:
             return
         prev = self._active_lock
-        self._active_lock = mode
+        self._active_lock = effective
         if not self.is_valid():
             return
         backend = get_backend()
         uref = self._unit.game_ref
 
         # 释放旧锁
-        if prev == "hard" and mode != "hard":
-            backend.pause_unit(uref, False)
-        if prev == "soft" and mode != "soft":
+        if prev == "soft" and effective != "soft":
             backend.set_unit_move_disabled(uref, False)
 
-        # 开关 DLL 纯视觉拦截阀门（managed / soft / hard 均开启，none 关闭）
-        need_managed = mode != "none"
+        # 开关底层纯视觉拦截阀门（managed / soft 均开启，none 关闭）
+        need_managed = effective != "none"
         was_managed = prev != "none"
         if need_managed != was_managed:
             backend.set_unit_anim_managed(uref, need_managed)
 
         # 施加新锁
-        if mode == "soft":
+        if effective == "soft":
             backend.issue_unit_stop(uref)
             backend.set_unit_move_disabled(uref, True)
-        elif mode == "hard":
-            backend.pause_unit(uref, True)
+
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None:
+        """对象池回收入池原子清态：成对释放 managed 锁、禁移动与底层视觉插值槽位。"""
+        _ = entity_id
+        prev = self._active_lock
+        self._active_lock = "none"
+        self._last_pos = None
+        if not self.is_valid():
+            return
+        backend = get_backend()
+        uref = self._unit.game_ref
+        if prev == "soft":
+            backend.set_unit_move_disabled(uref, False)
+        if prev != "none":
+            backend.set_unit_anim_managed(uref, False)
+        reset_fn = getattr(backend, "reset_unit_anim_for_pool", None)
+        if callable(reset_fn):
+            try:
+                reset_fn(uref)
+            except Exception:
+                pass
+        backend.set_unit_time_scale(uref, 1.0)
+        backend.reset_unit_animation(uref)
 
     def release_native_resources(self) -> None:
-        """销毁期无条件清理 DLL 托管白名单并断开强引用，杜绝脏指针与循环引用泄漏。"""
+        """销毁期无条件清理底层托管白名单并断开强引用，杜绝脏指针与循环引用泄漏。"""
         uref = self._game_ref
         prev = self._active_lock
         self._active_lock = "none"
@@ -399,9 +440,7 @@ class UnitAnimTarget:
             backend = get_backend()
             backend.set_unit_anim_managed(uref, False)
             if self._unit is not None and not getattr(self._unit, "is_destroyed", True):
-                if prev == "hard":
-                    backend.pause_unit(uref, False)
-                elif prev == "soft":
+                if prev == "soft":
                     backend.set_unit_move_disabled(uref, False)
         self._unit = None
         self._game_ref = None
@@ -491,11 +530,16 @@ class EffectAnimTarget:
         # 特效无魔兽单位逻辑抢占，无需加锁
         pass
 
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None:
+        _ = entity_id
+        self._last_pos = None
+        if self.is_valid():
+            self.set_time_scale(1.0)
+            self.reset_animation()
+
     def release_native_resources(self) -> None:
-        if hasattr(self, "_effect"):
-            self._effect = None
-        if hasattr(self, "_widget"):
-            self._widget = None
+        self._effect = None
+        self._last_pos = None
 
     def sample_motion(self, dt_ms: int) -> Optional[Dict[str, Any]]:
         if not self.is_valid():
@@ -558,14 +602,17 @@ class SpriteFrameAnimTarget:
         pass
 
     def set_control_lock(self, mode: LockMode) -> None:
-        # 特效无魔兽单位逻辑抢占，无需加锁
+        # UI 模型控件无逻辑抢占，无需加锁
         pass
 
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None:
+        _ = entity_id
+        if self.is_valid():
+            self.set_time_scale(1.0)
+            self.reset_animation()
+
     def release_native_resources(self) -> None:
-        if hasattr(self, "_effect"):
-            self._effect = None
-        if hasattr(self, "_widget"):
-            self._widget = None
+        self._widget = None
 
     def sample_motion(self, dt_ms: int) -> Optional[Dict[str, Any]]:
         return None
@@ -642,9 +689,18 @@ class DummyAnimTarget:
         self.history.append(("tag", (tag, bool(enabled))))
 
     def set_control_lock(self, mode: LockMode) -> None:
-        if mode != self.control_lock:
-            self.control_lock = mode
-            self.history.append(("lock", mode))
+        effective: LockMode = "soft" if mode == "hard" else mode
+        if effective != self.control_lock:
+            self.control_lock = effective
+            self.history.append(("lock", effective))
+
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None:
+        eid = entity_id if entity_id is not None else self._target_id
+        self.tags.clear()
+        self.set_control_lock("none")
+        self.set_time_scale(1.0)
+        self.reset_animation()
+        self.history.append(("reset_for_pool", eid))
 
     def release_native_resources(self) -> None:
         if self.control_lock != "none":
@@ -782,10 +838,14 @@ class Animator:
         "_oneshot_return_state",
         "_hitstop_remaining_ms",
         "_hitstop_scale",
+        "_effective_lock_mode",
+        "_visual_port",
+        "_entity_id",
         "_tags",
         "_notify_listeners",
         "_any_notify_listeners",
         "_state_listeners",
+        "_hitstop_listeners",
         "__weakref__",
     )
 
@@ -799,16 +859,18 @@ class Animator:
         deterministic: bool = True,
         sync_progress_from_target: bool = False,
         emit_bus_events: bool = True,
+        visual_port: Any = None,
+        entity_id: Optional[int] = None,
     ) -> None:
-        if deterministic and sync_progress_from_target:
+        if not deterministic or sync_progress_from_target:
             raise ValueError(
-                "联机同步保护（deterministic=True）下严禁开启 sync_progress_from_target=True，"
-                "以防不同客户端渲染帧率差异引发 Desync；仅纯本地视觉目标可传 deterministic=False。"
+                "联机同步保护：动画机永久锁定确定性 10ms 单时钟（deterministic=True, "
+                "sync_progress_from_target=False），严禁从本地渲染帧回读进度以杜绝 Desync。"
             )
         self.target: AnimTarget = as_anim_target(target)
         self.takeover_mode: TakeoverMode = takeover_mode
-        self.deterministic: bool = bool(deterministic)
-        self.sync_progress_from_target: bool = bool(sync_progress_from_target)
+        self.deterministic: bool = True
+        self.sync_progress_from_target: bool = False
         self.emit_bus_events: bool = bool(emit_bus_events)
 
         if graph is None:
@@ -832,9 +894,12 @@ class Animator:
         self._oneshot_state: Optional[AnimState] = None
         self._oneshot_return_state: Optional[str] = None
 
-        # 顿帧（Hitstop）
+        # 顿帧（Hitstop）与阶段锁状态
         self._hitstop_remaining_ms: float = 0.0
         self._hitstop_scale: float = 0.0
+        self._effective_lock_mode: LockMode = "none"
+        self._visual_port: Any = visual_port
+        self._entity_id: Optional[int] = entity_id
 
         # 引用计数 Tag：tag -> {source: count}
         self._tags: Dict[str, Dict[str, int]] = {}
@@ -843,6 +908,7 @@ class Animator:
         self._notify_listeners: Dict[str, List[HookFn]] = {}
         self._any_notify_listeners: List[HookFn] = []
         self._state_listeners: List[StateChangeFn] = []
+        self._hitstop_listeners: List[HitstopHookFn] = []
 
         init_name = self.graph.initial_state
         if init_name is not None:
@@ -885,6 +951,35 @@ class Animator:
     @property
     def is_in_hitstop(self) -> bool:
         return self._hitstop_remaining_ms > 0.0
+
+    @property
+    def current_lock_mode(self) -> LockMode:
+        return self._effective_lock_mode
+
+    @property
+    def is_cancelable(self) -> bool:
+        st = self._current_state
+        if st is None or st.passthrough:
+            return True
+        if not st.interruptible:
+            return False
+        if st.cancel_after is not None:
+            return self._progress >= st.cancel_after
+        return True
+
+    def bind_visual_port(self, visual_port: Any, *, entity_id: Optional[int] = None) -> None:
+        """绑定可选 DX11 / 抽象视觉镜像端口（兼容 `IAnimVisualPort`）。"""
+        self._visual_port = visual_port
+        if entity_id is not None:
+            self._entity_id = int(entity_id)
+
+    def _resolve_visual_entity_id(self, override: Optional[int] = None) -> int:
+        if override is not None:
+            return int(override)
+        if self._entity_id is not None:
+            return int(self._entity_id)
+        tid = self.target.target_id
+        return int(tid) if isinstance(tid, int) else id(self.target)
 
     @property
     def is_sleeping(self) -> bool:
@@ -1013,27 +1108,145 @@ class Animator:
         animator_manager.wake(self)
         return True
 
-    def return_to_base(self, *, force: bool = True) -> bool:
+    def return_to_base(
+        self,
+        *,
+        force: bool = True,
+        blend_time: Optional[float] = BLEND_RETURN_IDLE,
+    ) -> bool:
         """立即返回初始基态（hybrid 模式下为 native 托管态并重置原生动画）。"""
         init_name = self.graph.initial_state
         if init_name is None:
             return False
-        return self.play(init_name, force=force, restart=True)
+        return self.play(init_name, force=force, blend_time=blend_time, restart=True)
+
+    def set_action_phase(self, phase: str, *, can_move_during_startup: bool = False) -> LockMode:
+        """按动作四阶段切换控制锁（IDLE->none, 定身STARTUP->soft, 移动STARTUP/CANCELABLE->managed）。"""
+        mode = resolve_phase_lock_mode(phase, can_move_during_startup=can_move_during_startup)
+        if mode != self._effective_lock_mode:
+            self._effective_lock_mode = mode
+            if not self.is_destroyed:
+                self.target.set_control_lock(mode)
+        return mode
+
+    def enter_cancelable_window(self) -> LockMode:
+        """进入后摇取消窗（CANCELABLE）：立即从 soft 降级为 managed，放行移动并续播收刀动画。"""
+        prev = self._effective_lock_mode
+        mode = self.set_action_phase("CANCELABLE")
+        if prev != mode and self.emit_bus_events:
+            bus.emit("anim:cancelable", self.target.raw_object, self._make_ctx())
+        return mode
+
+    def cancel_for_move(self, *, blend_time: float = BLEND_CANCEL_COMBO) -> bool:
+        """走 A / 移动取消后摇：处于 CANCELABLE 窗口时瞬间回切基态（或 full 模式 move）。"""
+        if self.is_destroyed or not self.is_cancelable:
+            return False
+        if self.takeover_mode == "full" and self.graph.get_state("move") is not None:
+            self.params.set_bool("is_moving", True)
+            return self.play("move", force=True, blend_time=blend_time)
+        return self.return_to_base(force=True, blend_time=blend_time)
+
+    def interrupt_to_base(self, *, blend_time: float = BLEND_ENTER_ACTION) -> bool:
+        """受控/打断强制回滚动画机并释放所有软锁。"""
+        if self.is_destroyed:
+            return False
+        self._oneshot_state = None
+        self._oneshot_return_state = None
+        return self.return_to_base(force=True, blend_time=blend_time)
+
+    def set_active_speed(self, speed: float) -> None:
+        """动态攻速变轨：保持当前归一化进度连续，仅即时刷新播放速率与镜像端口。"""
+        new_spd = max(0.0, float(speed))
+        if abs(new_spd - self._active_speed) > 1e-4:
+            self._active_speed = new_spd
+            self._apply_time_scale()
 
     def hitstop(self, duration_ms: int, *, time_scale: float = 0.0) -> None:
-        """触发打击顿帧（叠加时取最大剩余时长，结束后自动恢复原播放倍率）。"""
+        """触发打击顿帧（叠加时取最大剩余时长，联动时间轴与视觉镜像同步冻结/恢复）。"""
         dur = max(0, int(duration_ms))
         if dur <= 0 or self.is_destroyed:
             return
+        was_active = self._hitstop_remaining_ms > 0.0
         self._hitstop_remaining_ms = max(self._hitstop_remaining_ms, float(dur))
         self._hitstop_scale = max(0.0, float(time_scale))
         self._apply_time_scale()
+        if not was_active:
+            self._mirror_visual_hitstop(True)
+            self._notify_hitstop(True, self._hitstop_remaining_ms)
         animator_manager.wake(self)
 
     def clear_hitstop(self) -> None:
         if self._hitstop_remaining_ms > 0.0:
             self._hitstop_remaining_ms = 0.0
             self._apply_time_scale()
+            self._mirror_visual_hitstop(False)
+            self._notify_hitstop(False, 0.0)
+
+    def on_hitstop_change(self, callback: HitstopHookFn) -> Callable[[], None]:
+        """监听顿帧冻结/恢复事件 `callback(frozen, remaining_ms)`，用于联锁时间轴。"""
+        self._hitstop_listeners.append(callback)
+        return lambda: self._hitstop_listeners.remove(callback) if callback in self._hitstop_listeners else None
+
+    def attach_timeline_interlock(
+        self,
+        timeline_or_freeze_cb: Any,
+        resume_cb: Optional[Callable[[], None]] = None,
+    ) -> Callable[[], None]:
+        """挂载时间轴/战斗计时器顿帧联锁器（支持传入对象或 `(freeze_cb, resume_cb)` 回调对）。"""
+        def _on_hitstop(frozen: bool, _rem: float) -> None:
+            if resume_cb is not None and callable(timeline_or_freeze_cb):
+                if frozen:
+                    timeline_or_freeze_cb()
+                else:
+                    resume_cb()
+                return
+            set_hs = getattr(timeline_or_freeze_cb, "set_hitstop", None)
+            if callable(set_hs):
+                set_hs(bool(frozen))
+                return
+            if frozen:
+                fn = getattr(timeline_or_freeze_cb, "freeze", None) or getattr(timeline_or_freeze_cb, "pause", None)
+                if callable(fn):
+                    try:
+                        fn(True)
+                    except TypeError:
+                        fn()
+            else:
+                fn = getattr(timeline_or_freeze_cb, "resume", None) or getattr(timeline_or_freeze_cb, "pause", None)
+                if callable(fn):
+                    try:
+                        fn(False)
+                    except TypeError:
+                        fn()
+
+        return self.on_hitstop_change(_on_hitstop)
+
+    def _notify_hitstop(self, frozen: bool, remaining_ms: float) -> None:
+        for fn in list(self._hitstop_listeners):
+            try:
+                fn(bool(frozen), float(remaining_ms))
+            except Exception:
+                pass
+        if self.emit_bus_events:
+            bus.emit("anim:hitstop", self.target.raw_object, bool(frozen), int(round(remaining_ms)))
+
+    def _mirror_visual_hitstop(self, frozen: bool) -> None:
+        port = self._visual_port
+        if port is None:
+            return
+        eid = self._resolve_visual_entity_id()
+        set_hs = getattr(port, "set_hitstop", None)
+        if callable(set_hs):
+            try:
+                set_hs(eid, bool(frozen))
+            except Exception:
+                pass
+        set_spd = getattr(port, "set_speed", None)
+        if callable(set_spd):
+            try:
+                set_spd(eid, float(self.effective_time_scale))
+            except Exception:
+                pass
 
     def set_global_speed(self, speed: float) -> None:
         self._global_speed = max(0.0, float(speed))
@@ -1136,39 +1349,53 @@ class Animator:
                 for k, v in motion.items():
                     self.params.set(k, v)
 
-        # 2. 推进顿帧计时器
+        # 2. 拆算顿帧覆盖时长与常规时长，确保 N 毫秒顿帧在 10ms 步进下精确冻结 N 毫秒
+        hitstop_dt = 0.0
+        normal_dt = float(dt)
+        hitstop_expired = False
+        hitstop_scale_used = self._hitstop_scale
         if self._hitstop_remaining_ms > 0.0 and not self._paused:
-            self._hitstop_remaining_ms = max(0.0, self._hitstop_remaining_ms - float(dt))
-            if self._hitstop_remaining_ms <= 0.0:
-                self._apply_time_scale()
+            hitstop_dt = min(float(dt), self._hitstop_remaining_ms)
+            normal_dt = max(0.0, float(dt) - hitstop_dt)
+            self._hitstop_remaining_ms = max(0.0, self._hitstop_remaining_ms - hitstop_dt)
+            hitstop_expired = self._hitstop_remaining_ms <= 0.0
 
         # 3. 推进当前状态进度并触发 Notify 事件帧
         if st is not None and not st.passthrough and st.clip is not None:
             clip = st.clip
-            # 动态倍速刷新
+            # 动态倍速刷新（变轨时保持 _progress 连续）
             if callable(clip.speed):
                 new_spd = max(0.0, float(clip.speed(self._make_ctx(dt_ms=dt))))
                 if abs(new_spd - self._active_speed) > 1e-4:
                     self._active_speed = new_spd
                     self._apply_time_scale()
 
-            scale = self.effective_time_scale
             prev_progress = self._progress
+            if not self._paused:
+                if hitstop_dt > 0.0 and hitstop_scale_used > 0.0:
+                    self._advance_local_clock(hitstop_dt, hitstop_scale_used, clip)
+                if normal_dt > 0.0:
+                    base_scale = max(0.0, self._active_speed * self._global_speed)
+                    self._advance_local_clock(normal_dt, base_scale, clip)
 
-            if self.sync_progress_from_target:
-                ext_p = self.target.get_progress()
-                if ext_p is not None:
-                    self._progress = max(0.0, min(1.0, float(ext_p)))
-                    self._elapsed_ms = self._progress * float(clip.duration_ms)
-                else:
-                    self._advance_local_clock(dt, scale, clip)
-            else:
-                self._advance_local_clock(dt, scale, clip)
+            # 进入后摇取消窗（CANCELABLE）：自动将 soft 锁降级为 managed，立解禁移动
+            if (
+                st.cancel_after is not None
+                and self._progress >= st.cancel_after
+                and self._effective_lock_mode == "soft"
+            ):
+                self.enter_cancelable_window()
 
             self._dispatch_notifies(clip, prev_progress, self._progress, dt)
 
             if st.on_update is not None:
                 st.on_update(self._make_ctx(dt_ms=dt))
+
+            # 顿帧到期时同步恢复速度、视觉镜像与时间轴联锁
+            if hitstop_expired:
+                self._apply_time_scale()
+                self._mirror_visual_hitstop(False)
+                self._notify_hitstop(False, 0.0)
 
             # 一次性覆盖片段播完自动归还基态
             if self._oneshot_state is st and not clip.loop and self._progress >= 1.0:
@@ -1178,22 +1405,27 @@ class Animator:
                 if ret and self.graph.get_state(ret) is not None:
                     self._enter_state(self.graph.get_state(ret), blend_override=None)  # type: ignore[arg-type]
                     return
-        elif st is not None and st.on_update is not None:
-            st.on_update(self._make_ctx(dt_ms=dt))
+        else:
+            if st is not None and st.on_update is not None:
+                st.on_update(self._make_ctx(dt_ms=dt))
+            if hitstop_expired:
+                self._apply_time_scale()
+                self._mirror_visual_hitstop(False)
+                self._notify_hitstop(False, 0.0)
 
         # 4. 评估状态转换（AnyState + 当前状态出边）
         self._last_eval_version = self.params.version
         self._evaluate_transitions()
 
-    def _advance_local_clock(self, dt_ms: int, scale: float, clip: AnimClip) -> None:
-        if dt_ms <= 0 or scale <= 0.0:
+    def _advance_local_clock(self, dt_ms: float, scale: float, clip: AnimClip) -> None:
+        if dt_ms <= 0.0 or scale <= 0.0:
             return
         self._elapsed_ms += float(dt_ms) * scale
         dur = float(clip.duration_ms)
         if clip.loop:
             if self._elapsed_ms >= dur:
                 # 循环绕回：先触发尾部剩余 notify，再重置本轮触发记录
-                self._dispatch_notifies(clip, self._progress, 1.0, dt_ms)
+                self._dispatch_notifies(clip, self._progress, 1.0, int(round(dt_ms)))
                 self._elapsed_ms = self._elapsed_ms % dur
                 self._fired_notifies.clear()
                 self._progress = self._elapsed_ms / dur
@@ -1289,14 +1521,26 @@ class Animator:
         self._progress = 0.0
         self._fired_notifies.clear()
 
-        # 同步切换防抢占控制锁（先开阀门再播动作，切回 passthrough 时自动释放）
-        self.target.set_control_lock(new_state.lock_mode or "none")
+        # 同步切换防抢占控制锁（禁用 hard/PauseUnit，先开阀门再播动作，切回 passthrough 时自动释放）
+        raw_lock: LockMode = new_state.lock_mode or "none"
+        eff_lock: LockMode = "soft" if raw_lock == "hard" else raw_lock
+        self._effective_lock_mode = eff_lock
+        self.target.set_control_lock(eff_lock)
 
         if new_state.passthrough or new_state.clip is None:
             self._active_speed = 1.0
             if not is_initial:
+                idle_blend = blend_override if blend_override is not None else BLEND_RETURN_IDLE
+                self.target.set_blend_time(idle_blend)
                 self._apply_time_scale()
                 self.target.reset_animation()
+                if self._visual_port is not None:
+                    ret_fn = getattr(self._visual_port, "return_to_base", None)
+                    if callable(ret_fn):
+                        try:
+                            ret_fn(self._resolve_visual_entity_id(), True, float(idle_blend))
+                        except Exception:
+                            pass
         else:
             clip = new_state.clip
             self._progress = clip.start_progress
@@ -1306,8 +1550,12 @@ class Animator:
                 for t in clip.tags:
                     self.push_tag(t, source=tag_src)
 
-            if blend_override is not None:
-                self.target.set_blend_time(blend_override)
+            eff_blend = (
+                blend_override
+                if blend_override is not None
+                else (clip.blend_time if clip.blend_time is not None else BLEND_ENTER_ACTION)
+            )
+            self.target.set_blend_time(eff_blend)
 
             self.target.play_clip(clip)
 
@@ -1316,6 +1564,29 @@ class Animator:
             else:
                 self._active_speed = max(0.0, float(clip.speed))
             self._apply_time_scale()
+
+            if self._visual_port is not None:
+                play_fn = getattr(self._visual_port, "play_anim", None)
+                if callable(play_fn):
+                    try:
+                        play_fn(
+                            self._resolve_visual_entity_id(),
+                            str(clip.name or ""),
+                            int(clip.index if clip.index is not None else -1),
+                            float(self.effective_time_scale),
+                            float(eff_blend),
+                            eff_lock,
+                        )
+                    except Exception:
+                        pass
+
+            # 若起始进度已落入 CANCELABLE 取消窗，立刻将 soft 降级为 managed
+            if (
+                new_state.cancel_after is not None
+                and self._progress >= new_state.cancel_after
+                and self._effective_lock_mode == "soft"
+            ):
+                self.enter_cancelable_window()
 
             # 若存在 at == 0.0 的事件帧，在进入瞬间即刻触发
             self._dispatch_notifies(clip, 0.0, self._progress, 0)
@@ -1332,7 +1603,15 @@ class Animator:
 
     def _apply_time_scale(self) -> None:
         if not self.is_destroyed:
-            self.target.set_time_scale(self.effective_time_scale)
+            eff = self.effective_time_scale
+            self.target.set_time_scale(eff)
+            if self._visual_port is not None:
+                set_spd = getattr(self._visual_port, "set_speed", None)
+                if callable(set_spd):
+                    try:
+                        set_spd(self._resolve_visual_entity_id(), float(eff))
+                    except Exception:
+                        pass
 
     def _make_ctx(self, *, dt_ms: int = 0, notify: Optional[AnimNotify] = None) -> AnimContext:
         st = self._current_state
@@ -1351,12 +1630,17 @@ class Animator:
             notify=notify,
         )
 
-    def reset_for_pool(self) -> None:
-        """单位回收到对象池时清洗全部状态并立即休眠（复用实例，零 GC 抖动）。"""
+    def reset_for_pool(self, entity_id: Optional[int] = None) -> None:
+        """单位回收到对象池时原子清洗全部状态并立即休眠（成对清理 managed 与视觉插值，防脏指针）。"""
         if self._destroyed:
             return
+        was_hitstop = self._hitstop_remaining_ms > 0.0
         self._hitstop_remaining_ms = 0.0
+        self._hitstop_scale = 0.0
         self._paused = False
+        self._global_speed = 1.0
+        self._active_speed = 1.0
+        self._effective_lock_mode = "none"
         self._oneshot_state = None
         self._oneshot_return_state = None
         self.params.clear_triggers()
@@ -1364,12 +1648,26 @@ class Animator:
         self.params.set("is_stunned", False)
         self.params.set("is_moving", False)
         self.params.set("speed", 0.0)
+        eid = self._resolve_visual_entity_id(entity_id)
         if self.target.is_valid():
             for tag in list(self._tags.keys()):
                 self.target.set_tag(tag, False)
-            self.target.set_control_lock("none")
-            self.target.set_time_scale(1.0)
+            reset_fn = getattr(self.target, "reset_for_pool", None)
+            if callable(reset_fn):
+                reset_fn(eid)
+            else:
+                self.target.set_control_lock("none")
+                self.target.set_time_scale(1.0)
         self._tags.clear()
+        if self._visual_port is not None:
+            clear_fn = getattr(self._visual_port, "clear_unit_visual_state", None)
+            if callable(clear_fn):
+                try:
+                    clear_fn(eid)
+                except Exception:
+                    pass
+        if was_hitstop:
+            self._notify_hitstop(False, 0.0)
         init_name = self.graph.initial_state
         if init_name is not None:
             init_st = self.graph.get_state(init_name)
@@ -1387,33 +1685,42 @@ class Animator:
         if self._destroyed:
             return
         self._destroyed = True
-        # 无论 target.is_valid() 是否已为 False，必须无条件清理 DLL 白名单与强引用
+        # 无论 target.is_valid() 是否已为 False，必须无条件清理底层托管白名单与强引用
         if self.target.is_valid():
             for tag in list(self._tags.keys()):
                 self.target.set_tag(tag, False)
             if self._hitstop_remaining_ms > 0.0 or self._paused:
                 self.target.set_time_scale(1.0)
+        if self._visual_port is not None:
+            clear_fn = getattr(self._visual_port, "clear_unit_visual_state", None)
+            if callable(clear_fn):
+                try:
+                    clear_fn(self._resolve_visual_entity_id())
+                except Exception:
+                    pass
         if hasattr(self.target, "release_native_resources"):
             self.target.release_native_resources()
         self._tags.clear()
         self._notify_listeners.clear()
         self._any_notify_listeners.clear()
         self._state_listeners.clear()
+        self._hitstop_listeners.clear()
         self._current_state = None
         self._oneshot_state = None
         self._oneshot_return_state = None
+        self._visual_port = None
         self.params.clear_triggers()
         animator_manager.unregister(self)
 
 
 # =============================================================================
-# 5. 全局统一驱动器：AnimatorManager（单一 50Hz 帧轮盘驱动，零额外计时器句柄）
+# 5. 全局统一驱动器：AnimatorManager（单一 100Hz / 10ms 帧轮盘驱动，零额外计时器句柄）
 # =============================================================================
 
 class AnimatorManager:
-    """全局动画状态机调度器（支持 Sleep-on-Passthrough 零开销休眠、确定性排序与僵尸清道夫）。"""
+    """全局动画状态机调度器（10ms 单时钟对齐，支持 Sleep-on-Passthrough 休眠与确定性排序）。"""
 
-    def __init__(self, tick_interval_ms: int = 20, sweep_interval_ms: int = 5000) -> None:
+    def __init__(self, tick_interval_ms: int = ANIM_TICK_INTERVAL_MS, sweep_interval_ms: int = 5000) -> None:
         self.tick_interval_ms: int = max(5, int(tick_interval_ms))
         self.sweep_interval_ms: int = max(500, int(sweep_interval_ms))
         self._seq: int = 0
@@ -1505,6 +1812,15 @@ class AnimatorManager:
         tid = getattr(target_or_id, "handle_id", getattr(target_or_id, "target_id", target_or_id))
         return self._animators.get(tid)
 
+    def reset_for_pool(self, target_or_id: Any) -> bool:
+        """按目标或 entity_id 清洗已注册动画机并立即休眠（供对象池复用调用）。"""
+        anim = self.get(target_or_id)
+        if anim is None or anim.is_destroyed:
+            return False
+        eid = target_or_id if isinstance(target_or_id, int) else None
+        anim.reset_for_pool(entity_id=eid)
+        return True
+
     def _ensure_driver(self) -> None:
         if self._timer is None and self._awake:
             self._timer = timer_loop(self.tick_interval_ms, lambda _t: self.tick(self.tick_interval_ms))
@@ -1544,7 +1860,7 @@ class AnimatorManager:
             self._timer = None
 
 
-animator_manager = AnimatorManager(tick_interval_ms=20)
+animator_manager = AnimatorManager(tick_interval_ms=ANIM_TICK_INTERVAL_MS)
 _DEFAULT_UNIT_GRAPH: Optional[AnimGraph] = None
 
 
@@ -1568,32 +1884,50 @@ def create_hybrid_graph(
     stun_clip: Optional[AnimClip] = None,
     death_clip: Optional[AnimClip] = None,
 ) -> AnimGraph:
-    """混合接管默认蓝图：平时交由原生引擎，攻击/施法/眩晕/死亡由状态机接管。"""
+    """混合接管默认蓝图：平时交由原生引擎，攻击/施法前摇 soft、后摇 CANCELABLE 自动降级 managed。"""
     g = AnimGraph(name, initial_state="native")
-    g.state("native", clip=None, priority=0, passthrough=True)
+    g.state("native", clip=None, priority=0, passthrough=True, lock_mode="none")
     g.state(
         "attack",
-        clip=attack_clip or AnimClip(name="attack", duration_ms=650, loop=False, queue_next="stand"),
+        clip=attack_clip
+        or AnimClip(
+            name="attack",
+            duration_ms=650,
+            loop=False,
+            blend_time=BLEND_ENTER_ACTION,
+            queue_next="stand",
+        ),
         priority=20,
         cancel_after=0.65,
+        lock_mode="soft",
     )
     g.state(
         "cast",
-        clip=cast_clip or AnimClip(name="spell", duration_ms=700, loop=False, queue_next="stand"),
+        clip=cast_clip
+        or AnimClip(
+            name="spell",
+            duration_ms=700,
+            loop=False,
+            blend_time=BLEND_ENTER_ACTION,
+            queue_next="stand",
+        ),
         priority=30,
         cancel_after=0.75,
+        lock_mode="soft",
     )
     g.state(
         "stun",
-        clip=stun_clip or AnimClip(name="stand", duration_ms=1000, loop=True),
+        clip=stun_clip or AnimClip(name="stand", duration_ms=1000, loop=True, blend_time=BLEND_ENTER_ACTION),
         priority=50,
         interruptible=False,
+        lock_mode="managed",
     )
     g.state(
         "death",
-        clip=death_clip or AnimClip(name="death", duration_ms=1500, loop=False),
+        clip=death_clip or AnimClip(name="death", duration_ms=1500, loop=False, blend_time=BLEND_ENTER_ACTION),
         priority=100,
         interruptible=False,
+        lock_mode="managed",
     )
 
     # 业务触发进入覆盖态
@@ -1658,6 +1992,8 @@ def create_full_action_graph(
 
 
 __all__ = [
+    "ANIM_TICK_INTERVAL_MS",
+    "ActionPhase",
     "AnimBlackboard",
     "AnimClip",
     "AnimContext",
@@ -1668,8 +2004,12 @@ __all__ = [
     "AnimTransition",
     "Animator",
     "AnimatorManager",
+    "BLEND_CANCEL_COMBO",
+    "BLEND_ENTER_ACTION",
+    "BLEND_RETURN_IDLE",
     "DummyAnimTarget",
     "EffectAnimTarget",
+    "HitstopHookFn",
     "LockMode",
     "SpriteFrameAnimTarget",
     "TakeoverMode",
@@ -1679,4 +2019,5 @@ __all__ = [
     "create_full_action_graph",
     "create_hybrid_graph",
     "get_default_unit_graph",
+    "resolve_phase_lock_mode",
 ]

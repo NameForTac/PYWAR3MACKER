@@ -23,7 +23,7 @@ _VALID_KK_MODES = (KK_COMPAT_AUTO, KK_COMPAT_FORCE_STANDALONE, KK_COMPAT_KK_COEX
 
 
 class EnvCompatClient:
-    """Two-tier ctypes CDLL binding for mmr_env_* and mmr_mh_* KK compatibility exports with 64-bit offline fallback."""
+    """Two-tier ctypes CDLL binding for mmr_env_* and mmr_japi_* host sovereignty exports with 64-bit offline fallback."""
 
     def __init__(self, dll_path: Optional[str] = None, offline: bool = False) -> None:
         self._dll: Optional[ctypes.CDLL] = None
@@ -66,11 +66,11 @@ class EnvCompatClient:
             "mmr_env_get_overlay_diag_json": (ctypes.c_int, [ctypes.c_char_p, ctypes.c_int]),
         }
         kk_specs = {
-            "mmr_mh_set_kk_compat_mode": (ctypes.c_int, [ctypes.c_int]),
-            "mmr_mh_get_kk_compat_mode": (ctypes.c_int, []),
-            "mmr_mh_is_kk_coexist_effective": (ctypes.c_int, []),
-            "mmr_mh_should_defer_to_kk": (ctypes.c_int, [ctypes.c_char_p]),
-            "mmr_mh_has_real_api": (ctypes.c_int, [ctypes.c_char_p]),
+            "mmr_japi_set_host_policy": (ctypes.c_int, [ctypes.c_int]),
+            "mmr_japi_get_host_policy": (ctypes.c_int, []),
+            "mmr_japi_is_defer_effective": (ctypes.c_int, []),
+            "mmr_japi_should_defer_to_host": (ctypes.c_int, [ctypes.c_char_p]),
+            "mmr_engine_japi_has_api": (ctypes.c_int, [ctypes.c_char_p]),
         }
         env_bound = 0
         for name, (restype, argtypes) in env_specs.items():
@@ -102,7 +102,7 @@ class EnvCompatClient:
                 kk_bound += 1
             except AttributeError:
                 setattr(self, "_" + name, None)
-        self._live_kk = getattr(self, "_mmr_mh_set_kk_compat_mode", None) is not None and getattr(self, "_mmr_mh_get_kk_compat_mode", None) is not None
+        self._live_kk = getattr(self, "_mmr_japi_set_host_policy", None) is not None and getattr(self, "_mmr_japi_get_host_policy", None) is not None
 
     @property
     def is_native(self) -> bool:
@@ -195,7 +195,7 @@ class EnvCompatClient:
             return False
         if m not in _VALID_KK_MODES:
             return False
-        fn = getattr(self, "_mmr_mh_set_kk_compat_mode", None)
+        fn = getattr(self, "_mmr_japi_set_host_policy", None)
         if self._live_kk and fn is not None:
             ok = int(fn(m)) == 0
             if ok:
@@ -205,13 +205,13 @@ class EnvCompatClient:
         return True
 
     def get_kk_compat_mode(self) -> int:
-        fn = getattr(self, "_mmr_mh_get_kk_compat_mode", None)
+        fn = getattr(self, "_mmr_japi_get_host_policy", None)
         if self._live_kk and fn is not None:
             return int(fn())
         return int(self._offline_kk_mode)
 
     def is_kk_coexist_effective(self) -> bool:
-        fn = getattr(self, "_mmr_mh_is_kk_coexist_effective", None)
+        fn = getattr(self, "_mmr_japi_is_defer_effective", None)
         if self._live_kk and fn is not None:
             return bool(fn())
         if self._offline_kk_mode == KK_COMPAT_KK_COEXIST:
@@ -223,18 +223,24 @@ class EnvCompatClient:
     def should_defer_to_kk(self, func_name: str) -> bool:
         if not isinstance(func_name, str) or not func_name or "\x00" in func_name:
             return False
-        fn = getattr(self, "_mmr_mh_should_defer_to_kk", None)
+        fn = getattr(self, "_mmr_japi_should_defer_to_host", None)
         if self._live_kk and fn is not None:
             return bool(fn(func_name.encode("ascii", errors="ignore")))
-        return self.is_kk_coexist_effective() and func_name.startswith("DzFrame")
+        return self.is_kk_coexist_effective() and func_name.startswith(("DzFrame", "Frame"))
 
     def has_real_api(self, func_name: str) -> bool:
         if not isinstance(func_name, str) or not func_name or "\x00" in func_name:
             return False
-        fn = getattr(self, "_mmr_mh_has_real_api", None)
+        fn = getattr(self, "_mmr_engine_japi_has_api", None)
         if self._live_kk and fn is not None:
             return bool(fn(func_name.encode("ascii", errors="ignore")))
         return False
+
+    set_host_policy = set_kk_compat_mode
+    get_host_policy = get_kk_compat_mode
+    is_defer_effective = is_kk_coexist_effective
+    should_defer_to_host = should_defer_to_kk
+    has_api = has_real_api
 
 
 _DEFAULT_ENV_CLIENT: Optional[EnvCompatClient] = None

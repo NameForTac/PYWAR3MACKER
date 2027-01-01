@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "sdk_version": "0.14.0",
+  "sdk_version": "0.15.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2026-12-31T14:34:48Z",
+  "generated_at_utc": "2027-01-01T07:46:20Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -31,11 +31,12 @@
     "hostless_boot",
     "imgui_overlay",
     "jass_vm_bridge",
-    "kk_coexist_chain_e9",
     "linear_hdr",
     "loading_screen_prewarm",
     "mdx_glb_blend_vat_bake",
-    "mh_compat",
+    "mmr_dominant_chain_e9",
+    "mmr_japi_unified",
+    "mmr_sync_0x6b",
     "modern_assets_zstd",
     "modern_audio_miniaudio",
     "modern_fx_decal_hud",
@@ -73,15 +74,15 @@
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "9b659397e8af661f7c1f7b8433d6f176fe314511561054ce6388055d91280df8",
-      "size_bytes": 7504976,
+      "sha256": "1151fbedd200bf8c44229eb5c96ca52b538fc6c3b140dc2a0f976fe84f82ab06",
+      "size_bytes": 7964752,
       "signer": "CN=MMR",
       "timestamped": true
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "9b659397e8af661f7c1f7b8433d6f176fe314511561054ce6388055d91280df8",
-      "size_bytes": 7504976,
+      "sha256": "1151fbedd200bf8c44229eb5c96ca52b538fc6c3b140dc2a0f976fe84f82ab06",
+      "size_bytes": 7964752,
       "signer": "CN=MMR",
       "timestamped": true
     },
@@ -94,7 +95,7 @@
     },
     {
       "path": "bin/mmr_shader_cook.exe",
-      "sha256": "0f3ba43747166f5cd1d95bc8c5c8cbbc01231b0156e3b7ff05392d942af4269f",
+      "sha256": "ef10f11ca0a1b053bb72bc71c21a368429b8fbdf1842d28ab1541d470764c3fa",
       "size_bytes": 342016,
       "signer": "",
       "timestamped": false
@@ -1122,23 +1123,23 @@
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_engine_mh_install_127a",
+      "name": "mmr_engine_japi_install_127a",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [],
-      "doc": "Install verified 1.27a MH* and match-teardown hooks.",
+      "doc": "Install verified 1.27a pure MMR JAPI, 0x6B sync and match-teardown hooks.",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_engine_mh_api_count",
+      "name": "mmr_engine_japi_api_count",
       "return_type": "uint32",
       "jass_return": "integer",
       "parameters": [],
-      "doc": "Return number of supported MH* compatibility APIs.",
+      "doc": "Return total number of unified pure MMR JAPI functions (838).",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_engine_mh_has_api",
+      "name": "mmr_engine_japi_has_api",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [
@@ -1148,19 +1149,19 @@
           "jass_type": "string"
         }
       ],
-      "doc": "Return 1 when an MH* API name is supported.",
+      "doc": "Return 1 when a pure MMR JAPI name is supported.",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_engine_mh_get_tick_interval",
+      "name": "mmr_engine_japi_get_tick_interval",
       "return_type": "float",
       "jass_return": "real",
       "parameters": [],
-      "doc": "Return calibrated MH tick interval in seconds (default 0.01).",
+      "doc": "Return calibrated deterministic game tick interval in seconds (default 0.01).",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_engine_mh_slk_load_binary",
+      "name": "mmr_engine_japi_slk_load_binary",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [
@@ -2964,7 +2965,7 @@
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_mh_set_kk_compat_mode",
+      "name": "mmr_japi_set_host_policy",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [
@@ -2974,15 +2975,15 @@
           "jass_type": "integer"
         }
       ],
-      "doc": "Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid.",
+      "doc": "Set host sovereignty policy (0=MMR dominant default, 1=force standalone, 2=conservative defer); 0 ok, -1 invalid.",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_mh_get_kk_compat_mode",
+      "name": "mmr_japi_get_host_policy",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [],
-      "doc": "Return KK platform coexistence mode.",
+      "doc": "Return active host sovereignty policy (0=dominant, 1=standalone, 2=defer).",
       "calling_convention": "cdecl"
     },
     {
@@ -3341,15 +3342,15 @@
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_mh_is_kk_coexist_effective",
+      "name": "mmr_japi_is_defer_effective",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [],
-      "doc": "Return 1 when KK coexistence policy is effective (explicit or auto-detected).",
+      "doc": "Return 1 only when explicit conservative host defer policy (mode 2) is active; 0 in default MMR-dominant mode.",
       "calling_convention": "cdecl"
     },
     {
-      "name": "mmr_mh_should_defer_to_kk",
+      "name": "mmr_japi_should_defer_to_host",
       "return_type": "int32",
       "jass_return": "integer",
       "parameters": [
@@ -3359,7 +3360,7 @@
           "jass_type": "string"
         }
       ],
-      "doc": "Return 1 when an MH* API should defer to the KK host native implementation.",
+      "doc": "Return 1 when an API should defer to the host platform under mode 2.",
       "calling_convention": "cdecl"
     },
     {
@@ -7337,6 +7338,702 @@
       "jass_return": "integer",
       "parameters": [],
       "doc": "MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_sync_send_bytes",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "key",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "data",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "byte_len",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "priority",
+          "type": "int32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Queue a NUL-safe raw binary payload (up to 65535B) for native 0x6B sync broadcast.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_sync_set_rx_callback",
+      "return_type": "void",
+      "jass_return": "nothing",
+      "parameters": [
+        {
+          "name": "cb",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "user_data",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Register or clear direct zero-copy binary RX callback invoked on 0x6B reassembly completion.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_sync_rx_packet_raw",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "sender_slot",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cache_name",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "mission_key",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "val",
+          "type": "int32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Feed raw 0x6B wire fields directly into the C reassembler path (offline/self-test injection).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_sync_tick_flush",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "Drain queued 0x6B priority TX chunks under <=512B wire-byte tick budget and dual token buckets.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_sync_get_stats_json",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cap",
+          "type": "int32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Query native 0x6B sync TX/RX/CRC/queue telemetry counters as JSON.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_beacon_encode",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "beacon",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_cap",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Encode a 16-byte deterministic sync checkpoint beacon into little-endian wire bytes (returns 16 on success).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_beacon_decode",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "in_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "in_len",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_beacon",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Decode an exact 16-byte little-endian sync checkpoint beacon into mmr_sync_beacon_t (returns 1 on success).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_set_local_slot",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "local_slot",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Configure local player slot index (0..11) for multi-slot desync beacon sentinel.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_get_local_slot",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "Return configured local player slot index (0..11) for desync beacon sentinel.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_record_local_beacon",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "frame_idx",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "state_hash",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "rng_lo",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "entity_count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "flags",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Record local player checkpoint beacon into 12-slot x 16-frame sentinel (2=matched, 1=stored, 0=diverged, -1=err).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_ingest_peer_beacon",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "sender_slot",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "buf16",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "byte_len",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Ingest a peer 16-byte checkpoint beacon and detect out-of-order frame divergence (2=matched, 1=stored, 0=diverged, -1=err).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_get_divergence_info",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "out_info",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "struct_size",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Query 64-byte latched multi-slot beacon divergence summary with struct_size ABI handshake.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_sync_diag_get_divergence_json",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cap",
+          "type": "int32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Export latched multi-slot beacon divergence and frozen diagnostic ring report as compact JSON.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_snapshot_collect_units",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "handles",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_cap",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Batch zero-copy read of War3 1.27a CUnit state into 32-byte mmr_unit_snapshot_pod_t array.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_snapshot_collect_units_ex",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "handles",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_cap",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_valid_count",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Extended batch 32-byte CUnit snapshot collector additionally reporting valid unit count.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_snapshot_set_mock_reader",
+      "return_type": "void",
+      "jass_return": "nothing",
+      "parameters": [
+        {
+          "name": "reader",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "user_data",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Register or clear offline CUnit snapshot mock reader callback (ignored when live 1.27a memory is active).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_japi_snapshot_is_live_mode",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [],
+      "doc": "Return 1 when verified live War3 1.27a CUnit memory snapshot mode is active, 0 otherwise.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "anim_hook_reset_unit_for_pool",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "handle_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Atomically clear managed animation lock, visual interp slot and cached CSprite binding for pooled unit recycle.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "anim_hook_reset_units_for_pool_batch",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "handle_ids",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "count",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Batch-clear animation lock, visual interp and CSprite bindings for recycled pooled unit handles.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_step_projectiles_ccd",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "projs",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "proj_count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "dt_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "max_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_state_hash",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Deterministic Q16.16 swept-capsule CCD projectile step sorted by (t_hit_q16, entity_id, proj_idx) with zero tunneling.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_query_obb",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "cx_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cy_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "half_len_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "half_wid_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "yaw_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "team_mask",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "exclude_entity",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "filter_flags",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "max_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Deterministic Q16.16/int64 rotated rectangle (OBB) query sorted by (dist_sq_q16, entity_id).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_query_cone",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "cx_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cy_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "radius_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "yaw_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "half_angle_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "team_mask",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "exclude_entity",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "filter_flags",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "max_hits",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Deterministic Q16.16/int64 circular sector (cone) query sorted by (dist_sq_q16, entity_id).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_sweep_move",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "mover_entity_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "start_x_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "start_y_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "dx_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "dy_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "radius_q16",
+          "type": "int32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "unit_team_mask",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "sweep_flags",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "obstacles",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "obstacle_count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "terrain_cb",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "terrain_user_data",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_result",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Deterministic Q16.16 swept-circle movement against obstacles, units, bounds and optional terrain blocker.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_export_render_instances_interp",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "out_instances",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "max_instances",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "alpha",
+          "type": "float",
+          "jass_type": "real"
+        }
+      ],
+      "doc": "Wait-free read-only logic-render interpolated snapshot export with shortest-arc yaw and teleport anti-streaking.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_export_render_instances_32b_interp",
+      "return_type": "uint32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "out_pod32",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "max_count",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "archetype_filter",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "alpha",
+          "type": "float",
+          "jass_type": "real"
+        }
+      ],
+      "doc": "Wait-free unaligned-safe 32-byte POD interpolated render export with archetype filter and teleport snap.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_spatial_mark_unit_teleport",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "entity_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Mark a spatial entity as teleported so next logic-render interpolation snaps cleanly without streaking.",
       "calling_convention": "cdecl"
     }
   ],

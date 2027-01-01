@@ -8,7 +8,7 @@
   * "keep"：已存在时不刷新时长（可选仍叠层）
 - 支持按层数自动乘算属性修饰器（modifiers），通过 combat.c01_attribute 挂载，Buff 结束精准扣回。
 - 支持周期触发（interval_ms + on_tick，用于 DOT/HOT）、自动挂接/销毁绑定 Effect、正负面驱散（dispel）。
-- 支持可选桥接 KKAPI 原生 Buff（kk_buff_func）。
+- 完全剥离底层平台原生 Buff 硬绑定，图标与剩余时间提示统一通过可选 `IFeedbackUIPort.update_buff_icon` 输出。
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
-from core.m01_platform import kk_call
 from core.m02_event import bus
 from core.m05_timer import FrameTimer, clock as game_clock_ms, uloop, uwait
 from core.m14_effect import Effect
@@ -26,6 +25,27 @@ if TYPE_CHECKING:
 
 BuffPolarity = Literal["positive", "negative", "neutral"]
 StackPolicy = Literal["refresh", "replace", "keep"]
+
+_DEFAULT_FEEDBACK_PORT: Any = None
+
+
+def set_default_feedback_port(port: Any) -> None:
+    """设置全局默认 Buff 图标反馈端口（兼容 `IFeedbackUIPort.update_buff_icon`）。"""
+    global _DEFAULT_FEEDBACK_PORT
+    _DEFAULT_FEEDBACK_PORT = port
+
+
+def get_default_feedback_port() -> Any:
+    """获取当前全局默认 Buff 图标反馈端口。"""
+    return _DEFAULT_FEEDBACK_PORT
+
+
+def _resolve_entity_id(unit: Any) -> int:
+    for attr in ("entity_id", "handle_id"):
+        val = getattr(unit, attr, None)
+        if isinstance(val, int) and val != 0:
+            return val
+    return id(unit)
 
 
 @dataclass
@@ -44,7 +64,6 @@ class BuffSpec:
     tags: tuple[str, ...] = ()    # 挂载的通用标签（如 "boss", "burning"）
     effect_model: str = ""
     attach_point: str = "origin"
-    kk_buff_func: Optional[str] = None  # 可选桥接 KKAPI 原生 Buff（如 "DzUnitAddBuffBblo"）
 
     on_apply: Optional[Callable[["BuffInstance"], None]] = None
     on_tick: Optional[Callable[["BuffInstance"], None]] = None
@@ -78,6 +97,7 @@ class BuffInstance:
         self._effect: Optional[Effect] = None
         self._expire_timer: Optional[FrameTimer] = None
         self._tick_timer: Optional[FrameTimer] = None
+        self._states_mounted: bool = False
 
     @property
     def buff_id(self) -> str:
@@ -106,7 +126,7 @@ class BuffInstance:
                 source=f"buff:{self.buff_id}",
                 modifier_id=self._modifier_id,
             )
-        if (self.spec.states or self.spec.tags) and not getattr(self, "_states_mounted", False):
+        if (self.spec.states or self.spec.tags) and not self._states_mounted:
             from combat.c12_state import StateManager
 
             sm = StateManager.of(self.unit)
@@ -121,7 +141,7 @@ class BuffInstance:
         if self._modifier_id is not None:
             self.unit.remove_modifier(self._modifier_id)
             self._modifier_id = None
-        if getattr(self, "_states_mounted", False):
+        if self._states_mounted:
             from combat.c12_state import StateManager
 
             sm = StateManager.get_readonly(self.unit)
@@ -137,13 +157,15 @@ class BuffInstance:
             self._expire_timer = uwait(self.unit, self.duration_ms, lambda _: manager.remove(self.buff_id))
 
         if self.spec.interval_ms > 0 and self.spec.on_tick is not None and self._tick_timer is None:
-            self._tick_timer = uloop(self.unit, self.spec.interval_ms, lambda _: self._do_tick())
+            self._tick_timer = uloop(self.unit, self.spec.interval_ms, lambda _: self._do_tick(manager))
 
-    def _do_tick(self) -> None:
+    def _do_tick(self, manager: Optional["BuffManager"] = None) -> None:
         if self.removed or self.unit.is_destroyed:
             return
         if self.spec.on_tick is not None:
             self.spec.on_tick(self)
+        if manager is not None and not self.removed:
+            manager._emit_buff_icon(self.buff_id, self.remaining_ms, self.stacks)
 
     def _attach_visual(self) -> None:
         if self.spec.effect_model and self._effect is None:
@@ -169,9 +191,26 @@ class BuffInstance:
 class BuffManager:
     """挂载在单位上的 Buff 管理器。"""
 
-    def __init__(self, unit: "Unit") -> None:
+    def __init__(self, unit: "Unit", *, feedback_port: Any = None) -> None:
         self.unit = unit
+        self._feedback_port: Any = feedback_port
         self._buffs: dict[str, BuffInstance] = {}
+
+    def set_feedback_port(self, port: Any) -> None:
+        """绑定可选 UI 反馈端口（兼容 `IFeedbackUIPort.update_buff_icon`）。"""
+        self._feedback_port = port
+
+    def _emit_buff_icon(self, buff_id: str, remaining_ms: int, stacks: int) -> None:
+        port = self._feedback_port if self._feedback_port is not None else _DEFAULT_FEEDBACK_PORT
+        if port is None:
+            return
+        fn = getattr(port, "update_buff_icon", None)
+        if not callable(fn):
+            return
+        try:
+            fn(_resolve_entity_id(self.unit), str(buff_id), int(remaining_ms), int(stacks))
+        except Exception:
+            pass
 
     def add(
         self,
@@ -181,7 +220,6 @@ class BuffManager:
         stacks: int = 1,
         duration_ms: Optional[int] = None,
         extra: Optional[dict[str, Any]] = None,
-        kk_buff_args: tuple[Any, ...] = (),
     ) -> Optional[BuffInstance]:
         if self.unit.is_destroyed:
             return None
@@ -210,6 +248,7 @@ class BuffManager:
                 existing._apply_modifiers()
                 if spec.on_stack_change is not None:
                     spec.on_stack_change(existing, old_stacks, new_stacks)
+            self._emit_buff_icon(existing.buff_id, existing.remaining_ms, existing.stacks)
             return existing
 
         inst = BuffInstance(
@@ -224,9 +263,7 @@ class BuffManager:
         inst._apply_modifiers()
         inst._attach_visual()
         inst._start_timers(self)
-
-        if spec.kk_buff_func:
-            kk_call(spec.kk_buff_func, self.unit.game_ref, *kk_buff_args)
+        self._emit_buff_icon(inst.buff_id, inst.remaining_ms, inst.stacks)
 
         if spec.on_apply is not None:
             spec.on_apply(inst)
@@ -239,6 +276,7 @@ class BuffManager:
             return False
         inst.removed = True
         inst._cleanup()
+        self._emit_buff_icon(inst.buff_id, 0, 0)
         if inst.spec.on_remove is not None:
             inst.spec.on_remove(inst)
         bus.emit("buff:remove", self.unit, inst)
@@ -290,4 +328,13 @@ def get_buffs(unit: "Unit") -> BuffManager:
 
 BuffManager.of = staticmethod(get_buffs)  # type: ignore[attr-defined]
 
-__all__ = ["BuffInstance", "BuffManager", "BuffPolarity", "BuffSpec", "StackPolicy", "get_buffs"]
+__all__ = [
+    "BuffInstance",
+    "BuffManager",
+    "BuffPolarity",
+    "BuffSpec",
+    "StackPolicy",
+    "get_buffs",
+    "get_default_feedback_port",
+    "set_default_feedback_port",
+]

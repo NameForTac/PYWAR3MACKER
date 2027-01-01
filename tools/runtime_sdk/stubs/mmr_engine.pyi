@@ -1,8 +1,8 @@
 from typing import Any, List
 
-SDK_VERSION: str = '0.14.0'
+SDK_VERSION: str = '0.15.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'dx11_host_aot_37', 'dx11_mode3_300fps_turbo', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'kk_coexist_chain_e9', 'linear_hdr', 'loading_screen_prewarm', 'mdx_glb_blend_vat_bake', 'mh_compat', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'u3d_gpu_instancing', 'u3d_live_editor_u5', 'u3d_render_engine_u1', 'u3d_render_engine_u2', 'u3d_render_engine_u25_aot', 'u3d_render_engine_u3', 'u3d_render_engine_u4', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
+CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'dx11_host_aot_37', 'dx11_mode3_300fps_turbo', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'linear_hdr', 'loading_screen_prewarm', 'mdx_glb_blend_vat_bake', 'mmr_dominant_chain_e9', 'mmr_japi_unified', 'mmr_sync_0x6b', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'u3d_gpu_instancing', 'u3d_live_editor_u5', 'u3d_render_engine_u1', 'u3d_render_engine_u2', 'u3d_render_engine_u25_aot', 'u3d_render_engine_u3', 'u3d_render_engine_u4', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -66,6 +66,14 @@ def anim_hook_is_active() -> int:
 
 def anim_hook_is_interp_active() -> int:
     """Return 1 when the 1.27a CSprite::AdvanceInterpolators cooperative visual-interp hook is active."""
+    ...
+
+def anim_hook_reset_unit_for_pool(handle_id: int) -> int:
+    """Atomically clear managed animation lock, visual interp slot and cached CSprite binding for pooled unit recycle."""
+    ...
+
+def anim_hook_reset_units_for_pool_batch(handle_ids: int, count: int) -> int:
+    """Batch-clear animation lock, visual interp and CSprite bindings for recycled pooled unit handles."""
     ...
 
 def anim_hook_set_managed_handle(handle_id: int, managed: int) -> int:
@@ -324,32 +332,32 @@ def mmr_engine_is_initialized() -> int:
     """Return 1 when mmr_engine holds active ownership."""
     ...
 
+def mmr_engine_japi_api_count() -> int:
+    """Return total number of unified pure MMR JAPI functions (838)."""
+    ...
+
+def mmr_engine_japi_get_tick_interval() -> float:
+    """Return calibrated deterministic game tick interval in seconds (default 0.01)."""
+    ...
+
+def mmr_engine_japi_has_api(func_name: str) -> int:
+    """Return 1 when a pure MMR JAPI name is supported."""
+    ...
+
+def mmr_engine_japi_install_127a() -> int:
+    """Install verified 1.27a pure MMR JAPI, 0x6B sync and match-teardown hooks."""
+    ...
+
+def mmr_engine_japi_slk_load_binary(buf: int, size: int, has_level_col: int) -> int:
+    """Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store."""
+    ...
+
 def mmr_engine_jass_parse_signature(sig: str, out_info: int) -> int:
     """Parse a JASS native signature descriptor."""
     ...
 
 def mmr_engine_jass_reset_match() -> None:
     """Reset match-scoped JASS callback generation."""
-    ...
-
-def mmr_engine_mh_api_count() -> int:
-    """Return number of supported MH* compatibility APIs."""
-    ...
-
-def mmr_engine_mh_get_tick_interval() -> float:
-    """Return calibrated MH tick interval in seconds (default 0.01)."""
-    ...
-
-def mmr_engine_mh_has_api(func_name: str) -> int:
-    """Return 1 when an MH* API name is supported."""
-    ...
-
-def mmr_engine_mh_install_127a() -> int:
-    """Install verified 1.27a MH* and match-teardown hooks."""
-    ...
-
-def mmr_engine_mh_slk_load_binary(buf: int, size: int, has_level_col: int) -> int:
-    """Load binary War3 object table (w3u/w3t/w3b/w3d/w3a/w3h/w3q) into global SLK store."""
     ...
 
 def mmr_engine_py_exec(code_utf8: str) -> int:
@@ -700,6 +708,58 @@ def mmr_inst_unregister_texture(tex_id: int) -> int:
     """Unregister a texture from the instancing material pool."""
     ...
 
+def mmr_japi_get_host_policy() -> int:
+    """Return active host sovereignty policy (0=dominant, 1=standalone, 2=defer)."""
+    ...
+
+def mmr_japi_is_defer_effective() -> int:
+    """Return 1 only when explicit conservative host defer policy (mode 2) is active; 0 in default MMR-dominant mode."""
+    ...
+
+def mmr_japi_set_host_policy(mode: int) -> int:
+    """Set host sovereignty policy (0=MMR dominant default, 1=force standalone, 2=conservative defer); 0 ok, -1 invalid."""
+    ...
+
+def mmr_japi_should_defer_to_host(func_name: str) -> int:
+    """Return 1 when an API should defer to the host platform under mode 2."""
+    ...
+
+def mmr_japi_snapshot_collect_units(handles: int, count: int, out_buf: int, out_cap: int) -> int:
+    """Batch zero-copy read of War3 1.27a CUnit state into 32-byte mmr_unit_snapshot_pod_t array."""
+    ...
+
+def mmr_japi_snapshot_collect_units_ex(handles: int, count: int, out_buf: int, out_cap: int, out_valid_count: int) -> int:
+    """Extended batch 32-byte CUnit snapshot collector additionally reporting valid unit count."""
+    ...
+
+def mmr_japi_snapshot_is_live_mode() -> int:
+    """Return 1 when verified live War3 1.27a CUnit memory snapshot mode is active, 0 otherwise."""
+    ...
+
+def mmr_japi_snapshot_set_mock_reader(reader: int, user_data: int) -> None:
+    """Register or clear offline CUnit snapshot mock reader callback (ignored when live 1.27a memory is active)."""
+    ...
+
+def mmr_japi_sync_get_stats_json(buf: int, cap: int) -> int:
+    """Query native 0x6B sync TX/RX/CRC/queue telemetry counters as JSON."""
+    ...
+
+def mmr_japi_sync_rx_packet_raw(sender_slot: int, cache_name: str, mission_key: str, key: str, val: int) -> int:
+    """Feed raw 0x6B wire fields directly into the C reassembler path (offline/self-test injection)."""
+    ...
+
+def mmr_japi_sync_send_bytes(key: str, data: int, byte_len: int, priority: int) -> int:
+    """Queue a NUL-safe raw binary payload (up to 65535B) for native 0x6B sync broadcast."""
+    ...
+
+def mmr_japi_sync_set_rx_callback(cb: int, user_data: int) -> None:
+    """Register or clear direct zero-copy binary RX callback invoked on 0x6B reassembly completion."""
+    ...
+
+def mmr_japi_sync_tick_flush() -> int:
+    """Drain queued 0x6B priority TX chunks under <=512B wire-byte tick budget and dual token buckets."""
+    ...
+
 def mmr_mdx_bake_multi_clip_bone_vat(model: int, clip_indices: int, clip_count: int, frames_per_clip: int, out_mat3x4_frames: int, max_floats: int, out_bone_count: int, out_total_frames: int) -> int:
     """Bake multiple skeletal animation clips into a contiguous row-major 3x4 bone matrix VAT buffer."""
     ...
@@ -738,22 +798,6 @@ def mmr_mdx_get_mesh_geometry(model: int, mesh_index: int, out_pos_norm_uv: int,
 
 def mmr_mdx_parse_memory(data: int, byte_len: int, out_model: int) -> int:
     """Parse a .glb or .mdx model from memory with bounded anti-DoS budget."""
-    ...
-
-def mmr_mh_get_kk_compat_mode() -> int:
-    """Return KK platform coexistence mode."""
-    ...
-
-def mmr_mh_is_kk_coexist_effective() -> int:
-    """Return 1 when KK coexistence policy is effective (explicit or auto-detected)."""
-    ...
-
-def mmr_mh_set_kk_compat_mode(mode: int) -> int:
-    """Set KK platform coexistence mode (0=auto, 1=force standalone, 2=KK coexist); 0 ok, -1 invalid."""
-    ...
-
-def mmr_mh_should_defer_to_kk(func_name: str) -> int:
-    """Return 1 when an MH* API should defer to the KK host native implementation."""
     ...
 
 def mmr_py_host_create_ro_buffer_view(buf_name: str, ptr: int, byte_size: int, elem_size: int, elem_count: int, fmt_code: str) -> int:
@@ -1084,6 +1128,14 @@ def mmr_spatial_export_render_instances_32b(out_pod32: int, max_count: int, arch
     """Zero-copy 32-byte POD pack of active units (0xFFFFFFFF=ALL, unaligned-safe, wait-free vs sim)."""
     ...
 
+def mmr_spatial_export_render_instances_32b_interp(out_pod32: int, max_count: int, archetype_filter: int, alpha: float) -> int:
+    """Wait-free unaligned-safe 32-byte POD interpolated render export with archetype filter and teleport snap."""
+    ...
+
+def mmr_spatial_export_render_instances_interp(out_instances: int, max_instances: int, alpha: float) -> int:
+    """Wait-free read-only logic-render interpolated snapshot export with shortest-arc yaw and teleport anti-streaking."""
+    ...
+
 def mmr_spatial_get_api_table() -> int:
     """Return versioned C function pointer table for Cython PyCapsule zero-ctypes calls."""
     ...
@@ -1128,6 +1180,10 @@ def mmr_spatial_init(cfg: int) -> int:
     """Initialize deterministic 2D spatial grid and zero-Handle projectile engine."""
     ...
 
+def mmr_spatial_mark_unit_teleport(entity_id: int) -> int:
+    """Mark a spatial entity as teleported so next logic-render interpolation snaps cleanly without streaking."""
+    ...
+
 def mmr_spatial_pick_nearest_local(x: float, y: float, out_handle: int) -> int:
     """Local read-only nearest unit pick that never mutates sync state."""
     ...
@@ -1136,12 +1192,20 @@ def mmr_spatial_query_circle_sync(x: float, y: float, radius: float, out_handles
     """Deterministic sync circle query returning ascending HandleID list."""
     ...
 
+def mmr_spatial_query_cone(cx_q16: int, cy_q16: int, radius_q16: int, yaw_q16: int, half_angle_q16: int, team_mask: int, exclude_entity: int, filter_flags: int, out_hits: int, max_hits: int) -> int:
+    """Deterministic Q16.16/int64 circular sector (cone) query sorted by (dist_sq_q16, entity_id)."""
+    ...
+
 def mmr_spatial_query_cone_sync(x: float, y: float, radius: float, angle: float, arc: float, out_handles: int, cap: int) -> int:
     """Deterministic sync cone query returning ascending HandleID list."""
     ...
 
 def mmr_spatial_query_local_readonly(x: float, y: float, radius: float, out_handles: int, cap: int) -> int:
     """Local read-only circle query for UI/hover that never mutates sync state."""
+    ...
+
+def mmr_spatial_query_obb(cx_q16: int, cy_q16: int, half_len_q16: int, half_wid_q16: int, yaw_q16: int, team_mask: int, exclude_entity: int, filter_flags: int, out_hits: int, max_hits: int) -> int:
+    """Deterministic Q16.16/int64 rotated rectangle (OBB) query sorted by (dist_sq_q16, entity_id)."""
     ...
 
 def mmr_spatial_query_radius_batch(queries: int, query_count: int, out_hits: int, max_total_hits: int) -> int:
@@ -1184,8 +1248,16 @@ def mmr_spatial_step_projectiles_batch(projs: int, proj_count: int, dt_q16: int,
     """Deterministic batch projectile/homing step with grid collision; returns hit count."""
     ...
 
+def mmr_spatial_step_projectiles_ccd(projs: int, proj_count: int, dt_q16: int, out_hits: int, max_hits: int, out_state_hash: int) -> int:
+    """Deterministic Q16.16 swept-capsule CCD projectile step sorted by (t_hit_q16, entity_id, proj_idx) with zero tunneling."""
+    ...
+
 def mmr_spatial_step_units_kinematics_batch(units: int, count: int, params: int, out_state_hash: int) -> int:
     """Deterministic Q16.16 batch unit movement, separation and bounds clamp; returns processed count."""
+    ...
+
+def mmr_spatial_sweep_move(mover_entity_id: int, start_x_q16: int, start_y_q16: int, dx_q16: int, dy_q16: int, radius_q16: int, unit_team_mask: int, sweep_flags: int, obstacles: int, obstacle_count: int, terrain_cb: int, terrain_user_data: int, out_result: int) -> int:
+    """Deterministic Q16.16 swept-circle movement against obstacles, units, bounds and optional terrain blocker."""
     ...
 
 def mmr_spatial_upsert_unit(unit: int) -> int:
@@ -1194,6 +1266,14 @@ def mmr_spatial_upsert_unit(unit: int) -> int:
 
 def mmr_sync_assert_sim_thread(op_name: str) -> int:
     """Return 1 on simulation thread; 0 and record RENDER_THREAD_MUTATION when called during render phase."""
+    ...
+
+def mmr_sync_beacon_decode(in_buf: int, in_len: int, out_beacon: int) -> int:
+    """Decode an exact 16-byte little-endian sync checkpoint beacon into mmr_sync_beacon_t (returns 1 on success)."""
+    ...
+
+def mmr_sync_beacon_encode(beacon: int, out_buf: int, out_cap: int) -> int:
+    """Encode a 16-byte deterministic sync checkpoint beacon into little-endian wire bytes (returns 16 on success)."""
     ...
 
 def mmr_sync_diag_begin_frame(tick: int, rng_seed: int) -> int:
@@ -1216,6 +1296,18 @@ def mmr_sync_diag_export_snapshot_json(buf: int, cap: int, last_n_frames: int) -
     """Export last N buffered frames and events as JSON for Studio Desync Diff Diagnoser (-1 if cap too small)."""
     ...
 
+def mmr_sync_diag_get_divergence_info(out_info: int, struct_size: int) -> int:
+    """Query 64-byte latched multi-slot beacon divergence summary with struct_size ABI handshake."""
+    ...
+
+def mmr_sync_diag_get_divergence_json(buf: int, cap: int) -> int:
+    """Export latched multi-slot beacon divergence and frozen diagnostic ring report as compact JSON."""
+    ...
+
+def mmr_sync_diag_get_local_slot() -> int:
+    """Return configured local player slot index (0..11) for desync beacon sentinel."""
+    ...
+
 def mmr_sync_diag_get_stats(out_stats: int) -> None:
     """Query sync diagnostic frame count, total events and first diverged tick."""
     ...
@@ -1228,6 +1320,10 @@ def mmr_sync_diag_get_stats_json(buf: int, cap: int) -> int:
     """Query sync diagnostic telemetry counters as JSON."""
     ...
 
+def mmr_sync_diag_ingest_peer_beacon(sender_slot: int, buf16: int, byte_len: int) -> int:
+    """Ingest a peer 16-byte checkpoint beacon and detect out-of-order frame divergence (2=matched, 1=stored, 0=diverged, -1=err)."""
+    ...
+
 def mmr_sync_diag_init() -> int:
     """Initialize 256-frame multiplayer desync diagnostic ring buffer."""
     ...
@@ -1238,6 +1334,10 @@ def mmr_sync_diag_is_enabled() -> int:
 
 def mmr_sync_diag_record_event(tag: str, arg0: int, arg1: int, arg2: int) -> int:
     """Record one sanitized sync event (up to 32 per frame) into the active frame."""
+    ...
+
+def mmr_sync_diag_record_local_beacon(frame_idx: int, state_hash: int, rng_lo: int, entity_count: int, flags: int) -> int:
+    """Record local player checkpoint beacon into 12-slot x 16-frame sentinel (2=matched, 1=stored, 0=diverged, -1=err)."""
     ...
 
 def mmr_sync_diag_record_rng(rng_value: int) -> int:
@@ -1254,6 +1354,10 @@ def mmr_sync_diag_root_cause_name(cause_code: int) -> str:
 
 def mmr_sync_diag_set_enabled(enabled: int) -> None:
     """Enable or disable per-frame desync diagnostic recording (zero-impact when disabled)."""
+    ...
+
+def mmr_sync_diag_set_local_slot(local_slot: int) -> int:
+    """Configure local player slot index (0..11) for multi-slot desync beacon sentinel."""
     ...
 
 def mmr_sync_diag_shutdown() -> None:

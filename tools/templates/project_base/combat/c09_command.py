@@ -14,17 +14,51 @@ combat/c09_command.py — 纯 Python 同步模拟基础指令执行器（A 攻�
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from combat.c08_caster import SkillCaster, skill_caster
 from core.m01_platform import cj, in_war3, log_error
 from core.m02_event import bus
-from core.m03_game_object import resolve_handle_id
 from core.m04_object_manager import ObjectManager
 from core.m07_sync import sync
 
 _SYNC_KEY_CMD = "unit:cmd"
 _VALID_CMDS = ("attack", "move", "stop", "hold", "smart")
+
+
+def _resolve_player_slot(
+    sender: Any,
+    *,
+    player_slot_resolver: Optional[Callable[[Any], Optional[int]]] = None,
+) -> int:
+    """将任意同步 sender（0..15 / Player 对象 / 原生 JASS player 句柄如 0x100001）规范化为 0..15 槽位。"""
+    if sender is None or isinstance(sender, bool):
+        return -1
+    for attr in ("index", "id"):
+        val = getattr(sender, attr, None)
+        if val is not None and not callable(val) and isinstance(val, int) and not isinstance(val, bool):
+            if 0 <= val < 16:
+                return int(val)
+    if isinstance(sender, int):
+        if 0 <= sender < 16:
+            return int(sender)
+    if callable(player_slot_resolver):
+        try:
+            resolved = player_slot_resolver(sender)
+            if isinstance(resolved, int) and not isinstance(resolved, bool) and 0 <= resolved < 16:
+                return int(resolved)
+        except Exception:
+            pass
+    if cj is not None:
+        get_pid = getattr(cj, "GetPlayerId", None)
+        if callable(get_pid):
+            try:
+                pid = get_pid(sender)
+                if isinstance(pid, int) and not isinstance(pid, bool) and 0 <= pid < 16:
+                    return int(pid)
+            except Exception:
+                pass
+    return -1
 
 
 @dataclass(frozen=True)
@@ -43,6 +77,16 @@ class CommandExecutor:
     def __init__(self) -> None:
         self._inited: bool = False
         self.last_commands: List[CommandRecord] = []
+        self._l2_kernel: Any = None
+        self._player_slot_resolver: Optional[Callable[[Any], Optional[int]]] = None
+
+    def set_player_slot_resolver(self, resolver: Optional[Callable[[Any], Optional[int]]]) -> None:
+        """注入可选玩家槽位解析器（测试或自定义桥接）。"""
+        self._player_slot_resolver = resolver
+
+    def bind_l2_kernel(self, kernel: Any) -> None:
+        """绑定可选 L2 战斗内核，供 `_on_l2_sync_packet` 规范化槽位后转发。"""
+        self._l2_kernel = kernel
 
     def init(self) -> None:
         if self._inited:
@@ -53,6 +97,8 @@ class CommandExecutor:
     def reset(self) -> None:
         self._inited = False
         self.last_commands.clear()
+        self._l2_kernel = None
+        self._player_slot_resolver = None
 
     def emit_local_command(
         self,
@@ -98,7 +144,7 @@ class CommandExecutor:
         except (TypeError, ValueError):
             return
 
-        sender_pid = int(getattr(player, "index", getattr(player, "id", resolve_handle_id(player) if player is not None else -1)))
+        sender_pid = _resolve_player_slot(player, player_slot_resolver=self._player_slot_resolver)
         target_obj = ObjectManager.get(target_hid) if target_hid else None
         target_ref = getattr(target_obj, "game_ref", None) if target_obj is not None and not getattr(target_obj, "is_destroyed", False) else None
 
@@ -134,6 +180,22 @@ class CommandExecutor:
             )
             if len(self.last_commands) > 32:
                 self.last_commands.pop(0)
+
+    def _on_l2_sync_packet(self, sender: Any, payload: Any, *, kernel: Any = None) -> bool:
+        """L2 同步包入口：将原生 JASS player 句柄（如 0x100001）规范化为 0..15 槽位后再转发至 L2 内核。"""
+        slot = _resolve_player_slot(sender, player_slot_resolver=self._player_slot_resolver)
+        if slot < 0:
+            return False
+        target_kernel = kernel if kernel is not None else self._l2_kernel
+        if target_kernel is None:
+            return False
+        from core.m25_engine_ports import decode_sync_packet
+
+        try:
+            pkt = decode_sync_packet(payload)
+        except Exception:
+            return False
+        return bool(target_kernel.enqueue_synced_input(slot, pkt))
 
     @staticmethod
     def _execute_single(

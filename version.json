@@ -1,8 +1,8 @@
 {
-    "version":  "2.3.0",
+    "version":  "3.0.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v2.3.0（Runtime SDK v0.14.0 / Phase P6，完全业务解耦通用引擎与工具链）：1) P6.1 通用表现层原语：纯渲染层镜头阻尼脉冲、视觉时间缩放、后处理色差/径向模糊/闪屏冲击；单 DrawCall 解析透明折射壳体（球体六边/盒体晶面/柱体光滑，0.018 ms，空闲 0.000 ms）；动态分辨率缩放 + AMD FSR 1.0 EASU 超分（0.75x 场景 GPU 降幅 -34.5%）；2) P6.2 千人军团 P99 压平与通用 GPU 运动体：S6_LEGION500 P99 由 10.45 ms 压降至 4.18 ms（-60%，754.0 FPS）；新增 S7_LEGION1000 千人同屏达 648.3 FPS（10 DrawCalls，VA=2,234 MiB L0）；单 DrawCall 2,050 并发 GPU 运动体仅 0.026 ms；3) P6.3 通用 4 轨音频混音总线 + Studio 通用局内 Python 模块热重载（0.864 ms 生效 + 语法错误回滚）+ 通用一键发布向导 + 20-Pass 真实 GPU 剖析面板 + 54 工具统一 MCP。",
-    "exe_sha256":  "fbcd2dde271367cceac0a5d425c8efdbca6abbe2737a8ccd2a6e37de275345df",
-    "installer_file":  "War3PyStudio_v2.3.0_Setup.exe",
-    "installer_sha256":  "4d7bfecb0b61a9811e81bf317c47ddd9416b11227d147a33fca21de2a3789734"
+    "changelog":  "PY作图小助手 v3.0.0（Runtime SDK v0.15.0，纯 MMR JAPI 统一与 L2 确定性战斗内核架构升级）：1) 32 位 mmr_engine.dll 升级至 451 PE 导出（449 C API + call/get）：全面统一纯净 1.27a mmr_japi 接口，新增原生 0x6B 二进制同步通道、50 帧多槽位信标哨兵与异步定位、CUnit 32B 批量零拷贝快照、对象池动画原子重置，以及 Spatial v2.5 确定性 Q16.16 扫掠 CCD 弹幕 / OBB / 扇形查询 / 扫掠移动与无锁双缓冲渲染插值；2) 开放核心模板重塑（project_base）：新增 core.m25_engine_ports 五大标准解耦端口与三套适配器（HeadlessSimAdapter / War3MmrAdapter / War3KkAdapter）、零引擎耦合 L2 确定性战斗内核（combat.c21_l2_combat_kernel，64 位无头 3,000 帧双机位级对拍 100% 一致）；3) F8 状态机与 10ms 动画机：STUN 彻底废除 PauseUnit 改用可插拔禁移动端口 + 解控技放行 + 150ms 预输入 + 300ms 保底韧性；10ms 单时钟动画机（CANCELABLE 降级 managed + 40ms 顿帧联锁 + reset_for_pool）；4) F7 双平台同步通道（core.m07_sync，兼容独立 1.27a 原生 0x6B 与 KK 平台零 PE 合规包）与全新中英文 451 导出存根。",
+    "exe_sha256":  "5f81c74a7e04fad655a03e0e05b4ded37eada2bd4da5f6d4d25d423bebebb9df",
+    "installer_file":  "War3PyStudio_v3.0.0_Setup.exe",
+    "installer_sha256":  "803c646687b39d89c9a0f58946e0786150760ba0b7ec08ee85bb7d242f0ae132"
 }

@@ -63,6 +63,15 @@ function mmr_engine.anim_hook_is_interp_active() end
 
 ---@return integer
 ---@param handle_id integer
+function mmr_engine.anim_hook_reset_unit_for_pool(handle_id) end
+
+---@return integer
+---@param handle_ids integer
+---@param count integer
+function mmr_engine.anim_hook_reset_units_for_pool_batch(handle_ids, count) end
+
+---@return integer
+---@param handle_id integer
 ---@param managed integer
 function mmr_engine.anim_hook_set_managed_handle(handle_id, managed) end
 
@@ -378,31 +387,31 @@ function mmr_engine.mmr_engine_init() end
 function mmr_engine.mmr_engine_is_initialized() end
 
 ---@return integer
+function mmr_engine.mmr_engine_japi_api_count() end
+
+---@return number
+function mmr_engine.mmr_engine_japi_get_tick_interval() end
+
+---@return integer
+---@param func_name string
+function mmr_engine.mmr_engine_japi_has_api(func_name) end
+
+---@return integer
+function mmr_engine.mmr_engine_japi_install_127a() end
+
+---@return integer
+---@param buf integer
+---@param size integer
+---@param has_level_col integer
+function mmr_engine.mmr_engine_japi_slk_load_binary(buf, size, has_level_col) end
+
+---@return integer
 ---@param sig string
 ---@param out_info integer
 function mmr_engine.mmr_engine_jass_parse_signature(sig, out_info) end
 
 ---@return nil
 function mmr_engine.mmr_engine_jass_reset_match() end
-
----@return integer
-function mmr_engine.mmr_engine_mh_api_count() end
-
----@return number
-function mmr_engine.mmr_engine_mh_get_tick_interval() end
-
----@return integer
----@param func_name string
-function mmr_engine.mmr_engine_mh_has_api(func_name) end
-
----@return integer
-function mmr_engine.mmr_engine_mh_install_127a() end
-
----@return integer
----@param buf integer
----@param size integer
----@param has_level_col integer
-function mmr_engine.mmr_engine_mh_slk_load_binary(buf, size, has_level_col) end
 
 ---@return integer
 ---@param code_utf8 string
@@ -799,6 +808,71 @@ function mmr_engine.mmr_inst_unregister_crowd_archetype(archetype_id) end
 function mmr_engine.mmr_inst_unregister_texture(tex_id) end
 
 ---@return integer
+function mmr_engine.mmr_japi_get_host_policy() end
+
+---@return integer
+function mmr_engine.mmr_japi_is_defer_effective() end
+
+---@return integer
+---@param mode integer
+function mmr_engine.mmr_japi_set_host_policy(mode) end
+
+---@return integer
+---@param func_name string
+function mmr_engine.mmr_japi_should_defer_to_host(func_name) end
+
+---@return integer
+---@param handles integer
+---@param count integer
+---@param out_buf integer
+---@param out_cap integer
+function mmr_engine.mmr_japi_snapshot_collect_units(handles, count, out_buf, out_cap) end
+
+---@return integer
+---@param handles integer
+---@param count integer
+---@param out_buf integer
+---@param out_cap integer
+---@param out_valid_count integer
+function mmr_engine.mmr_japi_snapshot_collect_units_ex(handles, count, out_buf, out_cap, out_valid_count) end
+
+---@return integer
+function mmr_engine.mmr_japi_snapshot_is_live_mode() end
+
+---@return nil
+---@param reader integer
+---@param user_data integer
+function mmr_engine.mmr_japi_snapshot_set_mock_reader(reader, user_data) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_japi_sync_get_stats_json(buf, cap) end
+
+---@return integer
+---@param sender_slot integer
+---@param cache_name string
+---@param mission_key string
+---@param key string
+---@param val integer
+function mmr_engine.mmr_japi_sync_rx_packet_raw(sender_slot, cache_name, mission_key, key, val) end
+
+---@return integer
+---@param key string
+---@param data integer
+---@param byte_len integer
+---@param priority integer
+function mmr_engine.mmr_japi_sync_send_bytes(key, data, byte_len, priority) end
+
+---@return nil
+---@param cb integer
+---@param user_data integer
+function mmr_engine.mmr_japi_sync_set_rx_callback(cb, user_data) end
+
+---@return integer
+function mmr_engine.mmr_japi_sync_tick_flush() end
+
+---@return integer
 ---@param model integer
 ---@param clip_indices integer
 ---@param clip_count integer
@@ -893,20 +967,6 @@ function mmr_engine.mmr_mdx_get_mesh_geometry(model, mesh_index, out_pos_norm_uv
 ---@param byte_len integer
 ---@param out_model integer
 function mmr_engine.mmr_mdx_parse_memory(data, byte_len, out_model) end
-
----@return integer
-function mmr_engine.mmr_mh_get_kk_compat_mode() end
-
----@return integer
-function mmr_engine.mmr_mh_is_kk_coexist_effective() end
-
----@return integer
----@param mode integer
-function mmr_engine.mmr_mh_set_kk_compat_mode(mode) end
-
----@return integer
----@param func_name string
-function mmr_engine.mmr_mh_should_defer_to_kk(func_name) end
 
 ---@return integer
 ---@param buf_name string
@@ -1179,6 +1239,19 @@ function mmr_engine.mmr_spatial_export_render_instances(out_instances, max_insta
 function mmr_engine.mmr_spatial_export_render_instances_32b(out_pod32, max_count, archetype_filter) end
 
 ---@return integer
+---@param out_pod32 integer
+---@param max_count integer
+---@param archetype_filter integer
+---@param alpha number
+function mmr_engine.mmr_spatial_export_render_instances_32b_interp(out_pod32, max_count, archetype_filter, alpha) end
+
+---@return integer
+---@param out_instances integer
+---@param max_instances integer
+---@param alpha number
+function mmr_engine.mmr_spatial_export_render_instances_interp(out_instances, max_instances, alpha) end
+
+---@return integer
 function mmr_engine.mmr_spatial_get_api_table() end
 
 ---@return integer
@@ -1230,6 +1303,10 @@ function mmr_engine.mmr_spatial_get_unit_buffer(out_ptr, out_stride, out_capacit
 function mmr_engine.mmr_spatial_init(cfg) end
 
 ---@return integer
+---@param entity_id integer
+function mmr_engine.mmr_spatial_mark_unit_teleport(entity_id) end
+
+---@return integer
 ---@param x number
 ---@param y number
 ---@param out_handle integer
@@ -1242,6 +1319,19 @@ function mmr_engine.mmr_spatial_pick_nearest_local(x, y, out_handle) end
 ---@param out_handles integer
 ---@param cap integer
 function mmr_engine.mmr_spatial_query_circle_sync(x, y, radius, out_handles, cap) end
+
+---@return integer
+---@param cx_q16 integer
+---@param cy_q16 integer
+---@param radius_q16 integer
+---@param yaw_q16 integer
+---@param half_angle_q16 integer
+---@param team_mask integer
+---@param exclude_entity integer
+---@param filter_flags integer
+---@param out_hits integer
+---@param max_hits integer
+function mmr_engine.mmr_spatial_query_cone(cx_q16, cy_q16, radius_q16, yaw_q16, half_angle_q16, team_mask, exclude_entity, filter_flags, out_hits, max_hits) end
 
 ---@return integer
 ---@param x number
@@ -1260,6 +1350,19 @@ function mmr_engine.mmr_spatial_query_cone_sync(x, y, radius, angle, arc, out_ha
 ---@param out_handles integer
 ---@param cap integer
 function mmr_engine.mmr_spatial_query_local_readonly(x, y, radius, out_handles, cap) end
+
+---@return integer
+---@param cx_q16 integer
+---@param cy_q16 integer
+---@param half_len_q16 integer
+---@param half_wid_q16 integer
+---@param yaw_q16 integer
+---@param team_mask integer
+---@param exclude_entity integer
+---@param filter_flags integer
+---@param out_hits integer
+---@param max_hits integer
+function mmr_engine.mmr_spatial_query_obb(cx_q16, cy_q16, half_len_q16, half_wid_q16, yaw_q16, team_mask, exclude_entity, filter_flags, out_hits, max_hits) end
 
 ---@return integer
 ---@param queries integer
@@ -1314,11 +1417,36 @@ function mmr_engine.mmr_spatial_step_projectiles(dt, out_hits, max_hits) end
 function mmr_engine.mmr_spatial_step_projectiles_batch(projs, proj_count, dt_q16, out_hits, max_hits, out_state_hash) end
 
 ---@return integer
+---@param projs integer
+---@param proj_count integer
+---@param dt_q16 integer
+---@param out_hits integer
+---@param max_hits integer
+---@param out_state_hash integer
+function mmr_engine.mmr_spatial_step_projectiles_ccd(projs, proj_count, dt_q16, out_hits, max_hits, out_state_hash) end
+
+---@return integer
 ---@param units integer
 ---@param count integer
 ---@param params integer
 ---@param out_state_hash integer
 function mmr_engine.mmr_spatial_step_units_kinematics_batch(units, count, params, out_state_hash) end
+
+---@return integer
+---@param mover_entity_id integer
+---@param start_x_q16 integer
+---@param start_y_q16 integer
+---@param dx_q16 integer
+---@param dy_q16 integer
+---@param radius_q16 integer
+---@param unit_team_mask integer
+---@param sweep_flags integer
+---@param obstacles integer
+---@param obstacle_count integer
+---@param terrain_cb integer
+---@param terrain_user_data integer
+---@param out_result integer
+function mmr_engine.mmr_spatial_sweep_move(mover_entity_id, start_x_q16, start_y_q16, dx_q16, dy_q16, radius_q16, unit_team_mask, sweep_flags, obstacles, obstacle_count, terrain_cb, terrain_user_data, out_result) end
 
 ---@return integer
 ---@param unit integer
@@ -1327,6 +1455,18 @@ function mmr_engine.mmr_spatial_upsert_unit(unit) end
 ---@return integer
 ---@param op_name string
 function mmr_engine.mmr_sync_assert_sim_thread(op_name) end
+
+---@return integer
+---@param in_buf integer
+---@param in_len integer
+---@param out_beacon integer
+function mmr_engine.mmr_sync_beacon_decode(in_buf, in_len, out_beacon) end
+
+---@return integer
+---@param beacon integer
+---@param out_buf integer
+---@param out_cap integer
+function mmr_engine.mmr_sync_beacon_encode(beacon, out_buf, out_cap) end
 
 ---@return integer
 ---@param tick integer
@@ -1356,6 +1496,19 @@ function mmr_engine.mmr_sync_diag_end_frame(game_checksum32, spatial_checksum64)
 ---@param last_n_frames integer
 function mmr_engine.mmr_sync_diag_export_snapshot_json(buf, cap, last_n_frames) end
 
+---@return integer
+---@param out_info integer
+---@param struct_size integer
+function mmr_engine.mmr_sync_diag_get_divergence_info(out_info, struct_size) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_sync_diag_get_divergence_json(buf, cap) end
+
+---@return integer
+function mmr_engine.mmr_sync_diag_get_local_slot() end
+
 ---@return nil
 ---@param out_stats integer
 function mmr_engine.mmr_sync_diag_get_stats(out_stats) end
@@ -1371,6 +1524,12 @@ function mmr_engine.mmr_sync_diag_get_stats_ex(out_stats, struct_size) end
 function mmr_engine.mmr_sync_diag_get_stats_json(buf, cap) end
 
 ---@return integer
+---@param sender_slot integer
+---@param buf16 integer
+---@param byte_len integer
+function mmr_engine.mmr_sync_diag_ingest_peer_beacon(sender_slot, buf16, byte_len) end
+
+---@return integer
 function mmr_engine.mmr_sync_diag_init() end
 
 ---@return integer
@@ -1382,6 +1541,14 @@ function mmr_engine.mmr_sync_diag_is_enabled() end
 ---@param arg1 integer
 ---@param arg2 integer
 function mmr_engine.mmr_sync_diag_record_event(tag, arg0, arg1, arg2) end
+
+---@return integer
+---@param frame_idx integer
+---@param state_hash integer
+---@param rng_lo integer
+---@param entity_count integer
+---@param flags integer
+function mmr_engine.mmr_sync_diag_record_local_beacon(frame_idx, state_hash, rng_lo, entity_count, flags) end
 
 ---@return integer
 ---@param rng_value integer
@@ -1397,6 +1564,10 @@ function mmr_engine.mmr_sync_diag_root_cause_name(cause_code) end
 ---@return nil
 ---@param enabled integer
 function mmr_engine.mmr_sync_diag_set_enabled(enabled) end
+
+---@return integer
+---@param local_slot integer
+function mmr_engine.mmr_sync_diag_set_local_slot(local_slot) end
 
 ---@return nil
 function mmr_engine.mmr_sync_diag_shutdown() end

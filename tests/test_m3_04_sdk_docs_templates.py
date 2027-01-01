@@ -201,7 +201,7 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
         self.assertEqual(enh.classify_group("mmr_engine_d3d9_get_device"), "D3D9Hub")
         self.assertEqual(enh.classify_group("mmr_engine_jass_reset_match"), "JASS")
         self.assertEqual(enh.classify_group("mmr_engine_py_init"), "PyHost")
-        self.assertEqual(enh.classify_group("mmr_engine_mh_api_count"), "MHCompat")
+        self.assertEqual(enh.classify_group("mmr_engine_japi_api_count"), "MmrJapi")
         self.assertEqual(enh.classify_group("mmr_engine_init"), "Core")
         self.assertEqual(enh.classify_group("mmr_fx_adv_init"), "AdvancedLighting")
         self.assertEqual(enh.classify_group("mmr_fx_add_decal"), "ModernFX")
