@@ -138,6 +138,16 @@ class AssetCacheTests(unittest.TestCase):
         self.assertEqual(u17.hp_fill_kind(float("nan")), "danger")
         self.assertEqual(u17.hp_fill_kind("bad"), "danger")
         self.assertIn(u17.resolve_equipment_icon(rarity=float("nan")), ("",))
+        self.assertEqual(u17._HB_HERO_PREFIX_MAP, {})
+        self.assertEqual(u17._ITEM_EXACT_ICONS, {})
+        u17.register_hero_prefix_map({"u01": "unit_sample"})
+        u17.register_item_exact_icons({"item_demo": "icon_demo"})
+        try:
+            self.assertEqual(u17._HB_HERO_PREFIX_MAP.get("u01"), "unit_sample")
+            self.assertEqual(u17._ITEM_EXACT_ICONS.get("item_demo"), "icon_demo")
+        finally:
+            u17._HB_HERO_PREFIX_MAP.pop("u01", None)
+            u17._ITEM_EXACT_ICONS.pop("item_demo", None)
 
 
 class WorldOverlayTests(unittest.TestCase):

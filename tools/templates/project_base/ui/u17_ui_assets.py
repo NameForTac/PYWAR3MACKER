@@ -209,23 +209,16 @@ def portal_banner(portal_id: str) -> str:
     return icon_path("portals", portal_id)
 
 
-_HB_HERO_PREFIX_MAP: Dict[str, str] = {
-    "h01": "h01_paladin",
-    "h02": "h02_archmage",
-    "h03": "h03_blademaster",
-    "h04": "h04_frostlord",
-    "h05": "h05_alchemist",
-    "h06": "h06_forgemaster",
-    "h07": "h07_demonhunter",
-    "h08": "h08_necromancer",
-    "h09": "h09_windranger",
-    "h10": "h10_earthshaker",
-    "h11": "h11_shadowassassin",
-    "h12": "h12_pyromancer",
-    "h13": "h13_starwarden",
-    "h14": "h14_tinker",
-    "h15": "h15_pitlord",
-}
+# 可由上层业务通过 register_hero_prefix_map(...) 注册前缀到头像资源键的映射
+_HB_HERO_PREFIX_MAP: Dict[str, str] = {}
+
+
+def register_hero_prefix_map(mapping: Dict[str, str]) -> None:
+    """注册天赋/徽章前缀到角色头像键的映射（由具体项目启动时注入）。"""
+    for k, v in (mapping or {}).items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if ks and vs:
+            _HB_HERO_PREFIX_MAP[ks] = vs
 
 
 def talent_icon(talent_id: str) -> str:
@@ -243,50 +236,30 @@ def talent_icon(talent_id: str) -> str:
                 hp = hero_portrait(hero_key)
                 if hp:
                     return hp
-    return icon_path("talents", "evo_multishot")
+    return icon_path("talents", "default")
 
 
 def item_icon(item_key: str) -> str:
     return icon_path("items", item_key)
 
 
-_ITEM_EXACT_ICONS: Dict[str, str] = {
-    "q01_warden_badge": "relic_badge",
-    "q01_warden_spear": "relic_spear",
-    "q02_fountain_dew": "relic_chalice",
-    "q02_pure_ring": "relic_ring",
-    "q03_dwarf_blueprint": "relic_tome",
-    "q03_forge_gauntlets": "relic_gauntlet",
-    "q04_astral_codex": "relic_tome",
-    "q04_astral_quill": "relic_staff_atiesh",
-    "q05_light_crown": "relic_crown",
-    "q05_light_plate": "relic_aegis",
-    "q05_dark_ring": "relic_ring",
-    "q05_dark_cloak": "relic_cloak",
-    "q06_first_robe": "relic_cloak",
-    "q06_seven_sages_ring": "relic_ring",
-    "q07_master_pan": "relic_gauntlet",
-    "q07_lucky_horseshoe": "relic_badge",
-    "q08_ashbringer": "relic_blade_holy",
-    "q08_corrupted_ashbringer": "relic_blade_dark",
-    "q08_silver_hand_sigil": "relic_badge",
-    "q09_element_core": "relic_crystal",
-    "q09_prismatic_ring": "relic_ring",
-    "q10_last_stand_shield": "relic_aegis",
-    "q10_sanctuary_banner": "relic_badge",
-    "q13_ghost_lantern": "relic_lantern",
-    "q22_ward_bell": "relic_bell",
-    "relic_reverse_watch": "relic_hourglass",
-    "mythic_infinity_hourglass": "relic_hourglass",
-    "mid_astral_refresher": "relic_hourglass",
-    "artifact_atiesh_7star": "relic_staff_atiesh",
-}
+# 可由上层业务通过 register_item_exact_icons(...) 注册精确 item_id -> 图标键映射
+_ITEM_EXACT_ICONS: Dict[str, str] = {}
+
+
+def register_item_exact_icons(mapping: Dict[str, str]) -> None:
+    """注册具体物品 ID 到图标资源键的精确映射（由具体项目启动时注入）。"""
+    for k, v in (mapping or {}).items():
+        ks, vs = str(k or "").strip(), str(v or "").strip()
+        if ks and vs:
+            _ITEM_EXACT_ICONS[ks] = vs
+
 
 _ITEM_KEYWORD_ICONS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
     (("沙漏", "怀表", "时", "hourglass", "watch", "chrono", "time"), "relic_hourglass"),
-    (("埃提耶什", "法杖", "魔杖", "atiesh", "staff", "wand"), "relic_staff_atiesh"),
-    (("堕落", "深渊", "腐化", "暗影", "鲜血", "弑神", "corrupt", "void", "dark", "blood"), "relic_blade_dark"),
-    (("灰烬", "圣剑", "圣光", "破晓", "烈焰", "ashbringer", "holy", "flame", "dawn"), "relic_blade_holy"),
+    (("法杖", "魔杖", "staff", "wand"), "relic_staff"),
+    (("深渊", "腐化", "暗影", "鲜血", "corrupt", "void", "dark", "blood"), "relic_blade_dark"),
+    (("圣剑", "圣光", "破晓", "烈焰", "holy", "flame", "dawn", "sword", "blade"), "relic_blade_holy"),
     (("长矛", "枪", "戟", "spear", "lance", "halberd"), "relic_spear"),
     (("法典", "书", "卷", "蓝图", "羽笔", "codex", "tome", "scroll", "book"), "relic_tome"),
     (("王冠", "冠", "头盔", "兜帽", "crown", "helm", "hood"), "relic_crown"),
@@ -295,7 +268,7 @@ _ITEM_KEYWORD_ICONS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
     (("护手", "拳套", "铁锤", "熔炉", "gauntlet", "forge", "hammer", "glove"), "relic_gauntlet"),
     (("魔核", "晶核", "水晶", "元素", "棱镜", "core", "crystal", "element", "prism"), "relic_crystal"),
     (("圣杯", "露", "泉", "酒", "药", "chalice", "dew", "fountain", "potion", "brew"), "relic_chalice"),
-    (("幽灵", "提灯", "船", "灯", "魂", "lantern", "ghost", "ship", "soul"), "relic_lantern"),
+    (("提灯", "灯", "魂", "lantern", "soul"), "relic_lantern"),
     (("钟", "铃", "号角", "bell", "horn", "chime"), "relic_bell"),
     (("戒", "指环", "印戒", "ring", "band", "signet"), "relic_ring"),
     (("徽章", "徽记", "战旗", "勋章", "护符", "badge", "sigil", "banner", "crest"), "relic_badge"),
@@ -399,6 +372,8 @@ __all__ = [
     "hud_icon",
     "item_icon",
     "portal_banner",
+    "register_hero_prefix_map",
+    "register_item_exact_icons",
     "resolve_equipment_icon",
     "skill_frame_path",
     "skill_frame_props",
