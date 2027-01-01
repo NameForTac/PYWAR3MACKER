@@ -117,6 +117,7 @@ def resolve_scene_volume_environment(gizmos, cam_xyz, lighting, custom_fog, look
                exposure=1., contrast=1., color_tint=(1.,)*3, bloom_threshold=1.,
                bloom_intensity=.22, vignette_intensity=.2, tone_mapper="agx",
                mist_density=0., ember_intensity=0., rain_intensity=0., snow_intensity=0.)
+    env.update(fsr_sharpness=.5, chromatic_aberration=0., flash_rgba=(0.,)*4)
     for key, default in VOLUME_DEFAULTS.items():
         env.setdefault(key, default)
     bounds = dict(fog_height_datum=(-1e12,1e12), fog_density=(0,1), fog_max_opacity=(0,.92),
@@ -560,6 +561,8 @@ uniform int passId;
 uniform float u_grass_enabled, u_grass_density, u_grass_wind_strength, u_grass_blade_height;
 uniform float u_ssr_enabled, u_ssr_strength, u_wind_phase;
 uniform float u_lut_preset, u_lut_strength, u_cas_sharpness, u_radial_blur, u_aa_mode;
+uniform float u_render_scale, u_fsr_enabled, u_fsr_sharpness, u_chromatic_aberration;
+uniform vec4 u_flash_rgba;
 uniform float u_froxel_fog_enabled, u_volumetric_fog_strength, u_volumetric_fog_density;
 uniform float u_volumetric_fog_anisotropy, u_volumetric_fog_height_falloff, u_volumetric_fog_scatter_gain;
 """ + GRADE + P4_SURFACE + """
@@ -652,7 +655,8 @@ vec3 neighbor(vec2 p){
 }
 vec3 filterLdr(vec3 c){
     bool sharpen=(u_aa_mode==1. || u_aa_mode==3.) && u_cas_sharpness>.001;
-    if(!sharpen && u_aa_mode<2.) return c;
+    float boost=u_fsr_enabled*u_fsr_sharpness*(1.-u_render_scale);
+    if(!sharpen && u_aa_mode<2. && boost<=0.) return c;
     vec3 a=neighbor(uv-vec2(axis.x,0.));
     vec3 b=neighbor(uv+vec2(axis.x,0.));
     vec3 d=neighbor(uv-vec2(0.,axis.y));
@@ -671,6 +675,7 @@ vec3 filterLdr(vec3 c){
         vec3 amp=sqrt(max(vec3(0.),min(lo,1.-hi)/max(hi,vec3(.0001))));
         c+=u_cas_sharpness*amp*(c-avg);
     }
+    if(boost>0.) c=clamp(c+boost*(c-avg),lo,hi);
     return clamp(c,0.,1.);
 }
 void main(){
@@ -695,6 +700,12 @@ void main(){
         }
         else{
             c=filterLdr(displayColor(uv,surfaceHints(uv,c)));
+            if(u_chromatic_aberration>0.){
+                vec2 shift=(uv-.5)*axis*4.*u_chromatic_aberration;
+                c.r=neighbor(clamp(uv+shift,0.,1.)).r;
+                c.b=neighbor(clamp(uv-shift,0.,1.)).b;
+            }
+            c=mix(c,u_flash_rgba.rgb,u_flash_rgba.a);
         }
         if(abs(uv.x-u_split_x)<lineWidthPx) c=vec3(1.,.89,.61);
     }
@@ -742,6 +753,7 @@ class HdrPostProcessPipeline(Resources):
                     "u_grass_enabled","u_grass_density","u_grass_wind_strength","u_grass_blade_height",
                     "u_ssr_enabled","u_ssr_strength","u_wind_phase",
                     "u_lut_preset","u_lut_strength","u_cas_sharpness","u_radial_blur","u_aa_mode",
+                    "u_render_scale","u_fsr_enabled","u_fsr_sharpness","u_chromatic_aberration","u_flash_rgba",
                     "u_froxel_fog_enabled","u_volumetric_fog_strength","u_volumetric_fog_density",
                     "u_volumetric_fog_anisotropy","u_volumetric_fog_height_falloff","u_volumetric_fog_scatter_gain",
                     "src","halfBlur","quarterBlur","classic","sceneDepth","classicDepth","axis","passId",
@@ -765,6 +777,10 @@ class HdrPostProcessPipeline(Resources):
             GL.glUseProgram(self.program)
             u = self.u
             upload_grade(u,env)
+            GL.glUniform1f(u["u_fsr_sharpness"], number(env.get("fsr_sharpness"), .5, 0., 1.))
+            GL.glUniform1f(u["u_chromatic_aberration"], number(env.get("chromatic_aberration"), 0., 0., 1.))
+            flash = vector(env.get("flash_rgba"), (0.,)*4)
+            GL.glUniform4f(u["u_flash_rgba"], *(min(1., max(0., x)) for x in flash))
             if "u_preview_seconds" in u:
                 GL.glUniform1f(u["u_preview_seconds"], time.monotonic() % 86400.)
             if "u_wind_phase" in u:

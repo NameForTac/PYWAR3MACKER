@@ -9,17 +9,20 @@
 
 from __future__ import annotations
 
+import ast
 import collections
 import ctypes
 import importlib
 import io
 import json
+import keyword
 import os
 import queue
 import socket
 import sys
 import threading
 import time
+import tokenize
 import traceback
 import types
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -1004,6 +1007,156 @@ def _handle_ui_pull_game_data() -> None:
     _broadcast({"type": "ui_game_data", "data": snapshot})
 
 
+def _module_name(name):
+    return (isinstance(name, str) and 1 <= len(name) <= 256
+            and all(part.isidentifier() and not keyword.iskeyword(part) for part in name.split(".")))
+
+
+def _reload_request(modules, call_hook):
+    return (type(call_hook) is bool and isinstance(modules, list)
+            and 1 <= len(modules) <= 64 and all(map(_module_name, modules)))
+
+
+def _number(value):
+    return type(value) in (float, int) and -3.4028235e38 <= value <= 3.4028235e38
+
+
+def _nonnegative(value):
+    return _number(value) and value >= 0
+
+
+def _positive(value):
+    return _number(value) and value > 0
+
+
+def _unit(value):
+    return _number(value) and 0 <= value <= 1
+
+
+def _vec(size, check=_number):
+    return lambda v: isinstance(v, list) and len(v) == size and all(map(check, v))
+
+
+def _mode(value):
+    return type(value) is int and 0 <= value <= 2
+
+
+def _layer(value):
+    return type(value) is int and 0 <= value <= 3
+
+
+def _boolean(value):
+    return type(value) is bool
+
+
+def _text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() and bool(value.strip())
+
+
+def _records(schema):
+    def valid(rows):
+        return (isinstance(rows, list) and 1 <= len(rows) <= 4096
+                and all(isinstance(row, dict) and row.keys() == schema.keys()
+                        and all(check(row[k]) for k, check in schema.items()) for row in rows))
+    return valid
+
+
+# Shared wire schema, kept local because the runtime template ships independently.
+_P6 = {
+    "set_p6_config": {
+        "render_scale": lambda v: _number(v) and .65 <= v <= 1,
+        "fsr_enabled": _boolean, "refract_shells": _boolean, "gpu_movers": _boolean,
+        "camera_impulses": _boolean, "clear_p6_override": _boolean,
+    },
+    "camera_impulse": dict(dir=_vec(3), amplitude=_nonnegative, frequency=_nonnegative,
+                           decay_sec=_positive, roll_amp=_number),
+    "visual_time_dilation": dict(scale=lambda v: _number(v) and .05 <= v <= 1, duration_sec=_positive),
+    "post_pulse": dict(chromatic_aberration=_unit, radial_blur=_unit, flash_rgb=_vec(3, _nonnegative),
+                       flash_alpha=_unit, decay_sec=_positive),
+    "upsert_refract_shells": dict(shells=_records({
+        "id": lambda v: _text(v, 256) or (type(v) is int and 0 <= v <= 0xffffffff),
+        "pos": _vec(3), "scale": _vec(3, _positive), "shape": _mode,
+        "base_tint": _vec(4, _nonnegative), "rim_color": _vec(3, _nonnegative),
+        "fresnel_power": _nonnegative, "ior_strength": _nonnegative, "pattern_mode": _mode,
+        "pulse_origin": _vec(3), "pulse_phase": _number,
+    })),
+    "clear_refract_shells": {},
+    "spawn_gpu_movers": dict(items=_records(dict(
+        pos=_vec(3), vel=_vec(3), accel=_vec(3), duration=_positive, radius=_positive,
+        stretch=_nonnegative, head_rgb=_vec(3, _nonnegative), tail_rgb=_vec(3, _nonnegative),
+        glow=_nonnegative, shape=_mode))),
+    "clear_gpu_movers": {},
+    "audio_layer_play": dict(layer_id=_layer, path=lambda v: _text(v, 4096), loop=_boolean, init_gain=_unit),
+    "audio_layer_fade": dict(layer_id=_layer, target_gain=_unit, fade_sec=_nonnegative),
+    "audio_layer_stop": dict(layer_id=_layer, fade_sec=_nonnegative),
+}
+
+
+def _valid_p6(cmd):
+    op = cmd["op"]
+    schema = _P6[op]
+    if len(cmd) > len(schema) + 1:
+        return False
+    keys = cmd.keys() - {"op"}
+    if op == "set_p6_config":
+        if not keys or not keys <= schema.keys():
+            return False
+    elif keys != schema.keys():
+        return False
+    return all(schema[k](cmd[k]) for k in keys)
+
+
+def _handle_hot_reload_modules(msg):
+    started = time.perf_counter()
+    modules = msg.get("modules")
+    call_hook = msg.get("call_hook", True)
+    reloaded, skipped, errors = [], [], []
+    if not _reload_request(modules, call_hook):
+        errors.append(dict(module="", stage="validation", error="Invalid modules or call_hook"))
+        modules = []
+
+    for name in modules:
+        mod = sys.modules.get(name)
+        if not isinstance(mod, types.ModuleType):
+            skipped.append(dict(module=name, reason="not_loaded"))
+            continue
+        stage = "syntax"
+        snapshot = None
+        try:
+            path = getattr(mod, "__file__", None)
+            if path and os.fsdecode(path).lower().endswith(".py") and os.path.isfile(path):
+                with tokenize.open(path) as source:
+                    ast.parse(source.read(), filename=os.fsdecode(path))
+            stage = "reload"
+            namespace = vars(mod)
+            snapshot = namespace.copy()
+            current = importlib.reload(mod)
+            reloaded.append(name)
+            stage = "hook"
+            if call_hook:
+                hook = getattr(current, "on_hot_reload", None)
+                if callable(hook):
+                    hook()
+        except BaseException as exc:
+            # Even SystemExit from user code must not terminate the host loop.
+            if stage == "reload" and snapshot is not None:
+                sys.modules[name] = mod
+                namespace.clear()
+                namespace.update(snapshot)
+            elif stage == "hook":
+                sys.modules[name] = mod
+            try:
+                detail = str(exc)
+            except BaseException:
+                detail = type(exc).__name__
+            errors.append(dict(module=name, stage=stage,
+                               error=detail[:1024].encode("utf-8", "replace").decode("utf-8")))
+
+    _broadcast(dict(type="hot_reload_ack", ok=not errors, reloaded=reloaded,
+                    skipped=skipped, errors=errors,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000, 3)))
+
+
 def _handle_re_exec_json(msg: Dict[str, Any]) -> None:
     """透传白名单内的 RenderEngine exec_json 指令（手工草地热推 / P1-P4 环境开关等）。"""
     req_id = msg.get("req_id")
@@ -1016,6 +1169,7 @@ def _handle_re_exec_json(msg: Dict[str, Any]) -> None:
             raise ValueError("re_exec_json requires dict cmd with non-empty op")
         op = cmd["op"].strip()
         allowed_ops = {
+            *_P6,
             "set_p1_config", "set_p3_config", "set_p4_config",
             "set_p5_config", "spawn_floating_texts", "clear_floating_texts",
             "spawn_distortion_wave", "clear_distortions",
@@ -1030,6 +1184,8 @@ def _handle_re_exec_json(msg: Dict[str, Any]) -> None:
         }
         if op not in allowed_ops:
             raise ValueError(f"unsupported re_exec_json op: {op}")
+        if op in _P6 and (cmd["op"] != op or not _valid_p6(cmd)):
+            raise ValueError("Invalid P6 command")
         from utils import mmr_render as _re_mod
 
         ack["op"] = op
@@ -1130,6 +1286,8 @@ def poll(max_per_tick: int = 8) -> None:
                 _exec_in_main_thread(str(msg.get("code", "")))
             elif mtype == "reload":
                 _reload_module_in_main_thread(str(msg.get("module", "")))
+            elif mtype == "hot_reload_modules":
+                _handle_hot_reload_modules(msg)
             elif mtype == "list_modules":
                 _broadcast({"type": "modules", "items": _list_project_modules()})
             elif mtype == "ui_live_update":

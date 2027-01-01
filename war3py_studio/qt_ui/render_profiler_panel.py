@@ -49,12 +49,72 @@ def _number(value):
     return value if math.isfinite(value) and 0 <= value <= 2**63 else None
 
 
+PASS_COLORS = {
+    "shadow": "#64748b", "local_shadow": "#818cf8", "forward_cull": "#0284c7",
+    "terrain": "#a3a36b", "doodads": "#16a34a", "grass": "#84cc16",
+    "decals": "#f97316", "units": "#ef4444", "water": "#2563eb", "vfx": "#ec4899",
+    "refract_shell": "#22d3ee", "gpu_movers": "#facc15", "distortion": "#a855f7",
+    "froxel": "#94a3b8", "gtao": "#6366f1", "bloom": "#fda4af",
+    "tonemap_smaa": "#2dd4bf", "float_text": "#f59e0b", "combat_hud": "#e879f9",
+    "imgui": "#60a5fa",
+}
+PASS_ORDER = tuple(PASS_COLORS)
+
+
+def _p6_fields(data):
+    result = {}
+    for key, aliases in {
+        "render_width": ("render_w", "internal_width"),
+        "render_height": ("render_h", "internal_height"),
+        "render_scale": (),
+        "refract_shell_count": ("refract_shell_active_count", "active_refract_shells",
+                                "refract_shells_active", "refract_shell_active"),
+        "gpu_mover_count": ("gpu_movers_count", "gpu_mover_active_count", "active_gpu_movers",
+                            "gpu_movers_active", "gpu_movers_active_count", "gpu_mover_active"),
+        "visual_time_scale": ("visual_time_dilation", "visual_time_multiplier"),
+    }.items():
+        for name in (key, *aliases):
+            value = _number(data.get(name))
+            if value is not None:
+                result[key] = value
+                break
+    fsr = data.get("fsr_enabled", data.get("fsr_active"))
+    if isinstance(fsr, bool) or _number(fsr) in (0, 1):
+        result["fsr_enabled"] = bool(float(fsr))
+    gains = data.get("audio_layer_gains", data.get("audio_layers", data.get("audio_layer_gain")))
+    if isinstance(gains, (list, tuple)) and len(gains) == 4:
+        values = [_number(g.get("gain") if isinstance(g, dict) else g) for g in gains]
+        if None not in values:
+            result["audio_layer_gains"] = values
+    return result
+
+
+def _p6_summary(row):
+    parts = []
+    if "render_width" in row and "render_height" in row:
+        parts.append(f"{int(row['render_width'])}×{int(row['render_height'])}")
+    if "render_scale" in row:
+        parts.append(f"({row['render_scale']:.2f}x)")
+    if "fsr_enabled" in row:
+        parts.append("FSR" if row["fsr_enabled"] else "FSR 关")
+    for key, label in (("refract_shell_count", "折射壳体"), ("gpu_mover_count", "GPU 运动体")):
+        if key in row:
+            parts.append(f"{label} {int(row[key])}")
+    if "visual_time_scale" in row:
+        parts.append(f"视觉时间 {row['visual_time_scale']:.2f}x")
+    if "audio_layer_gains" in row:
+        parts.append("4 轨增益 " + " / ".join(f"{v:.2f}" for v in row["audio_layer_gains"]))
+    return " ".join(parts)
+
+
 def _sample(payload):
     data = dict(payload)
     if payload.get("type") == "re_stats":
         stats = payload.get("stats")
         dx11 = stats.get("dx11") if isinstance(stats, dict) else None
-        data = dx11_fields(dx11) if isinstance(dx11, dict) else {}
+        if isinstance(dx11, dict):
+            data.update(dx11_fields(dx11))
+            data["dx11"] = dx11
     for key in ("data", "payload", "snapshot", "metrics", "render", "telemetry", "v060_telemetry"):
         child = data.get(key)
         if isinstance(child, str):
@@ -66,6 +126,10 @@ def _sample(payload):
             data.update(child)
 
     row = profiler_fields(data)
+    raw_dx = data.get("dx11")
+    if isinstance(raw_dx, dict):
+        data.update(raw_dx)
+    row.update(_p6_fields(data))
     for key in ("csm_casters", "grass_instances", "render_mutation_violations", "gpu_pass_us",
                 "gpu_pass_us_p50", "gpu_pass_us_p95", "gpu_pass_us_p99",
                 "vfx_active_count"):
@@ -89,27 +153,28 @@ def _sample(payload):
     if "frame_ms" not in row and row.get("fps", 0) >= 0.001:
         row["frame_ms"] = 1000 / row["fps"]
 
+    passes = dict(row.get("pass_timings_us", {}))
     for key in ("pass_timings_us", "pass_timings", "gpu_pass_timings", "gpu_pass_us"):
-        if "pass_timings_us" in row:
-            break
         raw = data.get(key)
-        if isinstance(raw, (list, tuple)):
+        if isinstance(raw, (list, tuple)) and len(raw) in (20, 21):
+            raw = dict(zip(PASS_ORDER + ("frame_total",), raw))
+        elif isinstance(raw, (list, tuple)):
             raw = dict(zip(("stage1", "csm", "grass", "ssao", "ssr", "volumetric",
                             "vfx", "bloom", "resolve", "aa"), raw))
         if isinstance(raw, dict):
-            passes = {}
             for name, duration in raw.items():
                 if isinstance(duration, dict):
                     duration = duration.get("us", duration.get("duration_us"))
                 value = _number(duration)
                 if value is not None:
-                    passes[str(name)[:48]] = value
+                    passes.setdefault(str(name)[:48], value)
                 if len(passes) >= 32:
                     break
-            if passes:
-                row["pass_timings_us"] = passes
-                break
-    passes = row.get("pass_timings_us", {})
+    if passes:
+        # Earlier snapshots use producer order, including unnamed stages.
+        if "refract_shell" in passes or "gpu_movers" in passes:
+            passes = {k: passes[k] for k in PASS_ORDER if k in passes} | passes
+        row["pass_timings_us"] = passes
     if "gpu_total_us" in passes:
         row.setdefault("gpu_total_us", passes.pop("gpu_total_us"))
     if "frame_total" in passes:
@@ -123,7 +188,7 @@ def _va_warning(row):
 
 
 class _PassBar(QWidget):
-    COLORS = {"grass": "#84cc16", "float_text": "#f59e0b", "distortion": "#a855f7"}
+    COLORS = PASS_COLORS
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -198,6 +263,9 @@ class QtRenderProfilerPanel(QWidget):
         self.metrics.setWordWrap(True)
         self.metrics.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.metrics)
+        self.p6_status = QLabel()
+        self.p6_status.setWordWrap(True)
+        layout.addWidget(self.p6_status)
         self.telemetry_charts = QtRenderTelemetryCharts(self) if QtRenderTelemetryCharts else None
         if self.telemetry_charts is not None:
             layout.addWidget(self.telemetry_charts, 1)
@@ -213,6 +281,7 @@ class QtRenderProfilerPanel(QWidget):
     def set_connected(self, connected):
         if not connected:
             self._resources.clear()
+            self.p6_status.clear()
         self.status.setText("● 实机已连接" if connected else "○ 实机未连接")
         self.refresh_button.setEnabled(bool(connected and self.bridge is not None))
 
@@ -302,15 +371,18 @@ class QtRenderProfilerPanel(QWidget):
                 stats.append(title + (" 开" if row[key] else " 关"))
         if stats:
             self.cards["stats"].setText(" · ".join(stats))
+        summary = _p6_summary(row)
+        if summary:
+            self.p6_status.setText(summary)
         passes = row.get("pass_timings_us", {})
         if "pass_timings_us" in row or row.get("gpu_timer_valid") is False:
             self.pass_bar.timings = {} if row.get("gpu_timer_valid") is False else passes
             self.pass_bar.update()
         labels = {"grass": "GPU草地 (grass)", "local_shadow": "局部阴影 (local_shadow)",
                   "combat_hud": "GPU 血条 (combat_hud)", "float_text": "战斗飘字 (float_text)",
+                  "refract_shell": "折射壳体 (refract_shell)", "gpu_movers": "GPU 运动体 (gpu_movers)",
                   "distortion": "屏幕扭曲 (distortion)"}
-        details = [f"{labels.get(name, name)} {us / 1000:.3f} ms" for name, us in sorted(
-            passes.items(), key=lambda pair: -pair[1])]
+        details = [f"{labels.get(name, name)} {us / 1000:.3f} ms" for name, us in passes.items()]
         if row.get("gpu_timer_valid") is False:
             details = ["GPU 计时无效"]
         elif details or "gpu_total_us" in row or "gpu_pass_us" in row:

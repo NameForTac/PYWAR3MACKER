@@ -21,9 +21,11 @@ TELEGRAPH_SHAPES = ("ring", "cone", "line", "arrow", "rect")
 UNIT_SHADER_FX_MODES = ("none", "hit_flash", "frost", "petrify", "dissolve", "rim_glow", "sheen")
 WEATHER_MODES = ("none", "rain", "snow", "ash")
 TONE_MAPPERS = ("d4_neutral", "agx", "aces")
-VOLUME_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
+_LEGACY_SWITCHES = ("forward_plus_enabled", "depth_decals_enabled",
                    "froxel_fog_enabled", "gpu_particles_enabled", "grass_enabled", "ssr_enabled",
                    "local_shadow_enabled", "footprint_decals")
+VOLUME_SWITCHES = _LEGACY_SWITCHES + ("fsr_enabled",)
+P6_FIELDS = ("render_scale", "fsr_enabled")
 VOLUME_ENUMS = ("tone_mapper", "lut_preset", "aa_mode", "reverb_preset") + VOLUME_SWITCHES
 # Default, minimum, maximum. Missing overrides must inherit from lower volumes.
 P5_FIELDS = {
@@ -53,7 +55,9 @@ VOLUME_FIELDS = {
     "rain_puddle_strength": (0., 0., 1.), "snow_cover_strength": (0., 0., 1.),
     "reverb_preset": (0., 0., 4.), "reverb_wet": (0., 0., .65),
     **P5_FIELDS,
-    **dict.fromkeys(VOLUME_SWITCHES, (1., 0., 1.)),
+    **dict.fromkeys(_LEGACY_SWITCHES, (1., 0., 1.)),
+    "render_scale": (1., .65, 1.),
+    "fsr_enabled": (1., 0., 1.),
 }
 VOLUME_DEFAULTS = {key: spec[0] for key, spec in VOLUME_FIELDS.items()}
 

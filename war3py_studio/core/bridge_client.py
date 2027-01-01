@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import keyword
 import math
 import queue
 import select
@@ -134,8 +135,10 @@ _COUNTERS = (
     "local_shadow_lights", "gpu_combat_hud_count", "footprint_count", "spring_bone_units",
     "floating_text_active", "distortion_active_count", "unit_fx_active_count",
     "grass_near_count", "grass_far_count",
+    "render_w", "render_h", "refract_shell_count", "gpu_mover_active",
 )
 _MEASUREMENTS = (
+    "visual_time_scale",
     "rain_puddle_strength", "snow_cover_strength", "sscs_strength", "reverb_wet", "reverb_preset",
     "fps", "frame_ms", "vram_mb", "vram_budget_mb", "va_mb", "va_avail_mb",
     "va_largest_low_mb", "gpu_total_us", "bc_vram_mb", "bc_vram_saved_mb", "live_shm_fps",
@@ -144,8 +147,10 @@ _FLAGS = ("gpu_timer_valid", "live_shm_active", "froxel_active", "forward_plus_a
 _FLAGS += ("grass_active", "ssr_active", "sequencer_playing")
 _FLAGS += ("local_shadow_active", "gpu_combat_hud_active")
 _FLAGS += ("ssgi_active", "cloud_shadow_active")
+_FLAGS += ("fsr_active",)
 _CAMERA_KEYS = ("cam_eye", "cam_focus")
 _EXTENDED_KEYS = (*_COUNTERS, *_MEASUREMENTS, *_FLAGS, *_CAMERA_KEYS, "resolution", "pass_timings_us", "gpu_pass_us")
+_EXTENDED_KEYS += ("render_scale", "audio_layer_gains")
 
 
 def _measurement(value):
@@ -155,6 +160,12 @@ def _measurement(value):
 
 def profiler_fields(source: dict) -> dict:
     result = {}
+    scale = source.get("render_scale")
+    if _measurement(scale) and .5 <= scale <= 2:
+        result["render_scale"] = float(scale)
+    gains = source.get("audio_layer_gains")
+    if isinstance(gains, list) and len(gains) == 4 and all(_measurement(v) and v <= 2 for v in gains):
+        result["audio_layer_gains"] = list(map(float, gains))
     for key in _CAMERA_KEYS:
         if StudioBridgeClient._re_vector(source.get(key), 3):
             result[key] = list(map(float, source[key]))
@@ -208,6 +219,135 @@ def _reject_nonfinite_json_constant(token: str) -> None:
     raise ValueError(f"non-finite JSON constant is not allowed: {token}")
 
 
+def _module_name(name):
+    return (isinstance(name, str) and 1 <= len(name) <= 256
+            and all(part.isidentifier() and not keyword.iskeyword(part) for part in name.split(".")))
+
+
+def _reload_request(modules, call_hook):
+    return (type(call_hook) is bool and isinstance(modules, list)
+            and 1 <= len(modules) <= 64 and all(map(_module_name, modules)))
+
+
+def _number(value):
+    return type(value) in (float, int) and -3.4028235e38 <= value <= 3.4028235e38
+
+
+def _nonnegative(value):
+    return _number(value) and value >= 0
+
+
+def _positive(value):
+    return _number(value) and value > 0
+
+
+def _unit(value):
+    return _number(value) and 0 <= value <= 1
+
+
+def _vec(size, check=_number):
+    return lambda v: isinstance(v, list) and len(v) == size and all(map(check, v))
+
+
+def _mode(value):
+    return type(value) is int and 0 <= value <= 2
+
+
+def _layer(value):
+    return type(value) is int and 0 <= value <= 3
+
+
+def _boolean(value):
+    return type(value) is bool
+
+
+def _text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable() and bool(value.strip())
+
+
+def _records(schema):
+    def valid(rows):
+        return (isinstance(rows, list) and 1 <= len(rows) <= 4096
+                and all(isinstance(row, dict) and row.keys() == schema.keys()
+                        and all(check(row[k]) for k, check in schema.items()) for row in rows))
+    return valid
+
+
+# Shared wire schema, kept local because the runtime template ships independently.
+_P6 = {
+    "set_p6_config": {
+        "render_scale": lambda v: _number(v) and .65 <= v <= 1,
+        "fsr_enabled": _boolean, "refract_shells": _boolean, "gpu_movers": _boolean,
+        "camera_impulses": _boolean, "clear_p6_override": _boolean,
+    },
+    "camera_impulse": dict(dir=_vec(3), amplitude=_nonnegative, frequency=_nonnegative,
+                           decay_sec=_positive, roll_amp=_number),
+    "visual_time_dilation": dict(scale=lambda v: _number(v) and .05 <= v <= 1, duration_sec=_positive),
+    "post_pulse": dict(chromatic_aberration=_unit, radial_blur=_unit, flash_rgb=_vec(3, _nonnegative),
+                       flash_alpha=_unit, decay_sec=_positive),
+    "upsert_refract_shells": dict(shells=_records({
+        "id": lambda v: _text(v, 256) or (type(v) is int and 0 <= v <= 0xffffffff),
+        "pos": _vec(3), "scale": _vec(3, _positive), "shape": _mode,
+        "base_tint": _vec(4, _nonnegative), "rim_color": _vec(3, _nonnegative),
+        "fresnel_power": _nonnegative, "ior_strength": _nonnegative, "pattern_mode": _mode,
+        "pulse_origin": _vec(3), "pulse_phase": _number,
+    })),
+    "clear_refract_shells": {},
+    "spawn_gpu_movers": dict(items=_records(dict(
+        pos=_vec(3), vel=_vec(3), accel=_vec(3), duration=_positive, radius=_positive,
+        stretch=_nonnegative, head_rgb=_vec(3, _nonnegative), tail_rgb=_vec(3, _nonnegative),
+        glow=_nonnegative, shape=_mode))),
+    "clear_gpu_movers": {},
+    "audio_layer_play": dict(layer_id=_layer, path=lambda v: _text(v, 4096), loop=_boolean, init_gain=_unit),
+    "audio_layer_fade": dict(layer_id=_layer, target_gain=_unit, fade_sec=_nonnegative),
+    "audio_layer_stop": dict(layer_id=_layer, fade_sec=_nonnegative),
+}
+
+
+def _valid_p6(cmd):
+    op = cmd["op"]
+    schema = _P6[op]
+    if len(cmd) > len(schema) + 1:
+        return False
+    keys = cmd.keys() - {"op"}
+    if op == "set_p6_config":
+        if not keys or not keys <= schema.keys():
+            return False
+    elif keys != schema.keys():
+        return False
+    return all(schema[k](cmd[k]) for k in keys)
+
+
+def _valid_reload_ack(msg):
+    if not _bounded_document(msg) or type(msg.get("ok")) is not bool or not _measurement(msg.get("elapsed_ms")):
+        return False
+    done, skipped, errors = (msg.get(k) for k in ("reloaded", "skipped", "errors"))
+    if not all(isinstance(rows, list) and len(rows) <= 64 for rows in (done, skipped, errors)):
+        return False
+    if msg["ok"] != (not errors) or not all(map(_module_name, done)):
+        return False
+    if not all(isinstance(row, dict) and _module_name(row.get("module"))
+               and row.get("reason") == "not_loaded" for row in skipped):
+        return False
+    count = len(done) + len(skipped)
+    hook_candidates = done.copy()
+    for row in errors:
+        if not isinstance(row, dict) or not isinstance(row.get("error"), str) or len(row["error"]) > 4096:
+            return False
+        stage, name = row.get("stage"), row.get("module")
+        if stage == "validation":
+            return name == "" and len(errors) == 1 and count == 0
+        if stage not in ("syntax", "reload", "hook") or not _module_name(name):
+            return False
+        if stage == "hook":
+            if name not in hook_candidates:
+                return False
+            hook_candidates.remove(name)
+        else:
+            count += 1
+    return count <= 64
+
+
 class StudioBridgeClient:
     """共享的非阻塞 15679 NDJSON 客户端（连接与收发均在后台线程执行，零阻塞 Qt UI）。"""
 
@@ -229,6 +369,7 @@ class StudioBridgeClient:
         self._v20_telemetry64: Dict[str, int] = {}
         self._re_stats: dict = {}
         self._exec_results: dict[str, dict] = {}
+        self._hot_reload_result: Optional[dict] = None
         self._dx11_frame: Optional[dict] = None
         self._thread: Optional[threading.Thread] = None
         self._connecting = False
@@ -491,7 +632,59 @@ class StudioBridgeClient:
 
     def send_re_exec_json(self, cmd: dict) -> bool:
         return (_bounded_document(cmd) and _preview_text(cmd.get("op"), 128)
+                and (cmd["op"].strip() not in _P6 or (cmd["op"] in _P6 and _valid_p6(cmd)))
                 and self._send_bounded({"type": "re_exec_json", "cmd": cmd}))
+
+    def send_hot_reload_modules(self, modules: list[str], *, call_hook: bool = True) -> bool:
+        return (_reload_request(modules, call_hook)
+                and self._send_bounded(dict(type="hot_reload_modules", modules=list(modules), call_hook=call_hook)))
+
+    def get_last_hot_reload_result(self) -> Optional[dict]:
+        with self._telemetry_lock:
+            return deepcopy(self._hot_reload_result)
+
+    def send_p6_config(self, config=None, **kwargs) -> bool:
+        if config is not None and (not isinstance(config, dict) or len(config) > 6):
+            return False
+        if len(kwargs) > 6 or "op" in kwargs or (config and "op" in config):
+            return False
+        return self.send_re_exec_json({"op": "set_p6_config", **(config or {}), **kwargs})
+
+    def send_camera_impulse(self, dir, amplitude, frequency, decay_sec, roll_amp=0.) -> bool:
+        return self.send_re_exec_json(dict(op="camera_impulse",
+                                           dir=dir, amplitude=amplitude, frequency=frequency,
+                                           decay_sec=decay_sec, roll_amp=roll_amp))
+
+    def send_visual_time_dilation(self, scale, duration_sec) -> bool:
+        return self.send_re_exec_json(dict(op="visual_time_dilation", scale=scale, duration_sec=duration_sec))
+
+    def send_post_pulse(self, chromatic_aberration, radial_blur, flash_rgb, flash_alpha, decay_sec) -> bool:
+        return self.send_re_exec_json(dict(op="post_pulse",
+                                           chromatic_aberration=chromatic_aberration, radial_blur=radial_blur,
+                                           flash_rgb=flash_rgb, flash_alpha=flash_alpha, decay_sec=decay_sec))
+
+    def send_upsert_refract_shells(self, shells) -> bool:
+        return self.send_re_exec_json(dict(op="upsert_refract_shells", shells=shells))
+
+    def send_clear_refract_shells(self) -> bool:
+        return self.send_re_exec_json(dict(op="clear_refract_shells"))
+
+    def send_spawn_gpu_movers(self, items) -> bool:
+        return self.send_re_exec_json(dict(op="spawn_gpu_movers", items=items))
+
+    def send_clear_gpu_movers(self) -> bool:
+        return self.send_re_exec_json(dict(op="clear_gpu_movers"))
+
+    def send_audio_layer_play(self, layer_id, path, loop=False, init_gain=1.) -> bool:
+        return self.send_re_exec_json(dict(op="audio_layer_play",
+                                           layer_id=layer_id, path=path, loop=loop, init_gain=init_gain))
+
+    def send_audio_layer_fade(self, layer_id, target_gain, fade_sec) -> bool:
+        return self.send_re_exec_json(dict(op="audio_layer_fade",
+                                           layer_id=layer_id, target_gain=target_gain, fade_sec=fade_sec))
+
+    def send_audio_layer_stop(self, layer_id, fade_sec=0.) -> bool:
+        return self.send_re_exec_json(dict(op="audio_layer_stop", layer_id=layer_id, fade_sec=fade_sec))
 
     def get_last_re_exec_result(self, op: Optional[str] = None) -> Optional[dict]:
         with self._telemetry_lock:
@@ -987,6 +1180,12 @@ class StudioBridgeClient:
                 pass
 
     def _dispatch_msg(self, msg: Dict[str, Any]) -> None:
+        if msg.get("type") == "hot_reload_ack":
+            if not _valid_reload_ack(msg):
+                return
+            snapshot = deepcopy(msg)
+            with self._telemetry_lock:
+                self._hot_reload_result = snapshot
         if msg.get("type") == "re_exec_json_ack":
             op = msg.get("op")
             if (_bounded_document(msg) and _preview_text(op, 128) and type(msg.get("ok")) is bool

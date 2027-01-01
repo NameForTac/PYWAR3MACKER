@@ -36,7 +36,8 @@ def _register(domain, name, description, /, required="", **fields):
     schema = {"type": "object", "properties": {
         "project_dir": {**STR, "description": "本地项目根目录，默认使用 Studio 设置"},
         **fields}, "required": required.split(), "additionalProperties": False}
-    name = "studio_" + name
+    if name not in ("scene_p6_primitives", "audio_layer_control"):
+        name = "studio_" + name
     TOOLS[name] = dict(name=name, description=description, inputSchema=schema,
                        domain=DOMAINS[domain - 1], _meta={"domain": DOMAINS[domain - 1]})
 
@@ -158,6 +159,21 @@ _register(4, "p5_combat_fx", "预演或执行 P5 战斗特效", "action",
 _register(7, "bg_live_capture", "后台检查或抓帧，实跑需要 WAR3PY_WAR3_EXE 绝对路径",
           action={**STR, "enum": ["health", "capture"]}, map_path=STR, **FILE,
           timeout_sec=LIVE["timeout_sec"], dry_run=P4_LIVE["dry_run"])
+
+P6_LIVE = dict(**LIVE, port={"type": "integer", "minimum": 1, "maximum": 65535})
+P6_OPS = ["set_p6_config", "camera_impulse", "visual_time_dilation", "post_pulse",
+          "upsert_refract_shells", "clear_refract_shells", "spawn_gpu_movers", "clear_gpu_movers"]
+_register(1, "hot_reload_modules", "重载本机已加载的 Python 模块，默认触发钩子", "modules",
+          modules=dict(type="array", items=STR, minItems=1, maxItems=512), call_hook=BOOL, **P6_LIVE)
+_register(1, "release_wizard", "项目体检、SDK 校验与打包，pack_map=false 仅检查", "project_dir",
+          mode={**STR, "enum": ["release", "dev"]}, bc_replace_source=BOOL,
+          verify_sdk=BOOL, run_audit=BOOL, pack_map=BOOL, output_path=STR)
+_register(4, "scene_p6_primitives", "执行 P6 场景原语", "action",
+          action={**STR, "enum": P6_OPS}, params=OBJ, **P6_LIVE)
+_register(4, "audio_layer_control", "控制四轨混音，play 需要 path", "action layer_id",
+          action={**STR, "enum": ["play", "fade", "stop"]},
+          layer_id=dict(type="integer", minimum=0, maximum=3), path=STR, loop=BOOL,
+          gain=UNIT, fade_sec=dict(type="number", minimum=0, maximum=3600), **P6_LIVE)
 
 
 def get_mcp_server_catalog():
@@ -567,7 +583,8 @@ def _exchange(args, packet, expected):
     timeout = args.get("timeout_sec", 3)
     address = "::1" if host == "::1" else "127.0.0.1"
     deadline = time.monotonic() + timeout
-    with socket.create_connection((address, 15679), timeout) as sock:
+    port = args.get("port", 15679)
+    with socket.create_connection((address, port), timeout) as sock:
         sock.sendall((_json(packet) + "\n").encode())
         buf = bytearray()
         while True:
@@ -577,10 +594,10 @@ def _exchange(args, packet, expected):
             sock.settimeout(remaining)
             chunk = sock.recv(65536)
             if not chunk:
-                raise ConnectionError(f"15679 未返回 {expected}")
+                raise ConnectionError(f"{port} 未返回 {expected}")
             buf.extend(chunk)
             if len(buf) > 96 << 20:
-                raise ValueError("15679 回包过大")
+                raise ValueError(f"{port} 回包过大")
             if b"\n" not in chunk:
                 continue
             while b"\n" in buf:
@@ -591,6 +608,8 @@ def _exchange(args, packet, expected):
                 if not isinstance(reply, dict) or reply.get("type") != expected:
                     continue
                 _json(reply)
+                if expected == "hot_reload_ack":
+                    return reply
                 if reply.get("ok", expected == "re_dx11_preview_frame") is not True:
                     raise RuntimeError(reply.get("error") or f"{expected} 请求失败")
                 return reply
@@ -883,6 +902,19 @@ def _bg_capture(root, args):
 
 
 def _run(name, args):
+    if name == "hot_reload_modules":
+        from .core.release_wizard import valid_module
+        if not all(map(valid_module, args["modules"])):
+            raise ValueError("请提供点分模块名")
+        return _exchange(args, dict(type=name, modules=args["modules"],
+                                    call_hook=args.get("call_hook", True)), "hot_reload_ack")
+    if name == "scene_p6_primitives":
+        return _command(args, args["action"], args.get("params") or None)
+    if name == "audio_layer_control":
+        if args["action"] == "play" and "path" not in args:
+            raise ValueError("play 需要 path")
+        fields = {k: args[k] for k in ("layer_id", "path", "loop", "gain", "fade_sec") if k in args}
+        return _command(args, "audio_layer_" + args["action"], fields)
     if name in ("ai_director_stage", "p4_set_environment", "p4_sample_surface", "p4_set_reverb",
                 "p5_environment", "p5_combat_fx"):
         return _p4_live(name, args)
@@ -898,6 +930,13 @@ def _run(name, args):
     if not root.is_dir():
         raise ValueError("项目目录不存在")
     cfg.project_dir = str(root)
+    if name == "release_wizard":
+        from .core.release_wizard import run_release_pipeline
+        options = dict(args, project_dir=root)
+        if "output_path" in args:
+            raw = Path(args["output_path"])
+            options["output_path"] = _safe_child(root, raw.relative_to(root) if raw.is_absolute() else raw)
+        return run_release_pipeline(**options)
     if name == "grass_brush":
         return _grass_brush(root, args)
     if name == "bg_live_capture":
@@ -1035,7 +1074,9 @@ def dispatch(req):
             elif cursor == "p4":
                 result = {"tools": tools[40:46], "nextCursor": "p5"}
             elif cursor == "p5":
-                result = {"tools": tools[46:]}
+                result = {"tools": tools[46:50], "nextCursor": "p6"}
+            elif cursor == "p6":
+                result = {"tools": tools[50:]}
             else:
                 return dict(reply, error={"code": -32602, "message": "Invalid cursor"})
         elif method == "tools/call":

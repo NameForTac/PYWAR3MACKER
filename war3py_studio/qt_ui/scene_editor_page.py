@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 from war3py_studio.core.bridge_client import StudioBridgeClient, clean_indicator_preview, clean_unit_fx
 from war3py_studio.core.render_scene_doc import (
-    P5_FIELDS, VOLUME_FIELDS, VOLUME_SWITCHES, clean_volume_profile, volume_value,
+    P5_FIELDS, P6_FIELDS, VOLUME_FIELDS, VOLUME_SWITCHES, clean_volume_profile, volume_value,
     INDICATOR_SHAPES, TELEGRAPH_SHAPES, INDICATOR_STYLES, TELEGRAPH_STYLES,
     UNIT_SHADER_FX_MODES, WEATHER_MODES, _defaults, asset_directories)
 from .shader_material_editor import ShaderMaterialEditorWidget, properties, field
@@ -36,6 +36,8 @@ VOLUME_LABELS = {
     "cloud_shadow_speed": "云影速度", "ssgi_strength": "SSGI 间接光强度",
     "water_caustics_strength": "浅水焦散强度", "water_ripple_strength": "水面涟漪强度",
     "distortion_strength": "屏幕扭曲强度",
+    "render_scale": "渲染比例",
+    "fsr_enabled": "FSR 1.0 超分",
     "temperature": "色温（冷 → 暖）", "tone_mapper": "色调映射",
     "lut_preset": "LUT 预设", "lut_strength": "LUT 强度",
     "cas_sharpness": "CAS 锐化强度", "radial_blur": "径向模糊",
@@ -1534,12 +1536,65 @@ class QtRenderEnginePage(QWidget):
             for name, (default, _, _) in P5_FIELDS.items():
                 self.control(form, ("profile", name), profile.get(name, default))
             form.addRow(button("推送 P5 参数", self._push_p5_profile))
+            form = self.group("P6 动态分辨率 / FSR 超分")
+            for name in P6_FIELDS:
+                self.control(form, ("profile", name), volume_value(name, profile.get(name)))
+            form.addRow(button("推送 P6 参数", self._push_p6_profile))
+            self._p6_tools()
         if section == "materials":
             self._sync_material(item)
             self.material_fields(item)
         if section == "shaders":
             self.fields.addWidget(button("⚡ 在 HLSL IDE 中打开",self.open_shader))
         self.fields.addStretch()
+
+    def _push_p6_profile(self):
+        profile = self.current().get("profile", {})
+        self.send("exec_json", dict(op="set_p6_config",
+                  render_scale=volume_value("render_scale", profile.get("render_scale")),
+                  fsr_enabled=bool(volume_value("fsr_enabled", profile.get("fsr_enabled")))))
+
+    def _p6_tools(self):
+        form = self.group("P6 原语实机联调")
+
+        def send(op, **params):
+            self.send("exec_json", {"op": op, **params})
+
+        def pulse():
+            send("camera_impulse", amplitude=3., frequency_hz=12., duration_sec=.25)
+            send("post_pulse", chromatic_aberration=.3, flash_rgba=[1., 1., 1., .12], duration_sec=.25)
+
+        def shells():
+            send("upsert_refract_shells", shells=[
+                dict(id=i, shape=shape, center=[x, 0., 96.], radius=80.,
+                     height=192., strength=.025, duration_sec=3.)
+                for i, shape, x in ((1, "sphere", -100.), (2, "cylinder", 100.))])
+
+        def movers():
+            send("spawn_gpu_movers", movers=[
+                dict(position=[-160., y, 96.], velocity=[180., 0., 0.],
+                     radius=8., color=[.7, .9, 1., 1.], lifetime_sec=2.)
+                for y in (-40., 0., 40.)])
+
+        form.addRow(row(button("镜头脉冲测试", pulse), button("视觉时缓测试", lambda:
+                        send("visual_time_dilation", scale=.35, duration_sec=1.5))))
+        form.addRow(row(button("折射壳体预览", shells),
+                        button("清除折射壳体", lambda: send("clear_refract_shells"))))
+        form.addRow(row(button("GPU 运动体预览", movers),
+                        button("清除 GPU 运动体", lambda: send("clear_gpu_movers"))))
+        form = self.group("P6 4 轨音频混音")
+        layer, gain, fade = self.number(0, True), self.number(1.), self.number(.5)
+        for widget, key, title, limit in ((layer, "layer_id", "轨道", 3),
+                                         (gain, "target_gain", "目标增益", 1),
+                                         (fade, "fade_sec", "渐变秒数", 60)):
+            widget.setObjectName("p6_" + key)
+            widget.setRange(0, limit)
+            widget.setButtonSymbols(QSpinBox.UpDownArrows)
+            form.addRow(title, widget)
+        form.addRow(row(button("渐变增益", lambda: send("audio_layer_fade", layer_id=layer.value(),
+                        target_gain=gain.value(), fade_sec=fade.value())),
+                        button("停止轨道", lambda: send("audio_layer_stop", layer_id=layer.value(),
+                        fade_sec=fade.value()))))
 
     def _push_p5_profile(self):
         profile = self.current().get("profile", {})
@@ -1562,7 +1617,7 @@ class QtRenderEnginePage(QWidget):
         form = self.group(title,not path or path[0] != "profile" or len(path)==1)
         groups = []
         for key,value in {**defaults,**actual}.items():
-            if path == ("profile",) and (key in P4_FIELDS or key in P5_FIELDS):
+            if path == ("profile",) and (key in P4_FIELDS or key in P5_FIELDS or key in P6_FIELDS):
                 continue
             if not path and (key=="id" or section=="materials" and key in ("colors","floats","vec4s","textures")):
                 continue
@@ -1631,6 +1686,8 @@ class QtRenderEnginePage(QWidget):
         def commit(v):
             if selection==self.selection and owner is self.scroll.widget():
                 self.edit(path,v)
+                if self.connected and path == ("profile", key) and key in P6_FIELDS:
+                    self._push_p6_profile()
 
         choices = self.options.get(key) if isinstance(value,str) else None
         if path==("particle","shape"):
@@ -1672,12 +1729,25 @@ class QtRenderEnginePage(QWidget):
                     widget.setDecimals(6)
                     widget.setValue(value)
                 widget.setRange(*VOLUME_FIELDS[key][1:])
-                widget.setSingleStep({"cloud_shadow_scale": .00001, "cloud_shadow_speed": .001,
+                widget.setSingleStep({"render_scale": .05, "cloud_shadow_scale": .00001, "cloud_shadow_speed": .001,
                                       "volumetric_fog_height_falloff": .0001}.get(key, .01))
                 widget.setButtonSymbols(QSpinBox.UpDownArrows)
                 widget.valueChanged.connect(commit)
             widget.setObjectName("volume_" + key)
-            if key.startswith(("grass_", "ssr_")) and key not in VOLUME_SWITCHES:
+            if key == "render_scale":
+                slider = QSlider(Qt.Horizontal)
+                slider.setObjectName("slider_render_scale")
+                slider.setRange(13, 20)
+                slider.setPageStep(1)
+                slider.setValue(round(value*20))
+                spin = widget
+                slider.valueChanged.connect(lambda n: spin.setValue(n/20))
+                def sync_scale(v):
+                    with QSignalBlocker(slider):
+                        slider.setValue(round(v*20))
+                spin.valueChanged.connect(sync_scale)
+                widget = row(slider, spin)
+            elif key.startswith(("grass_", "ssr_")) and key not in VOLUME_SWITCHES:
                 slider = QSlider(Qt.Horizontal)
                 slider.setObjectName("slider_" + key)
                 slider.setRange(round(widget.minimum()*100), round(widget.maximum()*100))

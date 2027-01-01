@@ -25,13 +25,13 @@ def invoke(name, **kwargs):
 def test_pages():
     params = {}
     names = []
-    for size, cursor in [(30, "p3"), (10, "p4"), (6, "p5"), (4, None)]:
+    for size, cursor in [(30, "p3"), (10, "p4"), (6, "p5"), (4, "p6"), (4, None)]:
         page = m.dispatch(dict(jsonrpc="2.0", id=1, method="tools/list", params=params))["result"]
         assert len(page["tools"]) == size and page.get("nextCursor") == cursor
         names.extend(t["name"] for t in page["tools"])
         params = {"cursor": cursor}
     assert names == list(m.TOOLS)
-    assert names[-4:] == ["studio_grass_brush", "studio_p5_environment",
+    assert names[46:50] == ["studio_grass_brush", "studio_p5_environment",
                           "studio_p5_combat_fx", "studio_bg_live_capture"]
 
 

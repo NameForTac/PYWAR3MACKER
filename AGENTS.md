@@ -63,9 +63,16 @@ python scripts\pack_runtime_sdk.py --regen-stubs --out-dist ..\outputs\sdk_relea
 powershell -NoProfile -ExecutionPolicy Bypass -File build_portable.ps1
 ```
 
-## 4. Phase P4 / P5 与 war3py-studio-mcp
+## 4. Phase P4 / P5 / P6 与 war3py-studio-mcp
 
-入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，共 50 项，分页 30 / 10 / 6 / 4（游标 p3、p4、p5）。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+入口 `python -m war3py_studio.mcp_server` 或桌面程序 `--mcp`，沿用客户端键 `war3py-studio`。stdio JSON-RPC 的 `tools/list` 按 `nextCursor` 续传 `params.cursor`，共 54 项，分页 30 / 10 / 6 / 4 / 4（游标 p3、p4、p5、p6）。下表各名称统一加 `studio_` 前缀。调用前检查 inputSchema，返回时检查 isError。
+
+- P6 页使用以下完整工具名。工作台 Ctrl+Shift+R 或 `studio_hot_reload_modules` 接收 src 下点分模块名 modules，call_hook 默认 true。检查 hot_reload_ack 的 reloaded、skipped、errors、elapsed_ms。实机工具仅连接回环地址，默认 15679。
+- 工作台一键发布向导与 `studio_release_wizard` 共用流水线。传 project_dir，默认执行体检、SDK SHA-256 校验和 release 打包。pack_map=false 仅检查，run_audit 和 verify_sdk 分别控制检查。bc_replace_source 默认开启且仅 release 生效。output_path 限项目内 .w3x，多地图时用文件名选择同名 LNI 目录。检查 ok、stages 和 markdown_summary。
+- `scene_p6_primitives` 将 params 展开为 re_exec_json 参数，action 可选 set_p6_config、camera_impulse、visual_time_dilation、post_pulse、upsert_refract_shells、clear_refract_shells、spawn_gpu_movers、clear_gpu_movers。
+- `audio_layer_control` 的 layer_id 为 0..3，action 为 play、fade 或 stop，按 audio_layer_<action> 发送。play 需 path，可传 loop、gain（0..1）、fade_sec（秒）。
+
+- 设置 `WAR3PY_VERIFY_AUTHENTICODE=1` 可在 SDK 哈希通过后检查 mmr_engine.dll 的 Windows 签名，非 Valid 状态记入警告。默认不检查签名。
 
 - P5 四项均默认预演。`studio_grass_brush` 离线编辑 assets/d4_pbr/d4_grass_patches.json，显式 push 才热推。`studio_p5_environment` 与 `studio_p5_combat_fx` 经 15679 设置环境与战斗特效。Profiler 识别 float_text 和 distortion，共 17–19 Pass。
 - `studio_bg_live_capture` 支持 health / capture。实跑需设置 WAR3PY_WAR3_EXE 为本机 War3.exe 绝对路径并传 dry_run=false。`core/bg_war3_runner.py` 必须无激活启动、持续置底、失焦时恢复原前台，仅向子窗口发送 WM_ACTIVATEAPP，使用 PrintWindow 抓取客户区。退出只终止本次子进程，禁止按进程名清理。

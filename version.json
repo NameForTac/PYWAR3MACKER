@@ -1,8 +1,8 @@
 {
-    "version":  "2.2.0",
+    "version":  "2.3.0",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v2.2.0（Runtime SDK v0.13.0 / Phase P5）：1) 5 形态手工植被微生态 + 地表底色融合 + 2 级 LOD（6,862 丛仅 0.082 ms）+ 贴花焦痕/冰霜压草 + 3D 立体草丛集群预览；2) ARPG 打击感三件套：单 DrawCall GPU 实例化 SDF 战斗飘字（1,050 并发仅 0.008 ms）、Screen-Space 热浪/冲击波/传送门扭曲折射（0.009 ms，空闲 0.000 ms）、单位 PBR 四态（受击闪白/冰冻/毒脉/霸体）与三色溶解；3) 电影级活光影与水体交互：零额外 Pass 动态云影、半分率 2-MRT SSGI 间接光漫反射（+0.018 ms）、浅水解析菱形焦散与涉水同心涟漪（+0.000 ms）；4) 500 单位大军团专属 1-Bone 超轻管线（S6_LEGION500 497 单位达 602.7 FPS / units=0.119 ms）；5) 沉淀纯后台无焦点真机运行/抓帧器（bg_war3_runner.py）、19-Pass GPU 剖析面板与 50 工具一站式统一 MCP。",
-    "exe_sha256":  "d595fa6f3399c9b62b0ec12748d50c5f286d08aa81bbb840c507fa58f7d279b3",
-    "installer_file":  "War3PyStudio_v2.2.0_Setup.exe",
-    "installer_sha256":  "32c5adbcd706188bbf0192906216146e5ad0f706c764bd87875090b1206465f2"
+    "changelog":  "PY作图小助手 v2.3.0（Runtime SDK v0.14.0 / Phase P6，完全业务解耦通用引擎与工具链）：1) P6.1 通用表现层原语：纯渲染层镜头阻尼脉冲、视觉时间缩放、后处理色差/径向模糊/闪屏冲击；单 DrawCall 解析透明折射壳体（球体六边/盒体晶面/柱体光滑，0.018 ms，空闲 0.000 ms）；动态分辨率缩放 + AMD FSR 1.0 EASU 超分（0.75x 场景 GPU 降幅 -34.5%）；2) P6.2 千人军团 P99 压平与通用 GPU 运动体：S6_LEGION500 P99 由 10.45 ms 压降至 4.18 ms（-60%，754.0 FPS）；新增 S7_LEGION1000 千人同屏达 648.3 FPS（10 DrawCalls，VA=2,234 MiB L0）；单 DrawCall 2,050 并发 GPU 运动体仅 0.026 ms；3) P6.3 通用 4 轨音频混音总线 + Studio 通用局内 Python 模块热重载（0.864 ms 生效 + 语法错误回滚）+ 通用一键发布向导 + 20-Pass 真实 GPU 剖析面板 + 54 工具统一 MCP。",
+    "exe_sha256":  "fbcd2dde271367cceac0a5d425c8efdbca6abbe2737a8ccd2a6e37de275345df",
+    "installer_file":  "War3PyStudio_v2.3.0_Setup.exe",
+    "installer_sha256":  "4d7bfecb0b61a9811e81bf317c47ddd9416b11227d147a33fca21de2a3789734"
 }

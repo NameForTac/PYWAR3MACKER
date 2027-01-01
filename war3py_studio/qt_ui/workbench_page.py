@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer, Signal, QObject, QRunnable, QThreadPool
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
@@ -132,7 +134,104 @@ def show_bc_bake(parent, project_dir):
     dialog.open()
 
 
+class ReleaseWizardDialog(QDialog):
+    progress = Signal(str, str, float)
+    finished_report = Signal(str)
+
+    def __init__(self, project_dir, parent=None, map_name=""):
+        super().__init__(parent)
+        self.setWindowTitle("一键发布向导")
+        self.resize(630, 520)
+        self.root = Path(project_dir)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"目标项目 · {self.root}"))
+        self.audit = QCheckBox("健康与联机同步体检")
+        self.sdk = QCheckBox("Runtime SDK 校验")
+        self.pack = QCheckBox("生成 Release 地图")
+        self.bc = QCheckBox("Release 瘦身打包 (--bc-replace-source)")
+        for option in (self.audit, self.sdk, self.pack, self.bc):
+            option.setChecked(True)
+            layout.addWidget(option)
+        self.output = QLineEdit(f"dist/maps/{map_name}.w3x" if map_name else "")
+        self.output.setPlaceholderText("项目内输出路径，留空自动选择唯一地图")
+        layout.addWidget(self.output)
+        self.pack.toggled.connect(self.bc.setEnabled)
+        self.pack.toggled.connect(self.output.setEnabled)
+        self.bar = QProgressBar()
+        layout.addWidget(self.bar)
+        self.report = QPlainTextEdit()
+        self.report.setReadOnly(True)
+        layout.addWidget(self.report)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        self.start = QPushButton("开始执行")
+        self.copy = QPushButton("复制 Markdown")
+        self.save = QPushButton("保存摘要")
+        for button in (self.start, self.copy, self.save):
+            row.addWidget(button)
+        self.copy.setEnabled(False)
+        self.save.setEnabled(False)
+        self.start.clicked.connect(self._start)
+        self.copy.clicked.connect(lambda: QApplication.clipboard().setText(self.report.toPlainText()))
+        self.save.clicked.connect(self._save)
+        self.progress.connect(self._progress)
+        self.finished_report.connect(self._finish)
+
+    def reject(self):
+        if self.start.isEnabled():
+            super().reject()
+
+    def _start(self):
+        from ..core.release_wizard import run_release_pipeline
+        options = dict(run_audit=self.audit.isChecked(), verify_sdk=self.sdk.isChecked(),
+                       pack_map=self.pack.isChecked(), bc_replace_source=self.bc.isChecked(),
+                       output_path=self.output.text().strip() or None)
+        for widget in (self.start, self.copy, self.save, self.audit, self.sdk, self.bc, self.pack, self.output):
+            widget.setEnabled(False)
+        self.report.clear()
+        self.bar.setValue(0)
+
+        def execute():
+            try:
+                result = run_release_pipeline(self.root, progress_cb=self.progress.emit, **options)
+                text = result["markdown_summary"]
+            except Exception as exc:
+                text = f"发布失败：{exc}"
+            self.finished_report.emit(text)
+
+        QThreadPool.globalInstance().start(execute)
+
+    def _progress(self, stage, summary, fraction):
+        self.bar.setValue(round(fraction * 100))
+        self.report.appendPlainText(f"{stage} · {summary}")
+
+    def _finish(self, text):
+        self.report.setPlainText(text)
+        for widget in (self.start, self.copy, self.save, self.audit, self.sdk, self.pack):
+            widget.setEnabled(True)
+        self.bc.setEnabled(self.pack.isChecked())
+        self.output.setEnabled(self.pack.isChecked())
+
+    def _save(self):
+        path, _ = QFileDialog.getSaveFileName(self, "保存摘要", "release.md", "Markdown (*.md)")
+        if path:
+            try:
+                Path(path).write_text(self.report.toPlainText(), encoding="utf-8")
+            except OSError as exc:
+                QMessageBox.warning(self, "保存失败", str(exc))
+
+
+def _send_reload(client, modules, call_hook, port):
+    packet = dict(type="hot_reload_modules", modules=modules, call_hook=call_hook)
+    if client is None:
+        from ..mcp_server import _exchange
+        return _exchange({"port": port}, packet, "hot_reload_ack")
+    method = getattr(client, "send_hot_reload_modules", None)
+    return method(modules, call_hook=call_hook) if callable(method) else client.send(packet)
+
+
 class QtWorkbenchPage(QWidget):
+    reload_status = Signal(str)
     sig_log = Signal(str, str)
     sig_busy = Signal(bool, str)
     sig_refresh_needed = Signal()
@@ -310,6 +409,16 @@ class QtWorkbenchPage(QWidget):
         more_menu.addAction("🧪 环境体检", self._on_env_check)
         self.btn_more_tools.setMenu(more_menu)
         grid.addWidget(self.btn_more_tools, 1, 3)
+
+        self.btn_hot_reload = QPushButton("⚡ 局内热重载 (Ctrl+Shift+R)")
+        self.btn_release_wizard = QPushButton("🚀 一键发布向导")
+        grid.addWidget(self.btn_hot_reload, 2, 0, 1, 2)
+        grid.addWidget(self.btn_release_wizard, 2, 2, 1, 2)
+        self.btn_hot_reload.clicked.connect(self._hot_reload)
+        self.btn_release_wizard.clicked.connect(self._release_wizard)
+        self.reload_shortcut = QShortcut(QKeySequence("Ctrl+Shift+R"), self)
+        self.reload_shortcut.activated.connect(self.btn_hot_reload.click)
+        self.reload_status.connect(self.lbl_status.setText)
 
         for col in range(4):
             grid.setColumnStretch(col, 1)
@@ -605,7 +714,8 @@ class QtWorkbenchPage(QWidget):
     def _set_busy_ui(self, busy: bool, text: str) -> None:
         self._busy = busy
         self.lbl_status.setText(text or ("执行中..." if busy else "就绪"))
-        for b in (self.btn_run_single, self.btn_run_multi, self.btn_pack):
+        for b in (self.btn_run_single, self.btn_run_multi, self.btn_pack,
+                  self.btn_hot_reload, self.btn_release_wizard):
             b.setEnabled(not busy)
 
     def _run_bg(self, title: str, fn: Callable[[], None]) -> None:
@@ -653,6 +763,83 @@ class QtWorkbenchPage(QWidget):
         self._live_console.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._live_console.destroyed.connect(self._on_live_console_destroyed)
         self._live_console.show()
+
+    def _release_wizard(self):
+        cfg = self.get_cfg()
+        if not cfg.project_dir or not Path(cfg.project_dir).is_dir():
+            QMessageBox.warning(self, "一键发布向导", "请先选择有效项目")
+            return
+        dialog = ReleaseWizardDialog(cfg.project_dir, self, cfg.map_name)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
+
+    def _hot_reload(self):
+        from ..core.release_wizard import discover_reloadable_modules, valid_module
+        cfg = self.get_cfg()
+        if not cfg.project_dir or not Path(cfg.project_dir).is_dir():
+            QMessageBox.warning(self, "局内热重载", "请先选择有效项目")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("局内热重载")
+        dialog.resize(440, 420)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("选择近期修改的模块（最新在前）"))
+        choices = QListWidget()
+        for name in discover_reloadable_modules(cfg.project_dir):
+            QListWidgetItem(name, choices).setCheckState(Qt.Unchecked)
+        layout.addWidget(choices)
+        manual = QLineEdit()
+        manual.setPlaceholderText("补充点分模块名，用逗号分隔")
+        layout.addWidget(manual)
+        hook = QCheckBox("触发 on_hot_reload 钩子")
+        hook.setChecked(True)
+        layout.addWidget(hook)
+        submit = QPushButton("发送重载请求")
+        layout.addWidget(submit)
+        submit.clicked.connect(dialog.accept)
+        if not dialog.exec():
+            dialog.deleteLater()
+            return
+        selected = [choices.item(i).text() for i in range(choices.count())
+                    if choices.item(i).checkState() == Qt.Checked]
+        selected.extend(s.strip() for s in manual.text().split(",") if s.strip())
+        modules = list(dict.fromkeys(selected))
+        call_hook = hook.isChecked()
+        dialog.deleteLater()
+        if not modules or not all(map(valid_module, modules)):
+            QMessageBox.warning(self, "局内热重载", "请至少选择或输入一个有效模块，检查点分名称")
+            return
+        client = next((obj for owner in (self._live_console, self, self.window())
+                       for key in ("bridge_client", "_bridge_client", "client", "_client", "bridge", "_bridge")
+                       if (obj := getattr(owner, key, None)) is not None
+                       and (hasattr(obj, "send_hot_reload_modules") or hasattr(obj, "send"))), None)
+        port = int(cfg.debug_bridge_port or 15679)
+        self.lbl_status.setText("正在发送热重载请求…")
+
+        def send():
+            import time
+            start = time.perf_counter()
+            try:
+                ack = _send_reload(client, modules, call_hook, port)
+                elapsed = round((time.perf_counter() - start) * 1000, 1)
+                if isinstance(ack, dict):
+                    count = ack.get("reloaded", [])
+                    count = len(count) if isinstance(count, list) else count
+                    status = f"重载 {count} 个模块 · {ack.get('elapsed_ms', elapsed)} ms"
+                    if ack.get("errors") or ack.get("error") or ack.get("ok") is False:
+                        status += f" · {ack.get('errors') or ack.get('error') or '失败'}"
+                elif ack is False:
+                    status = "热重载请求发送失败"
+                else:
+                    status = f"已请求重载 {len(modules)} 个模块 · 发送耗时 {elapsed} ms，尚未确认"
+            except Exception as exc:
+                status = f"热重载失败：{exc}"
+            self.reload_status.emit(status)
+
+        if isinstance(client, QObject):
+            send()
+        else:
+            QThreadPool.globalInstance().start(send)
 
     def open_map_health(self) -> None:
         from .map_health_dialog import MapHealthDialog
