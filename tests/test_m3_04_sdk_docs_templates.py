@@ -30,13 +30,16 @@ def _load_module(path: Path, name: str):
 class TestM304SdkDocsTemplates(unittest.TestCase):
     def test_docs_utf8_no_bom_no_mojibake_and_valid_links(self) -> None:
         all_files = [
+            STUDIO_ROOT / "README.md",
             STUDIO_ROOT / "docs" / "ENGINE_SDK_GUIDE.md",
             STUDIO_ROOT / "docs" / "QUICKSTART_5MIN.md",
+            STUDIO_ROOT / "docs" / "reference" / "C_API_REFERENCE.md",
             STUDIO_ROOT / "examples" / "modern_engine_demo" / "README.md",
             STUDIO_ROOT / "examples" / "modern_engine_demo" / "project.toml",
             STUDIO_ROOT / "examples" / "modern_engine_demo" / "src" / "war3map.py",
             STUDIO_ROOT / "examples" / "modern_engine_demo" / "src" / "lua_entry.lua",
             STUDIO_ROOT / "war3py_studio" / "core" / "sdk_stub_enhancer.py",
+            STUDIO_ROOT / "war3py_studio" / "core" / "sdk_api_metadata.py",
             STUDIO_ROOT / ".gitignore",
             STUDIO_ROOT / "tools" / "runtime_sdk" / "stubs_zh" / "mmr_engine.pyi",
             STUDIO_ROOT / "tools" / "runtime_sdk" / "stubs_zh" / "mmr_engine.lua",
@@ -51,8 +54,10 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
             self.assertNotIn("\ufffd", text, f"UTF-8 replacement char detected in {p}")
 
         for md in (
+            STUDIO_ROOT / "README.md",
             STUDIO_ROOT / "docs" / "ENGINE_SDK_GUIDE.md",
             STUDIO_ROOT / "docs" / "QUICKSTART_5MIN.md",
+            STUDIO_ROOT / "docs" / "reference" / "C_API_REFERENCE.md",
             STUDIO_ROOT / "examples" / "modern_engine_demo" / "README.md",
         ):
             text = md.read_text(encoding="utf-8")
@@ -175,7 +180,7 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
                 f"ABI arity mismatch in lua_entry.lua for {fn_name}",
             )
 
-        # Verify the EXACT documented CLI command passes --check against checked-in tools/runtime_sdk/stubs_zh!
+        # Verify the EXACT documented CLI command passes --check against checked-in tools/runtime_sdk/stubs_zh and docs/reference/C_API_REFERENCE.md!
         cli = subprocess.run(
             [
                 sys.executable,
@@ -185,6 +190,8 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
                 "tools/runtime_sdk/abi_manifest.json",
                 "--out-dir",
                 "tools/runtime_sdk/stubs_zh",
+                "--doc-out",
+                "docs/reference/C_API_REFERENCE.md",
                 "--check",
             ],
             cwd=str(STUDIO_ROOT),
@@ -193,6 +200,12 @@ class TestM304SdkDocsTemplates(unittest.TestCase):
             check=False,
         )
         self.assertEqual(cli.returncode, 0, f"documented CLI --check failed: {cli.stderr}")
+        api_ref_text = (STUDIO_ROOT / "docs" / "reference" / "C_API_REFERENCE.md").read_text(encoding="utf-8")
+        self.assertNotIn("C-ABI.", api_ref_text, "placeholder C-ABI doc leaked into C_API_REFERENCE.md")
+        for fn_name in ("mmr_re_shader_create_from_mmrs", "mmr_re_feature_create", "mmr_http_submit", "mmr_japi_sync_send_bytes", "mmr_spatial_step_projectiles_ccd"):
+            self.assertIn(fn_name, api_ref_text)
+        eng_guide = (STUDIO_ROOT / "docs" / "ENGINE_SDK_GUIDE.md").read_text(encoding="utf-8")
+        self.assertNotIn("0x1380A0", eng_guide, "internal offset leaked into public ENGINE_SDK_GUIDE.md")
 
         enh = _load_module(STUDIO_ROOT / "war3py_studio" / "core" / "sdk_stub_enhancer.py", "m304_enhancer")
         # Every single one of the 167 live exports MUST map to a real subsystem group (ZERO in "Other")!

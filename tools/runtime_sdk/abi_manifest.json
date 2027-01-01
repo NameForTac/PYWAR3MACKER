@@ -3,7 +3,7 @@
   "sdk_version": "0.15.0",
   "abi_version": 1,
   "min_studio_abi": 1,
-  "generated_at_utc": "2027-01-01T07:46:20Z",
+  "generated_at_utc": "2027-01-01T08:15:25Z",
   "capabilities": [
     "abi_v1",
     "advanced_lighting_intz_dof",
@@ -35,6 +35,7 @@
     "loading_screen_prewarm",
     "mdx_glb_blend_vat_bake",
     "mmr_dominant_chain_e9",
+    "mmr_http_async_tls",
     "mmr_japi_unified",
     "mmr_sync_0x6b",
     "modern_assets_zstd",
@@ -74,15 +75,15 @@
   "artifacts": [
     {
       "path": "bin/mmr_engine.dll",
-      "sha256": "1151fbedd200bf8c44229eb5c96ca52b538fc6c3b140dc2a0f976fe84f82ab06",
-      "size_bytes": 7964752,
+      "sha256": "c3a71279da06eeebd57cebbaab13f7161c87f54747136526622d034924ee8adb",
+      "size_bytes": 7982160,
       "signer": "CN=MMR",
       "timestamped": true
     },
     {
       "path": "bin/mmr_boot.tga",
-      "sha256": "1151fbedd200bf8c44229eb5c96ca52b538fc6c3b140dc2a0f976fe84f82ab06",
-      "size_bytes": 7964752,
+      "sha256": "c3a71279da06eeebd57cebbaab13f7161c87f54747136526622d034924ee8adb",
+      "size_bytes": 7982160,
       "signer": "CN=MMR",
       "timestamped": true
     },
@@ -95,7 +96,7 @@
     },
     {
       "path": "bin/mmr_shader_cook.exe",
-      "sha256": "ef10f11ca0a1b053bb72bc71c21a368429b8fbdf1842d28ab1541d470764c3fa",
+      "sha256": "4ccada68d11f3f00d8e95dad278cdbcd8f8f9fedd5d6700ce339777acf02d308",
       "size_bytes": 342016,
       "signer": "",
       "timestamped": false
@@ -8034,6 +8035,250 @@
         }
       ],
       "doc": "Mark a spatial entity as teleported so next logic-render interpolation snaps cleanly without streaking.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_init",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "cfg",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Initialize async WinHTTP TLS worker pool with optional 48-byte mmr_http_config_t (NULL uses safe defaults).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_shutdown",
+      "return_type": "void",
+      "jass_return": "nothing",
+      "parameters": [],
+      "doc": "Cancel in-flight HTTPS requests, join worker threads, and unload WinHTTP cleanly.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_reset_match",
+      "return_type": "void",
+      "jass_return": "nothing",
+      "parameters": [],
+      "doc": "Cancel match-scoped HTTPS requests, drop pending results, clear host allowlist, and reset rate limiter.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_set_config",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "cfg",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Update async HTTPS timeouts, retry limits, token-bucket rate limits, payload caps, and localhost security flags.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_set_allowed_hosts",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "csv_hosts",
+          "type": "string",
+          "jass_type": "string"
+        }
+      ],
+      "doc": "Set comma-separated allowed HTTPS hosts (exact or *.domain.com wildcard); NULL or empty clears the allowlist.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_submit",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "method",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "url",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "headers_utf8",
+          "type": "string",
+          "jass_type": "string"
+        },
+        {
+          "name": "body",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "body_len",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "timeout_ms",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "flags",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Submit a non-blocking HTTPS request (GET/POST/PUT/DELETE/PATCH/HEAD) with custom headers and return positive req_id or negative error.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_cancel",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Cancel a pending or in-flight HTTPS request immediately and abort active I/O or retry backoff.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_poll_ready",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "out_req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Pop one completed or cancelled HTTPS request ID without blocking the game main thread.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_get_status",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_meta",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Query request state (0=not found, 1=pending, 2=completed, 3=cancelled) and fill 48-byte mmr_http_response_meta_t.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_read_response_body",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_cap",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Copy completed HTTPS response body bytes into caller buffer (pass NULL to query exact byte length).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_read_response_headers",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "out_cap",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Copy completed UTF-8 response headers into caller buffer (pass NULL to query byte length excluding NUL).",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_release",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "req_id",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Release completed or cancelled HTTPS request slot and free response buffers.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_get_stats_json",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "buf",
+          "type": "uint32",
+          "jass_type": "integer"
+        },
+        {
+          "name": "cap",
+          "type": "int32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Query async HTTPS pool telemetry counters as compact JSON.",
+      "calling_convention": "cdecl"
+    },
+    {
+      "name": "mmr_http_flush",
+      "return_type": "int32",
+      "jass_return": "integer",
+      "parameters": [
+        {
+          "name": "max_wait_ms",
+          "type": "uint32",
+          "jass_type": "integer"
+        }
+      ],
+      "doc": "Wait up to max_wait_ms (clamped 0..5000) for current-match HTTPS requests to finish; returns remaining pending count.",
       "calling_convention": "cdecl"
     }
   ],

@@ -663,6 +663,72 @@ function mmr_engine.mmr_fx_step_texts(dt, out, cap) end
 function mmr_engine.mmr_fx_submit_distortion_quad(x, y, z, radius, strength, dir_x, dir_y, flags) end
 
 ---@return integer
+---@param req_id integer
+function mmr_engine.mmr_http_cancel(req_id) end
+
+---@return integer
+---@param max_wait_ms integer
+function mmr_engine.mmr_http_flush(max_wait_ms) end
+
+---@return integer
+---@param buf integer
+---@param cap integer
+function mmr_engine.mmr_http_get_stats_json(buf, cap) end
+
+---@return integer
+---@param req_id integer
+---@param out_meta integer
+function mmr_engine.mmr_http_get_status(req_id, out_meta) end
+
+---@return integer
+---@param cfg integer
+function mmr_engine.mmr_http_init(cfg) end
+
+---@return integer
+---@param out_req_id integer
+function mmr_engine.mmr_http_poll_ready(out_req_id) end
+
+---@return integer
+---@param req_id integer
+---@param out_buf integer
+---@param out_cap integer
+function mmr_engine.mmr_http_read_response_body(req_id, out_buf, out_cap) end
+
+---@return integer
+---@param req_id integer
+---@param out_buf integer
+---@param out_cap integer
+function mmr_engine.mmr_http_read_response_headers(req_id, out_buf, out_cap) end
+
+---@return integer
+---@param req_id integer
+function mmr_engine.mmr_http_release(req_id) end
+
+---@return nil
+function mmr_engine.mmr_http_reset_match() end
+
+---@return integer
+---@param csv_hosts string
+function mmr_engine.mmr_http_set_allowed_hosts(csv_hosts) end
+
+---@return integer
+---@param cfg integer
+function mmr_engine.mmr_http_set_config(cfg) end
+
+---@return nil
+function mmr_engine.mmr_http_shutdown() end
+
+---@return integer
+---@param method string
+---@param url string
+---@param headers_utf8 string
+---@param body integer
+---@param body_len integer
+---@param timeout_ms integer
+---@param flags integer
+function mmr_engine.mmr_http_submit(method, url, headers_utf8, body, body_len, timeout_ms, flags) end
+
+---@return integer
 function mmr_engine.mmr_inline_hook_get_chained_install_count() end
 
 ---@return integer

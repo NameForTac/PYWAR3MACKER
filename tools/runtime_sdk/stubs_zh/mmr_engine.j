@@ -1,5 +1,5 @@
 // MMR Engine SDK v0.15.0 (ABI v1) JASS 原生函数声明（中文分组版）
-// CAPABILITIES: abi_v1, advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_intz_scene_depth, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, dx11_host_aot_37, dx11_mode3_300fps_turbo, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, linear_hdr, loading_screen_prewarm, mdx_glb_blend_vat_bake, mmr_dominant_chain_e9, mmr_japi_unified, mmr_sync_0x6b, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, planb_3d_lut_cas, planb_distortion_map, planb_dual_kawase_bloom, planb_ssao_contact, planb_water_terrain2, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, u3d_gpu_instancing, u3d_live_editor_u5, u3d_render_engine_u1, u3d_render_engine_u2, u3d_render_engine_u25_aot, u3d_render_engine_u3, u3d_render_engine_u4, va_guard_laa_trim, va_vault_pagefile_2gb, vat_pbr_multiclip_lod, vfx_modern_4in1, vfx_v2_nextgen, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
+// CAPABILITIES: abi_v1, advanced_lighting_intz_dof, anim_hook, anim_hook_visual_interp, asset_async_simd_bleed, asset_bcn_negotiation, audio_spsc_lockfree, audio_stream_bgm_3d, d3d9_gpu_profile, d3d9_hdr_aces_bloom, d3d9_hub, d3d9_instancing_vat, d3d9_intz_scene_depth, d3d9_planb_world_replace, d3d9_render_takeover, d3d9_split_compare, d3d9_stateguard_mask_opt, d3d9_timestamp_nonblocking, dual_runtime, dx11_host_aot_37, dx11_mode3_300fps_turbo, env_compat_127a, env_compat_deep_diag, hostless_boot, imgui_overlay, jass_vm_bridge, linear_hdr, loading_screen_prewarm, mdx_glb_blend_vat_bake, mmr_dominant_chain_e9, mmr_http_async_tls, mmr_japi_unified, mmr_sync_0x6b, modern_assets_zstd, modern_audio_miniaudio, modern_fx_decal_hud, modern_fx_post_process, mpak_v1, planb_3d_lut_cas, planb_distortion_map, planb_dual_kawase_bloom, planb_ssao_contact, planb_water_terrain2, process_mutex, py_host, py_ro_buffer_view, render_thread_watchdog, spatial_engine_v1, spatial_engine_v2_simd, spatial_zerocopy_pod32, sync_diag_diff, sync_fpu_guard, u3d_gpu_instancing, u3d_live_editor_u5, u3d_render_engine_u1, u3d_render_engine_u2, u3d_render_engine_u25_aot, u3d_render_engine_u3, u3d_render_engine_u4, va_guard_laa_trim, va_vault_pagefile_2gb, vat_pbr_multiclip_lod, vfx_modern_4in1, vfx_v2_nextgen, w3ui_dark_sanctuary_ext, w3ui_hidpi_telemetry_hud
 
 // v0.6.0 typed render parameter keys: csm_shadow_strength, pbr_strength, aa_mode, aa_strength, shadow_quality, grass_density, volumetric_light, water_reflection, agx_tonemap
 // v0.6.0 telemetry keys: csm_active, csm_casters, pbr_stage1_ready, aa_mode, grass_instances
@@ -417,6 +417,35 @@ native mmr_spatial_step_units_kinematics_batch takes integer units, integer coun
 native mmr_spatial_sweep_move takes integer mover_entity_id, integer start_x_q16, integer start_y_q16, integer dx_q16, integer dy_q16, integer radius_q16, integer unit_team_mask, integer sweep_flags, integer obstacles, integer obstacle_count, integer terrain_cb, integer terrain_user_data, integer out_result returns integer
 // [Spatial | C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕] Insert or update a unit in the deterministic spatial index.（调用约定：cdecl）
 native mmr_spatial_upsert_unit takes integer unit returns integer
+// ==================== HttpClient：异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞） ====================
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Cancel a pending or in-flight HTTPS request immediately and abort active I/O or retry backoff.（调用约定：cdecl）
+native mmr_http_cancel takes integer req_id returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Wait up to max_wait_ms (clamped 0..5000) for current-match HTTPS requests to finish; returns remaining pending count.（调用约定：cdecl）
+native mmr_http_flush takes integer max_wait_ms returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Query async HTTPS pool telemetry counters as compact JSON.（调用约定：cdecl）
+native mmr_http_get_stats_json takes integer buf, integer cap returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Query request state (0=not found, 1=pending, 2=completed, 3=cancelled) and fill 48-byte mmr_http_response_meta_t.（调用约定：cdecl）
+native mmr_http_get_status takes integer req_id, integer out_meta returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Initialize async WinHTTP TLS worker pool with optional 48-byte mmr_http_config_t (NULL uses safe defaults).（调用约定：cdecl）
+native mmr_http_init takes integer cfg returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Pop one completed or cancelled HTTPS request ID without blocking the game main thread.（调用约定：cdecl）
+native mmr_http_poll_ready takes integer out_req_id returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Copy completed HTTPS response body bytes into caller buffer (pass NULL to query exact byte length).（调用约定：cdecl）
+native mmr_http_read_response_body takes integer req_id, integer out_buf, integer out_cap returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Copy completed UTF-8 response headers into caller buffer (pass NULL to query byte length excluding NUL).（调用约定：cdecl）
+native mmr_http_read_response_headers takes integer req_id, integer out_buf, integer out_cap returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Release completed or cancelled HTTPS request slot and free response buffers.（调用约定：cdecl）
+native mmr_http_release takes integer req_id returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Cancel match-scoped HTTPS requests, drop pending results, clear host allowlist, and reset rate limiter.（调用约定：cdecl）
+native mmr_http_reset_match takes nothing returns nothing
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Set comma-separated allowed HTTPS hosts (exact or *.domain.com wildcard); NULL or empty clears the allowlist.（调用约定：cdecl）
+native mmr_http_set_allowed_hosts takes string csv_hosts returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Update async HTTPS timeouts, retry limits, token-bucket rate limits, payload caps, and localhost security flags.（调用约定：cdecl）
+native mmr_http_set_config takes integer cfg returns integer
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Cancel in-flight HTTPS requests, join worker threads, and unload WinHTTP cleanly.（调用约定：cdecl）
+native mmr_http_shutdown takes nothing returns nothing
+// [HttpClient | 异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）] Submit a non-blocking HTTPS request (GET/POST/PUT/DELETE/PATCH/HEAD) with custom headers and return positive req_id or negative error.（调用约定：cdecl）
+native mmr_http_submit takes string method, string url, string headers_utf8, integer body, integer body_len, integer timeout_ms, integer flags returns integer
 // ==================== Audio：独立 5 轨无锁 SPSC 流式音频与 3D 空间音效 ====================
 // [Audio | 独立 5 轨无锁 SPSC 流式音频与 3D 空间音效] Crossfade and loop a streaming BGM track with custom loop points.（调用约定：cdecl）
 native mmr_audio_bgm_play takes string path, integer fade_in_ms, integer loop_start_ms, integer loop_end_ms returns integer
@@ -582,152 +611,152 @@ native anim_hook_set_visual_interp_batch takes integer items, integer count retu
 // [AnimHook | 单位骨骼动画接管、视觉插值与对象池原子重置钩子] Uninstall animation hooks and clear managed sprites.（调用约定：cdecl）
 native anim_hook_shutdown takes nothing returns nothing
 // ==================== RenderEngineU3D：U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览） ====================
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_animator_set_bool takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_animator_set_controller_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_animator_set_float takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_animator_trigger takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_camera_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_camera_set_desc takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_camera_set_target_rt takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_destroy_handle takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_exec_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_feature_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_feature_set_desc takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_feature_set_enabled takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 更新节点渲染动画控制器的布尔参数。（调用约定：cdecl）
+native mmr_re_animator_set_bool takes integer p_handle, string param, integer value returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点加载 JSON 描述的渲染层动画状态机控制器。（调用约定：cdecl）
+native mmr_re_animator_set_controller_json takes integer p_handle, string controller_json returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 更新节点渲染动画控制器的浮点参数（如移动速率、混合权重）。（调用约定：cdecl）
+native mmr_re_animator_set_float takes integer p_handle, string param, real value returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 触发节点渲染动画控制器的一次性 Trigger 过渡事件。（调用约定：cdecl）
+native mmr_re_animator_trigger takes integer p_handle, string name returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建独立离屏相机（用于 3D 单位肖像、画中画、过场渲染或小地图渲染）。（调用约定：cdecl）
+native mmr_re_camera_create takes string name returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 配置相机位姿（eye/target/up）、透视 FOV 或正交尺寸、裁剪面、清屏色、图层掩码与渲染帧间隔。（调用约定：cdecl）
+native mmr_re_camera_set_desc takes integer p_handle, integer desc_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 将离屏相机的渲染输出绑定到指定 RenderTexture 句柄。（调用约定：cdecl）
+native mmr_re_camera_set_target_rt takes integer p_handle, integer target_rt returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 销毁指定渲染资源句柄（Shader / Texture / Material / MPB / Mesh / GameObject / Volume / Feature / RT / Camera）。（调用约定：cdecl）
+native mmr_re_destroy_handle takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 执行渲染与表现层 JSON 指令（配置 P3~P6 气候/草地/镜头脉冲/视觉慢放/后处理冲击/透明折射壳体/GPU 运动体/多轨混音等）。（调用约定：cdecl）
+native mmr_re_exec_json takes string cmd_json, integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建可编程渲染管线扩展 Pass（RenderFeature，支持全屏 Blit 或按图层绘制，挂载 5 大管线注入点）。（调用约定：cdecl）
+native mmr_re_feature_create takes string name, integer desc_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 更新 RenderFeature 的注入点、绘制模式、优先级、图层掩码及材质/MPB。（调用约定：cdecl）
+native mmr_re_feature_set_desc takes integer p_handle, integer desc_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 动态开关指定的自定义 RenderFeature 扩展 Pass。（调用约定：cdecl）
+native mmr_re_feature_set_enabled takes integer p_handle, integer enabled returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 查询 U1~U5 渲染引擎当前支持的 ABI 版本号（v2~v5）。（调用约定：cdecl）
 native mmr_re_get_abi_version takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_get_c_api_table takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_get_stats_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_go_bind_war3_unit takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_go_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_go_set_active takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_go_set_layer takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_init_headless takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 按请求的 ABI 版本（2..5）获取渲染引擎 C 函数指针表地址，供高层 SDK 直接分发。（调用约定：cdecl）
+native mmr_re_get_c_api_table takes integer requested_abi returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 查询渲染引擎实时统计 JSON（DrawCall、可见三角形、20-Pass GPU 耗时与活动对象数）。（调用约定：cdecl）
+native mmr_re_get_stats_json takes integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 将场景节点绑定到 War3 原生单位句柄，自动同步跟随单位世界位姿与骨骼。（调用约定：cdecl）
+native mmr_re_go_bind_war3_unit takes integer p_handle, integer unit_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建 U3D 场景树节点（GameObject）并返回句柄。（调用约定：cdecl）
+native mmr_re_go_create takes string name returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 控制场景节点的启用与可见性（1=激活，0=隐藏停用）。（调用约定：cdecl）
+native mmr_re_go_set_active takes integer p_handle, integer active returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置场景节点的 32 位渲染图层掩码，供相机与自定义 RenderFeature 过滤。（调用约定：cdecl）
+native mmr_re_go_set_layer takes integer p_handle, integer layer_mask returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 初始化无窗口 DX11 渲染设备用于离线验证或工具链预览（allow_warp=1 允许软件光栅化兜底）。（调用约定：cdecl）
+native mmr_re_init_headless takes integer allow_warp returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 查询现代 DX11 渲染引擎是否已初始化就绪（1=就绪，0=未就绪）。（调用约定：cdecl）
 native mmr_re_is_ready takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_light_remove takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_light_set takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_load_scene_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_clone takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_float takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_keyword takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_shader takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_state takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_texture takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_material_set_vec4 takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_mesh_create_raw takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_mesh_find_primitive takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_mesh_load_glb takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_mpb_clear takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 移除场景节点上的动态光源组件。（调用约定：cdecl）
+native mmr_re_light_remove takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点挂载或更新动态光源（方向光/点光源/聚光灯，含颜色、强度、范围、聚光角与图层掩码）。（调用约定：cdecl）
+native mmr_re_light_set takes integer p_handle, integer light_desc_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从场景 JSON 字符串或文件路径批量创建节点与资源，返回含 scene_id 与句柄表的清单 JSON。（调用约定：cdecl）
+native mmr_re_load_scene_json takes string input, integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 深拷贝已有材质（保留全部属性、纹理、关键字与渲染状态）并返回新句柄。（调用约定：cdecl）
+native mmr_re_material_clone takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 基于指定着色器句柄创建新的材质实例。（调用约定：cdecl）
+native mmr_re_material_create takes integer shader returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置材质浮点属性（如金属度、粗糙度、自发光强度）。（调用约定：cdecl）
+native mmr_re_material_set_float takes integer p_handle, string prop, real value returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 启用或关闭材质着色器变体关键字（1=启用，0=关闭）。（调用约定：cdecl）
+native mmr_re_material_set_keyword takes integer p_handle, string name, integer enabled returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 切换材质当前绑定的着色器句柄。（调用约定：cdecl）
+native mmr_re_material_set_shader takes integer p_handle, integer shader returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置材质渲染状态结构体（render_queue、混合模式、背面剔除、深度读写与阴影标志）。（调用约定：cdecl）
+native mmr_re_material_set_state takes integer p_handle, integer state_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 将纹理句柄绑定到材质的指定采样器属性名。（调用约定：cdecl）
+native mmr_re_material_set_texture takes integer p_handle, string prop, integer tex returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置材质四维向量或 RGBA 颜色属性。（调用约定：cdecl）
+native mmr_re_material_set_vec4 takes integer p_handle, string prop, real x, real y, real z, real w returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从自定义 40 字节顶点数组与 uint32 索引数组直接创建网格资源。（调用约定：cdecl）
+native mmr_re_mesh_create_raw takes integer verts_ptr, integer vert_count, integer indices_ptr, integer index_count returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 查找内置基础几何体网格（如 MMR/Primitive/Cube、Sphere、Plane、Cylinder、Quad）。（调用约定：cdecl）
+native mmr_re_mesh_find_primitive takes string name returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从 glTF 2.0 (.glb) 文件加载 3D 网格（支持缩放、初始偏航角及 Y-Up 转 War3 Z-Up 坐标系）。（调用约定：cdecl）
+native mmr_re_mesh_load_glb takes string path, real scale, real yaw_deg, integer y_up_to_z_up returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 清空材质属性块内的全部逐实例属性覆盖。（调用约定：cdecl）
+native mmr_re_mpb_clear takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建材质属性块（MaterialPropertyBlock），用于同材质多对象轻量逐实例参数覆盖。（调用约定：cdecl）
 native mmr_re_mpb_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_mpb_set_float takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_mpb_set_texture takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_mpb_set_vec4 takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_particle_clear takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_particle_emit takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_particle_set_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_renderer_set_flags takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_renderer_set_material takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_renderer_set_mesh takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_renderer_set_mpb takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_rt_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_rt_get_texture takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_rt_get_ui_tex_id takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_create_from_file takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2.5 AOT MMRS02 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_create_from_mmrs takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_create_from_source takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_find_builtin takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_get_last_error takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_get_reflection_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_reload takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2.5 AOT MMRS02 C-ABI.（调用约定：cdecl）
-native mmr_re_shader_reload_mmrs takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_shutdown_headless takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_submit_batch takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_terrain_set_layer_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_texture_create_rgba takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U1 C-ABI.（调用约定：cdecl）
-native mmr_re_texture_load takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_trail_clear takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_trail_set_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_transform_get_world takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_transform_set takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U2 C-ABI.（调用约定：cdecl）
-native mmr_re_transform_set_parent takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U4 VFX/TerrainLayer/SceneLoader C-ABI.（调用约定：cdecl）
-native mmr_re_unload_scene takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_volume_create takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_volume_get_resolved_json takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_volume_set_bounds takes nothing returns integer
-// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] MMR U3D-Core Render Engine U3 Volume/RenderFeature/Camera/RT C-ABI.（调用约定：cdecl）
-native mmr_re_volume_set_profile_json takes nothing returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 在材质属性块中覆盖指定浮点属性。（调用约定：cdecl）
+native mmr_re_mpb_set_float takes integer p_handle, string prop, real value returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 在材质属性块中覆盖指定纹理槽位。（调用约定：cdecl）
+native mmr_re_mpb_set_texture takes integer p_handle, string prop, integer tex returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 在材质属性块中覆盖指定四维向量或 RGBA 颜色属性。（调用约定：cdecl）
+native mmr_re_mpb_set_vec4 takes integer p_handle, string prop, real x, real y, real z, real w returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 立即清空场景节点粒子系统中当前存活的全部粒子。（调用约定：cdecl）
+native mmr_re_particle_clear takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从场景节点的 GPU 粒子系统立即爆发发射指定数量粒子。（调用约定：cdecl）
+native mmr_re_particle_emit takes integer p_handle, integer burst_count returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点配置 U4 GPU 粒子系统描述 JSON（desc_json 为空时移除组件）。（调用约定：cdecl）
+native mmr_re_particle_set_json takes integer p_handle, string desc_json returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置渲染器标志位（1=投射阴影，2=接收阴影，4=Alpha 裁剪，8=隐藏原生 War3 模型）。（调用约定：cdecl）
+native mmr_re_renderer_set_flags takes integer p_handle, integer flags returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点的指定材质槽位绑定材质句柄。（调用约定：cdecl）
+native mmr_re_renderer_set_material takes integer p_handle, integer slot, integer material returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点挂接要渲染的 3D 网格句柄。（调用约定：cdecl）
+native mmr_re_renderer_set_mesh takes integer p_handle, integer mesh returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点绑定逐实例材质属性块（MaterialPropertyBlock）。（调用约定：cdecl）
+native mmr_re_renderer_set_mpb takes integer p_handle, integer mpb returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建离屏渲染目标纹理 RenderTexture（支持 RGBA8 / RGBA16F / R11G11B10F 与可选深度缓冲）。（调用约定：cdecl）
+native mmr_re_rt_create takes integer width, integer height, integer color_format, integer has_depth returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 借用 RenderTexture 的颜色附件纹理句柄，供其他材质或后处理采样。（调用约定：cdecl）
+native mmr_re_rt_get_texture takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 获取 RenderTexture 对应的 w3ui ImGui 纹理 ID，直接显示于 3D 头像或自定义面板。（调用约定：cdecl）
+native mmr_re_rt_get_ui_tex_id takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从本地或 VFS 路径加载并编译 HLSL 着色器文件，返回着色器句柄。（调用约定：cdecl）
+native mmr_re_shader_create_from_file takes string path returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从离线烘焙的 MMRS02 预编译着色器字节码创建着色器（运行期零 D3DCompile 依赖，发布版推荐）。（调用约定：cdecl）
+native mmr_re_shader_create_from_mmrs takes string name, integer bytes_ptr, integer byte_len returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从 HLSL 源码字符串创建自定义着色器（开发调试用；发布版推荐使用离线 .mmrs）。（调用约定：cdecl）
+native mmr_re_shader_create_from_source takes string name, string src, integer byte_len returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 按名称查找内置着色器（如 MMR/Lit、MMR/Unlit、MMR/Particles），返回着色器句柄。（调用约定：cdecl）
+native mmr_re_shader_find_builtin takes string name returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 读取指定着色器最近一次编译或加载错误日志到 UTF-8 缓冲区，返回写入字节数。（调用约定：cdecl）
+native mmr_re_shader_get_last_error takes integer p_handle, integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 导出着色器的材质属性与纹理槽位反射 JSON，供脚本和编辑器动态绑定参数。（调用约定：cdecl）
+native mmr_re_shader_get_reflection_json takes integer p_handle, integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 运行期热重载已有着色器的 HLSL 源码（src 为空时按原文件路径重载）。（调用约定：cdecl）
+native mmr_re_shader_reload takes integer p_handle, string src, integer byte_len returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 使用新的离线 MMRS02 字节码热重载已有着色器。（调用约定：cdecl）
+native mmr_re_shader_reload_mmrs takes integer p_handle, integer bytes_ptr, integer byte_len returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 关闭无头 DX11 渲染会话并释放离线渲染资源。（调用约定：cdecl）
+native mmr_re_shutdown_headless takes nothing returns nothing
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 一次性提交紧凑二进制渲染命令批（变换、材质/MPB、光源、粒子、相机等），降低跨语言 FFI 开销。（调用约定：cdecl）
+native mmr_re_submit_batch takes integer buf, integer byte_len returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 配置指定索引的现代地形 PBR/法线/细节层 JSON（index=0xFFFFFFFF 且 desc_json 为空时重置全部层）。（调用约定：cdecl）
+native mmr_re_terrain_set_layer_json takes integer index, string desc_json returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从内存 RGBA8 像素缓冲区创建 2D 纹理并返回句柄。（调用约定：cdecl）
+native mmr_re_texture_create_rgba takes integer rgba_ptr, integer width, integer height, integer flags returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 从磁盘或 VFS 加载纹理（支持 PNG/DDS/BLP/WebP/TGA，flags 控制 sRGB/Mipmap/CubeMap）。（调用约定：cdecl）
+native mmr_re_texture_load takes string path, integer flags returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 清空场景节点拖尾渲染器的历史顶点（单位瞬移或对象池复用时防拉丝）。（调用约定：cdecl）
+native mmr_re_trail_clear takes integer p_handle returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 为场景节点配置 3D 刀光与运动拖尾渲染器 JSON（desc_json 为空时移除组件）。（调用约定：cdecl）
+native mmr_re_trail_set_json takes integer p_handle, string desc_json returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 读取场景节点当前的 3x4 世界变换矩阵（12 个 float）。（调用约定：cdecl）
+native mmr_re_transform_get_world takes integer p_handle, integer out_mat3x4 returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置场景节点的局部变换结构体（pos[3]、rot_quat[4]、scale[3]）。（调用约定：cdecl）
+native mmr_re_transform_set takes integer p_handle, integer transform_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置节点父子层级，支持按骨骼挂点名挂接（parent_handle=0 表示解除父子关系）。（调用约定：cdecl）
+native mmr_re_transform_set_parent takes integer p_handle, integer parent_handle, string bone_socket returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 按 scene_id 一键卸载并销毁整套场景创建的全部渲染句柄。（调用约定：cdecl）
+native mmr_re_unload_scene takes integer scene_id returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 创建场景氛围与后处理体积 Volume（is_global=1 全局生效，0 为局部区域混合）。（调用约定：cdecl）
+native mmr_re_volume_create takes string name, integer is_global returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 根据世界坐标 pos[3] 混合全部生效 Volume 并导出解析后的最终环境参数 JSON。（调用约定：cdecl）
+native mmr_re_volume_get_resolved_json takes integer pos_ptr, integer out_buf, integer cap returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置局部 Volume 的几何边界（全局/盒体/球体、中心、半尺寸、过渡距离、优先级与权重）。（调用约定：cdecl）
+native mmr_re_volume_set_bounds takes integer p_handle, integer bounds_ptr returns integer
+// [RenderEngineU3D | U1~U5 DX11 现代渲染引擎（场景 / 材质 / 管线 / 粒子 / 实时预览）] 设置 Volume 的光照、雾效、天气、色散、局部阴影、SSCS 与后处理配置 JSON。（调用约定：cdecl）
+native mmr_re_volume_set_profile_json takes integer p_handle, string profile_json returns integer
 // ==================== Core：核心引擎与生命周期 ====================
 // [Core | 核心引擎与生命周期] One-step .glb skeletal parse, frame bake and VAT crowd archetype registration (<=16 MiB / 120 frames).（调用约定：cdecl）
 native mmr_engine_bake_glb_vat_archetype takes integer archetype_id, integer glb_bytes, integer glb_len, integer mesh_index, integer seq_index, real sample_fps, integer max_frames returns integer

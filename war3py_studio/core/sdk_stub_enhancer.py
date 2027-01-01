@@ -12,6 +12,22 @@ from pathlib import Path
 import re
 from typing import Any, Dict, List, Set, Tuple
 
+try:
+    from .sdk_api_metadata import enrich_export_entry, write_api_reference_markdown
+except ImportError:
+    try:
+        from sdk_api_metadata import enrich_export_entry, write_api_reference_markdown  # type: ignore[no-redef]
+    except ImportError:
+        import importlib.util as _ilu
+
+        _meta_path = Path(__file__).resolve().with_name("sdk_api_metadata.py")
+        _meta_spec = _ilu.spec_from_file_location("_sdk_api_metadata_local", _meta_path)
+        assert _meta_spec is not None and _meta_spec.loader is not None
+        _meta_mod = _ilu.module_from_spec(_meta_spec)
+        _meta_spec.loader.exec_module(_meta_mod)
+        enrich_export_entry = _meta_mod.enrich_export_entry
+        write_api_reference_markdown = _meta_mod.write_api_reference_markdown
+
 # 最长前缀优先匹配，防止 mmr_engine_ 吞噬 mmr_engine_d3d9_ / jass_ / py_ / japi_
 PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_engine_d3d9_", "D3D9Hub"),
@@ -35,6 +51,7 @@ PREFIX_GROUPS: Tuple[Tuple[str, str], ...] = (
     ("mmr_sync_diag_", "SyncDiag"),
     ("mmr_sync_", "SyncDiag"),
     ("mmr_spatial_", "Spatial"),
+    ("mmr_http_", "HttpClient"),
     ("mmr_audio_", "Audio"),
     ("mmr_asset_", "AssetLoader"),
     ("mmr_inst_", "Instancing"),
@@ -69,6 +86,7 @@ GROUP_LABELS_ZH: Dict[str, str] = {
     "Spatial": "C/SSE2 确定性空间网格、v2.5 CCD/OBB/Cone/双缓冲插值与零 Handle 弹幕",
     "Instancing": "D3D9Ex SM3.0 硬件实例化与千怪 VAT",
     "SyncDiag": "联机零异步 FPU 锁帧、50 帧信标哨兵、渲染隔离与 Diff 诊断",
+    "HttpClient": "异步 HTTPS 网络客户端（WinHTTP TLS / 轻量鉴权 / 限流重试 / 零主线程阻塞）",
     "Other": "扩展接口",
 }
 
@@ -502,7 +520,8 @@ def generate_chinese_stubs(manifest: Dict[str, Any]) -> Dict[str, str]:
     all_reserved = py_reserved | _LUA_RESERVED | _JASS_RESERVED
     current_group: str | None = None
 
-    for entry in exports:
+    for raw_entry in exports:
+        entry = enrich_export_entry(raw_entry)
         name = _req_ascii_ident(entry.get("name"), "export.name")
         if name in all_reserved:
             raise ValueError(f"export.name cannot be a reserved keyword: {name!r}")
@@ -625,9 +644,12 @@ def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 MMR Engine SDK 中文三端存根 (.pyi / .lua / .j)")
     parser.add_argument("--manifest", required=True, help="abi_manifest.json 路径")
     parser.add_argument("--out-dir", required=True, help="输出目录")
+    parser.add_argument("--doc-out", default="", help="可选：同步生成全量 API 参考手册 Markdown 路径")
     parser.add_argument("--check", action="store_true", help="仅做严格字节级一致性校验")
     ns = parser.parse_args(argv)
     write_chinese_stubs(ns.manifest, ns.out_dir, check_only=bool(ns.check))
+    if ns.doc_out:
+        write_api_reference_markdown(ns.manifest, ns.doc_out, check_only=bool(ns.check))
     return 0
 
 

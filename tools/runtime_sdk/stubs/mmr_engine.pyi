@@ -2,7 +2,7 @@ from typing import Any, List
 
 SDK_VERSION: str = '0.15.0'
 ABI_VERSION: int = 1
-CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'dx11_host_aot_37', 'dx11_mode3_300fps_turbo', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'linear_hdr', 'loading_screen_prewarm', 'mdx_glb_blend_vat_bake', 'mmr_dominant_chain_e9', 'mmr_japi_unified', 'mmr_sync_0x6b', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'u3d_gpu_instancing', 'u3d_live_editor_u5', 'u3d_render_engine_u1', 'u3d_render_engine_u2', 'u3d_render_engine_u25_aot', 'u3d_render_engine_u3', 'u3d_render_engine_u4', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
+CAPABILITIES: List[str] = ['abi_v1', 'advanced_lighting_intz_dof', 'anim_hook', 'anim_hook_visual_interp', 'asset_async_simd_bleed', 'asset_bcn_negotiation', 'audio_spsc_lockfree', 'audio_stream_bgm_3d', 'd3d9_gpu_profile', 'd3d9_hdr_aces_bloom', 'd3d9_hub', 'd3d9_instancing_vat', 'd3d9_intz_scene_depth', 'd3d9_planb_world_replace', 'd3d9_render_takeover', 'd3d9_split_compare', 'd3d9_stateguard_mask_opt', 'd3d9_timestamp_nonblocking', 'dual_runtime', 'dx11_host_aot_37', 'dx11_mode3_300fps_turbo', 'env_compat_127a', 'env_compat_deep_diag', 'hostless_boot', 'imgui_overlay', 'jass_vm_bridge', 'linear_hdr', 'loading_screen_prewarm', 'mdx_glb_blend_vat_bake', 'mmr_dominant_chain_e9', 'mmr_http_async_tls', 'mmr_japi_unified', 'mmr_sync_0x6b', 'modern_assets_zstd', 'modern_audio_miniaudio', 'modern_fx_decal_hud', 'modern_fx_post_process', 'mpak_v1', 'planb_3d_lut_cas', 'planb_distortion_map', 'planb_dual_kawase_bloom', 'planb_ssao_contact', 'planb_water_terrain2', 'process_mutex', 'py_host', 'py_ro_buffer_view', 'render_thread_watchdog', 'spatial_engine_v1', 'spatial_engine_v2_simd', 'spatial_zerocopy_pod32', 'sync_diag_diff', 'sync_fpu_guard', 'u3d_gpu_instancing', 'u3d_live_editor_u5', 'u3d_render_engine_u1', 'u3d_render_engine_u2', 'u3d_render_engine_u25_aot', 'u3d_render_engine_u3', 'u3d_render_engine_u4', 'va_guard_laa_trim', 'va_vault_pagefile_2gb', 'vat_pbr_multiclip_lod', 'vfx_modern_4in1', 'vfx_v2_nextgen', 'w3ui_dark_sanctuary_ext', 'w3ui_hidpi_telemetry_hud']
 
 def anim_hook_begin_bypass() -> None:
     """Increment thread-local animation hook bypass depth."""
@@ -586,6 +586,62 @@ def mmr_fx_step_texts(dt: float, out: int, cap: int) -> int:
 
 def mmr_fx_submit_distortion_quad(x: float, y: float, z: float, radius: float, strength: float, dir_x: float, dir_y: float, flags: int) -> int:
     """Submit a world or screen distortion quad into the single-pass half-res RG Distortion Map."""
+    ...
+
+def mmr_http_cancel(req_id: int) -> int:
+    """Cancel a pending or in-flight HTTPS request immediately and abort active I/O or retry backoff."""
+    ...
+
+def mmr_http_flush(max_wait_ms: int) -> int:
+    """Wait up to max_wait_ms (clamped 0..5000) for current-match HTTPS requests to finish; returns remaining pending count."""
+    ...
+
+def mmr_http_get_stats_json(buf: int, cap: int) -> int:
+    """Query async HTTPS pool telemetry counters as compact JSON."""
+    ...
+
+def mmr_http_get_status(req_id: int, out_meta: int) -> int:
+    """Query request state (0=not found, 1=pending, 2=completed, 3=cancelled) and fill 48-byte mmr_http_response_meta_t."""
+    ...
+
+def mmr_http_init(cfg: int) -> int:
+    """Initialize async WinHTTP TLS worker pool with optional 48-byte mmr_http_config_t (NULL uses safe defaults)."""
+    ...
+
+def mmr_http_poll_ready(out_req_id: int) -> int:
+    """Pop one completed or cancelled HTTPS request ID without blocking the game main thread."""
+    ...
+
+def mmr_http_read_response_body(req_id: int, out_buf: int, out_cap: int) -> int:
+    """Copy completed HTTPS response body bytes into caller buffer (pass NULL to query exact byte length)."""
+    ...
+
+def mmr_http_read_response_headers(req_id: int, out_buf: int, out_cap: int) -> int:
+    """Copy completed UTF-8 response headers into caller buffer (pass NULL to query byte length excluding NUL)."""
+    ...
+
+def mmr_http_release(req_id: int) -> int:
+    """Release completed or cancelled HTTPS request slot and free response buffers."""
+    ...
+
+def mmr_http_reset_match() -> None:
+    """Cancel match-scoped HTTPS requests, drop pending results, clear host allowlist, and reset rate limiter."""
+    ...
+
+def mmr_http_set_allowed_hosts(csv_hosts: str) -> int:
+    """Set comma-separated allowed HTTPS hosts (exact or *.domain.com wildcard); NULL or empty clears the allowlist."""
+    ...
+
+def mmr_http_set_config(cfg: int) -> int:
+    """Update async HTTPS timeouts, retry limits, token-bucket rate limits, payload caps, and localhost security flags."""
+    ...
+
+def mmr_http_shutdown() -> None:
+    """Cancel in-flight HTTPS requests, join worker threads, and unload WinHTTP cleanly."""
+    ...
+
+def mmr_http_submit(method: str, url: str, headers_utf8: str, body: int, body_len: int, timeout_ms: int, flags: int) -> int:
+    """Submit a non-blocking HTTPS request (GET/POST/PUT/DELETE/PATCH/HEAD) with custom headers and return positive req_id or negative error."""
     ...
 
 def mmr_inline_hook_get_chained_install_count() -> int:
