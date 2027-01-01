@@ -603,10 +603,11 @@ vec3 volumeFog(vec2 p, vec3 c){
     vec3 scatter = vec3(.22,.30,.42) + vec3(.16,.13,.09)*phase;
     return mix(c, scatter*u_volumetric_fog_scatter_gain, opacity);
 }
-// Screen-space hints: approximate vegetation and wet surfaces from scene colour.
+// Screen-space hints: approximate vegetation and wet surfaces without dry-ground mirror flips.
 vec3 surfaceHints(vec2 p, vec3 c){
     float depth = texture2D(sceneDepth,p).r;
     if(depth >= 1.) return c;
+    float puddleMask = 0.;
     if(u_rain_puddle_strength>0. || u_snow_cover_strength>0. ||
        u_cloud_shadow_strength>0. || u_ssgi_strength>0. || u_water_caustics_strength>0. ||
        u_water_ripple_strength*u_distortion_strength>0.){
@@ -619,6 +620,13 @@ vec3 surfaceHints(vec2 p, vec3 c){
         vec3 dy = p4World(py,texture2D(sceneDepth,py).r,invVP)-pos;
         c = p4Surface(c,pos,dx,dy);
         c = p5Surface(p,c,pos,depth);
+        if(u_rain_puddle_strength>0.){
+            vec3 n = cross(dx,dy);
+            n *= inversesqrt(max(dot(n,n),1.e-16));
+            float up = smoothstep(.75,.97,n.z);
+            float ripple = sin(pos.x*.043+sin(pos.y*.035))*sin(pos.y*.027);
+            puddleMask = up*u_rain_puddle_strength*smoothstep(-.15,.45,ripple);
+        }
     }
     float green = smoothstep(.015,.16,c.g-max(c.r,c.b));
     if(u_grass_enabled>.5 && green>0. && u_grass_density>0.){
@@ -630,9 +638,16 @@ vec3 surfaceHints(vec2 p, vec3 c){
         c *= 1.+green*u_grass_density*(mask*.28-.07);
     }
     if(u_ssr_enabled>.5 && u_ssr_strength>0.){
-        float wet = (1.-green)*(1.-smoothstep(.18,.64,dot(c,lumaWeights)));
-        vec2 reflected = vec2(p.x,clamp(1.08-p.y,0.,1.));
-        c = mix(c,texture2D(src,reflected).rgb,wet*.13*u_ssr_strength);
+        float nearFade = 1.-smoothstep(.985,1.,depth);
+        float waterMask = smoothstep(.04,.20,min(c.g,c.b)-c.r)*nearFade;
+        float wetMask = max(waterMask, puddleMask);
+        if(wetMask>0.001){
+            vec2 sampleUv = clamp(p+vec2(0.,.045),vec2(0.),vec2(1.));
+            float sampleDepth = texture2D(sceneDepth,sampleUv).r;
+            float localFade = smoothstep(-.01,.02,depth-sampleDepth+0.002)*(1.-smoothstep(.88,1.,p.y));
+            vec3 refl = mix(texture2D(halfBlur,sampleUv).rgb,texture2D(quarterBlur,sampleUv).rgb,.5);
+            c = mix(c,max(c,refl),clamp(wetMask*localFade*.18*u_ssr_strength,0.,.35));
+        }
     }
     return c;
 }

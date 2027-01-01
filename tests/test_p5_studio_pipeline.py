@@ -139,6 +139,9 @@ class P5Pipeline(unittest.TestCase):
     def test_shader_source(self):
         self.assertTrue(gl._POST.startswith("#version 120"))
         self.assertIn(gl.P4_SURFACE, gl._POST)
+        self.assertNotIn("1.08-p.y", gl._POST)
+        self.assertIn("waterMask", gl._POST)
+        self.assertIn("puddleMask", gl._POST)
         for key in FIELDS:
             self.assertRegex(gl._POST, rf"uniform float [^;]*\bu_{key}\b")
             self.assertGreater(gl._POST.count("u_"+key), 1)
@@ -163,7 +166,7 @@ class P5Pipeline(unittest.TestCase):
             for stage, src in ((QOpenGLShader.Vertex, gl._SCREEN), (QOpenGLShader.Fragment, gl._POST)):
                 self.assertTrue(program.addShaderFromSourceCode(stage, src), program.log())
             self.assertTrue(program.link(), program.log())
-            for key in FIELDS:
+            for key in (*FIELDS, "ssr_enabled", "ssr_strength"):
                 self.assertGreaterEqual(program.uniformLocation("u_"+key), 0)
             del program
         finally:
