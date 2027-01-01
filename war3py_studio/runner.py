@@ -392,10 +392,15 @@ def maybe_auto_bake_bc_textures(cfg: StudioConfig, on_log: LogCallback = _defaul
     try:
         if exe is None:
             raise FileNotFoundError("mmr_tex_cook.exe")
-        result = baker.auto_bake_project_textures_incremental(assets, exe_path=exe)
+        result = baker.auto_bake_project_textures_incremental(
+            assets, exe_path=exe, manifest_path=cfg.w3pack_cache_dir / "bc_bake_manifest.json",
+            prune_orphans=True, resource_dir=cfg.map_lni_dir / "resource" if cfg.map_name else None)
     except FileNotFoundError as exc:
         on_log("WARN", f"BC 烘焙工具或输入缺失，跳过烘焙并继续打包：{exc}")
         return dict(skipped=True, reason="missing_tool")
+    if result.get("orphans_removed"):
+        on_log("INFO", f"BC 已清理孤儿 DDS 共 {result['orphans_removed']} 个文件，"
+               f"释放 {result['orphans_freed_bytes'] / 1048576:.2f} MiB。")
     saved = max(0, result["uncompressed_rgba_bytes"] - result["dds_bytes"])
     on_log("INFO", f"BC 新烘焙 {result['baked_count']} 张，跳过最新 {result['up_to_date_count']}，"
            f"保护路径 {result['protected_skipped']}，预计节省显存 {saved / 1048576:.2f} MiB。")

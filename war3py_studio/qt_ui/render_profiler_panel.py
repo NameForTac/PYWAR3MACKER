@@ -144,10 +144,25 @@ def _sample(payload):
         row["sync_checksum_hex"] = f"0x{raw_sync:016X}"
     elif isinstance(data.get("sync_checksum_hex"), str) and data["sync_checksum_hex"].strip():
         row["sync_checksum_hex"] = data["sync_checksum_hex"].strip()
-    for key, scale in (("gpu_memory_mb", 1), ("vram_used_mb", 1), ("vram_bytes", 1024**2)):
-        value = _number(data.get(key))
-        if "vram_mb" not in row and value is not None:
-            row["vram_mb"] = value / scale
+    for field, keys in (
+        ("vram_mb", ("dx11_vram_usage_mb", "vram_current_mb", "vram_usage_bytes", "vram_mb",
+                     "world_vram_bytes", "gpu_memory_mb", "vram_used_mb", "vram_bytes")),
+        ("vram_budget_mb", ("dx11_vram_budget_mb", "vram_budget_mb", "vram_budget_bytes",
+                            "dedicated_vram_bytes")),
+    ):
+        fallback = _number(row.pop(field, None))
+        for key in keys:
+            value = _number(data.get(key))
+            if value is not None and (value > 0 or not key.startswith("dx11_vram_")):
+                row[field] = value / 1048576 if key.endswith("_bytes") else value
+                break
+        else:
+            if fallback is not None:
+                row[field] = fallback
+    for key in ("vram_pressure_level", "lru_evictions"):
+        value = _number(data.get(key, row.pop(key, None)))
+        if value is not None:
+            row[key] = min(3, int(value)) if key == "vram_pressure_level" else int(value)
     if "fps" not in row and row.get("frame_ms", 0) >= 0.001:
         row["fps"] = 1000 / row["frame_ms"]
     if "frame_ms" not in row and row.get("fps", 0) >= 0.001:
@@ -312,7 +327,8 @@ class QtRenderProfilerPanel(QWidget):
             return
         # Resource counters and frame timings may arrive in separate packets.
         self._resources.update({key: value for key, value in row.items()
-                                if key.startswith(("va_", "vram_", "bc_", "live_shm_"))})
+                                if key.startswith(("va_", "vram_", "bc_", "live_shm_"))
+                                or key == "lru_evictions"})
         row.update(self._resources)
         self.history.append(row)
         self.export_button.setEnabled(True)
@@ -325,6 +341,9 @@ class QtRenderProfilerPanel(QWidget):
             ("bc_vram_saved_mb", "节省")) if key in row]
         if "bc_tex_count" in row:
             memory.append(f"BC7 纹理 {row['bc_tex_count']}")
+        if row.get("vram_pressure_level") or row.get("lru_evictions"):
+            memory.append(f"压力 L{row.get('vram_pressure_level', 0)} · "
+                          f"LRU 淘汰 {row.get('lru_evictions', 0)} 次")
         if memory:
             self.cards["vram_mb"].setText(" · ".join(memory))
         va = [f"{label} {row[key]:.1f} MiB" for key, label in (

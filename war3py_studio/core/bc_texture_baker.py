@@ -1,11 +1,15 @@
 """Offline texture cooking and header-only DDS accounting."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import json
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
+from tempfile import NamedTemporaryFile
 
 
 def resolve_tex_cook_exe(sdk_dir=None) -> Path | None:
@@ -129,13 +133,122 @@ def is_protected_bc_source(rel_path: str | Path) -> bool:
             or name.startswith(("war3map", "loadingscreen")))
 
 
+_IMAGES = {".png", ".jpg", ".jpeg", ".tga", ".blp"}
+
+
+def _read_entries(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+            or data["schema_version"] != 1
+            or not isinstance(data.get("entries"), dict)):
+        return {}
+    return data["entries"]
+
+
+def _write_entries(path, entries):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with temp:
+            json.dump(dict(schema_version=1, entries=entries), temp, sort_keys=True)
+        os.replace(temp.name, path)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
+
+
+def _safe_path(root, rel):
+    if (not isinstance(rel, str) or rel != rel.lower() or "\\" in rel or ":" in rel
+            or any(not part or part.endswith((" ", ".")) or (os.name == "nt" and os.path.isreserved(part))
+                   for part in rel.split("/"))):
+        raise ValueError("Invalid BC manifest path")
+    path = root
+    for part in rel.split("/"):
+        path = path / part
+        if path.is_symlink() or path.is_junction():
+            raise ValueError("Linked BC path")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("BC path outside root")
+    return path
+
+
+def _missing(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _manifest_file(root, path):
+    path = Path(path)
+    if path.is_symlink() or path.resolve().is_relative_to(root):
+        raise ValueError("BC manifest must be outside assets")
+    return path
+
+
+def prune_orphan_baked_dds(assets_dir: Path, manifest_path: Path, *,
+                           resource_dir: Path | None = None, dry_run: bool = False) -> dict:
+    result = dict(orphans=[], removed_count=0, freed_bytes=0, manifest_updated=False)
+    roots = [Path(assets_dir)]
+    if resource_dir is not None:
+        roots.append(Path(resource_dir))
+    if not roots[0].is_dir() or any(p.is_symlink() or p.is_junction() for p in roots):
+        return result
+    roots = list(dict.fromkeys(p.resolve() for p in roots))
+    root = roots[0]
+    manifest = _manifest_file(root, manifest_path)
+    entries = _read_entries(manifest)
+    for rel, source in list(entries.items()):
+        try:
+            src = _safe_path(root, source)
+            targets = [_safe_path(base, rel) for base in roots]
+            dst = targets[0]
+            if (dst.suffix != ".dds" or dst.parent != src.parent
+                    or is_protected_bc_source(source) or not _missing(src)):
+                continue
+            if src.suffix == ".glb":
+                if not re.fullmatch(re.escape(src.stem) + r"_img[0-9]+", dst.stem):
+                    continue
+            elif src.suffix not in _IMAGES or dst.stem != src.stem:
+                continue
+            alternatives = [dst.with_suffix(ext) for ext in _IMAGES]
+            model = re.fullmatch(r"(.+)_img[0-9]+", dst.stem)
+            if model:
+                alternatives.append(dst.with_name(model[1] + ".glb"))
+            if any(not _missing(p) for p in alternatives):
+                continue
+            files = [p for p in targets if not _missing(p)]
+            if any(not p.is_file() for p in files):
+                continue
+            result["orphans"].append(rel)
+            if dry_run:
+                continue
+            for p in reversed(files):
+                size = p.stat().st_size
+                p.unlink()
+                result["removed_count"] += 1
+                result["freed_bytes"] += size
+            del entries[rel]
+            result["manifest_updated"] = True
+        except (ValueError, OSError, RuntimeError):
+            # Unknown or inaccessible paths never establish that a source is gone.
+            continue
+    if result["manifest_updated"]:
+        _write_entries(manifest, entries)
+    return result
+
+
 def _outputs(src: Path) -> list[Path]:
     if src.suffix.lower() != ".glb":
         return [src.with_suffix(".dds")]
     # Literal prefix: brackets in model names must not become glob patterns.
     prefix = src.stem.lower() + "_img"
     return [p for p in src.parent.iterdir()
-            if p.name.lower().startswith(prefix) and p.suffix.lower() == ".dds"]
+            if p.stem.lower().startswith(prefix) and p.suffix.lower() == ".dds"
+            and re.fullmatch("[0-9]+", p.stem[len(prefix):])]
 
 
 def _current_dds(path, modified):
@@ -151,13 +264,27 @@ def _current_dds(path, modified):
 def auto_bake_project_textures_incremental(
     assets_dir: Path, *, max_dim: int = 1024, threads: int = 0,
     exe_path: Path | None = None, timeout_sec: float = 300.0,
+    manifest_path: Path | None = None, prune_orphans: bool = False,
+    resource_dir: Path | None = None,
 ) -> dict:
     """Count unchanged sources separately from newly cooked DDS outputs."""
     root = _validate_root(assets_dir, max_dim, threads, True, timeout_sec)
-    pending = []
+    manifest = _manifest_file(root, manifest_path) if manifest_path is not None else None
+    cleanup = {}
+    if manifest and prune_orphans:
+        cleanup = prune_orphan_baked_dds(assets_dir, manifest, resource_dir=resource_dir)
+    entries = _read_entries(manifest) if manifest else {}
+    expected = {}
+    for rel, source in entries.items():
+        if (isinstance(source, str) and source.endswith(".glb")
+                and re.fullmatch(re.escape(source[:-4]) + r"_img[0-9]+\.dds", rel)):
+            expected.setdefault(source, set()).add(rel)
+    recooked = set()
+    updates = {}
+    pending = {}
     current = protected = 0
     for src in root.rglob("*"):
-        if src.suffix.lower() not in {".png", ".jpg", ".jpeg", ".tga", ".blp", ".glb"}:
+        if src.suffix.lower() not in _IMAGES and src.suffix.lower() != ".glb":
             continue
         if src.is_symlink() or not src.is_file():
             continue
@@ -166,22 +293,64 @@ def auto_bake_project_textures_incremental(
             continue
         outputs = _outputs(src)
         modified = src.stat().st_mtime_ns
-        if outputs and all(_current_dds(p, modified) for p in outputs):
+        required = expected.get(src.relative_to(root).as_posix().lower())
+        complete = not required or required.issubset(
+            p.relative_to(root).as_posix().lower() for p in outputs)
+        if complete and outputs and all(_current_dds(p, modified) for p in outputs):
             current += 1
+            updates.update(dict.fromkeys(outputs, src))
         else:
-            pending.append(src)
+            # GLB output indices are unknown until cooking. Share the model's
+            # queue with any image that can write one of its companions.
+            key = src.as_posix().lower()
+            if src.suffix.lower() != ".glb":
+                key = re.sub(r"_img[0-9]+\.dds$", ".glb", outputs[0].as_posix().lower())
+            pending.setdefault(key, []).append(src)
 
     report = dict(exit_code=0, baked_count=0, up_to_date_count=current,
                   protected_skipped=protected, failed_count=0, dds_bytes=0,
                   uncompressed_rgba_bytes=0, compression_ratio=0.0,
-                  invalid_dds=[], skipped_no_work=not pending)
-    if not pending:
-        return report
-    exe = Path(exe_path).resolve() if exe_path is not None else resolve_tex_cook_exe()
-    if exe is None or not exe.is_file():
-        raise FileNotFoundError(exe or "mmr_tex_cook.exe")
+                  invalid_dds=[], skipped_no_work=not pending,
+                  orphans_removed=cleanup.get("removed_count", 0),
+                  orphans_freed_bytes=cleanup.get("freed_bytes", 0))
+    if pending:
+        exe = Path(exe_path).resolve() if exe_path is not None else resolve_tex_cook_exe()
+        if exe is None or not exe.is_file():
+            raise FileNotFoundError(exe or "mmr_tex_cook.exe")
+        workers = min(len(pending), threads or min(8, os.cpu_count() or 4))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = [pool.submit(_cook_group, group, root, exe, max_dim, timeout_sec)
+                    for group in pending.values()]
+            for job in jobs:
+                stats, pairs, models = job.result()
+                recooked.update(models)
+                updates.update(pairs)
+                for key in ("baked_count", "failed_count", "dds_bytes", "uncompressed_rgba_bytes"):
+                    report[key] += stats[key]
+                report["invalid_dds"].extend(stats["invalid_dds"])
+                report["exit_code"] = report["exit_code"] or stats["exit_code"]
+    if manifest and (updates or recooked):
+        pairs = {p.relative_to(root).as_posix().lower(): src.relative_to(root).as_posix().lower()
+                 for p, src in updates.items() if p.is_file() and not p.is_symlink()}
+        revised = entries.copy()
+        for model in recooked:
+            for rel in expected.get(model, ()):
+                revised.pop(rel, None)
+        revised.update(pairs)
+        if revised != entries:
+            _write_entries(manifest, revised)
+    if report["failed_count"]:
+        report["exit_code"] = report["exit_code"] or 1
+    if report["dds_bytes"]:
+        report["compression_ratio"] = report["uncompressed_rgba_bytes"] / report["dds_bytes"]
+    return report
 
-    # Serialize jobs because different extensions can share a destination.
+
+def _cook_group(pending, root, exe, max_dim, timeout_sec):
+    report = dict(exit_code=0, baked_count=0, failed_count=0, dds_bytes=0,
+                  uncompressed_rgba_bytes=0, invalid_dds=[])
+    pairs = {}
+    models = set()
     for src in pending:
         old = _outputs(src)
         if any(p.is_symlink() or (p.exists() and not p.is_file()) for p in old):
@@ -215,12 +384,11 @@ def auto_bake_project_textures_incremental(
             for p, _ in valid:
                 p.unlink(missing_ok=True)
             continue
-        for _, info in valid:
+        if glb:
+            models.add(src.relative_to(root).as_posix().lower())
+        for path, info in valid:
+            pairs[path] = src
             report["baked_count"] += 1
             report["dds_bytes"] += info["file_bytes"]
             report["uncompressed_rgba_bytes"] += info["uncompressed_rgba_bytes"]
-    if report["failed_count"]:
-        report["exit_code"] = report["exit_code"] or 1
-    if report["dds_bytes"]:
-        report["compression_ratio"] = report["uncompressed_rgba_bytes"] / report["dds_bytes"]
-    return report
+    return report, pairs, models

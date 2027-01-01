@@ -1,9 +1,11 @@
 import base64
 import io
+import json
 import os
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
+from threading import Barrier, Lock
 import unittest
 from unittest.mock import Mock, patch
 
@@ -175,6 +177,77 @@ class TestBaker(unittest.TestCase):
             self.assertTrue(result["skipped_no_work"])
             run.assert_not_called()
 
+    def test_parallel_groups(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp)
+            exe = root / "mock-tool"
+            for name in ("a.png", "a.tga", "b.jpg", exe.name):
+                (root / name).touch()
+            gate, lock = Barrier(2), Lock()
+            active, seen = set(), set()
+
+            def cook(cmd, **kwargs):
+                dst = Path(cmd[4])
+                with lock:
+                    self.assertNotIn(dst, active)
+                    active.add(dst)
+                    first = dst not in seen
+                    seen.add(dst)
+                if first:
+                    gate.wait(timeout=5)
+                dst.write_bytes(self.header(98))
+                with lock:
+                    active.remove(dst)
+                return Mock(returncode=0)
+
+            run.side_effect = cook
+            result = baker.auto_bake_project_textures_incremental(root, threads=3, exe_path=exe)
+            self.assertEqual((result["baked_count"], len(seen)), (3, 2))
+
+    def test_manifest_cleanup(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            base = Path(tmp)
+            root, resource = base / "assets", base / "resource"
+            root.mkdir()
+            resource.mkdir()
+            manifest = base / ".w3pack_cache/bc_bake_manifest.json"
+            src, dst = root / "stone.png", root / "stone.dds"
+            src.touch()
+            exe = base / "mock-tool"
+            exe.touch()
+            data = self.header(98)
+
+            def cook(cmd, **kwargs):
+                Path(cmd[4]).write_bytes(data)
+                return Mock(returncode=0)
+
+            run.side_effect = cook
+            bake = baker.auto_bake_project_textures_incremental
+            bake(root, exe_path=exe)
+            self.assertEqual(bake(root, manifest_path=manifest)["up_to_date_count"], 1)
+            doc = json.loads(manifest.read_text())
+            self.assertEqual(doc["entries"], {"stone.dds": "stone.png"})
+            doc["entries"].update({"../outside.dds": "../outside.png", "wrong.dds": "gone.png"})
+            manifest.write_text(json.dumps(doc))
+            safe = [base / "outside.dds", root / "custom_user.dds", root / "wrong.dds"]
+            for p in [*safe, resource / dst.name]:
+                p.write_bytes(data)
+            src.unlink()
+            other = src.with_suffix(".jpg")
+            other.touch()
+            self.assertFalse(baker.prune_orphan_baked_dds(root, manifest)["orphans"])
+            other.unlink()
+            preview = baker.prune_orphan_baked_dds(root, manifest, dry_run=True)
+            self.assertEqual(preview["orphans"], ["stone.dds"])
+            self.assertTrue(dst.exists())
+            report = bake(root, manifest_path=manifest, prune_orphans=True, resource_dir=resource)
+            self.assertEqual(report["orphans_removed"], 2)
+            self.assertEqual(report["orphans_freed_bytes"], 2 * len(data))
+            self.assertFalse(dst.exists() or (resource / dst.name).exists())
+            self.assertNotIn(dst.name, json.loads(manifest.read_text())["entries"])
+            for p in safe:
+                self.assertEqual(p.read_bytes(), data)
+
     def test_incremental_and_rollback(self):
         with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
             root = Path(tmp).resolve()
@@ -242,6 +315,42 @@ class TestBaker(unittest.TestCase):
             old.write_bytes(b"bad")
             self.assertEqual(bake(root, exe_path=exe)["baked_count"], 1)
             self.assertEqual(run.call_count, 2)
+
+    def test_glb_manifest_tracks_missing_and_retired_images(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp) / "assets"
+            root.mkdir()
+            manifest = root.parent / "manifest.json"
+            exe = root / "mock-tool"
+            exe.touch()
+            (root / "hero.glb").touch()
+            images = [root / f"hero_img{i}.dds" for i in range(2)]
+
+            def cook(cmd, **kwargs):
+                for image in images:
+                    image.write_bytes(self.header(83))
+                return Mock(returncode=0)
+
+            run.side_effect = cook
+            bake = baker.auto_bake_project_textures_incremental
+            bake(root, exe_path=exe, manifest_path=manifest)
+            images.pop().unlink()
+            bake(root, exe_path=exe, manifest_path=manifest)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(json.loads(manifest.read_text())["entries"], {"hero_img0.dds": "hero.glb"})
+
+    def test_glb_without_images_preserves_unrelated_dds(self):
+        with TemporaryDirectory() as tmp, patch.object(baker.subprocess, "run") as run:
+            root = Path(tmp)
+            exe = root / "mock-tool"
+            exe.touch()
+            (root / "hero.glb").touch()
+            custom = root / "hero_img_notes.dds"
+            custom.write_bytes(b"user")
+            run.return_value = Mock(returncode=0)
+            report = baker.auto_bake_project_textures_incremental(root, exe_path=exe)
+            self.assertEqual((report["failed_count"], report["baked_count"]), (0, 0))
+            self.assertEqual(custom.read_bytes(), b"user")
 
     def test_dds_sync_and_imports(self):
         from war3py_studio.config import StudioConfig

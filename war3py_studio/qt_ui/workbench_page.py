@@ -398,6 +398,7 @@ class QtWorkbenchPage(QWidget):
         more_menu.addAction("联机 Desync 对比", self.open_desync_diff)
         more_menu.addAction("⚡ 一键烘焙 BC7/BC5/BC4 纹理",
                             lambda: show_bc_bake(self, self.get_cfg().project_dir))
+        more_menu.addAction("🧹 清理无源孤儿 .dds 缓存", self._prune_bc_cache)
         self.bc_replace = more_menu.addAction("打包时自动烘焙 .dds 并跳过冗余原 PNG (--bc-replace-source)")
         self.bc_replace.setCheckable(True)
         more_menu.addAction("🔄 同步引擎库到当前项目 (SDK / Stubs / 自举)", self._on_sync_project_sdk)
@@ -779,6 +780,28 @@ class QtWorkbenchPage(QWidget):
         self._live_console.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._live_console.destroyed.connect(self._on_live_console_destroyed)
         self._live_console.show()
+
+    def _prune_bc_cache(self):
+        from war3py_studio.core.bc_texture_baker import prune_orphan_baked_dds
+
+        cfg = self.get_cfg()
+        title = "清理无源孤儿 .dds 缓存"
+        if not cfg.project_dir or not (cfg.project_path / "assets").is_dir():
+            QMessageBox.warning(self, title, "请先选择包含 assets 的有效项目")
+            return
+        manifest = cfg.w3pack_cache_dir / "bc_bake_manifest.json"
+        if not manifest.is_file():
+            QMessageBox.information(self, title, "尚无自动烘焙清单，未删除任何文件。")
+            return
+        try:
+            resource = cfg.map_lni_dir / "resource" if cfg.map_name else None
+            result = prune_orphan_baked_dds(cfg.project_path / "assets", manifest,
+                                            resource_dir=resource)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        QMessageBox.information(self, title, f"已清理 {result['removed_count']} 个文件，"
+                                f"释放 {result['freed_bytes'] / 1048576:.2f} MiB。")
 
     def _release_wizard(self):
         cfg = self.get_cfg()

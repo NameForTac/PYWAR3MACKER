@@ -123,6 +123,29 @@ class TestUI(unittest.TestCase):
                 self.assertTrue(QThreadPool.globalInstance().waitForDone(5000))
             self.app.processEvents()
 
+    def test_dxgi_budget_and_lru(self):
+        from war3py_studio.qt_ui.render_profiler_panel import QtRenderProfilerPanel
+
+        panel = QtRenderProfilerPanel()
+        self.addCleanup(panel.deleteLater)
+        self.addCleanup(panel.cleanup)
+        card = panel.cards["vram_mb"]
+        mib = 1024**2
+        legacy = dict(world_vram_bytes=8*mib, dedicated_vram_bytes=32*mib)
+        panel.update_telemetry(legacy)
+        self.assertIn("已用 8.0 MiB", card.text())
+        self.assertIn("预算 32.0 MiB", card.text())
+        panel.update_telemetry(dict(dx11=dict(legacy, vram_current_mb=10, vram_budget_mb=16,
+                                             vram_pressure_level=2, lru_evictions=7)))
+        panel.update_telemetry({"fps": 60})
+        for part in ("已用 10.0 MiB", "预算 16.0 MiB", "L2", "LRU 淘汰 7 次"):
+            self.assertIn(part, card.text())
+        panel.update_telemetry(dict(legacy, vram_current_mb=math.nan, vram_usage_bytes=9*mib,
+                                    vram_budget_bytes=0, lru_evictions=0, vram_pressure_level=0))
+        self.assertIn("已用 9.0 MiB", card.text())
+        self.assertIn("预算 0.0 MiB", card.text())
+        self.assertNotIn("LRU", card.text())
+
     def test_bc_switches(self):
         cfg = StudioConfig()
         with (patch("war3py_studio.qt_ui.workbench_page.save_config") as save,
@@ -130,6 +153,9 @@ class TestUI(unittest.TestCase):
               patch.object(QtWorkbenchPage, "_refresh_sdk_lamp")):
             page = QtWorkbenchPage(lambda: cfg, lambda: None)
             self.addCleanup(page.deleteLater)
+            labels = [action.text() for action in page.btn_more_tools.menu().actions()]
+            self.assertEqual(labels[labels.index("⚡ 一键烘焙 BC7/BC5/BC4 纹理") + 1],
+                             "🧹 清理无源孤儿 .dds 缓存")
             self.assertTrue(page.bc_replace.isChecked() and page.chk_auto_bc_slim.isChecked())
             save.reset_mock()
             page.chk_auto_bc_slim.setChecked(False)
