@@ -1,8 +1,8 @@
 {
-    "version":  "3.0.2",
+    "version":  "3.0.3",
     "app":  "PY作图小助手",
-    "changelog":  "PY作图小助手 v3.0.2（Runtime SDK v0.15.2，465 PE 导出）：1) 32 位引擎接入 DXGI 1.4 真实显存预算监控（80%/90%/96% 迟滞压力）、冷 GLB/MDX 原型与 VFX 贴图真 LRU 淘汰、上传后即释死 CPU VA 及自适应预热上限，并在性能监控面板实时展示；2) 新增 GLB/MDX 后台异步 CPU 预解析 + 1.5ms/帧 GPU 上传预算（消除进战首帧卡顿），并将千人军团骨骼姿势共享与错峰动画 LOD 全覆盖到 GLB+MDX；3) 升级打包期多线程并行增量 BC7/BC5/BC4 .dds 烘焙、w3pack --bc-replace-source 跳过冗余原图与 .glb 内嵌图安全瘦身，新增基于清单的零误删无源孤儿 .dds 自动与手动清理；4) 修复 3D 视口干地垂直镜像假象与特效 3D 预览连续逐像素 GLSL 渲染。",
-    "exe_sha256":  "aa97e96a1d00c1a0e5c78ed0f19a92217cdec46b24bee3ac95cea71d9fa6e8bc",
-    "installer_file":  "War3PyStudio_v3.0.2_Setup.exe",
-    "installer_sha256":  "03e26588ceacc949b026079e4d11e8962aa56c5d08d2561d496c21f48af25e4b"
+    "changelog":  "PY作图小助手 v3.0.3（Runtime SDK v0.15.3，465 PE 导出）：1) 32 位 DX11 渲染引擎核心升级：引入 Castano 5×5 C2 连续软阴影 PCF、法线偏移自阴影消除、静态 CSM 滞回防抖与风动 LOD、雾效感知 CAS 与零重编阴影诊断模式，修复自动动态分辨率双线性解析、L3 冷贴图按需自愈重载与 6 项底层渲染/合批缺陷；2) 330~1000 单位大军团合批与粒子优化：VRAM 骨骼镜像、O(n) 计数排序合批、近战零误砍粒子预算与单位阴影/自定义材质透明同步，并升级 Alpha 加权 12-bit 线性 sRGB Mipmap 与词元化线性贴图识别（mmr_tex_cook）；3) 32 位虚拟地址空间与内存架构加固：升级 mmr_va_vault（Pagefile 零 VA 冷数据仓 + Win10 Placeholder / Win7 降级 + PeerLedger + 音频冷缓存透明溢出回读）、VmTransientBuffer/LFH 隔离临时缓冲与 LAA/2GB 双水位无竞态异步 VA-Guard 慢扫。",
+    "exe_sha256":  "257d963d08d48abd21880608b608d8ee9afd87549422a464f72d651fe449b624",
+    "installer_file":  "War3PyStudio_v3.0.3_Setup.exe",
+    "installer_sha256":  "2e30e8ee1032bccde531d4183536456692a0ea7efed91b6aea69c0df694e13f0"
 }

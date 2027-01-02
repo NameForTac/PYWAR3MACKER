@@ -1,4 +1,4 @@
-# 底层引擎 C API 速查表（SDK v0.15.2 / ABI v1）
+# 底层引擎 C API 速查表（SDK v0.15.3 / ABI v1）
 
 > 本页为进阶查表文档，由 `tools/runtime_sdk/abi_manifest.json` 自动生成，共收录 **463 个公开 C API**（另含无宿主自举入口 `call` / `get`，合计 PE 导出 **465** 个）。
 > 日常写地图推荐先看通俗教程：[地图开发与常用接口指南](../ENGINE_SDK_GUIDE.md) ｜ [5 分钟快速上手](../QUICKSTART_5MIN.md)
