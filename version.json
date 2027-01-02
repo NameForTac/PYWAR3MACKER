@@ -2,7 +2,7 @@
     "version":  "3.0.3",
     "app":  "PY作图小助手",
     "changelog":  "PY作图小助手 v3.0.3（Runtime SDK v0.15.3，465 PE 导出）：1) 32 位 DX11 渲染引擎核心升级：引入 Castano 5×5 C2 连续软阴影 PCF、法线偏移自阴影消除、静态 CSM 滞回防抖与风动 LOD、雾效感知 CAS 与零重编阴影诊断模式，修复自动动态分辨率双线性解析、L3 冷贴图按需自愈重载与 6 项底层渲染/合批缺陷；2) 330~1000 单位大军团合批与粒子优化：VRAM 骨骼镜像、O(n) 计数排序合批、近战零误砍粒子预算与单位阴影/自定义材质透明同步，并升级 Alpha 加权 12-bit 线性 sRGB Mipmap 与词元化线性贴图识别（mmr_tex_cook）；3) 32 位虚拟地址空间与内存架构加固：升级 mmr_va_vault（Pagefile 零 VA 冷数据仓 + Win10 Placeholder / Win7 降级 + PeerLedger + 音频冷缓存透明溢出回读）、VmTransientBuffer/LFH 隔离临时缓冲与 LAA/2GB 双水位无竞态异步 VA-Guard 慢扫。",
-    "exe_sha256":  "ef262523a888f4713f0c7633baf6f6134788a2643610d47f11d2c4bfd116d42a",
+    "exe_sha256":  "ee10e557854883203e07dfe031264dd4fe1b43abd76e40434b8f9034f15ccb23",
     "installer_file":  "War3PyStudio_v3.0.3_Setup.exe",
-    "installer_sha256":  "260cb2c8b9a289d3e055418ab2d443df627fffcaf6dbdae5e34f03495e929c59"
+    "installer_sha256":  "209988163544d8980c80d805ec55b2562a7502f5885c04fc841524f8236e378e"
 }
