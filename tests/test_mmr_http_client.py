@@ -1,11 +1,21 @@
 import ctypes as ct
+import importlib.util
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tools.templates.project_base.utils import http_client as h
+_HTTP_CLIENT_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "tools" / "templates" / "project_base" / "utils" / "http_client.py"
+)
+_SPEC = importlib.util.spec_from_file_location("mmr_test_http_client", _HTTP_CLIENT_PATH)
+h = importlib.util.module_from_spec(_SPEC)
+assert _SPEC and _SPEC.loader
+sys.modules[_SPEC.name] = h
+_SPEC.loader.exec_module(h)
 
 
 HOST = "api.example.org"

@@ -42,7 +42,14 @@ class VfxBridgeTests(unittest.TestCase):
         target = self.path.with_suffix(".tmp") if atomic else self.path
         target.write_text(json.dumps(self.data), encoding="utf-8")
         if atomic:
-            os.replace(target, self.path)
+            for attempt in range(8):
+                try:
+                    os.replace(target, self.path)
+                    break
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    QTest.qWait(25)
 
     def wait_for(self, predicate):
         end = time.monotonic() + 4
